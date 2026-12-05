@@ -88,6 +88,42 @@ pub enum ThisRun {
     PutOff,
 }
 
+impl ThisRun {
+    fn owes(self, view: &SettingsView) -> bool {
+        self == Self::Owed && !view.onboarded
+    }
+}
+
+/// The first two pages the `NativeShell` host can show. Neither records progress until the rest
+/// of the flow can resume it; the GPUI window keeps its existing recordable steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Welcome {
+    Language,
+    Greeting,
+}
+
+impl Welcome {
+    pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
+        run.owes(view).then_some(Self::Language)
+    }
+
+    pub fn next(self) -> Option<Self> {
+        (self == Self::Language).then_some(Self::Greeting)
+    }
+
+    pub fn previous(self) -> Option<Self> {
+        (self == Self::Greeting).then_some(Self::Language)
+    }
+
+    pub fn leave(self, exit: Exit, settings: &Settings) -> Vec<Leave> {
+        leave(
+            (self == Self::Greeting).then_some(Field::Assistant),
+            exit,
+            settings,
+        )
+    }
+}
+
 /// What the window does after a submit or a settings change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
@@ -144,7 +180,7 @@ impl Onboarding {
     /// What a settings view opens, at the first step not yet completed: none once the brain says
     /// onboarding isn't owed, or once it was put off this run.
     pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
-        (!view.onboarded && run == ThisRun::Owed).then_some(Self {
+        run.owes(view).then_some(Self {
             step: Step::resume(view.onboarding_from),
             awaiting: None,
             finishing: None,
@@ -245,23 +281,7 @@ impl Onboarding {
     /// What the shell does as the window goes, in this order: a name still being edited is saved
     /// before this window's sign-ins are cancelled, and they're handed over before anything opens.
     pub fn leave(&self, exit: Exit, settings: &Settings) -> Vec<Leave> {
-        let field = self.step.field();
-        match exit {
-            Exit::Dismiss => {
-                let editing = field.filter(|field| settings.editing(*field));
-                editing
-                    .map(Leave::Save)
-                    .into_iter()
-                    .chain(editing.map(|_| Leave::CancelEdit))
-                    .chain([Leave::CancelSignIns, Leave::PutOff, Leave::Close])
-                    .collect()
-            }
-            Exit::Close(landing) => field
-                .map(|_| Leave::CancelEdit)
-                .into_iter()
-                .chain([Leave::HandOverSignIns, Leave::Close, Leave::Land(landing)])
-                .collect(),
-        }
+        leave(self.step.field(), exit, settings)
     }
 
     /// The link dropped: no save or finish is awaited any more, and the step stays.
@@ -286,6 +306,25 @@ impl Onboarding {
             }
             Step::Shortcut => Next::Finish(Landing::Peek),
         }
+    }
+}
+
+fn leave(field: Option<Field>, exit: Exit, settings: &Settings) -> Vec<Leave> {
+    match exit {
+        Exit::Dismiss => {
+            let editing = field.filter(|field| settings.editing(*field));
+            editing
+                .map(Leave::Save)
+                .into_iter()
+                .chain(editing.map(|_| Leave::CancelEdit))
+                .chain([Leave::CancelSignIns, Leave::PutOff, Leave::Close])
+                .collect()
+        }
+        Exit::Close(landing) => field
+            .map(|_| Leave::CancelEdit)
+            .into_iter()
+            .chain([Leave::HandOverSignIns, Leave::Close, Leave::Land(landing)])
+            .collect(),
     }
 }
 
