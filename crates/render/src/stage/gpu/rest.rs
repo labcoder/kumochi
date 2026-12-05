@@ -1,9 +1,9 @@
 //! Whether the device is at rest: the proof a release needs before it tears down a device that
 //! was lost, read from the platform's watch (docs/development/render.md).
 
-use std::sync::atomic::Ordering;
+use std::{sync::atomic::Ordering, thread, time::Duration};
 
-use super::{Gpu, GpuFailure, surface};
+use super::{Gpu, GpuFailure};
 use crate::stage::platform::Watch;
 
 /// Where the device's queue stands with the work it was handed.
@@ -34,15 +34,19 @@ impl Gpu {
     /// one that comes later finds nothing in flight.
     ///
     /// # Errors
-    /// [`GpuFailure::Poisoned`] once poisoned; [`GpuFailure::Lost`] when the device is lost.
+    /// [`GpuFailure::Poisoned`] once pinned; [`GpuFailure::Lost`] when the device is lost.
     pub(crate) fn observe(&mut self) -> Result<(), GpuFailure> {
         self.usable()?;
-        let Some(reached) = self.watch.reached() else {
+        let watch = self
+            .watch
+            .as_mut()
+            .expect("the watch is held until the drop");
+        let Some(reached) = watch.reached() else {
             self.lost.store(true, Ordering::Release);
             return Err(GpuFailure::Lost);
         };
         match self.rest {
-            Rest::Handed if self.watch.mark() => self.rest = Rest::Marked,
+            Rest::Handed if watch.mark() => self.rest = Rest::Marked,
             Rest::Marked if reached => self.rest = Rest::Proved,
             _ => {}
         }
@@ -54,10 +58,28 @@ impl Gpu {
         self.rest == Rest::Proved
     }
 
-    /// Whether the device is at rest with no surface configured on it, and not pinned by a
-    /// forgotten one: dropping it then is the teardown measured safe.
+    /// Reads where the device stands a millisecond apart, `reads` times at most, until rest is
+    /// proved or the read fails; whether rest is proved.
+    pub(super) fn prove_rest(&mut self, reads: u32) -> bool {
+        for _ in 0..reads {
+            if self.rested() || self.observe().is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.rested()
+    }
+
+    /// Whether the device is at rest with no surface configured on it, and not pinned: dropping
+    /// it then is the teardown measured safe.
     pub(crate) fn unused(&self) -> bool {
-        !surface::poisoned() && self.surfaces == 0 && self.rested()
+        !self.pin.pinned() && self.surfaces == 0 && self.rested()
+    }
+
+    /// Whether the device can't be torn down: pinned, or lost with its rest unproved. Its owner
+    /// drops it once nothing of it is held, and the drop retains it.
+    pub(crate) fn stranded(&self) -> bool {
+        self.pin.pinned() || (self.gone() && !self.rested())
     }
 
     /// Whether the device is lost while unused: dropping it frees its adapter for the next device.
@@ -67,6 +89,8 @@ impl Gpu {
 
     /// The wake the stage thread's wait takes beside its own.
     pub(crate) fn watch(&self) -> &Watch {
-        &self.watch
+        self.watch
+            .as_ref()
+            .expect("the watch is held until the drop")
     }
 }

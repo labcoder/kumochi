@@ -22,8 +22,12 @@ use windows::{
             DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget,
             IDCompositionVisual, IDCompositionVisual2,
         },
+        System::{
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
+            SystemInformation::GetSystemDirectoryW,
+        },
     },
-    core::{IUnknown, Interface},
+    core::{IUnknown, Interface, PCWSTR, s},
 };
 
 #[cfg(test)]
@@ -117,6 +121,37 @@ pub(crate) fn surface(
     let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.raw.as_raw());
     // SAFETY: the pointer is a live IDCompositionVisual, and wgpu adds its own reference to it.
     unsafe { instance.create_surface_unsafe(target) }.ok()
+}
+
+/// The folder of the system's own `D3D12Core.dll` and the SDK version it exports: what wgpu's
+/// independent-device factory loads, so no runtime ships with the app. None when the system has
+/// no such runtime. Read once: the probe keeps the runtime loaded for the process.
+pub(crate) fn system_runtime() -> Option<(String, u32)> {
+    static RUNTIME: std::sync::OnceLock<Option<(String, u32)>> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(probe_runtime).clone()
+}
+
+fn probe_runtime() -> Option<(String, u32)> {
+    let mut folder = [0u16; 260];
+    // SAFETY: the buffer is writable and its length is passed with it.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut folder)) };
+    let len = usize::try_from(len).ok()?;
+    let folder = String::from_utf16(folder.get(..len).filter(|name| !name.is_empty())?).ok()?;
+    let file: Vec<u16> = format!("{folder}\\D3D12Core.dll")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a null-terminated path; the runtime stays loaded, as the factory loads it anyway.
+    let module = unsafe { LoadLibraryW(PCWSTR(file.as_ptr())) }.ok()?;
+    // SAFETY: a loaded module and a null-terminated name.
+    let symbol = unsafe { GetProcAddress(module, s!("D3D12SDKVersion")) }?;
+    #[expect(
+        clippy::as_conversions,
+        reason = "an exported value comes back as a function pointer, which only a cast reads"
+    )]
+    let version = symbol as *const u32;
+    // SAFETY: the runtime exports `D3D12SDKVersion` as a 32-bit unsigned value, loaded for good.
+    Some((folder, unsafe { version.read() }))
 }
 
 /// Whether Direct3D reports `device` removed. A device that isn't Direct3D 12's counts as

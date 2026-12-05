@@ -1,9 +1,41 @@
+diff --git a/src/device/global.rs b/src/device/global.rs
+index 4c76fa6..c0cf12e 100644
+--- a/src/device/global.rs
++++ b/src/device/global.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
+ use alloc::{borrow::Cow, boxed::Box, string::String, sync::Arc, vec::Vec};
+ use core::{ptr::NonNull, sync::atomic::Ordering};
+ 
+@@ -1865,12 +1866,21 @@ impl Global {
+         api_log!("Device::poll {poll_type:?}");
+ 
+         let device = self.hub.devices.get(device_id);
++        let nonblocking = matches!(poll_type, wgt::PollType::Poll);
+ 
+         let (closures, result) = device.poll_and_return_closures(poll_type);
+ 
+         closures.fire();
+ 
+-        result
++        // A lost device has run its loss callback. Its poll reports nothing done, and its wait
++        // times out, rather than failing with an error wgpu treats as fatal.
++        match result {
++            Err(WaitIdleError::Device(DeviceError::Lost)) if nonblocking => {
++                Ok(wgt::PollStatus::Poll)
++            }
++            Err(WaitIdleError::Device(DeviceError::Lost)) => Err(WaitIdleError::Timeout),
++            result => result,
++        }
+     }
+ 
+     /// Poll all devices belonging to the specified backend.
 diff --git a/src/device/queue.rs b/src/device/queue.rs
-index 3000835..d116ff2 100644
+index 3000835..d0e40c3 100644
 --- a/src/device/queue.rs
 +++ b/src/device/queue.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: reports a lost device instead of panicking (docs/development/render.md).
++// Modified for Kumochi: reports a lost device instead of panicking, and keeps a failed submission's work (docs/development/render.md).
  use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
  use core::{
      iter,
@@ -72,7 +104,60 @@ index 3000835..d116ff2 100644
  
          // If the copy does not fully cover the layers, we need to initialize to
          // zero *first* as we don't keep track of partial texture layer inits.
-@@ -1542,7 +1548,9 @@ impl Queue {
+@@ -1194,6 +1200,7 @@ impl Queue {
+         api_log!("Queue::submit");
+ 
+         let submit_index;
++        let mut lost_closures = crate::device::UserClosures::default();
+ 
+         let res = 'error: {
+             let snatch_guard = self.device.snatchable_lock.read();
+@@ -1448,10 +1455,16 @@ impl Queue {
+                         &submit_surface_textures,
+                         (fence.as_mut(), submit_index),
+                     )
+-                }
+-                .map_err(|e| self.device.handle_hal_error(e))
+-                {
+-                    break 'error Err(e.into());
++                } {
++                    // Direct3D 12 executes the lists before its one fallible step, the signal: a
++                    // failed submit may leave the work running, so nothing it reads is freed, and
++                    // the loss callback waits until nothing is locked.
++                    if self.device.backend() == wgt::Backend::Dx12 {
++                        mem::forget(active_executions);
++                        self.device.lose_deferred(&mut lost_closures, &e.to_string());
++                        break 'error Err(DeviceError::from_hal(e).into());
++                    }
++                    break 'error Err(self.device.handle_hal_error(e).into());
+                 }
+ 
+                 drop(command_index_guard);
+@@ -1482,7 +1495,10 @@ impl Queue {
+                         wgt::PollStatus::QueueEmpty | wgt::PollStatus::Poll
+                     ));
+                 }
+-                Err(WaitIdleError::Device(err)) => break 'error Err(QueueSubmitError::Queue(err)),
++                Err(WaitIdleError::Device(err)) => {
++                    lost_closures = closures;
++                    break 'error Err(QueueSubmitError::Queue(err));
++                }
+                 Err(WaitIdleError::WrongSubmissionIndex(..)) => {
+                     unreachable!("Cannot get WrongSubmissionIndex from Poll")
+                 }
+@@ -1494,7 +1510,10 @@ impl Queue {
+ 
+         let callbacks = match res {
+             Ok(ok) => ok,
+-            Err(e) => return Err((submit_index, e)),
++            Err(e) => {
++                lost_closures.fire();
++                return Err((submit_index, e));
++            }
+         };
+ 
+         // the closures should execute with nothing locked!
+@@ -1542,7 +1561,9 @@ impl Queue {
          size_info.acceleration_structure_size = size;
  
          let mut pending_writes = self.pending_writes.lock();
@@ -83,6 +168,59 @@ index 3000835..d116ff2 100644
  
          let raw = unsafe {
              device
+diff --git a/src/device/resource.rs b/src/device/resource.rs
+index 73043f2..8790288 100644
+--- a/src/device/resource.rs
++++ b/src/device/resource.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
+ use alloc::{
+     borrow::Cow,
+     boxed::Box,
+@@ -900,6 +901,14 @@ impl Device {
+             }
+         };
+ 
++        // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
++        // index is: that is a loss, never completion, so nothing is retired or released while
++        // the GPU (or the software renderer's threads) may still be running it.
++        if current_finished_submission == hal::FenceValue::MAX {
++            self.lose_deferred(&mut user_closures, "the device was removed");
++            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
++        }
++
+         // Maintain all finished submissions on the queue, updating the relevant user closures and
+         // collecting if the queue is empty.
+         //
+@@ -5154,6 +5163,8 @@ impl Device {
+                         // https://github.com/gfx-rs/wgpu/issues/7363
+                     }
+                     Err(e) => {
++                        // A loss hands back its callback; nothing is locked here.
++                        user_callbacks.fire();
+                         break 'error e.into();
+                     }
+                 }
+@@ -5206,6 +5217,19 @@ impl Device {
+         Some(error)
+     }
+ 
++    /// Loses the device, handing its loss callback to `closures` to run with nothing locked, as
++    /// destroy's is.
++    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures, message: &str) {
++        self.valid.store(false, Ordering::Release);
++        if let Some(closure) = self.device_lost_closure.lock().take() {
++            closures.device_lost_invocations.push(DeviceLostInvocation {
++                closure,
++                reason: DeviceLostReason::Unknown,
++                message: String::from(message),
++            });
++        }
++    }
++
+     fn lose(&self, message: &str) {
+         // Follow the steps at https://gpuweb.github.io/gpuweb/#lose-the-device.
+ 
 diff --git a/src/resource.rs b/src/resource.rs
 index e609b96..e82bcf4 100644
 --- a/src/resource.rs
