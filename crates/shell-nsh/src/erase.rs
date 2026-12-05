@@ -481,7 +481,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                     radio()
                         .checked(checked)
                         .disabled(disabled)
-                        .on_change(move |_| save(value))
+                        .on_change(move |_: &bool| save(value))
                         .focus_visible(focus_ring)
                         .rounded(|| px(length(Size::RadiusSm, 8.0)))
                         .px(px(14.0))
