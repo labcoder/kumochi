@@ -98,6 +98,11 @@ without a success or an inferred release. The section reports only the normalize
 local outcome, never raw key text or physical identities. It doesn't need a global hook or a
 second timer. Its positive practice result arrives only after release.
 
+A plain Esc on the focused practice control belongs to the UI: its Raw Input copy suspends the
+attempt before another key can advance it, and the focused Escape notification retires the
+attempt and restores the invoking button. A modified Escape cancels without claiming a key or
+restoring focus. Unmount and loss of focus always revoke the attempt.
+
 Suspending the default also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving
 focus. Passing the old lease check once doesn't let it survive a later retire. An ordinary new
