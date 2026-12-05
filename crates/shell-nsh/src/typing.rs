@@ -75,72 +75,69 @@ pub(crate) fn header(
     choose: impl Fn(Tab, Intent) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let switch = TABS.into_iter().zip(refs).fold(
-        tabs()
-            .orientation(Some(nsh_core::geometry::Axis::Horizontal))
-            .accessibility_label(Some(strings.get(Text::PanelSections).into()))
-            .indicator_class(Some("inset-y-[3px] rounded-[9px] bg-background".into()))
-            .flex_row()
-            .p(px(3.0))
-            .rounded(px(12.0))
-            .bg(|| theme().muted),
-        |list, ((shown, label), control)| {
-            let name = strings.get(label);
-            let keyed = choose.clone();
-            let pointed = choose.clone();
-            let selected = move || navigation.get().tab() == shown;
-            list.child(
-                tab()
-                    .element_ref(&control)
-                    .selected(selected)
-                    .focusable(move || selected() && admitted.get())
-                    .focus_visible(crate::platform::settings_view::focus_ring)
-                    .rounded(px(9.0))
-                    .disabled(move || !admitted.get())
-                    .accessibility_label(Some(name.clone().into()))
-                    // A key or a reader: moving onto another tab roves, the selected one activates.
-                    // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
-                    // pin tells a reader's activation from an arrow's.
-                    .on_press(move || {
-                        let intent = if navigation.get_untracked().tab() == shown {
-                            Intent::Activated
-                        } else {
-                            Intent::Roved
-                        };
-                        keyed(shown, intent);
-                    })
-                    .child(
-                        view()
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .items_center()
-                            .justify_center()
-                            .focusable(false)
-                            .accessibility_elements_hidden(true)
-                            // A pointer press lands here, before the tab list sees it.
-                            .on_press(move |e: &PressEvent| {
-                                if admitted.get_untracked() && e.clicks > 0 {
-                                    pointed(shown, Intent::Activated);
-                                }
-                            })
-                            .child(
-                                text(name)
-                                    .text_size(px(14.0))
-                                    .line_height(px(20.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .style_with(move |style| {
-                                        if selected() {
-                                            style.underline()
-                                        } else {
-                                            style
-                                        }
-                                    })
-                                    .text_color(|| theme().foreground),
-                            ),
-                    ),
-            )
-        },
-    );
+    let switch =
+        TABS.into_iter().zip(refs).fold(
+            tabs()
+                .orientation(Some(nsh_core::geometry::Axis::Horizontal))
+                .accessibility_label(Some(strings.get(Text::PanelSections).into()))
+                .indicator_class(Some("inset-y-[3px] rounded-[9px] bg-background".into()))
+                .flex_row()
+                .p(px(3.0))
+                .rounded(px(12.0))
+                .bg(|| theme().muted),
+            |list, ((shown, label), control)| {
+                let name = strings.get(label);
+                let keyed = choose.clone();
+                let pointed = choose.clone();
+                let selected = move || navigation.get().tab() == shown;
+                list.child(
+                    tab()
+                        .element_ref(&control)
+                        .selected(selected)
+                        .focusable(move || selected() && admitted.get())
+                        .focus_visible(crate::platform::settings_view::focus_ring)
+                        .rounded(px(9.0))
+                        .disabled(move || !admitted.get())
+                        .accessibility_label(Some(name.clone().into()))
+                        // A key or a reader: moving onto another tab roves, the selected one activates.
+                        // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
+                        // pin tells a reader's activation from an arrow's.
+                        .on_press(move || {
+                            let intent = if navigation.get_untracked().tab() == shown {
+                                Intent::Activated
+                            } else {
+                                Intent::Roved
+                            };
+                            keyed(shown, intent);
+                        })
+                        .child(
+                            view()
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .items_center()
+                                .justify_center()
+                                .focusable(false)
+                                .accessibility_elements_hidden(true)
+                                // A pointer press lands here, before the tab list sees it.
+                                .on_press(move |e: &PressEvent| {
+                                    if admitted.get_untracked() && e.clicks > 0 {
+                                        pointed(shown, Intent::Activated);
+                                    }
+                                })
+                                .child(
+                                    text(name)
+                                        .text_size(px(14.0))
+                                        .line_height(px(20.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .style_with(move |style| {
+                                            if selected() { style.underline() } else { style }
+                                        })
+                                        .text_color(|| theme().foreground),
+                                ),
+                        ),
+                )
+            },
+        );
     view()
         .flex_row()
         .items_center()
