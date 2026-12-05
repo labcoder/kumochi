@@ -259,7 +259,11 @@ impl Shell {
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
-                if escape::decide(Activity::default(), Panel::Open) != Escape::Dismiss {
+                let activity = Activity {
+                    working: self.runs.stoppable().is_some(),
+                    ..Activity::default()
+                };
+                if escape::decide(activity, Panel::Open) != Escape::Dismiss {
                     return;
                 }
                 (id, PanelReport::Dismissed)
@@ -271,7 +275,9 @@ impl Shell {
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
                     match press {
-                        SettingsPress::Appearance(change) => self.appearance_pressed(change),
+                        SettingsPress::Appearance { generation, change } => {
+                            self.appearance_pressed(generation, change)
+                        }
                         SettingsPress::OpenPrivacy => {
                             self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
                         }

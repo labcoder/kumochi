@@ -756,9 +756,10 @@ the hidden field keeps its text. Tasks shows a neutral line until the task list 
 panel. There is no task count or connection dot: neither has a source on this shell yet.
 
 The panel's 136-point Settings sidebar and the app window render the same section views.
-Either host can save Appearance through the profile settings authority, but panel presses
-belong to the current activated panel, not the app's opening. Delete… in panel Privacy only
-opens or raises the app window on Privacy; it neither prepares nor confirms an erase.
+Either host can save Appearance through the profile settings authority. A panel save carries
+both the current activated panel's ticket and the generation whose settings were shown.
+Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
+nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates from either host update the shared view without moving the foreground.
 
@@ -834,13 +835,15 @@ offers the same Open and Retry actions with localized names, as well as Position
 still requires its live offer. The tray callback receiver does not own the popup: either the
 confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.
 
-Chat's draft field is the only Tab stop. The expanded panel's eventual tree order is header,
-sections, content, then composer; it doesn't add stops for regions that haven't shipped.
+The header is first in the panel's focus tree; only the active body follows it. Chat has
+the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
+The focus ring distinguishes keyboard focus on a tab from the selected tab's pill.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed
 departure to another app closes without restoring. An activation change within Kumochi or an
-input-method interaction is not by itself evidence of departure.
+input-method interaction is not by itself evidence of departure. Escape considers owned runs,
+not passive task status; this shell does not start or cancel tasks.
 
 ## Capture exclusion
 

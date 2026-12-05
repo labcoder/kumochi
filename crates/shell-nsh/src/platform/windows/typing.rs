@@ -21,8 +21,8 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native,
-    point, px, signal, size, stored, view,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, native, point, px, signal, size, stored, view,
 };
 
 use super::{binding, dock, typing_view};
@@ -532,9 +532,11 @@ impl Panel {
         // frame, which it paints before it reports the first state.
         let adopted = move || JsonValue::Bool(window.state().is_some());
         let admitted = Rc::clone(self);
+        let escape = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()
+            .on_key_down(move |key: &nsh_core::KeyEvent| escape.control_escape(life, key))
             .child(
                 native(binding::PANEL_MARKER)
                     .prop(binding::ADOPTED, adopted)

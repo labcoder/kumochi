@@ -50,7 +50,7 @@ pub(crate) struct Screen {
     pub(crate) window: u64,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
-    pub(crate) appearance_ready: bool,
+    pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_error: bool,
 }
 
@@ -65,7 +65,7 @@ impl Default for Screen {
             opening: None,
             window: 0,
             assistant: String::new(),
-            appearance_ready: false,
+            appearance_generation: None,
             appearance_error: false,
         }
     }
@@ -83,7 +83,7 @@ impl fmt::Debug for Screen {
             .field("opening", &self.opening)
             .field("window", &self.window)
             .field("assistant_len", &self.assistant.len())
-            .field("appearance_ready", &self.appearance_ready)
+            .field("appearance_generation", &self.appearance_generation)
             .field("appearance_error", &self.appearance_error)
             .finish()
     }
@@ -291,10 +291,12 @@ pub(crate) fn content(
                     .into_element(),
                 Page::Settings | Page::Hidden => {
                     let window = screen.with_untracked(|s| s.window);
-                    let save = move |change| {
+                    let refs = settings_view::section_refs();
+                    let save = move |generation, change| {
                         let opening = screen.with_untracked(|s| {
-                            s.opening
-                                .filter(|_| s.window == window && s.appearance_ready)
+                            s.opening.filter(|_| {
+                                s.window == window && s.appearance_generation == Some(generation)
+                            })
                         });
                         if let Some(opening) = opening {
                             tell(Press::Appearance { opening, change });
@@ -312,8 +314,11 @@ pub(crate) fn content(
                         .child(settings_view::content(
                             settings,
                             move || section.get(),
-                            (160.0, settings_view::section_refs()),
-                            move |target| section.set(target),
+                            (160.0, refs),
+                            move |target| {
+                                section.set(target);
+                                settings_view::focus_section(refs, target);
+                            },
                             save,
                             move || {
                                 consent.set(

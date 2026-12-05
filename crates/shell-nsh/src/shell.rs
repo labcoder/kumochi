@@ -264,7 +264,10 @@ pub(crate) enum TypingEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsPress {
-    Appearance(AppearanceChange),
+    Appearance {
+        generation: u64,
+        change: AppearanceChange,
+    },
     OpenPrivacy,
 }
 

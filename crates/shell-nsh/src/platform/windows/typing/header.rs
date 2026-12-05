@@ -7,8 +7,8 @@ use kumochi_shell_core::presence::navigation::{Focus, Navigation, SettingsTarget
 use kumochi_shell_core::presence::wanted::Tab;
 use nsh_core::KeyEvent;
 use nsh_core::element::{
-    ElementRef, Interactive, IntoElement, ParentElement, Signal, StyleRefinement, Styled,
-    element_ref, on_key, px, signal, view,
+    Accessible, ElementRef, IntoElement, ParentElement, Signal, Styled, View, element_ref, on_key,
+    px, signal, view,
 };
 
 use super::{Panel, typing_view};
@@ -28,6 +28,14 @@ pub(super) struct Header {
 pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
     sections: [ElementRef; 3],
+}
+
+fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .absolute()
+        .size_full()
+        .style_with(move |s| if inactive() { s.hidden() } else { s })
+        .accessibility_elements_hidden(inactive)
 }
 
 impl Panel {
@@ -63,33 +71,16 @@ impl Panel {
                 .filter(|&m| m != Mood::Ready)
                 .map(Mood::word)
         };
-        let shown_on = move |tab: Tab| {
-            move |s: StyleRefinement| {
-                if navigation.get().tab() == tab {
-                    s
-                } else {
-                    s.hidden()
-                }
-            }
-        };
+        let inactive = move |tab| navigation.get().tab() != tab;
         let changed = Rc::clone(self);
         let focused = Rc::clone(self);
         let escaped = Rc::clone(self);
-        let controls = Rc::clone(self);
-        let control_escape = move |key: &KeyEvent| controls.control_escape(life, key);
         let settings = self.settings.map(|settings| {
             let select = Rc::clone(self);
             let save = Rc::clone(self);
             let delete = Rc::clone(self);
-            view()
-                .absolute()
-                .top(typing_view::header_height)
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
+            body(move || inactive(Tab::Settings))
                 .p(px(16.0))
-                .style_with(shown_on(Tab::Settings))
-                .on_key_down(control_escape.clone())
                 .child(settings_view::content(
                     settings,
                     move || navigation.get().section(),
@@ -98,47 +89,43 @@ impl Panel {
                         select
                             .navigate(life, |n| n.settings(Some(SettingsTarget::Section(section))));
                     },
-                    move |change| save.settings_pressed(life, SettingsPress::Appearance(change)),
+                    move |generation, change| {
+                        save.settings_pressed(
+                            life,
+                            SettingsPress::Appearance { generation, change },
+                        );
+                    },
                     move || delete.settings_pressed(life, SettingsPress::OpenPrivacy),
                 ))
         });
         view()
             .size_full()
+            .flex_col()
+            .child(typing_view::header(
+                navigation,
+                confirmed,
+                targets.tabs,
+                word,
+                choose,
+            ))
             .child(
                 view()
-                    .absolute()
-                    .size_full()
-                    .style_with(shown_on(Tab::Chat))
-                    .child(typing_view::field(
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .child(body(move || inactive(Tab::Chat)).child(typing_view::field(
                         field,
                         self.draft.borrow().clone(),
                         move |text| changed.edited(life, text),
                         move || focused.field_focused(life),
                         move || escaped.escape(life),
-                    )),
-            )
-            .child(
-                view()
-                    .absolute()
-                    .size_full()
-                    .style_with(shown_on(Tab::Tasks))
-                    .child(typing_view::tasks()),
-            )
-            .children(settings)
-            .child(
-                view()
-                    .on_key_down(control_escape)
-                    .child(typing_view::header(
-                        navigation,
-                        confirmed,
-                        targets.tabs,
-                        word,
-                        choose,
-                    )),
+                    )))
+                    .child(body(move || inactive(Tab::Tasks)).child(typing_view::tasks()))
+                    .children(settings),
             )
     }
 
-    fn control_escape(&self, life: u64, key: &KeyEvent) {
+    pub(super) fn control_escape(&self, life: u64, key: &KeyEvent) {
         if &*key.key == "Escape"
             && !key.repeat
             && !key.default_prevented

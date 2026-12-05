@@ -275,7 +275,10 @@ fn only_the_active_panel_can_save_appearance_or_raise_app_privacy() {
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.owed.clear();
     let privacy = SettingsPress::OpenPrivacy;
-    let appearance = SettingsPress::Appearance(AppearanceChange::Look(Look::Day));
+    let appearance = SettingsPress::Appearance {
+        generation: 1,
+        change: AppearanceChange::Look(Look::Day),
+    };
     let panel_press = |shell: &mut Shell, id, press| {
         shell.native(NativeEvent::Typing(TypingEvent::Settings(id, press)), now);
         shell.erase_screen();
@@ -318,6 +321,46 @@ fn only_the_active_panel_can_save_appearance_or_raise_app_privacy() {
     assert_eq!(shell.screen.window, shown);
     assert_eq!(shell.screen.opening, opening);
     assert_eq!(sent(&heard), [], "a panel press never confirms an erase");
+}
+
+#[test]
+fn a_queued_panel_appearance_press_cannot_write_the_reconnected_profile() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_with_settings(now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let queued = TypingEvent::Settings(
+        1,
+        SettingsPress::Appearance {
+            generation: 1,
+            change: AppearanceChange::Look(Look::Day),
+        },
+    );
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    open(&mut shell, 2);
+    assert_eq!(shell.panel().expect("panel stayed open").opening.id(), 1);
+    shell.native(NativeEvent::Typing(queued), now);
+    assert_eq!(
+        sent(&heard),
+        [],
+        "a press made under generation 1 cannot write generation 2"
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            1,
+            SettingsPress::Appearance {
+                generation: 2,
+                change: AppearanceChange::Look(Look::Dusk),
+            },
+        )),
+        now,
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLook(Look::Dusk))]
+    );
 }
 
 /// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is

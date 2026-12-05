@@ -8,8 +8,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, FontWeight, Interactive, IntoElement, ParentElement, Signal,
-    Styled, color, computed, input, px, text, view,
+    Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
+    ParentElement, Signal, Styled, color, computed, input, px, text, view,
 };
 use nsh_core::{LiveRegion, PressEvent};
 
@@ -85,10 +85,14 @@ pub(crate) fn header(
             let name = strings.get(label);
             let keyed = choose.clone();
             let pointed = choose.clone();
+            let selected = move || navigation.get().tab() == shown;
             list.child(
                 tab()
                     .element_ref(&control)
-                    .selected(move || navigation.get().tab() == shown)
+                    .selected(selected)
+                    .focusable(move || selected() && admitted.get())
+                    .focus_visible(crate::platform::settings_view::focus_ring)
+                    .rounded(px(9.0))
                     .disabled(move || !admitted.get())
                     .accessibility_label(Some(name.clone().into()))
                     // A key or a reader: moving onto another tab roves, the selected one activates.
@@ -132,6 +136,7 @@ pub(crate) fn header(
         .items_center()
         .gap(px(12.0))
         .h(header_height)
+        .flex_shrink_0()
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
         .child(view().w(px(40.0)))
         .child(switch)

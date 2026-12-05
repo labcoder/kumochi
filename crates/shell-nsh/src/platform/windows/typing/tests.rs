@@ -161,6 +161,10 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
 }
 
 fn mount_panel<const ACTIVE: bool>() -> (Core<DWriteTextEngine>, Vec<MountItem>) {
+    mount::<MountedPanel<ACTIVE>>()
+}
+
+fn mount<C: Component<Props = ()>>() -> (Core<DWriteTextEngine>, Vec<MountItem>) {
     let mut core = Core::new(
         DWriteTextEngine::default(),
         Size::new(Points(520.0), Points(600.0)),
@@ -170,9 +174,51 @@ fn mount_panel<const ACTIVE: bool>() -> (Core<DWriteTextEngine>, Vec<MountItem>)
         os: Os::Windows,
         ..Environment::default()
     });
-    core.mount_root(&Root::new::<MountedPanel<ACTIVE>>(|| ()));
+    core.mount_root(&Root::new::<C>(|| ()));
     let items = core.commit().expect("mounted panel").items;
     (core, items)
+}
+
+struct PanelWindow;
+
+impl Component for PanelWindow {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (send, _reports) = async_channel::unbounded();
+        Panel::new(send, Owner::current()).content(1)
+    }
+}
+
+struct AppSettings;
+
+impl Component for AppSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{self, Page, Screen};
+        erase::content(
+            Settings {
+                screen: signal(Screen {
+                    page: Page::Settings,
+                    ..Screen::default()
+                }),
+                appearance: crate::ui::theme::LiveAppearance::new(),
+            },
+            signal(Section::Appearance),
+            |_| {},
+            || {},
+            |_| {},
+        )
+    }
+}
+
+#[test]
+fn the_panel_window_root_listens_for_an_unfocused_escape() {
+    let (core, _) = mount::<PanelWindow>();
+    assert!(core.key_interest(ROOT_ID));
 }
 
 fn tab_node(items: &[MountItem], label: &str) -> NodeId {
@@ -197,6 +243,118 @@ fn activate_tab(core: &mut Core<DWriteTextEngine>, id: NodeId) {
         EventKind::Press,
         &EventPayload::Press(PressEvent::default())
     ));
+}
+
+fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
+    let mut path = vec![id];
+    while let Some(parent) = items.iter().rev().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if Some(child) == path.last() => Some(*parent),
+        _ => None,
+    }) {
+        path.push(parent);
+    }
+    path.reverse();
+    path
+}
+
+fn mounted_input(items: &[MountItem]) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("a composer")
+}
+
+#[test]
+fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
+    let (_core, items) = mount_panel::<true>();
+    let header = path_from_root(&items, tab_node(&items, "Chat"));
+    let composer = path_from_root(&items, mounted_input(&items));
+    let common = header
+        .iter()
+        .zip(&composer)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let parent = header[common - 1];
+    let mut children = Vec::new();
+    for item in items {
+        if let MountItem::Insert {
+            parent: owner,
+            child,
+            before,
+        } = item
+            && owner == parent
+        {
+            let at = before
+                .and_then(|next| children.iter().position(|id| *id == next))
+                .unwrap_or(children.len());
+            children.insert(at, child);
+        }
+    }
+    assert_eq!(children.first(), Some(&header[common]));
+    assert_eq!(children.get(1), Some(&composer[common]));
+}
+
+#[test]
+fn only_the_active_body_is_exposed_to_a_screen_reader() {
+    let (mut core, items) = mount_panel::<true>();
+    let field = path_from_root(&items, mounted_input(&items));
+    let appearance = path_from_root(&items, tab_node(&items, "Appearance"));
+    let hidden = |path: &[NodeId], batches: &[MountItem]| {
+        path.iter().any(|node| {
+            batches.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if id == node => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            }) == Some(true)
+        })
+    };
+    assert!(!hidden(&field, &items), "Chat starts exposed");
+    assert!(
+        hidden(&appearance, &items),
+        "inactive Settings is not exposed"
+    );
+    let settings = tab_node(&items, "Settings");
+    let mut mounted = items;
+    activate_tab(&mut core, settings);
+    mounted.extend(core.commit().expect("Settings selected").items);
+    assert!(hidden(&field, &mounted), "inactive Chat is not exposed");
+    assert!(!hidden(&appearance, &mounted), "active Settings is exposed");
+}
+
+#[test]
+fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
+    let (mut panel, mut items) = mount_panel::<true>();
+    activate_tab(&mut panel, tab_node(&items, "Settings"));
+    items.extend(panel.commit().expect("Settings selected").items);
+    for (mut core, mut items) in [(panel, items), mount::<AppSettings>()] {
+        let previous = tab_node(&items, "Appearance");
+        let selected = tab_node(&items, "Privacy");
+        assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));
+        assert!(core.component_event(
+            selected,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+        let batch = core.commit().expect("Privacy selected").items;
+        assert!(batch.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == selected
+        )));
+        items.extend(batch);
+        let stop = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.focus_stop(true)),
+                _ => None,
+            })
+        };
+        assert_eq!((stop(previous), stop(selected)), (Some(false), Some(true)));
+    }
 }
 
 #[test]

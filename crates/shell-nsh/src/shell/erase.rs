@@ -120,14 +120,18 @@ impl Shell {
         }));
     }
 
-    pub(super) fn appearance_pressed(&mut self, change: AppearanceChange) {
-        if self.prefs.view_generation().is_some()
+    pub(super) fn appearance_pressed(&mut self, generation: u64, change: AppearanceChange) {
+        if self.prefs.view_generation() == Some(generation)
             && !self.inert()
             && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
                 || self.drawable == Backdrop::Blurred)
+            && let Some(session) = self
+                .session
+                .as_ref()
+                .filter(|s| s.open() && s.generation() == generation)
         {
-            let pair = self.session.as_ref().map(|session| (&self.link, session));
-            self.prefs.apply_save(Save::Appearance(change), pair);
+            self.prefs
+                .apply_save(Save::Appearance(change), Some((&self.link, session)));
         }
     }
 
@@ -156,8 +160,11 @@ impl Shell {
         };
         match press {
             Press::Appearance { opening, change } => {
-                if self.page == Page::Settings && self.opening == Some(opening) {
-                    self.appearance_pressed(change);
+                if self.page == Page::Settings
+                    && self.opening == Some(opening)
+                    && let Some(generation) = self.prefs.view_generation()
+                {
+                    self.appearance_pressed(generation, change);
                 }
             }
             Press::Close { window } if window == self.window => {
@@ -230,7 +237,7 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
-        let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
+        let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
@@ -240,7 +247,7 @@ impl Shell {
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
-            && old.appearance_ready == appearance_ready
+            && old.appearance_generation == appearance_generation
             && old.appearance_error == appearance_error
         {
             return;
@@ -254,7 +261,7 @@ impl Shell {
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),
-            appearance_ready,
+            appearance_generation,
             appearance_error,
         };
         self.screen = screen.clone();

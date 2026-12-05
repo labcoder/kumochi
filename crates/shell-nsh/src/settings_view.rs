@@ -47,7 +47,7 @@ pub(super) fn content(
     section: impl Fn() -> Section + Copy + 'static,
     sidebar: (f32, [ElementRef; 3]),
     select: impl Fn(Section) + Clone + 'static,
-    save: impl Fn(AppearanceChange) + Clone + 'static,
+    save: impl Fn(u64, AppearanceChange) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
@@ -65,11 +65,13 @@ pub(super) fn content(
         |list, ((target, label), control)| {
             let label = strings.get(label);
             let select = select.clone();
+            let selected = move || section() == target;
             list.child(
                 tab()
                     .element_ref(&control)
                     .accessibility_label(Some(label.clone().into()))
-                    .selected(move || section() == target)
+                    .selected(selected)
+                    .focusable(selected)
                     .on_press(move || select(target))
                     .focus_visible(focus_ring)
                     .rounded(|| px(length(Size::RadiusSm, 8.0)))
@@ -118,9 +120,16 @@ pub(super) fn content(
                                     .child(body(assistant))
                                     .into_element()
                             }
-                            Section::Appearance => {
-                                appearance_section(screen, appearance, save.clone()).into_element()
-                            }
+                Section::Appearance => {
+                    let generation = screen.with(|s| s.appearance_generation);
+                    let save = save.clone();
+                    appearance_section(screen, appearance, move |change| {
+                        if let Some(generation) = generation {
+                            save(generation, change);
+                        }
+                    })
+                    .into_element()
+                }
                             Section::Privacy => privacy(screen, delete.clone()).into_element(),
                         })),
                 ),
@@ -268,7 +277,8 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                 .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                 .children(choices.into_iter().map(|(value, text)| {
                     let save = save.clone();
-                    let disabled = move || screen.with(|screen| !screen.appearance_ready);
+                    let disabled =
+                        move || screen.with(|screen| screen.appearance_generation.is_none());
                     let checked = move || selected() == value;
                     radio()
                         .checked(checked)
