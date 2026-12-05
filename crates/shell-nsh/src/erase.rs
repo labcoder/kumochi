@@ -307,7 +307,13 @@ pub(crate) fn content(
                     .into_element(),
                 Page::Welcome(step) => scroll()
                     .size_full()
-                    .child(view().p(pad).child(welcome(step, window, screen, tell, onboard.clone())))
+                    .child(view().p(pad).child(welcome(
+                        step,
+                        window,
+                        screen,
+                        tell,
+                        onboard.clone(),
+                    )))
                     .into_element(),
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
