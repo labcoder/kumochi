@@ -275,12 +275,17 @@ mod tests {
             .filter_map(|item| match item {
                 MountItem::Text { text, .. } if !text.text.is_empty() => Some((
                     text.text.as_str(),
-                    text.spans.iter().any(|span| span.style.decoration.underline),
+                    text.spans
+                        .iter()
+                        .any(|span| span.style.decoration.underline),
                 )),
                 _ => None,
             })
             .collect();
-        assert_eq!(labels, [("Chat", false), ("Tasks", false), ("Settings", true)]);
+        assert_eq!(
+            labels,
+            [("Chat", false), ("Tasks", false), ("Settings", true)]
+        );
     }
 
     struct Withdrawing;
