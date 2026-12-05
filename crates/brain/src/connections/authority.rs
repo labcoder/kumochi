@@ -616,6 +616,13 @@ impl Authority {
         self.schema_version == host::VERSION
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unused_self,
+            reason = "fixture authority exists only in unit tests"
+        )
+    )]
     pub(super) fn is_legacy_fixture(&self) -> bool {
         #[cfg(test)]
         {

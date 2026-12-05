@@ -389,7 +389,7 @@ async fn signed_out(base: &Base, mode: &str) -> Claude {
 const FOUND: [&str; 2] = ["--version", "auth status --json"];
 
 #[cfg(windows)]
-async fn disconnect_copied_claude(erase: bool) {
+async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
     let source = Base::new("claude-source");
     let mut claude = signed_out(&source, "out").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
@@ -410,11 +410,7 @@ async fn disconnect_copied_claude(erase: bool) {
     let mut claude = Claude::start(Lane::start(host).unwrap(), SignInStore::FileWithDacl);
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
-    if erase {
-        assert!(claude.disconnect_for_erase());
-    } else {
-        claude.op(ConnectionOp::DisconnectClaudeCode);
-    }
+    disconnect(&mut claude);
     settle(&mut claude).await;
     assert!(!config.join("signed-in").exists());
     assert_eq!(
@@ -423,22 +419,20 @@ async fn disconnect_copied_claude(erase: bool) {
         "the copy never calls the provider logout"
     );
     assert!(credential.exists());
-    if erase {
-        assert_eq!(claude.erase_signed_out(), Some(false));
-    }
+    assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn copied_claude_disconnect_is_local_only() {
-    disconnect_copied_claude(false).await;
+    disconnect_copied_claude(|claude| claude.op(ConnectionOp::DisconnectClaudeCode)).await;
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn copied_claude_erase_is_local_only() {
-    disconnect_copied_claude(true).await;
+    disconnect_copied_claude(|claude| assert!(claude.disconnect_for_erase())).await;
 }
 
 #[cfg(windows)]

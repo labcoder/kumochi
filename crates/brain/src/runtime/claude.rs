@@ -344,7 +344,7 @@ impl Claude {
         self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
-    /// Waits for local Disconnect but never confirms a FileWithDacl provider sign-out: the CLI
+    /// Waits for local Disconnect but never confirms a `FileWithDacl` provider sign-out: the CLI
     /// cannot prove custody of the session it would end.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
         (!self.cleaning || self.out.is_none()).then_some(self.sign_in != SignInStore::FileWithDacl)

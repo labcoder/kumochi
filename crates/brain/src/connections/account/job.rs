@@ -653,6 +653,10 @@ fn finish_request<S: CredentialStore>(vault: &mut Vault<S>) {
     }
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "forwards the job's request-finish flag"
+)]
 fn list_received<S: CredentialStore>(
     vault: &mut Vault<S>,
     entry: &Secret<Revocable>,
