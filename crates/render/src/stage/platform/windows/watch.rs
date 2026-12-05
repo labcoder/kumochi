@@ -9,9 +9,9 @@ use super::host::Signal;
 
 /// One Direct3D 12 device's marker fence, the queue it is signalled on and the event that wakes
 /// the stage thread's wait when the queue reaches a marker or the device is removed. It is
-/// dropped with its device: the fence is one more reference to it, and Direct3D 12 opens no new
-/// device on an adapter while a removed one is still held. The fence goes before the event it
-/// raises.
+/// dropped with its device, or forgotten with a retained one: the fence is one more reference to
+/// it, and the singleton path opens no new device on an adapter while a removed one is still
+/// held. The fence goes before the event it raises.
 pub(crate) struct Watch {
     fence: ID3D12Fence,
     queue: ID3D12CommandQueue,

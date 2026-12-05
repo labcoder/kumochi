@@ -19,7 +19,7 @@ pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
-pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
+pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface, system_runtime};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 
@@ -148,6 +148,12 @@ impl Visual {
 /// None: no visual exists on this system to make a surface on.
 #[cfg(not(windows))]
 pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'static>> {
+    None
+}
+
+/// None: this system has no Direct3D runtime.
+#[cfg(not(windows))]
+pub(crate) fn system_runtime() -> Option<(String, u32)> {
     None
 }
 

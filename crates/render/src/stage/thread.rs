@@ -297,12 +297,23 @@ impl Stage {
         }
     }
 
-    /// Drops a device lost at rest with no surface left on it, so the next open makes a new one.
-    /// Every geometry is back by then: a host's end and a retire give them up first.
+    /// Drops a device lost at rest with no surface left on it, or a stranded one once the stage
+    /// holds no surface of it, which the drop retains; the next open makes a new one. Every
+    /// geometry is back by then: a host's end and a retire give them up first.
     fn shed(&mut self) {
-        if self.gpu.as_ref().is_some_and(Gpu::spent) {
+        let bare = self.bare();
+        if self
+            .gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.spent() || (bare && gpu.stranded()))
+        {
             self.gpu = None;
         }
+    }
+
+    /// Whether the stage holds no surface: no host, or one whose surface was given back.
+    fn bare(&self) -> bool {
+        self.live.as_ref().is_none_or(|live| live.surface.is_none())
     }
 
     /// Dispatches this thread's messages, with a host or without. A host whose window went, or
@@ -402,8 +413,8 @@ impl Stage {
     }
 
     /// A surface on the kept device, or on a new one. A kept device lost at rest is dropped
-    /// first, while its proof still stands: a configure would hand it work, fail and leave it
-    /// kept for good.
+    /// first, while its proof still stands: a configure would hand it work and fail, and the
+    /// device would then be retained instead of torn down.
     fn surface(&mut self, window: &Window, size: [u32; 2]) -> Result<Surface, GpuFailure> {
         self.shed();
         let gpu = match &mut self.gpu {
@@ -413,10 +424,10 @@ impl Stage {
         gpu.surface(window.visual(), size)
     }
 
-    /// Gives a surface back through the device, the one way that doesn't poison, then drops a
-    /// device that was lost at rest. A forgotten surface needs no report: every open from then
-    /// on answers `Device`. There is one device per stage, so no other device's surface
-    /// reaches here.
+    /// Gives a surface back through the device, the one way that doesn't pin it, then drops a
+    /// device that was lost at rest, or one the release left stranded. A forgotten surface needs
+    /// no report: the host has ended. There is one device per stage, so no other device's
+    /// surface reaches here.
     fn release(&mut self, surface: Surface) {
         if let Some(gpu) = &mut self.gpu {
             drop(gpu.release_surface(surface));
@@ -426,14 +437,15 @@ impl Stage {
 
     /// Once an open or a retire has settled what holds a host, drops a device no host holds:
     /// lost at rest, or healthy at rest with no surface or geometry on it, so a stage with no
-    /// host holds no device and the next open makes a new one. A device pinned by a forgotten
-    /// surface, or one whose rest isn't proved, stays. The mesh's reservations and a made label
-    /// raster go too, whatever the device does; the next open makes them again, and a refused
-    /// raster stays refused.
+    /// host holds no device and the next open makes a new one. A stranded device goes once the
+    /// stage holds no surface of it, and its drop retains it. A healthy device whose rest isn't
+    /// proved stays. The mesh's reservations and a made label raster go too, whatever the device
+    /// does; the next open makes them again, and a refused raster stays refused.
     fn reap(&mut self) {
         let unheld = self.live.is_none() && self.slots.iter().all(Option::is_none);
+        let bare = self.bare();
         self.gpu
-            .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()));
+            .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
         if unheld {
             self.mesh.release();
             if let Labels::Ready(_) = self.raster {

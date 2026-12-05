@@ -150,7 +150,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   before wgpu runs the callback. Every call checks the flag first, and an upload and a draw
   check it again before they answer, so once it is set every later call answers `Lost`.
   Releases of geometry and targets still take back their slots and charges; a surface's
-  release drops it when the device was at rest and otherwise forgets it and poisons (below).
+  release drops it when the device was at rest and otherwise forgets it and pins the device
+  (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
   textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
@@ -254,14 +255,13 @@ in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 12
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
 that hangs without being removed. These must be closed before a shell hosts the renderer.
-A poison (below) leaves drawing unavailable until the app restarts. A device lost with a surface
-configured and work in flight poisons too, at that surface's release; one lost at rest is
-recovered in the process ("A device lost at rest", below).
-Poison can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
-and then fails to signal the fence, wgpu-core drops the submission's encoders and temporary
-resources on its way out, before this crate sees the error (`dx12/mod.rs` 1611 to 1617;
-wgpu-core's `device/queue.rs` 1204 to 1224 and 1451 to 1475). That path is `Gpu::draw`'s too,
-and it stays a known limit. A configure that fails after Direct3D 12 made the
+A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
+down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
+surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
+A pin can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists and then
+fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core forgets the
+submission's encoders and temporary resources instead of dropping them ("The carried
+wgpu-core"), since the GPU may be running them. A configure that fails after Direct3D 12 made the
 swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
 1504 to 1533).
 
@@ -298,32 +298,33 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
   success: the compositor took the image, which is not ink on the glass. No compositor commit
   happens per frame; a host commits where its visual tree changes. Any answer from Direct3D's
   present consumes the image, so a loss seen there holds no image and answers `Lost`. Anything else
-  caught at the present poisons: on Direct3D 12 every failing `Present` loses the device, so a
+  caught at the present pins: on Direct3D 12 every failing `Present` loses the device, so a
   caught error with the device live is one of core's own refusals before the native call, which
   leaves the image in doubt.
 - **Release.** `Gpu::release_surface` reads the device's watch and polls without blocking, up to
   2,000 times a millisecond apart, about 2 s, until the device's rest is proved (see "A device
   lost at rest") and every submission it counted has retired by its own callback, then drops the
-  surface and gives its charge back (`Released::Dropped`). Otherwise it forgets the surface,
-  keeps the charge and poisons (`Forgotten`). A device still there owes the proof like a lost
+  surface and gives its charge back (`Released::Dropped`). A lost device whose rest was proved
+  drops at the first read, without the callbacks, which a removed device never runs. Otherwise it
+  forgets the surface, keeps the charge and pins the device (`Forgotten`). A device still there owes the proof like a lost
   one: unconfiguring a swap chain whose device was removed with work in flight, or tearing that
   device down, can crash the process, and a check that finds the device there can't rule out a
   removal just after it. A lost device, latched or reported removed by Direct3D, answers
   `Forgotten` unless its rest was proved before the loss. A surface dropped without a release
-  poisons too, since a drop can't prove the GPU is done with it.
-- **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
+  pins too, since a drop can't prove the GPU is done with it.
+- **Pin.** One flag for each device, never cleared, set by whatever leaves an image or a
   submission in doubt: no image with something seen, a latch set after the draw or its
   submission, a submission not counted while a surface is configured, an error caught at the
   present with the device live, a panic or early return with the image held, a release
   whose work didn't retire or whose device's rest stayed unproved through its polls, and a
   device lost while a surface is configured and its rest not proved, decided at the surface's
   release. It forgets a clone of the device and the queue so wgpu-core never tears them down,
-  `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned device is
-  never polled. A loss seen at the records' write or Direct3D's present answers
-  `Lost` and doesn't poison there; the surface's release decides. A loss at the write, with
+  every call on that device answers `Poisoned`, and it is never polled; other devices are
+  untouched. A loss seen at the records' write or Direct3D's present answers
+  `Lost` and doesn't pin there; the surface's release decides. A loss at the write, with
   nothing handed since rest was last proved, leaves that proof standing and the surface is
   dropped. A loss at the present comes after the frame was handed, so nothing proves its rest
-  and the release poisons.
+  and the release pins.
 - **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
   timeout, so there is no status to act on. A configure first waits, without bound, for every
   earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
@@ -334,7 +335,7 @@ flowchart TD
     W[records staged] -->|loss or refusal| C[Lost or Refused, clean]
     W --> T[image taken]
     T -->|none, nothing seen| N[NoImage]
-    T -->|none, or something seen| P[poison]
+    T -->|none, or something seen| P[pin]
     T --> D[draw prepared]
     D -->|refused, latches clear| X[discarded: Refused]
     D -->|a latch set| P
@@ -349,28 +350,29 @@ flowchart TD
     C -->|loss, at the release, rest proved| G[surface dropped, device reopened]
 ```
 
-The tests present on the software adapter. A case that removes the device or poisons runs alone
-in a copy of the test binary, because both belong to the process. No test reaches a panic inside
-the submission of a draw or a flush while a surface is configured, which poisons too; a removal
+The tests present on the software adapter. A case that removes the device or pins it runs alone
+in a copy of the test binary, because a removal and the retained count belong to the process.
+No test reaches a panic inside the submission of a draw or a flush while a surface is configured,
+which pins too; a removal
 first seen at Direct3D's present on a hardware adapter; a configure Direct3D itself refuses; an
 error caught at the present with the device live, which the `Gpu` and its `Surface` owning the
 surface, image and queue rule out; or real work that outlasts the release's 2,000 polls. A test
 does run a release's polls out against a counted submission that never retires, and shows the
-surface forgotten, its charge kept and the process poisoned.
+surface forgotten, its charge kept and the device pinned.
 
 ## A device lost at rest
 
 A lost device used to end drawing until restart whenever a surface was configured on it. Now a
 loss that finds the device at rest is recovered in the process: the stage ends the host, gives the
 surface back, drops the device and opens a new one for the next host. A loss with work in flight
-still poisons; that is a stated limit (below).
+retains the device instead ("A device lost mid-frame").
 
 - **Why rest decides.** With a frame in flight at the removal, Microsoft's software renderer
   keeps running that frame on its worker threads, while wgpu, seeing the device lost, skips its
   waits and frees the swap chain's buffers under them: a use after free inside `d3d10warp.dll`.
-  No order of teardown that was tried avoided it (the table below), and forgetting the device
-  doesn't help, since Direct3D 12 keeps one device per adapter per process and opens no new one
-  while a removed one is still held.
+  No order of teardown that was tried avoided it (the table below). Forgetting the device instead
+  recovers only through an independent device, since Direct3D 12 keeps one singleton device per
+  adapter per process and opens no new singleton while a removed one is still held.
   With nothing in flight there is nothing to free under, and the same teardown is safe.
 - **The proof.** Rest has to be proved before the loss: after a removal every fence reads
   complete, so nothing read then can tell finished work from abandoned work. `Gpu` keeps one
@@ -395,9 +397,10 @@ still poisons; that is a stated limit (below).
   a loss before then counts as one with work in flight.
 - **The release.** `Gpu::release_surface` makes the same read at each poll and drops a surface
   only once rest is proved, on a device still there as on a lost one, so a removal at any moment
-  of the teardown finds nothing in flight. On a lost device whose rest is proved, wgpu's own
-  count retires at the first poll, the surface is dropped and its charge comes back
-  (`Released::Dropped`). Lost without the proof, it forgets and poisons as before.
+  of the teardown finds nothing in flight. On a lost device whose rest is proved, the surface is
+  dropped at the first read and its charge comes back (`Released::Dropped`): the carried
+  wgpu-core never retires work on a removed fence, so the callbacks won't come, and the marker
+  already proved the work done. Lost without the proof, it forgets and pins.
 - **A new device.** The stage drops a device that is lost at rest with no surface left on it
   (`Gpu::spent`): after the read that found the loss, after the retire's release, or as an
   `Open` is about to use it. Once an open or a retire has settled that no host is held, it
@@ -407,16 +410,13 @@ still poisons; that is a stated limit (below).
   too, and so does a made label raster (a refused one stays refused): an open reserves the
   mesh at its cap again before it makes the window, and the next build with labels makes the
   raster. A refused open whose configure handed work keeps its device only until
-  the idle read that proves its rest, which reaps it too. Direct3D 12 opens it
-  only once nothing in the process holds the removed device; until then an open answers
+  the idle read that proves its rest, which reaps it too. A singleton device (below) opens
+  only once nothing in the process holds the removed one; until then an open answers
   `Device`, and each later open tries again.
-- **The stated limit.** A loss with work in flight, from a submission until its marker is read
-  as reached, forgets the surface and poisons: drawing stays off until restart. That includes a
-  marker reached but not yet read, a window of one wake. Separately, an `Open` whose configure
-  meets the removal leaves the lost device with work handed, no proof and no surface: nothing
-  is forgotten or poisoned, but the device is kept and every later open answers `Device`. No
-  teardown tried in the process recovered a frame in flight; a renderer in a process of its own
-  would (OSC-1344).
+- **With work in flight.** A loss from a submission until its marker is read as reached,
+  including a marker reached but not yet read, forgets the surface and pins the device; so does
+  an `Open` whose configure meets the removal. That device is retained ("A device lost
+  mid-frame").
 - **Another system's watch.** The contract is the platform module's: a wake when the device
   finished what it was handed or is gone, and one read that tells the two apart. Metal has a
   completed handler on the present's command buffer and a removal notification for the device.
@@ -451,6 +451,61 @@ On a hardware adapter (an NVIDIA GeForce RTX 3090, driver 32.0.16.1088) the test
 loss at rest were run with their device opened on the default adapter: the three stage cases and
 the `Gpu` case, five times each. All 20 gave the surface back, opened a new device and presented
 to it. A loss with work in flight was not induced on hardware.
+
+## A device lost mid-frame
+
+A device lost with work in flight can't be torn down: the software renderer's threads may still
+be running the frame, and the table above shows every teardown order faulting. What is safe is
+never tearing it down, and that is recovered by making every drawing device independent.
+
+```mermaid
+flowchart TD
+    L[loss with work in flight] --> F[surface forgotten, device pinned]
+    F --> D[stage drops the Gpu once it holds no surface of it]
+    D --> R[drop retains it: device, queue and watch never released]
+    R --> O{retained more than ABANDONED?}
+    O -->|no| N[next Open: a new independent device]
+    O -->|yes| X[every Open answers Device until restart]
+```
+
+- **Independent devices.** `Gpu::open` gives wgpu's instance Direct3D 12's independent-device
+  factory on the system's own `D3D12Core.dll` (`platform::system_runtime` reads its folder and
+  the SDK version it exports; nothing ships with the app), so its device is never the adapter's
+  per-process singleton and a new one opens while a removed one is still held. It also keeps the
+  stage's device apart from another component's in the same process, such as NativeShell's shader
+  device. Where the factory is missing, or offers only the software adapter while the singleton
+  path offers another, the singleton path is used while nothing is retained; once a device is
+  retained only the factory may open the next, since the singleton path could hand back the very
+  device retained.
+- **No completion from a removed fence.** A removed device's fence reads `u64::MAX`. The carried
+  wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
+  submission or configure ever retires the frame's work or releases its resources, and every
+  resource the frame uses stays held by its submission. That is what makes dropping the other
+  handles of a pinned device safe. `Queue`'s own drop retires without that check, so the pin
+  keeps one clone of the queue and a retained device's queue never drops.
+- **The owner of teardown.** `Gpu`'s own drop. A device is torn down only at proved rest, read
+  first if it isn't yet (up to 2,000 reads a millisecond apart), so a removal after the read
+  meets nothing in flight. One that is pinned, still holds a surface, or whose rest can't be
+  proved, is pinned and retained with its watch, and counted once. The stage drops a stranded device (pinned, or lost with
+  its rest unproved) once it holds no surface of it, after a retire's release or as an `Open`
+  is about to use it.
+- **The bound.** `limits::ABANDONED`, one: `Gpu::open` answers `NoDevice` while the process
+  retains more devices than that, for good. So the first loss in flight is recovered, when the
+  factory opens a replacement, and a second
+  keeps drawing off until restart; a singleton device retained counts past the bound at once. The
+  count assumes one owner opening devices, as the stage is; each further device live at once could
+  strand too.
+- **Stale work.** A pinned device refuses every call before work, so no frame reaches its
+  forgotten surface; the host has ended. Every `Surface`, `Built` and `Target` carries its
+  device's id, and the new device answers `Mismatch` or hands back anything of the old one.
+
+Measured in a standalone program that follows this crate's calls (2048 by 2048, removal by
+`ID3D12Device5::RemoveDevice` straight after the first present, each run its own process, devices
+from the factory): forgetting everything and opening a new device was clean in 30 of 30 runs on
+the software adapter and 20 of 20 on an RTX 3090, each presenting on the new device, while the
+product's old drop order in the same build crashed 18 of 20 on the software adapter. A healthy
+singleton device and a factory device are distinct, and removing either leaves the other
+presenting, on both adapters. Each retained device keeps its memory for the session.
 
 ## The pictures a host shows
 
@@ -901,12 +956,13 @@ in.
   A failed present, or an upload that answers anything else, leaves nothing `Presented` and ends
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
   configured and a frame unproved then fails closed at the retire: the release forgets the
-  surface and poisons.
+  surface and pins the device.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
   way at the last host's retire, so none is left between hosts to lose. When it wasn't at rest,
-  the release forgets the surface and poisons, and the device stays pinned.
+  the release forgets the surface and pins the device, and the stage drops it to be retained,
+  so the next open makes a new one ("A device lost mid-frame").
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
   and a retire give every one back, empty both lists and drop the unfinished mesh and label
@@ -939,8 +995,8 @@ in.
 - **Not checked:** an attach that fails after the surface is made. The target is bound inside
   `Window::open`, so no test can make the attach refuse.
 - **A forgotten surface.** `Retired { gone }` is about the window. A release that answers
-  `Released::Forgotten` poisons the process, and from then on every open, on any renderer,
-  answers `Device` until restart, so it needs no report of its own.
+  `Released::Forgotten` pins the device, which the stage then retains; the host has already
+  ended, so it needs no report of its own.
 
 ## The carried wgpu-core
 
@@ -956,8 +1012,22 @@ a diff against the published crate. `cargo xtask check-vendor` checks that each 
 is still in the copy and that the copy carries its record; it doesn't compare the rest of the
 copy with upstream. The copy keeps its published bytes on every checkout (`.gitattributes`),
 so the diff always applies.
-Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
-dropping the copy once upstream returns the error.
+The copy also reads a removed device's fence (`u64::MAX`, which no submission index is) as a
+loss: `Device::maintain` marks the device invalid and returns the loss before it retires a
+submission or releases a resource, handing the loss callback back to run once nothing is locked
+(a poll, a failed submission and a failed configure all run it). `Global::device_poll` answers
+that loss as a poll with nothing done, and a wait as a timeout, instead of an error wgpu treats
+as fatal. Upstream reads the fence as completion and frees the frame's resources while the
+device may still run them. On Direct3D 12, a submission that fails at the hal forgets its
+executions instead of freeing them and loses the device: the command lists run before the
+fence's signal, the one step that can fail, as a removal between the two makes it. Two gaps remain for other users of the copy, such as NativeShell's
+shader device: a `Queue` dropped on a removed device still waits, reads completion and retires
+everything it tracks, and a buffer map pending at the loss is never answered. Forgetting in that
+drop would keep a removed singleton device held, so its adapter would open no device again; a
+user needs a rest proof of its own, as the stage has. The stage never drops a retained device's
+queue (the pin holds a clone) and maps no buffer outside tests.
+Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
+dropping the copy once upstream has them.
 
 ## The label sheet
 
