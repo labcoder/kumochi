@@ -1,0 +1,306 @@
+//! Focused Raw Input observations. This scope cannot install a global binding.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use windows::Win32::{
+    Foundation::HWND,
+    System::Threading::GetCurrentProcessId,
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, HKL, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW, VK_CONTROL, VK_F1, VK_F24,
+            VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+            VK_RWIN, VK_SHIFT,
+        },
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, RI_KEY_E0},
+    },
+};
+
+use super::{
+    super::{
+        physical::Physical,
+        raw::{RawKey, foreground_layout},
+    },
+    Keys, queued_keyboard_tick,
+};
+use crate::input::{
+    Edge, Event as Legacy, PhysicalKey, TalkHeld,
+    shortcut::{Event, Key, Modifier},
+};
+use crate::platform::delivery::EventTime;
+
+pub(super) struct Focused {
+    owner: HWND,
+    layout: HKL,
+    origin: Cell<(u64, Instant)>,
+    active: Cell<bool>,
+    neutral: Cell<bool>,
+    tell: Box<dyn Fn(Event, Instant)>,
+}
+
+impl Keys {
+    /// Whether the editor can use this listener. This is not a neutral observation.
+    #[must_use]
+    pub fn can_focus_shortcut(&self, owner: HWND) -> bool {
+        self.focused_layout(owner).is_some()
+    }
+
+    /// Observe keyboard edges only for an owned, foreground editor. The callback receives no
+    /// printable text. Returning false never starts the scope or reports neutral.
+    pub fn focus_shortcut(&self, owner: HWND, tell: impl Fn(Event, Instant) + 'static) -> bool {
+        let Some(layout) = self.focused_layout(owner) else {
+            return false;
+        };
+        let focused = Rc::new(Focused {
+            owner,
+            layout,
+            origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
+            active: Cell::new(true),
+            neutral: Cell::new(self.shortcut_neutral()),
+            tell: Box::new(tell),
+        });
+        self.focused.replace(Some(Rc::clone(&focused)));
+        if focused.neutral.get() {
+            (focused.tell)(Event::Neutral, focused.origin.get().1);
+        }
+        true
+    }
+
+    pub fn reset_shortcut(&self, proxy: HWND) {
+        self.focused.take();
+        self.mark_coverage_boundary();
+        let event = self.physical.borrow_mut().reset();
+        self.forward(proxy, event, None, EventTime::new(Instant::now()));
+    }
+
+    /// Advances when native input continuity is lost.
+    #[must_use]
+    pub fn shortcut_epoch(&self) -> u64 {
+        self.shortcut_epoch.get()
+    }
+
+    /// The legacy default may resume only after current keyboard state and the raw bank
+    /// agree that all participants are up again.
+    #[must_use]
+    pub fn shortcut_neutral(&self) -> bool {
+        let Some(layout) = foreground_layout() else {
+            return false;
+        };
+        // SAFETY: queries only the current foreground window.
+        let front = unsafe { GetForegroundWindow() };
+        self.watches_desktop()
+            && self.escape_trusted()
+            && !front.is_invalid()
+            && self.physical.borrow().shortcut_held() == Some([None; 4])
+            && exact_async(&[])
+            // SAFETY: queries only the current foreground window.
+            && unsafe { GetForegroundWindow() } == front
+            && foreground_layout() == Some(layout)
+    }
+
+    pub(super) fn focused_scope(&self) -> Option<Rc<Focused>> {
+        self.focused.borrow().clone()
+    }
+
+    pub(super) fn focused_lost(&self, now: Instant) {
+        if let Some(focused) = self.focused_scope() {
+            focused.lost(now);
+        }
+    }
+
+    fn focused_layout(&self, owner: HWND) -> Option<HKL> {
+        if !self.watches_desktop()
+            || self.deliver.get().is_none()
+            || !self.escape_trusted()
+            || !owned_foreground(owner)
+        {
+            return None;
+        }
+        foreground_layout().filter(|_| owned_foreground(owner))
+    }
+}
+
+impl Focused {
+    pub(super) fn read(
+        &self,
+        raw: Result<Option<RawKey>, ()>,
+        decoded: Option<(Legacy, Option<PhysicalKey>)>,
+        physical: &RefCell<Physical>,
+        now: Instant,
+    ) {
+        if !self.active.get() || matches!(raw, Ok(None)) {
+            return;
+        }
+        let event = (|| {
+            let (device, raw) = raw.ok().flatten()?;
+            let Some((Legacy::Key { edge, .. }, _)) = decoded else {
+                return None;
+            };
+            if !self.foreground_current() {
+                return None;
+            }
+            let slot = raw.MakeCode | (u16::from(u32::from(raw.Flags) & RI_KEY_E0 != 0) << 8);
+            if matches!(slot, 0x1 | 0x138) {
+                return None;
+            }
+            let vk = virtual_key(slot, self.layout)?;
+            if vk == VK_RMENU.0 || vk == 0x1B {
+                return None;
+            }
+            if !self.neutral.get() {
+                if physical.borrow().shortcut_held() == Some([None; 4])
+                    && exact_async(&[])
+                    && self.foreground_current()
+                {
+                    self.neutral.set(true);
+                    self.origin.set((crate::platform::keyboard_ticks(), now));
+                    (self.tell)(Event::Neutral, now);
+                }
+                return Some(None);
+            }
+            let queued = queued_keyboard_tick();
+            let occurred =
+                occurrence(self.origin.get(), queued, crate::platform::keyboard_ticks())?;
+            let key = meaning(vk);
+            if matches!(key, Key::Function(_)) && raw.VKey != vk {
+                return None;
+            }
+            let (id, held) = {
+                let physical = physical.borrow();
+                (
+                    physical.shortcut_key(device, slot)?,
+                    physical.shortcut_held()?,
+                )
+            };
+            let mut expected = [0; 4];
+            for (out, (_, slot)) in expected.iter_mut().zip(held.iter().flatten()) {
+                *out = virtual_key(*slot, self.layout)?;
+            }
+            if (edge == Edge::Down) != held.iter().flatten().any(|&(owner, _)| owner == id)
+                || expected.contains(&VK_RMENU.0)
+                || !exact_async(&expected)
+                || !self.foreground_current()
+            {
+                return None;
+            }
+            Some(Some((
+                Event::Key {
+                    id,
+                    key,
+                    edge,
+                    held: TalkHeld(held.map(|key| key.map(|(id, _)| id))),
+                },
+                occurred,
+            )))
+        })();
+        match event {
+            Some(Some((event, occurred))) => (self.tell)(event, occurred),
+            Some(None) => {}
+            None => self.lost(now),
+        }
+    }
+
+    fn lost(&self, now: Instant) {
+        if self.active.replace(false) {
+            (self.tell)(Event::Uncertain, now);
+        }
+    }
+
+    fn foreground_current(&self) -> bool {
+        owned_foreground(self.owner) && foreground_layout() == Some(self.layout)
+    }
+}
+
+fn occurrence((after, origin): (u64, Instant), queued: u64, tick: u64) -> Option<Instant> {
+    let age = tick.checked_sub(queued)?;
+    if queued <= after || age > 50 {
+        return None;
+    }
+    origin.checked_add(Duration::from_millis(queued - after))
+}
+
+#[cfg(test)]
+#[test]
+fn queued_shortcut_keeps_occurrence_time_or_refuses_stale_input() {
+    let now = Instant::now();
+    assert_eq!(
+        occurrence((100, now), 150, 200),
+        now.checked_add(Duration::from_millis(50))
+    );
+    assert_eq!(occurrence((100, now), 149, 200), None);
+    assert_eq!(occurrence((150, now), 150, 200), None);
+    assert_eq!(occurrence((100, now), 201, 200), None);
+    let made = occurrence((100, now), 150, 182).unwrap();
+    let broke = occurrence((100, now), 430, 430).unwrap();
+    assert_eq!(broke.duration_since(made), Duration::from_millis(280));
+}
+
+fn owned_foreground(owner: HWND) -> bool {
+    // SAFETY: queries only the current foreground window.
+    let foreground = unsafe { GetForegroundWindow() };
+    if owner.is_invalid() || foreground != owner {
+        return false;
+    }
+    let mut pid = 0;
+    // SAFETY: the output integer is writable; an invalid window returns no thread.
+    let thread = unsafe { GetWindowThreadProcessId(owner, Some(&raw mut pid)) };
+    // SAFETY: no input or output pointers.
+    thread != 0 && pid == unsafe { GetCurrentProcessId() }
+}
+
+fn virtual_key(slot: u16, layout: HKL) -> Option<u16> {
+    let side = match slot {
+        0x01D => Some(VK_LCONTROL),
+        0x11D => Some(VK_RCONTROL),
+        0x038 => Some(VK_LMENU),
+        0x138 => Some(VK_RMENU),
+        0x02A => Some(VK_LSHIFT),
+        0x036 => Some(VK_RSHIFT),
+        0x15B => Some(VK_LWIN),
+        0x15C => Some(VK_RWIN),
+        _ => None,
+    };
+    if let Some(side) = side {
+        return Some(side.0);
+    }
+    let scan = if slot & 0x100 == 0 {
+        slot
+    } else {
+        0xE000 | (slot & 0xFF)
+    };
+    // SAFETY: pure layout lookup, with the foreground layout bracketed by the caller.
+    let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, Some(layout)) };
+    u16::try_from(vk).ok().filter(|&key| key != 0)
+}
+
+fn meaning(vk: u16) -> Key {
+    let modifier = match vk {
+        vk if vk == VK_LCONTROL.0 => Modifier::LeftControl,
+        vk if vk == VK_RCONTROL.0 => Modifier::RightControl,
+        vk if vk == VK_LMENU.0 => Modifier::LeftAlt,
+        vk if vk == VK_LSHIFT.0 => Modifier::LeftShift,
+        vk if vk == VK_RSHIFT.0 => Modifier::RightShift,
+        vk if vk == VK_LWIN.0 => Modifier::LeftWin,
+        vk if vk == VK_RWIN.0 => Modifier::RightWin,
+        vk if (VK_F1.0..=VK_F24.0).contains(&vk) => {
+            return Key::Function(u8::try_from(vk - VK_F1.0 + 1).expect("F1 through F24"));
+        }
+        _ => return Key::Other,
+    };
+    Key::Modifier(modifier)
+}
+
+fn exact_async(expected: &[u16]) -> bool {
+    let down = |key| {
+        // SAFETY: a read-only state query for a virtual key on the active desktop.
+        unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
+    };
+    std::iter::once(0x03)
+        .chain(0x08..=0xFE)
+        .filter(|key| ![VK_CONTROL.0, VK_SHIFT.0, VK_MENU.0].contains(key))
+        .filter(|key| !(0xC3..=0xDA).contains(key))
+        .all(|key| down(key) == expected.contains(&key))
+}

@@ -213,6 +213,36 @@ impl Physical {
         };
         TalkHeld([down(CONTROL), down(ALT)])
     }
+
+    pub(super) fn shortcut_key(&self, handle: HANDLE, slot: u16) -> Option<PhysicalKey> {
+        let bank = self.devices.iter().position(|d| d.handle == Some(handle))?;
+        (slot < 512).then(|| identity(bank, slot))
+    }
+
+    /// The complete physical down set, including non-participants.
+    pub(super) fn shortcut_held(&self) -> Option<[Option<(PhysicalKey, u16)>; 4]> {
+        if self.excess != [Excess::None; 2] {
+            return None;
+        }
+        let mut held = [None; 4];
+        let mut next = held.iter_mut();
+        for (bank, device) in self.devices.iter().enumerate() {
+            if device.needs_break != [false; 2] {
+                return None;
+            }
+            for (index, &block) in device.down.iter().enumerate() {
+                let mut bits = block;
+                while bits != 0 {
+                    let block = u16::try_from(index * 64).expect("512 physical slots");
+                    let bit = u16::try_from(bits.trailing_zeros()).expect("64 bits");
+                    let slot = block + bit;
+                    *next.next()? = Some((identity(bank, slot), slot));
+                    bits &= bits - 1;
+                }
+            }
+        }
+        Some(held)
+    }
 }
 
 fn identity(bank: usize, slot: u16) -> PhysicalKey {
