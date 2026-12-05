@@ -222,7 +222,7 @@ pub enum Backdrop {
     Solid,
 }
 
-/// The saved NativeShell appearance choices.
+/// The saved `NativeShell` appearance choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
     /// Which palette to use.
@@ -273,9 +273,9 @@ pub enum SettingsOp {
     LoadSpeechInput,
     /// Save a checked shortcut override or remove it to restore the default setting.
     SetShortcut(Option<ShortcutChord>),
-    /// Choose the NativeShell palette.
+    /// Choose the `NativeShell` palette.
     SetLook(Look),
-    /// Choose the NativeShell backdrop material.
+    /// Choose the `NativeShell` backdrop material.
     SetBackdrop(Backdrop),
 }
 
@@ -340,7 +340,7 @@ pub struct SettingsView {
     pub show_screen: bool,
     /// The shortcut choice as saved, independent of the live input binding.
     pub shortcut: ShortcutView,
-    /// How NativeShell should look, before applying platform capability.
+    /// How `NativeShell` should look, before applying platform capability.
     pub appearance: AppearanceSettings,
 }
 
