@@ -239,7 +239,16 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal, backdrop)
+                dock_view::content(
+                    marker,
+                    geometry,
+                    kumo,
+                    preset,
+                    mood,
+                    copy,
+                    reveal,
+                    (backdrop, appearance.saved),
+                )
             })
     }
 }

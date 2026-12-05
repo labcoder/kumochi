@@ -526,6 +526,10 @@ impl Settings {
                 AppearanceChange::Backdrop(saved.backdrop),
                 SettingsOp::SetBackdrop(backdrop),
             ),
+            AppearanceChange::KumoRate(rate) => (
+                AppearanceChange::KumoRate(saved.kumo_rate),
+                SettingsOp::SetKumoRate(rate),
+            ),
         };
         let latest = self
             .pending

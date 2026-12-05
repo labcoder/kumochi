@@ -492,7 +492,7 @@ async fn a_user_name_drained_after_a_disconnect_never_reaches_the_tap() {
 
 #[tokio::test]
 async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices() {
-    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look};
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, KumoRate, Look};
 
     let scratch = Scratch::new("settings-appearance");
     let mut brain = test_support::brain(&scratch, "");
@@ -504,6 +504,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             AppearanceSettings {
                 look: Look::MatchSystem,
                 backdrop: Backdrop::Blurred,
+                kumo_rate: KumoRate::Balanced,
             }
         );
         shell.scenes().await;
@@ -511,11 +512,15 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         shell
             .send(&op(SettingsOp::SetBackdrop(Backdrop::Solid)))
             .await;
+        shell
+            .send(&op(SettingsOp::SetKumoRate(KumoRate::Uncapped)))
+            .await;
         assert_eq!(
             shell.answer().await.appearance,
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Blurred,
+                kumo_rate: KumoRate::Balanced,
             }
         );
         assert_eq!(
@@ -523,6 +528,15 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Balanced,
+            }
+        );
+        assert_eq!(
+            shell.answer().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Uncapped,
             }
         );
         drop(shell);
@@ -538,6 +552,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Uncapped,
             }
         );
         drop(shell);
@@ -553,6 +568,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         .unwrap();
     assert_eq!(saved["appearance"]["look"].as_str(), Some("day"));
     assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
+    assert_eq!(saved["appearance"]["kumo_rate"].as_str(), Some("uncapped"));
 }
 
 #[tokio::test]

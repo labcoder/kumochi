@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     AppearanceSettings, Backdrop, Category, ControlToBrain, DockPosition, EraseState, Incarnation,
-    Look, Remaining, SettingsOp,
+    KumoRate, Look, Remaining, SettingsOp,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::presence::geometry::Position;
@@ -441,7 +441,11 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
         else {
             panic!("settings fixture");
         };
-        view.appearance = AppearanceSettings { look, backdrop };
+        view.appearance = AppearanceSettings {
+            look,
+            backdrop,
+            ..AppearanceSettings::default()
+        };
         shell.apply(LinkEvent::Settings {
             generation,
             view,
@@ -473,7 +477,8 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
         published(&mut shell),
         [AppearanceSettings {
             look: Look::Dusk,
-            backdrop: Backdrop::Blurred
+            backdrop: Backdrop::Blurred,
+            kumo_rate: KumoRate::Balanced,
         }]
     );
     view(&mut shell, 1, Look::Day, Backdrop::Blurred, Update::Answer);
@@ -483,11 +488,13 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
         [
             AppearanceSettings {
                 look: Look::Day,
-                backdrop: Backdrop::Blurred
+                backdrop: Backdrop::Blurred,
+                kumo_rate: KumoRate::Balanced,
             },
             AppearanceSettings {
                 look: Look::Day,
-                backdrop: Backdrop::Solid
+                backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Balanced,
             },
         ]
     );
@@ -513,7 +520,8 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
         published(&mut shell),
         [AppearanceSettings {
             look: Look::Day,
-            backdrop: Backdrop::Solid
+            backdrop: Backdrop::Solid,
+            kumo_rate: KumoRate::Balanced,
         }]
     );
 }
@@ -587,6 +595,56 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
         [ControlToBrain::Settings(SettingsOp::SetBackdrop(
             Backdrop::Blurred
         ))]
+    );
+}
+
+#[test]
+fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    shell.owed.clear();
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::KumoRate(KumoRate::Uncapped),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetKumoRate(
+            KumoRate::Uncapped
+        ))]
+    );
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|event| matches!(event, Owed::Next(Next::Appearance(_))))
+    );
+    let LinkEvent::Settings {
+        mut view,
+        generation,
+        ..
+    } = settings_at(1, DockPosition::Center)
+    else {
+        panic!("settings fixture");
+    };
+    view.appearance.kumo_rate = KumoRate::Uncapped;
+    shell.apply(LinkEvent::Settings {
+        generation,
+        view,
+        answer: true,
+    });
+    assert_eq!(
+        shell.owed.iter().find_map(|event| match event {
+            Owed::Next(Next::Appearance(appearance)) => Some(appearance.kumo_rate),
+            _ => None,
+        }),
+        Some(KumoRate::Uncapped),
     );
 }
 

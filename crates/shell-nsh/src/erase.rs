@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{Backdrop, Category, Look};
+use kumochi_protocol::message::{Backdrop, Category, KumoRate, Look};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceChange;
@@ -400,6 +400,7 @@ fn appearance_section(
         }
     };
     let backdrop = save.clone();
+    let rate = save.clone();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(heading(
@@ -433,6 +434,16 @@ fn appearance_section(
                     move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                 )
             },
+        ))
+        .child(appearance_choices(
+            screen,
+            Text::AppearanceKumoRate,
+            [
+                (KumoRate::Balanced, Text::AppearanceKumoBalanced),
+                (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
+            ],
+            move || appearance.saved.get().kumo_rate,
+            move |choice| rate(AppearanceChange::KumoRate(choice)),
         ))
         .child(when(
             move || screen.with(|screen| screen.appearance_error),

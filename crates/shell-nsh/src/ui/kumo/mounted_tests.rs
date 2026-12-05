@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
-use kumochi_protocol::message::AppearanceSettings;
+use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Facts;
@@ -30,6 +30,7 @@ thread_local! {
     static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
+    static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
 }
 
 /// A later change to what the ground is asked for.
@@ -56,6 +57,7 @@ impl Component for Ground {
             AppearanceSettings {
                 look: theme::Look::Dusk,
                 backdrop: Backdrop::Blurred,
+                kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
             },
             None,
         );
@@ -97,6 +99,16 @@ impl Component for Peek {
             });
         }
         let facts = signal(Told::only(Facts::READY));
+        let appearance = signal(AppearanceSettings::default());
+        for (after, kumo_rate) in RATES.take() {
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                appearance.set(AppearanceSettings {
+                    kumo_rate,
+                    ..AppearanceSettings::default()
+                });
+            });
+        }
         let preset = Preset::parse(&props.preset);
         let reveal = Reveal::new(geometry, preset);
         let copy = signal(PeekCopy {
@@ -113,11 +125,17 @@ impl Component for Peek {
             });
         }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
-        view()
-            .child(ground)
-            .children(on_peek(facts, geometry, preset, reveal, copy, |offer| {
+        view().child(ground).children(on_peek(
+            facts,
+            geometry,
+            preset,
+            reveal,
+            copy,
+            appearance,
+            |offer| {
                 drop(OFFER.replace(offer));
-            }))
+            },
+        ))
     }
 }
 
@@ -188,13 +206,51 @@ impl Mounted {
     /// A display frame's time passes: the frame comes if the view asked for one, due timers
     /// fire, and what that committed comes back.
     fn step(&mut self) -> Vec<MountItem> {
-        self.at += FRAME;
+        self.step_by(FRAME)
+    }
+
+    fn step_by(&mut self, gap: Duration) -> Vec<MountItem> {
+        self.at += gap;
         self.clock.advance_to(self.at);
         if self.core.wants_frame() {
             self.core.run_frame(self.at);
         }
         self.core.run_component_tasks();
         self.core.commit().map_or_default(|batch| batch.items)
+    }
+}
+
+#[test]
+fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
+    let refresh = Duration::from_nanos(6_944_444);
+    RATES.set(vec![(3200, KumoRate::Uncapped), (4500, KumoRate::Balanced)]);
+    let (mut working, _) = mount("working", &[]);
+    let mut writes = [0; 3];
+    for frame in 1..=834 {
+        let stepped = working
+            .step_by(refresh)
+            .iter()
+            .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. }));
+        let interval = match frame {
+            300..=443 => Some(0),
+            490..=633 => Some(1),
+            691..=834 => Some(2),
+            _ => None,
+        };
+        if let Some(interval) = interval {
+            writes[interval] += usize::from(stepped);
+        }
+    }
+    assert_eq!(writes, [48, 144, 48]);
+    drop(working);
+
+    RATES.set(vec![(2500, KumoRate::Uncapped)]);
+    let (mut quiet, _) = mount("quiet", &[]);
+    for frame in 1..=400 {
+        let items = quiet.step_by(refresh);
+        if frame >= 300 {
+            assert!(layers(&items).is_empty(), "quiet refresh {frame}");
+        }
     }
 }
 
@@ -765,6 +821,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             Choice::Saved(AppearanceSettings {
                 look: theme::Look::Day,
                 backdrop: Backdrop::Solid,
+                kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
             }),
         ),
         (
@@ -772,6 +829,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             Choice::Saved(AppearanceSettings {
                 look: theme::Look::Day,
                 backdrop: Backdrop::Blurred,
+                kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
             }),
         ),
         (300, Choice::Drawable(Backdrop::Solid)),

@@ -17,6 +17,8 @@ In NativeShell, open **Settings…** from the tray. Under **Appearance**, choose
 **Dusk**, or **Day**. You can also choose **Blurred** or **Solid** where the system supports blur.
 If blur isn't available, the dock uses Solid without changing your preference. Changes take
 effect without restarting.
+**Kumo frame rate** offers **Balanced** (up to 60 FPS when Kumo is the focus, 30 when it
+is ambient) or **Uncapped** (the display's refresh rate while Kumo is animating).
 
 In Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one, wrapping
 at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to reach its controls

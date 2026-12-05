@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::MaxFrameRate;
+use kumochi_protocol::message::{KumoRate, MaxFrameRate};
 
 /// Automatic's candidates.
 const AUTOMATIC: [u16; 2] = [60, 72];
@@ -42,17 +42,6 @@ fn hertz(refresh: Option<Duration>) -> Option<f64> {
         .filter(|hz| hz.is_finite() && *hz >= 1.0)
 }
 
-/// How fast Kumo may draw in the new shell (design spec 2.3). The caps are ceilings fitted to
-/// the display like any other, so on a 144 Hz screen they land on 48 and 28.8.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum KumoRate {
-    /// 60 frames a second while Kumo has the person's attention, 30 otherwise.
-    #[default]
-    Balanced,
-    /// Every refresh of the display.
-    Uncapped,
-}
-
 /// Whether Kumo is what the person is looking at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -62,16 +51,15 @@ pub enum Focus {
     Ambient,
 }
 
-impl KumoRate {
-    /// The cap a frame loop paces Kumo with, or `None` to draw at every callback.
-    pub fn cap(self, focus: Focus) -> Option<MaxFrameRate> {
-        let fps = match (self, focus) {
-            (Self::Uncapped, _) => return None,
-            (Self::Balanced, Focus::Main) => 60,
-            (Self::Balanced, Focus::Ambient) => 30,
-        };
-        Some(MaxFrameRate::cap(fps).expect("60 and 30 are frame rate caps"))
-    }
+/// The cap Kumo paces to, or `None` to draw every callback. These are ceilings: on a
+/// 144 Hz screen 60 and 30 fit as 48 and 28.8.
+pub(crate) fn kumo_cap(rate: KumoRate, focus: Focus) -> Option<MaxFrameRate> {
+    let fps = match (rate, focus) {
+        (KumoRate::Uncapped, _) => return None,
+        (KumoRate::Balanced, Focus::Main) => 60,
+        (KumoRate::Balanced, Focus::Ambient) => 30,
+    };
+    Some(MaxFrameRate::cap(fps).expect("60 and 30 are frame rate caps"))
 }
 
 /// Presence's one source of animation frames: the pacer, and whether a frame callback is armed.
@@ -103,6 +91,10 @@ impl FrameLoop {
         self.pacer.frame(now, cap, refresh)
     }
 
+    pub(crate) fn uncapped_frame(&mut self, now: Instant) {
+        self.pacer.drawn_at(now);
+    }
+
     /// No client wants frames: the next want arms a callback again.
     pub fn idle(&mut self) {
         self.armed = false;
@@ -121,6 +113,11 @@ pub(crate) struct Pacer {
 }
 
 impl Pacer {
+    fn drawn_at(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.drawn = true;
+    }
+
     /// Starts the loop at `now`, so its first frame steps only the time since then.
     pub(crate) fn start(&mut self, now: Instant) {
         self.last = Some(now);
@@ -143,8 +140,7 @@ impl Pacer {
         if self.drawn && since < min_gap(cap, self.refresh) {
             return None;
         }
-        self.last = Some(now);
-        self.drawn = true;
+        self.drawn_at(now);
         Some(
             since
                 .as_secs_f64()
@@ -159,7 +155,7 @@ mod tests {
 
     use kumochi_protocol::message::MaxFrameRate;
 
-    use super::{Focus, KumoRate, Pacer, effective, min_gap};
+    use super::{Focus, KumoRate, Pacer, effective, kumo_cap, min_gap};
 
     fn hz(hz: f64) -> Duration {
         Duration::from_secs_f64(1.0 / hz)
@@ -260,17 +256,16 @@ mod tests {
     fn kumo_draws_at_sixty_in_focus_thirty_ambient_and_every_refresh_uncapped() {
         let refresh = Some(hz(144.0));
         let drawn = |rate: KumoRate, focus| {
-            rate.cap(focus)
-                .map_or(288, |cap| drawn_in_two_seconds(cap, refresh))
+            kumo_cap(rate, focus).map_or(288, |cap| drawn_in_two_seconds(cap, refresh))
         };
         assert_eq!(KumoRate::default(), KumoRate::Balanced);
-        assert_eq!(KumoRate::Balanced.cap(Focus::Main), Some(cap(60)));
-        assert_eq!(KumoRate::Balanced.cap(Focus::Ambient), Some(cap(30)));
+        assert_eq!(kumo_cap(KumoRate::Balanced, Focus::Main), Some(cap(60)));
+        assert_eq!(kumo_cap(KumoRate::Balanced, Focus::Ambient), Some(cap(30)));
         // The caps land on 48 and 28.8 a second at 144 Hz.
         assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 96);
         assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 58);
-        assert_eq!(KumoRate::Uncapped.cap(Focus::Main), None);
-        assert_eq!(KumoRate::Uncapped.cap(Focus::Ambient), None);
+        assert_eq!(kumo_cap(KumoRate::Uncapped, Focus::Main), None);
+        assert_eq!(kumo_cap(KumoRate::Uncapped, Focus::Ambient), None);
     }
 
     #[test]
