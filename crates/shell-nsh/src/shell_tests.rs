@@ -645,7 +645,9 @@ fn owed(shell: &mut Shell) -> Vec<String> {
         .filter(|owed| {
             !matches!(
                 owed,
-                Owed::Next(Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_))
+                Owed::Next(
+                    Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_) | Next::Shortcut(_)
+                )
             )
         })
         .map(|owed| match owed {
@@ -659,6 +661,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
+            Owed::Next(Next::Shortcut(_)) => "shortcut".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Present(want)) => match want.panel {
                 Some(id) => format!("panel {id} mask {:?}", want.peek),

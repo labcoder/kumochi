@@ -1,0 +1,338 @@
+//! The same shortcut section for Settings and Welcome; neither host owns input policy.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kumochi_protocol::message::{ShortcutChord, ShortcutView};
+use kumochi_shell_core::input::shortcut::{
+    Practiced,
+    binding::{Action, Binding, Feedback, Listener, Route, Target},
+    capture::Outcome,
+};
+use kumochi_shell_core::link::Session;
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::{button, theme};
+use nsh_core::element::desktop::current_window;
+use nsh_core::{
+    LiveRegion,
+    element::{
+        AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive,
+        IntoElement, ParentElement, Signal, StyleRefinement, Styled, cleanup, element_ref, px,
+        signal, text, view,
+    },
+    keyboard::KeyCapture,
+    keymap::{Key, Keystroke, Modifiers},
+};
+
+pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ACTIVE: AtomicU64 = AtomicU64::new(0);
+
+/// One fresh neutral on a particular installed binding, not just the Settings serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lease {
+    pub(crate) serial: u64,
+    pub(crate) epoch: u64,
+}
+
+impl Lease {
+    pub(crate) fn current(self) -> bool {
+        self.epoch != 0
+            && ACTIVE.load(Ordering::SeqCst) == self.epoch
+            && REQUESTED.load(Ordering::SeqCst) == self.serial
+            && CLOSED_THROUGH.load(Ordering::SeqCst) < self.serial
+    }
+
+    pub(crate) fn retire(serial: u64) {
+        if REQUESTED.load(Ordering::SeqCst) == serial {
+            CLOSED_THROUGH.fetch_max(serial, Ordering::SeqCst);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PairedLease(pub(crate) Lease, pub(crate) Session);
+
+impl PairedLease {
+    pub(crate) fn current(&self) -> bool {
+        self.0.current() && self.1.open()
+    }
+}
+
+impl PartialEq for PairedLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0 && self.1.generation() == other.1.generation()
+    }
+}
+
+impl Eq for PairedLease {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Event {
+    Act {
+        owner: u64,
+        serial: u64,
+        action: Action,
+    },
+    Checked(u64, Listener),
+    Captured(u64, Outcome),
+    Practiced(u64, Practiced),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Section {
+    pub(crate) route: Route,
+    saved: Option<ShortcutView>,
+    candidate: Option<ShortcutChord>,
+    saving: bool,
+    feedback: Option<Feedback>,
+}
+
+impl Default for Section {
+    fn default() -> Self {
+        Self::from(&Binding::default())
+    }
+}
+
+impl From<&Binding> for Section {
+    fn from(binding: &Binding) -> Self {
+        Self {
+            route: binding.route(),
+            saved: binding.stored(),
+            candidate: binding.candidate(),
+            saving: binding.saving(),
+            feedback: binding.feedback(),
+        }
+    }
+}
+
+pub(crate) fn section(
+    model: Signal<Section>,
+    area: ElementRef,
+    press: impl Fn(u64, Action) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let pad = element_ref();
+    let capture = element_ref();
+    let practice = element_ref();
+    let invoker = signal(None);
+    let buttons = [
+        (Text::ShortcutCapture, Action::Capture),
+        (Text::ShortcutTry, Action::Try),
+        (Text::ShortcutSave, Action::Save),
+        (Text::ShortcutRestore, Action::Restore),
+    ]
+    .map(|(label, action)| {
+        let press = press.clone();
+        let button = button()
+            .disabled(move || !model.get().can_press(action))
+            .on_press(move || {
+                if matches!(
+                    model.get().route.target,
+                    Target::Capture(_) | Target::Practice(..)
+                ) {
+                    return;
+                }
+                if let Some(trigger) = match action {
+                    Action::Capture => Some(capture),
+                    Action::Try => Some(practice),
+                    _ => None,
+                } {
+                    invoker.set(Some(trigger));
+                    pad.focus();
+                }
+                press(model.get().route.serial, action);
+            })
+            .px(px(12.0))
+            .py(px(6.0))
+            .bg(|| theme().secondary)
+            .focus_visible(focus_ring)
+            .child(text(strings.get(label)).text_color(|| theme().foreground));
+        match action {
+            Action::Capture => button.element_ref(&capture),
+            Action::Try => button.element_ref(&practice),
+            _ => button,
+        }
+    });
+    let leave = press.clone();
+    area.on_focus_out(move || {
+        invoker.set(None);
+        leave(model.get().route.serial, Action::Leave);
+    });
+    let leave = press.clone();
+    current_window().on_focus_change(move |focused| {
+        if !focused {
+            invoker.set(None);
+            leave(model.get().route.serial, Action::Leave);
+        }
+    });
+    let leave = press.clone();
+    cleanup(move || leave(0, Action::Leave));
+    let leave = press.clone();
+    pad.on_focus_out(move || {
+        let route = model.get().route;
+        if matches!(route.target, Target::Capture(_) | Target::Practice(..)) {
+            invoker.set(None);
+            leave(route.serial, Action::Leave);
+        }
+    });
+    let escape = press;
+    nsh_core::element::effect(move || {
+        let section = model.get();
+        if section.candidate.is_some()
+            || matches!(
+                section.feedback,
+                Some(
+                    Feedback::Refused
+                        | Feedback::ListenerUnavailable
+                        | Feedback::SaveFailed
+                        | Feedback::Practiced(Practiced::Held | Practiced::DoubleTap)
+                )
+            )
+        {
+            invoker.set(None);
+        }
+    });
+    view()
+        .element_ref(&area)
+        .gap(px(8.0))
+        .child(text(strings.get(Text::ShortcutSection)).role(AccessibilityRole::Header))
+        .child(pad_view(model, pad, invoker, escape))
+        .child(view().flex_row().gap(px(8.0)).children(buttons))
+        .child(text(strings.get(Text::ShortcutPassThrough)).text_color(|| theme().muted_foreground))
+}
+
+fn pad_view(
+    model: Signal<Section>,
+    pad: ElementRef,
+    invoker: Signal<Option<ElementRef>>,
+    escape: impl Fn(u64, Action) + 'static,
+) -> impl IntoElement {
+    view()
+        .element_ref(&pad)
+        .focusable(true)
+        .focus_visible(focus_ring)
+        .capture_keys(move || {
+            if invoker.get().is_some() {
+                KeyCapture::keys([Keystroke {
+                    key: Key::Escape,
+                    modifiers: Modifiers::default(),
+                }])
+            } else {
+                KeyCapture::None
+            }
+        })
+        .on_key_down(move |event: &nsh_core::keyboard::KeyEvent| {
+            if event.key.as_ref() == "Escape"
+                && !event.repeat
+                && let Some(trigger) = invoker.get()
+            {
+                invoker.set(None);
+                escape(model.get().route.serial, Action::Leave);
+                trigger.focus();
+            }
+        })
+        .child(
+            text(move || model.get().description())
+                .accessibility_live_region(|| LiveRegion::Polite),
+        )
+}
+
+fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+    style
+        .ring(px(2.0))
+        .ring_color(|| theme().ring)
+        .ring_offset(px(2.0))
+}
+
+impl Section {
+    fn can_press(self, action: Action) -> bool {
+        if self.saving {
+            return false;
+        }
+        match action {
+            Action::Capture | Action::Try => {
+                self.saved
+                    .is_some_and(|view| view != ShortcutView::Unverified)
+                    && (action != Action::Try || self.candidate.is_none())
+            }
+            Action::Save => self.candidate.is_some(),
+            Action::Restore => matches!(
+                self.saved,
+                Some(ShortcutView::Custom(_) | ShortcutView::Invalid)
+            ),
+            Action::Leave => true,
+        }
+    }
+
+    fn description(self) -> String {
+        let strings = Strings::english();
+        let chord = match self.saved {
+            Some(ShortcutView::Default | ShortcutView::Invalid) => Some(ShortcutChord::DEFAULT),
+            Some(ShortcutView::Custom(chord)) => Some(chord),
+            _ => None,
+        };
+        let mut line = chord.map_or_else(
+            || strings.get(Text::ShortcutUnverified),
+            |chord| shortcut_name(&strings, chord),
+        );
+        if let Some(candidate) = self.candidate {
+            line.push('\n');
+            line.push_str(&strings.get(Text::ShortcutUnsaved));
+            line.push(' ');
+            line.push_str(&shortcut_name(&strings, candidate));
+        }
+        let detail = if self.saving {
+            Some(Text::ShortcutSaving)
+        } else {
+            match (self.route.target, self.feedback) {
+                (Target::Capture(_), _) => Some(Text::ShortcutInstructions),
+                (Target::Practice(..), _) => Some(Text::ShortcutPractice),
+                (_, Some(Feedback::Cancelled | Feedback::Practiced(Practiced::Cancelled))) => {
+                    Some(Text::ShortcutCancelled)
+                }
+                (_, Some(Feedback::Refused)) => Some(Text::ShortcutRefused),
+                (_, Some(Feedback::ListenerUnavailable)) => Some(Text::ShortcutUnavailable),
+                (_, Some(Feedback::SaveFailed)) => Some(Text::ShortcutNotSaved),
+                (_, Some(Feedback::Practiced(Practiced::Held))) => Some(Text::ShortcutHeld),
+                (_, Some(Feedback::Practiced(Practiced::DoubleTap))) => {
+                    Some(Text::ShortcutDoubleTap)
+                }
+                _ => None,
+            }
+        };
+        if let Some(detail) = detail {
+            line.push('\n');
+            line.push_str(&strings.get(detail));
+        }
+        if let Some(note) = match self.saved {
+            Some(ShortcutView::Custom(_)) => Some(Text::ShortcutGlobalUnavailable),
+            Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
+            _ => None,
+        } {
+            line.push('\n');
+            line.push_str(&strings.get(note));
+        }
+        line
+    }
+}
+
+fn shortcut_name(strings: &Strings, chord: ShortcutChord) -> String {
+    let modifiers = [
+        (1, Text::ShortcutLeftCtrl),
+        (2, Text::ShortcutRightCtrl),
+        (4, Text::ShortcutLeftAlt),
+        (16, Text::ShortcutLeftShift),
+        (32, Text::ShortcutRightShift),
+        (64, Text::ShortcutLeftWin),
+        (128, Text::ShortcutRightWin),
+    ];
+    let mut keys: Vec<_> = modifiers
+        .into_iter()
+        .filter(|(bit, _)| chord.modifiers() & bit != 0)
+        .map(|(_, label)| strings.get(label))
+        .collect();
+    if let Some(function) = chord.function() {
+        keys.push(format!("F{function}"));
+    }
+    keys.join(" + ")
+}
