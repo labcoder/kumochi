@@ -35,7 +35,7 @@ use crate::platform::delivery::EventTime;
 pub(super) struct Focused {
     owner: HWND,
     layout: HKL,
-    after: u64,
+    origin: Cell<(u64, Instant)>,
     active: Cell<bool>,
     neutral: Cell<bool>,
     tell: Box<dyn Fn(Event, Instant)>,
@@ -57,14 +57,14 @@ impl Keys {
         let focused = Rc::new(Focused {
             owner,
             layout,
-            after: crate::platform::keyboard_ticks(),
+            origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
             active: Cell::new(true),
             neutral: Cell::new(self.shortcut_neutral()),
             tell: Box::new(tell),
         });
         self.focused.replace(Some(Rc::clone(&focused)));
         if focused.neutral.get() {
-            (focused.tell)(Event::Neutral, Instant::now());
+            (focused.tell)(Event::Neutral, focused.origin.get().1);
         }
         true
     }
@@ -156,13 +156,14 @@ impl Focused {
                     && self.foreground_current()
                 {
                     self.neutral.set(true);
+                    self.origin.set((crate::platform::keyboard_ticks(), now));
                     (self.tell)(Event::Neutral, now);
                 }
                 return Some(None);
             }
-            let keyboard_tick = crate::platform::keyboard_ticks();
             let queued = queued_keyboard_tick();
-            let occurred = occurrence(self.after, queued, keyboard_tick, now)?;
+            let occurred =
+                occurrence(self.origin.get(), queued, crate::platform::keyboard_ticks())?;
             let key = meaning(vk);
             if matches!(key, Key::Function(_)) && raw.VKey != vk {
                 return None;
@@ -213,12 +214,12 @@ impl Focused {
     }
 }
 
-fn occurrence(after: u64, queued: u64, tick: u64, now: Instant) -> Option<Instant> {
+fn occurrence((after, origin): (u64, Instant), queued: u64, tick: u64) -> Option<Instant> {
     let age = tick.checked_sub(queued)?;
     if queued <= after || age > 50 {
         return None;
     }
-    now.checked_sub(Duration::from_millis(age))
+    origin.checked_add(Duration::from_millis(queued - after))
 }
 
 #[cfg(test)]
@@ -226,12 +227,15 @@ fn occurrence(after: u64, queued: u64, tick: u64, now: Instant) -> Option<Instan
 fn queued_shortcut_keeps_occurrence_time_or_refuses_stale_input() {
     let now = Instant::now();
     assert_eq!(
-        occurrence(100, 150, 200, now),
-        now.checked_sub(Duration::from_millis(50))
+        occurrence((100, now), 150, 200),
+        now.checked_add(Duration::from_millis(50))
     );
-    assert_eq!(occurrence(100, 149, 200, now), None);
-    assert_eq!(occurrence(150, 150, 200, now), None);
-    assert_eq!(occurrence(100, 201, 200, now), None);
+    assert_eq!(occurrence((100, now), 149, 200), None);
+    assert_eq!(occurrence((150, now), 150, 200), None);
+    assert_eq!(occurrence((100, now), 201, 200), None);
+    let made = occurrence((100, now), 150, 182).unwrap();
+    let broke = occurrence((100, now), 430, 430).unwrap();
+    assert_eq!(broke.duration_since(made), Duration::from_millis(280));
 }
 
 fn owned_foreground(owner: HWND) -> bool {
