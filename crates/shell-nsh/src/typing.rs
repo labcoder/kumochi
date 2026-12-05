@@ -3,7 +3,7 @@
 
 use crate::ui::{
     motion::ComposerFrame,
-    theme::{Size, text_input},
+    theme::{Size, Tone, text_input},
 };
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::wanted::Tab;
@@ -12,7 +12,7 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    ParentElement, Signal, Styled, color, computed, px, text, view,
+    ParentElement, Signal, Styled, color, computed, px, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent};
 
@@ -72,6 +72,7 @@ pub(crate) fn header(
     admitted: Signal<bool>,
     refs: [ElementRef; 3],
     word: impl Fn() -> Option<Text> + 'static,
+    needs_you: impl Fn() -> bool + Copy + 'static,
     choose: impl Fn(Tab, Intent) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
@@ -90,6 +91,9 @@ pub(crate) fn header(
                 let keyed = choose.clone();
                 let pointed = choose.clone();
                 let selected = move || navigation.get().tab() == shown;
+                let marked = move || shown == Tab::Settings && needs_you();
+                let ordinary = name.clone();
+                let attention = strings.get(Text::ConnectionNeedsYou);
                 list.child(
                     tab()
                         .element_ref(&control)
@@ -98,7 +102,9 @@ pub(crate) fn header(
                         .focus_visible(crate::platform::settings_view::focus_ring)
                         .rounded(px(9.0))
                         .disabled(move || !admitted.get())
-                        .accessibility_label(Some(name.clone().into()))
+                        .accessibility_label(move || {
+                            Some(if marked() { &attention } else { &ordinary }.clone().into())
+                        })
                         // A key or a reader: moving onto another tab roves, the selected one activates.
                         // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
                         // pin tells a reader's activation from an arrow's.
@@ -112,6 +118,7 @@ pub(crate) fn header(
                         })
                         .child(
                             view()
+                                .relative()
                                 .h(px(30.0))
                                 .px(px(12.0))
                                 .items_center()
@@ -133,7 +140,8 @@ pub(crate) fn header(
                                             if selected() { style.underline() } else { style }
                                         })
                                         .text_color(|| theme().foreground),
-                                ),
+                                )
+                                .child(when(marked, attention_dot)),
                         ),
                 )
             },
@@ -154,6 +162,20 @@ pub(crate) fn header(
                 .line_height(px(16.0))
                 .text_color(|| theme().muted_foreground),
         )
+}
+
+fn attention_dot() -> impl IntoElement {
+    view()
+        .absolute()
+        .top(px(4.0))
+        .right(px(4.0))
+        .size(px(6.0))
+        .rounded(px(3.0))
+        .bg(|| {
+            theme()
+                .color(Tone::Attention.token())
+                .unwrap_or(theme().destructive)
+        })
 }
 
 const TABS: [(Tab, Text); 3] = [
@@ -252,6 +274,7 @@ mod tests {
                 signal(true),
                 std::array::from_fn(|_| element_ref()),
                 || None,
+                || false,
                 |_, _| {},
             )
         }

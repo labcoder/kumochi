@@ -108,6 +108,8 @@ pub(crate) use copy::PeekCopy;
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
+#[path = "shell/connections.rs"]
+pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
 #[path = "shell/peek.rs"]
@@ -158,6 +160,7 @@ pub(crate) enum NativeEvent {
     OpenTyping,
     /// A press in the app window.
     Erase(Press),
+    Connections(connections::Host, connections::Input),
     Welcome {
         window: u64,
         generation: u64,
@@ -219,6 +222,7 @@ impl fmt::Debug for NativeEvent {
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
+            Self::Connections(_, _) => "Connections",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
@@ -383,6 +387,8 @@ pub(crate) enum Next {
     Drawable(Backdrop),
     /// What the app window shows changed.
     Screen(Screen),
+    Connections(connections::Projection),
+    CopyConnectionCode(connections::Challenge),
     RaiseApp {
         window: u64,
         target: Option<SettingsTarget>,
@@ -496,6 +502,7 @@ pub(crate) struct Shell {
     onboarding_run: ThisRun,
     /// What the root was last told the app window shows.
     screen: Screen,
+    connections: connections::Mounted,
     /// Whether this build takes a confirmation: [`erase::OFFERED`].
     consent: erase::Consent,
     /// The opening a confirmation is taken for now, and the last one issued.
@@ -539,6 +546,7 @@ impl Shell {
             page: Page::Hidden,
             onboarding_run: ThisRun::Owed,
             screen: Screen::default(),
+            connections: connections::Mounted::default(),
             consent: erase::Consent::SHIPPED,
             opening: None,
             openings: 0,
@@ -678,6 +686,10 @@ impl Shell {
         let next = match event {
             NativeEvent::Erase(press) => {
                 self.erase_pressed(press, now);
+                None
+            }
+            NativeEvent::Connections(host, input) => {
+                self.connections_input(host, input, now);
                 None
             }
             NativeEvent::Shortcut(event) => {
@@ -1343,6 +1355,7 @@ impl Shell {
             self.excluding(Instant::now());
             return None;
         }
+        self.connections_heard(&event, Instant::now());
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         let stopped_link = matches!(
@@ -1755,6 +1768,7 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 /// Hands the root what the last event owed, in order.
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     shell.erase_screen();
+    shell.connections_settle(Instant::now());
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

@@ -67,8 +67,8 @@ impl Status {
         match self {
             Self::Empty => Text::ConnectionEmpty,
             Self::Checking => Text::ConnectionChecking,
-            Self::Connected => Text::Connected,
-            Self::Failed => Text::Failed,
+            Self::Connected => Text::ConnectionConnected,
+            Self::Failed => Text::ConnectionFailed,
         }
     }
 }
@@ -107,8 +107,18 @@ impl Action {
     }
 }
 
+impl PartialEq for Action {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.kind == other.kind
+            && Arc::ptr_eq(&self.origin, &other.origin)
+    }
+}
+
+impl Eq for Action {}
+
 /// A provider's status and the controls currently available.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub provider: Provider,
     pub status: Status,
@@ -281,6 +291,14 @@ impl Connections {
         self.open
             .then(|| self.github.code(self.session, now))
             .flatten()
+    }
+
+    /// The current code and its exact expiry, only during an open visit.
+    pub fn device_challenge(&self, now: Instant) -> Option<(&UserCode, Instant)> {
+        if !self.open {
+            return None;
+        }
+        self.github.active_challenge(self.session, now)
     }
 
     /// Resolve a Copy click at the time of the click; never put code text in the action itself.

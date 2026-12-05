@@ -1,0 +1,230 @@
+//! The two Settings hosts share one portable model. Each host's visit retires its own presses.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use kumochi_protocol::message::{RepoName, UserCode};
+use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row};
+use kumochi_shell_core::link::{LinkEvent, Session};
+
+use super::{Next, Owed, Shell};
+use crate::platform::erase::Page;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Host {
+    App(u64),
+    Panel(u64),
+}
+
+impl Host {
+    fn index(self) -> usize {
+        usize::from(matches!(self, Self::Panel(_)))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Visit(Arc<()>);
+
+impl PartialEq for Visit {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Visit {}
+
+#[derive(Debug)]
+pub(crate) enum Input {
+    Enter(Visit),
+    Leave(Visit),
+    Press(Visit, Action),
+    ConfirmDisconnect(Visit, Action),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Challenge {
+    pub(crate) code: UserCode,
+    pub(crate) expires: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Projection {
+    pub(crate) rows: [Row; 4],
+    pub(crate) needs_you: bool,
+    pub(crate) repositories: Option<Vec<RepoName>>,
+    pub(crate) challenge: Option<Challenge>,
+}
+
+impl Projection {
+    fn read(model: &Connections, now: Instant) -> Self {
+        Self {
+            rows: model.rows(now),
+            needs_you: model.needs_you(now),
+            repositories: model.repositories().map(<[_]>::to_vec),
+            challenge: model
+                .device_challenge(now)
+                .map(|(code, expires)| Challenge {
+                    code: code.clone(),
+                    expires,
+                }),
+        }
+    }
+}
+
+impl Default for Projection {
+    fn default() -> Self {
+        Self::read(&Connections::default(), Instant::now())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Mounted {
+    model: Connections,
+    visits: [Option<(Host, Visit)>; 2],
+    last: Projection,
+    session: Option<u64>,
+    dirty: bool,
+}
+
+impl std::fmt::Debug for Mounted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Mounted Connections")
+    }
+}
+
+impl Shell {
+    fn admits_connections(&self, host: Host) -> bool {
+        !self.quit
+            && !self.inert()
+            && match host {
+                Host::App(window) => self.page == Page::Settings && self.window == window,
+                Host::Panel(opening) => self
+                    .panel()
+                    .is_some_and(|p| p.activated && p.opening.id() == opening),
+            }
+    }
+
+    pub(super) fn connections_heard(&mut self, event: &LinkEvent, now: Instant) {
+        let session = match event {
+            LinkEvent::Connected(session) => Some(session),
+            LinkEvent::State(_) => None,
+            _ => self.session.as_ref(),
+        }
+        .filter(|s| s.open());
+        let mounted = &mut self.connections;
+        mounted.set_session(session.map(Session::generation));
+        if matches!(
+            event,
+            LinkEvent::Account { .. }
+                | LinkEvent::Error { .. }
+                | LinkEvent::Connections { .. }
+                | LinkEvent::KeyStage { .. }
+                | LinkEvent::GitHub { .. }
+                | LinkEvent::GitHubError { .. }
+        ) {
+            mounted.model.receive(event, now, |message| {
+                session.is_some_and(|s| self.link.send_control(s, message))
+            });
+            mounted.dirty = true;
+        }
+    }
+
+    pub(super) fn connections_input(&mut self, host: Host, input: Input, now: Instant) {
+        if !self.admits_connections(host) {
+            return;
+        }
+        let visit = &mut self.connections.visits[host.index()];
+        let current = |token: &Visit| {
+            visit
+                .as_ref()
+                .is_some_and(|(active, actual)| *active == host && actual == token)
+        };
+        let session = self.session.as_ref().filter(|s| s.open());
+        let send = |message| session.is_some_and(|s| self.link.send_control(s, message));
+        let model = &mut self.connections.model;
+        self.connections.dirty = true;
+        match input {
+            Input::Enter(token) => {
+                *visit = Some((host, token));
+                model.open(send);
+            }
+            Input::Leave(token) if current(&token) => {
+                *visit = None;
+                if self.connections.visits.iter().all(Option::is_none) {
+                    model.close();
+                }
+            }
+            Input::Press(token, action) if current(&token) && session.is_some() => {
+                match action.kind() {
+                    ActionKind::Check => {
+                        model.check(&action, send);
+                    }
+                    ActionKind::CopyCode => {
+                        if let Some(code) = model.copy_code(&action, now)
+                            && let Some((_, expires)) = model.device_challenge(now)
+                        {
+                            self.owed
+                                .push(Owed::Next(Next::CopyConnectionCode(Challenge {
+                                    code: code.clone(),
+                                    expires,
+                                })));
+                        }
+                    }
+                    ActionKind::Disconnect => {}
+                }
+            }
+            Input::ConfirmDisconnect(token, action) if current(&token) && session.is_some() => {
+                model.disconnect_confirmed(&action, send);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn connections_settle(&mut self, now: Instant) {
+        for index in 0..self.connections.visits.len() {
+            if let Some((host, _)) = &self.connections.visits[index]
+                && !self.admits_connections(*host)
+            {
+                self.connections.visits[index] = None;
+                self.connections.dirty = true;
+                if self.connections.visits.iter().all(Option::is_none) {
+                    self.connections.model.close();
+                }
+            }
+        }
+        let mounted = &mut self.connections;
+        mounted.set_session(
+            self.session
+                .as_ref()
+                .filter(|s| s.open())
+                .map(Session::generation),
+        );
+        let expired = mounted
+            .last
+            .challenge
+            .as_ref()
+            .is_some_and(|challenge| now >= challenge.expires);
+        if !std::mem::take(&mut mounted.dirty) && !expired {
+            return;
+        }
+        let next = Projection::read(&mounted.model, now);
+        if next != mounted.last {
+            self.owed.push(Owed::Next(Next::Connections(next.clone())));
+            mounted.last = next;
+        }
+    }
+}
+
+impl Mounted {
+    fn set_session(&mut self, session: Option<u64>) {
+        if self.session != session {
+            self.session = session;
+            self.model.set_session(session);
+            self.dirty = true;
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "connections_tests.rs"]
+mod tests;
