@@ -295,6 +295,11 @@ sequenceDiagram
 
 ### Signing in and out
 
+The Settings wire view distinguishes `Disconnecting` (the lane admitted cleanup) from
+`CleanupPending` (it didn't finish). The portable Connections section shows only the latter
+as a failure. It does not repurpose `FindClaudeCode` as Check: discovery can first complete a
+previously marked deletion.
+
 ```mermaid
 stateDiagram-v2
     SignedOut --> Finding: Look again, Version admitted
@@ -305,12 +310,13 @@ stateDiagram-v2
     Finding --> Failed: discovery failed
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect
-    SigningIn --> CleanupPending: Cancel, then a Status not signed in or failing
+    SigningIn --> Disconnecting: Cancel, then a Status not signed in or failing
     SigningIn --> Ready: login ends, or Cancel after it saved a sign-in, then Status
-    Ready --> CleanupPending: Disconnect
-    SigningIn --> CleanupPending: Disconnect
-    CleanupPending --> SignedOut: folder and marker gone, then Version and Status
-    CleanupPending --> CleanupPending: Look again retries, but cleanup still cannot finish
+    Ready --> Disconnecting: Disconnect
+    SigningIn --> Disconnecting: Disconnect
+    Disconnecting --> SignedOut: folder and marker gone, then Version and Status
+    Disconnecting --> CleanupPending: cleanup cannot finish
+    CleanupPending --> Disconnecting: retry cleanup
     SigningIn --> Unavailable: a call's processes can't be confirmed ended
     Ready --> Unavailable: a call's processes can't be confirmed ended
 ```
@@ -343,10 +349,11 @@ stateDiagram-v2
   folder as a new file, never truncating or following what's at that name; one an earlier
   Disconnect left is taken only if it's a plain file with no other name that passes the folder
   checks through its handle. It flushes the marker and deletes the folder, then the marker. If the
-  marker can't be made or taken, nothing is deleted and the view is `CleanupPending`. A second
-  Disconnect while one is pending is ignored; one the lane can't queue marks nothing and may be
-  asked again. Delete everything uses the same local cleanup. Neither route invokes `auth logout`
-  or confirms remote sign-out: a copied config can be signed in, and neither a trusted folder nor
+  marker can't be made or taken, nothing is deleted. The wire view is `Disconnecting` while
+  cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
+  pending is ignored; one the lane can't queue marks nothing and may be asked again.
+  Delete everything uses the same local cleanup. Neither route invokes `auth logout` or
+  confirms remote sign-out: a copied config can be signed in, and neither a trusted folder nor
   the CLI's status proves custody of the provider session.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through

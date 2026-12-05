@@ -12,9 +12,28 @@ pub struct ClaudeAccounts {
 }
 
 impl ClaudeAccounts {
+    pub(crate) fn pending(&self) -> Option<ConnectionOp> {
+        self.waiting
+    }
+
     pub fn receive(&mut self, current: Option<u64>, generation: u64, view: ClaudeCodeView) -> bool {
         if current != Some(generation) {
             return false;
+        }
+        let before_cleanup = matches!(
+            (self.waiting, self.view, view),
+            (
+                Some(ConnectionOp::DisconnectClaudeCode),
+                _,
+                ClaudeCodeView::Ready { .. }
+            ) | (
+                Some(ConnectionOp::FindClaudeCode),
+                Some(ClaudeCodeView::CleanupPending),
+                ClaudeCodeView::CleanupPending
+            )
+        );
+        if self.generation == Some(generation) && before_cleanup {
+            return true;
         }
         self.generation = Some(generation);
         self.view = Some(view);

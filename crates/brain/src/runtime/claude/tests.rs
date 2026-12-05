@@ -1395,6 +1395,13 @@ async fn a_disconnect_sends_claude_codes_models_empty() {
         .claude_op(ConnectionOp::DisconnectClaudeCode, Some(&mut pipe.link()))
         .expect("room");
     assert_eq!(brain.claude.view(), ClaudeCodeView::CleanupPending);
+    assert!(matches!(
+        brain.connections_frame(),
+        ControlToShell::Connections(ConnectionsView {
+            claude_code: ClaudeCodeView::Disconnecting,
+            ..
+        })
+    ));
     assert_eq!(pipe.heard(), [Vec::new()]);
     assert!(brain.claude.close(soon()).await);
 }

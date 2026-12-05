@@ -1,5 +1,10 @@
 # Accounts
 
+The [portable Connections section](settings.md#connections) projects these owners without
+another credential service. An explicit key Check uses request-bound reconciliation,
+which refuses pending removal even after a link replacement; it never uses the legacy Check
+that can retry a previously authorized removal.
+
 ## Anthropic API key
 
 Settings → Accounts shows the Anthropic API key row for pasting, checking, and removing a key.
