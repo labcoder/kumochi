@@ -810,7 +810,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
     match command {
         Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
         Command::SetClipboard(text) => {
-            let written = set_clipboard_text(text);
+            let written = set_clipboard_text(surface.hwnd(), text);
             if !written {
                 log::debug!("windows: cannot set the clipboard");
             }
@@ -2300,7 +2300,7 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
 }
 
 /// Puts `text` on the clipboard (Unicode text).
-pub(crate) fn set_clipboard_text(text: &str) -> bool {
+pub(crate) fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     use windows::Win32::{
         Foundation::{GlobalFree, HANDLE, HGLOBAL},
         System::{
@@ -2309,12 +2309,16 @@ pub(crate) fn set_clipboard_text(text: &str) -> bool {
             Ole::CF_UNICODETEXT,
         },
     };
+    if owner.is_invalid() {
+        return false;
+    }
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the clipboard is opened and closed here; the global memory
     // holds `units` and is owned by the clipboard once `SetClipboardData`
     // succeeds (freed here otherwise).
     unsafe {
-        if OpenClipboard(None).is_err() {
+        // EmptyClipboard needs a window to become the owner before SetClipboardData.
+        if OpenClipboard(Some(owner)).is_err() {
             return false;
         }
         let mut ok = false;
