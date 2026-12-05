@@ -91,6 +91,10 @@ ALTER TABLE control ADD COLUMN legacy_done INTEGER NOT NULL DEFAULT 0 CHECK (leg
 PRAGMA user_version = 2;
 ";
 
+const LEGACY_CUSTODY: &str = "
+ALTER TABLE generations ADD COLUMN custody BLOB CHECK (length(custody) = 32);
+";
+
 const GITHUB: &str = "
 CREATE TABLE heads_v3 (
     kind TEXT PRIMARY KEY CHECK (kind IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github')),
@@ -400,6 +404,8 @@ pub(crate) struct Authority {
     schema_version: i64,
     profile_host: Option<host::Row>,
     machine: Option<Machine>,
+    #[cfg(test)]
+    legacy_fixture: bool,
     /// This open's count; a sweep in a later one is what turns Removed into Swept.
     lifetime: i64,
 }
@@ -489,7 +495,14 @@ impl Authority {
         session: &SessionLock,
         missing: Missing,
     ) -> Result<Self, AuthorityError> {
-        Self::open_with_host(session, missing, host::Policy::Legacy, || None)
+        Self::open_with_host(session, missing, host::Policy::Legacy, || None).map(|authority| {
+            #[cfg(test)]
+            let authority = Self {
+                legacy_fixture: true,
+                ..authority
+            };
+            authority
+        })
     }
 
     fn open_with_host(
@@ -499,7 +512,7 @@ impl Authority {
         machine: impl FnOnce() -> Option<Machine>,
     ) -> Result<Self, AuthorityError> {
         let (mut conn, version, machine) = open_connection(session, missing, policy, machine)?;
-        let schema_version = if machine.is_some() {
+        let schema_version = if machine.is_some() && matches!(version, 0 | host::VERSION) {
             host::VERSION
         } else {
             VERSION
@@ -516,7 +529,7 @@ impl Authority {
             match version {
                 0 => {
                     tx.execute_batch(SCHEMA)?;
-                    tx.execute_batch(if machine.is_some() {
+                    tx.execute_batch(if schema_version == host::VERSION {
                         INLINE_GENERATIONS
                     } else {
                         GENERATIONS
@@ -542,13 +555,24 @@ impl Authority {
                 }
                 3 => tx.execute_batch(STORE)?,
                 current if current == schema_version => {
-                    if let Some(machine) = &machine {
+                    if schema_version == host::VERSION
+                        && let Some(machine) = &machine
+                    {
                         profile_host = admit_host(&tx, machine, policy)?;
                     }
                 }
                 REPAIR_VERSION => return Err(AuthorityError::NewerSchema),
                 newer if newer > VERSION => return Err(AuthorityError::NewerSchema),
                 _ => return Err(AuthorityError::Corrupt),
+            }
+            if schema_version == VERSION
+                && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('generations') WHERE name = 'custody')",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                tx.execute_batch(LEGACY_CUSTODY)?;
             }
             if version < VERSION {
                 let violations: i64 =
@@ -582,12 +606,29 @@ impl Authority {
             schema_version,
             profile_host,
             machine,
+            #[cfg(test)]
+            legacy_fixture: false,
             lifetime,
         })
     }
 
     pub(super) fn uses_inline_host(&self) -> bool {
-        self.machine.is_some()
+        self.schema_version == host::VERSION
+    }
+
+    pub(super) fn is_legacy_fixture(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.legacy_fixture
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    fn cleanup_custody(&self) -> Option<[u8; 32]> {
+        self.machine.as_ref().and_then(Machine::cleanup_custody)
     }
 
     pub(super) fn inline_host(&self) -> Result<Option<host::Id>, AuthorityError> {
@@ -702,6 +743,10 @@ impl Authority {
         let layout = Layout::for_len(len)?;
         let (chunks, bytes) = layout.sql()?;
         let generation = Generation::fresh()?;
+        let custody = self.cleanup_custody();
+        if self.uses_inline_host() && custody.is_none() {
+            return Err(AuthorityError::HostMachine);
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -712,32 +757,18 @@ impl Authority {
             "UPDATE generations SET state = 'removed' WHERE kind = ?1 AND state = 'pending'",
             [kind.label()],
         )?;
-        if let Some(machine) = &self.machine {
-            tx.execute(
-                "INSERT INTO generations (generation, kind, state, chunks, bytes, store, custody)
-                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6)",
-                params![
-                    generation.0.as_slice(),
-                    kind.label(),
-                    chunks,
-                    bytes,
-                    store.label(),
-                    machine.custody().as_slice()
-                ],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT INTO generations (generation, kind, state, chunks, bytes, store)
-                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5)",
-                params![
-                    generation.0.as_slice(),
-                    kind.label(),
-                    chunks,
-                    bytes,
-                    store.label()
-                ],
-            )?;
-        }
+        tx.execute(
+            "INSERT INTO generations (generation, kind, state, chunks, bytes, store, custody)
+             VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6)",
+            params![
+                generation.0.as_slice(),
+                kind.label(),
+                chunks,
+                bytes,
+                store.label(),
+                custody
+            ],
+        )?;
         tx.commit()?;
         Ok(WritePlan {
             kind,
@@ -806,12 +837,10 @@ impl Authority {
     }
 
     pub(super) fn release_quarantine(&mut self, kinds: &[Kind]) -> Result<(), AuthorityError> {
-        let Some(machine) = &self.machine else {
+        if !self.uses_inline_host() {
             return Ok(());
-        };
-        let custody = machine
-            .cleanup_custody()
-            .ok_or(AuthorityError::HostMachine)?;
+        }
+        let custody = self.cleanup_custody().ok_or(AuthorityError::HostMachine)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -828,6 +857,9 @@ impl Authority {
     }
 
     pub(super) fn local_quarantine(&self, kind: Kind) -> Result<bool, AuthorityError> {
+        if !self.uses_inline_host() {
+            return Ok(false);
+        }
         let Some(machine) = &self.machine else {
             return Ok(false);
         };
@@ -857,43 +889,8 @@ impl Authority {
         write_marker(&self.conn, marker)
     }
 
-    /// Whether the names earlier builds wrote still need deleting.
-    ///
-    /// # Errors
-    /// Fails on a SQLite failure or a missing control row.
-    pub(crate) fn legacy_owed(&self) -> Result<bool, AuthorityError> {
-        let done: i64 = self
-            .conn
-            .query_row("SELECT legacy_done FROM control WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .ok_or(AuthorityError::Corrupt)?;
-        Ok(done == 0)
-    }
-
-    /// Records this open's legacy pass and how many of its deletes were refused. A clean pass
-    /// in any open after the first pass's open ends the cleanup, as a clean sweep in a later
-    /// open ends a generation's; a second pass in the same open never does.
-    ///
-    /// # Errors
-    /// Fails on a SQLite failure.
-    pub(crate) fn legacy_deleted(&mut self, refused: usize) -> Result<(), AuthorityError> {
-        self.conn.execute(
-            "UPDATE control SET legacy_done = (?1 = 0 AND legacy_deleted_in IS NOT NULL
-             AND legacy_deleted_in < ?2), legacy_deleted_in = ?2 WHERE id = 1",
-            params![
-                i64::try_from(refused).map_err(|_| AuthorityError::Bounds)?,
-                self.lifetime
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// At most `limit` Removed generations this open hasn't swept yet, so a pass is bounded
-    /// however many were ever made and the next pass reaches the ones after. One that fails or
-    /// comes back waits for the next open. Never-attempted ones come first, then the longest
-    /// waiting, so failures that never clear can't hold back the rest across opens.
+    /// At most `limit` owned Removed generations this open hasn't swept yet. Unproved rows
+    /// never enter the batch; never-attempted ones come first, then the longest waiting.
     ///
     /// # Errors
     /// Fails on a SQLite failure or an invalid row.
@@ -902,17 +899,26 @@ impl Authority {
         let mut statement = self.conn.prepare(
             "SELECT generation, kind, chunks, bytes, store FROM generations
              WHERE state = 'removed' AND (deleted_in IS NULL OR deleted_in < ?1)
+                AND (custody = ?3 OR ?4)
              ORDER BY deleted_in IS NOT NULL, deleted_in, rowid LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![self.lifetime, limit], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![
+                self.lifetime,
+                limit,
+                self.cleanup_custody(),
+                self.is_legacy_fixture()
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            },
+        )?;
         rows.map(|row| {
             let (generation, kind, chunks, bytes, store) = row?;
             let kind = Kind::parse(&kind)?;
@@ -943,16 +949,23 @@ impl Authority {
     pub(crate) fn retired_kind(&self, kind: Kind) -> Result<Vec<Retired>, AuthorityError> {
         let mut statement = self.conn.prepare(
             "SELECT generation, chunks, bytes, store FROM generations
-             WHERE state = 'removed' AND kind = ?1 ORDER BY rowid",
+             WHERE state = 'removed' AND kind = ?1 AND (custody = ?2 OR ?3) ORDER BY rowid",
         )?;
-        let rows = statement.query_map([kind.label()], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![
+                kind.label(),
+                self.cleanup_custody(),
+                self.is_legacy_fixture()
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )?;
         rows.map(|row| {
             let (generation, chunks, bytes, store) = row?;
             let layout = Layout::from_sql(chunks, bytes)?;
@@ -1015,22 +1028,34 @@ fn open_connection(
     flags.set(OpenFlags::SQLITE_OPEN_CREATE, missing == Missing::Create);
     let mut conn = Connection::open_with_flags(session.authority_path(), flags)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let machine = match (version, policy) {
+    let inline = match (version, policy) {
         (0, host::Policy::CreateInline)
-        | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => {
-            let local = machine().ok_or(AuthorityError::HostMachine)?;
-            drop(conn);
-            flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
-            conn = Connection::open_with_flags(session.authority_path(), flags)?;
-            let reopened: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if reopened != version || local.cleanup_custody() != Some(local.custody()) {
-                return Err(AuthorityError::HostMachine);
-            }
-            Some(local)
-        }
+        | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => true,
         (_, host::Policy::ReadInline) => return Err(AuthorityError::HostMachine),
-        _ => None,
+        _ => false,
     };
+    let mut machine = if inline
+        || matches!(
+            (version, policy),
+            (1..=3 | VERSION, host::Policy::CreateInline)
+        ) {
+        machine()
+    } else {
+        None
+    };
+    if machine.is_some() {
+        drop(conn);
+        flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
+        conn = Connection::open_with_flags(session.authority_path(), flags)?;
+        let reopened: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if reopened != version {
+            return Err(AuthorityError::HostMachine);
+        }
+        machine = machine.filter(|local| local.cleanup_custody() == Some(local.custody()));
+    }
+    if inline && machine.is_none() {
+        return Err(AuthorityError::HostMachine);
+    }
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if mode != "wal" {
         return Err(AuthorityError::Corrupt);

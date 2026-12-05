@@ -389,6 +389,59 @@ async fn signed_out(base: &Base, mode: &str) -> Claude {
 const FOUND: [&str; 2] = ["--version", "auth status --json"];
 
 #[cfg(windows)]
+async fn disconnect_copied_claude(erase: bool) {
+    let source = Base::new("claude-source");
+    let mut claude = signed_out(&source, "out").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    assert!(claude.close(soon()).await);
+    let credential = source.owned().join("config").join("signed-in");
+
+    let copy = Base::new("claude-copied");
+    let config = copy.owned().join("config");
+    {
+        let _base = crate::platform::hold_chain(copy.0.path()).unwrap();
+        let _root = crate::platform::owner_only_dir(&copy.owned()).unwrap();
+        let _config = crate::platform::owner_only_dir(&config).unwrap();
+        std::fs::copy(&credential, config.join("signed-in")).unwrap();
+    }
+    let (host, _) = host(&copy, "out");
+    let mut claude = Claude::start(Lane::start(host).unwrap(), SignInStore::FileWithDacl);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    if erase {
+        assert!(claude.disconnect_for_erase());
+    } else {
+        claude.op(ConnectionOp::DisconnectClaudeCode);
+    }
+    settle(&mut claude).await;
+    assert!(!config.join("signed-in").exists());
+    assert_eq!(
+        copy.calls(),
+        [FOUND[0], FOUND[1], FOUND[0], FOUND[1]],
+        "the copy never calls the provider logout"
+    );
+    assert!(credential.exists());
+    if erase {
+        assert_eq!(claude.erase_signed_out(), Some(false));
+    }
+    assert!(claude.close(soon()).await);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn copied_claude_disconnect_is_local_only() {
+    disconnect_copied_claude(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn copied_claude_erase_is_local_only() {
+    disconnect_copied_claude(true).await;
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn connect_signs_in_once_however_often_it_is_asked() {
     let base = Base::new("connect-once");
@@ -448,14 +501,7 @@ async fn disconnect_while_signing_in_drops_the_sign_in_and_cleans_up_once() {
     assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
     assert_eq!(
         base.calls(),
-        [
-            FOUND[0],
-            FOUND[1],
-            "auth login",
-            "auth logout",
-            FOUND[0],
-            FOUND[1]
-        ]
+        [FOUND[0], FOUND[1], "auth login", FOUND[0], FOUND[1]]
     );
     assert!(!base.marker().exists());
 }
@@ -527,7 +573,7 @@ async fn while_cleanup_is_pending_find_and_connect_start_nothing() {
             .iter()
             .filter(|call| *call == "auth logout")
             .count(),
-        1
+        0
     );
     assert!(!base.marker().exists());
 }
@@ -598,14 +644,7 @@ async fn cancel_pressed_past_the_queue_then_disconnect_still_signs_out_and_clean
     assert_eq!(claude.view(), ClaudeCodeView::SignedOut { version: V });
     assert_eq!(
         base.calls(),
-        [
-            FOUND[0],
-            FOUND[1],
-            "auth login",
-            "auth logout",
-            FOUND[0],
-            FOUND[1]
-        ]
+        [FOUND[0], FOUND[1], "auth login", FOUND[0], FOUND[1]]
     );
     assert!(!base.marker().exists());
 }
@@ -664,7 +703,7 @@ async fn a_disconnect_the_lane_cant_take_marks_nothing_and_can_be_asked_again() 
             .iter()
             .filter(|call| *call == "auth logout")
             .count(),
-        1
+        0
     );
     assert!(!base.marker().exists());
 }
@@ -931,7 +970,7 @@ mod launches {
 
     /// S9.
     #[tokio::test]
-    async fn disconnect_revokes_before_its_logout() {
+    async fn disconnect_ends_the_launch_and_removes_the_local_sign_in() {
         let base = Base::new("launch-disconnect");
         let mut claude = ready(&base, "deaf").await;
         let mut launch = claude.launch(on(1)).expect("admitted");
@@ -942,10 +981,10 @@ mod launches {
         until("the Disconnect ended the launch", || control.is_ended()).await;
         settle(&mut claude).await;
         let calls = base.calls();
-        let question = calls.iter().position(|call| call.starts_with("-p "));
-        let logout = calls.iter().position(|call| call == "auth logout");
-        assert!(question < logout, "{calls:?}");
+        assert!(!calls.iter().any(|call| call == "auth logout"), "{calls:?}");
         assert_eq!(end(launch).await, Teardown::Done);
+        assert!(!base.marker().exists());
+        assert!(!base.owned().join("config").join("signed-in").exists());
         assert!(claude.close(soon()).await);
     }
 

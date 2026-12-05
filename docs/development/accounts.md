@@ -182,22 +182,17 @@ The vault writes only write-once generation names, `<service>/gen/<kind>/<genera
 bounded `account_targets(service)` inventory name what earlier builds wrote: host, sign-out
 marker, chatgpt/revoke manifests, and each record's two slots of 64 chunks, plus the active and
 staged Anthropic targets in their dot form. These are 262 exact targets, not a service-prefix
-match. Neither process reads or writes key bytes at these legacy names. Opens
-delete all 262 by exact name before their first sweep, and a refused delete waits for the next
-open. The pass repeats at each open until a clean pass in any open after the first one ends
-it, recorded in credentials.db's `control` row; after that each open deletes only the
-legacy staging name as defense against earlier writers. Anyone signed in on an earlier build sees Signed out and
-connects again, and the revocations it still owed are dropped unsent.
+match. Ordinary opens don't read, write or delete legacy names, including the fixed staging
+name: no per-profile custody was recorded for them.
 
-A macOS `first-light` brain replaces that deletion pass in its store, so the shared vault is
-unchanged. Its parent-bound preflight, once the pair is authenticated and before any store or
+A macOS `first-light` brain has a parent-bound preflight, once the pair is authenticated and before any store or
 account opens, checks each of the 262 names by exact selector with a no-UI context and status
 alone, never asking for data or attributes back, and asks the start's `live` check (parent,
 session, clock) before each one. Only `errSecItemNotFound` is absence. A present item or any
 other answer refuses with `CredentialStoreError::Legacy`, which the start answers as `Busy` (75).
 A no from `live` refuses too, but the start answers an observed cancellation as `Refused` (76),
-and it asks `live` again once the check returns. The first answer is latched for the process. Admitting the store for the vault reads that latch, and the vault's
-deletes of those names are answered by it and never made.
+and it asks `live` again once the check returns. The first answer is latched for the process.
+Admitting the store for the vault reads that latch.
 
 Instance capabilities use keyring instead: `instance_entry(session)` formats the account
 `capability-<u32>` with the session ID in decimal.
@@ -1188,8 +1183,8 @@ Ordinary startup sweeps only generations recorded as removed by the authority it
 under the profile lock. It does not enumerate generation names or use owner stamps to
 decide what to delete. A path stamp is not a profile ID: a missing database may have
 moved or be temporarily unavailable, and a different profile can reuse its old path.
-Untracked generation names are left alone whether or not they have a stamp. Cleanup of
-fixed legacy names and staged paste names is unchanged.
+Untracked generation names and fixed legacy names are left alone whether or not they have a
+stamp. A fresh paste plan can clean up the exact candidate it minted, not a copied one.
 
 Remove credentials while the profile's authority is still available. Deleting only the profile
 folder can leave untracked entries in the per-user store, and enough abandoned entries can
@@ -1204,8 +1199,17 @@ UUID before the first sign-in and keep it in the profile's SQLite database. The 
 authenticate requests, so storing it here doesn't make an exception to the credential-store
 rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
 store. Deleting the profile removes its inline host ID without leaving a host entry behind.
-Existing v1–v5 authorities keep their credential-store host and current cleanup behavior.
-macOS keeps the legacy authority path and credential-store host.
+Existing v1–v5 authorities keep their credential-store host and readable sign-ins. Ordinary
+opens never assign custody to an existing row. New generation rows record the held Windows
+file custody when available; only matching rows can be swept, including GitHub's per-kind
+sweep. A copy can drop or replace its own references without deleting the source's names.
+Without native proof (including on macOS), local retirement still works.
+
+A new OS-store generation doesn't make an inherited OAuth token safe to revoke. V5 ChatGPT
+cleanup drops local references, leaves revocation unconfirmed, and never starts a provider
+revocation, even when a list or a token in memory was waiting for one. Unrevokable list entries
+don't block a new sign-in. This is a cleanup guarantee, not isolation for active use of copied
+rotating tokens. Fresh v6 profiles have the separate host and quarantine rules below.
 
 One random non-secret anchor per user and product edition is stored in a local folder
 outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
@@ -1255,9 +1259,8 @@ stays owed. It is `Clean` only when that pass finds nothing it may still owe and
 is Swept; the caller records that proof before it deletes `credentials.db`. A missing authority
 is never recreated.
 
-Only a v6 authority can prove that what it deletes is its own. Every copy of a v5 profile's folder
-holds the same generation rows, and nothing in the file, its rows or the names tells the original
-from a copy, so erasing a copy would delete the sign-ins the original still uses. The credential
+Only a v6 authority is eligible for profile erase. Existing v5 rows have no custody, so a v5
+profile can't prove that all records under its authority are its own. The credential
 worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses
 before it signs anything out or records the erase: `TooOld` on a v5 profile, for which the shell
 has text saying an older version made it, it can't be erased and to start a fresh profile (shown

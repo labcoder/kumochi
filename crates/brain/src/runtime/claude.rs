@@ -76,8 +76,6 @@ pub(crate) struct Claude {
     again: bool,
     /// A Disconnect is still to finish.
     cleaning: bool,
-    /// Whether the last Disconnect's own sign-out exited cleanly; none since Delete everything's.
-    logged_out: Option<bool>,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
@@ -194,7 +192,6 @@ impl Claude {
             recheck: None,
             again: false,
             cleaning: false,
-            logged_out: None,
             cancelled: None,
             launches: Vec::new(),
             warm: None,
@@ -293,7 +290,7 @@ impl Claude {
                 self.begin(Work::Cleanup);
             }
             (true, true) => {
-                self.begin(Work::Disconnect { logout: false });
+                self.begin(Work::Disconnect);
             }
             (true, false) => {
                 if self.begin(Work::Version) && !matches!(self.view, ClaudeCodeView::Ready { .. }) {
@@ -330,10 +327,9 @@ impl Claude {
             }
             // A Disconnect the lane can't take leaves nothing marked, so it may be asked again.
             ConnectionOp::DisconnectClaudeCode if signs_in && self.finds && !self.cleaning => {
-                // Before the Disconnect is queued, so the lane ends every launch before it signs
-                // out.
+                // End every launch before the lane deletes the local connection.
                 self.revoke_all();
-                self.cleaning = self.begin(Work::Disconnect { logout: true });
+                self.cleaning = self.begin(Work::Disconnect);
                 if self.cleaning {
                     self.view = ClaudeCodeView::CleanupPending;
                 }
@@ -342,25 +338,16 @@ impl Claude {
         }
     }
 
-    /// Delete everything's Disconnect, which signs Claude Code out before its folder goes. False
-    /// when a sign-in may be left that it couldn't start on: there's no lane to sign out with, or
-    /// the lane refused the job.
+    /// Delete everything's local Disconnect. False when there's no lane or it refused cleanup.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        self.logged_out = None;
         self.op(ConnectionOp::DisconnectClaudeCode);
         self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
-    /// Whether the Disconnect has ended, and whether Claude Code confirmed its sign-out; `None`
-    /// while it runs. With none started there was nothing to sign out.
+    /// Waits for local Disconnect but never confirms a FileWithDacl provider sign-out: the CLI
+    /// cannot prove custody of the session it would end.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
-        if !self.cleaning {
-            Some(self.logged_out != Some(false))
-        } else if self.out.is_none() {
-            Some(false)
-        } else {
-            None
-        }
+        (!self.cleaning || self.out.is_none()).then_some(self.sign_in != SignInStore::FileWithDacl)
     }
 
     /// A lane result and, for a failed question, its terminal before the sign-out is published.
@@ -406,9 +393,8 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed { logged_out }) => {
+            Ok(Outcome::Removed) => {
                 self.cleaning = false;
-                self.logged_out = Some(logged_out);
                 if self.finds {
                     self.again = true;
                 } else {
@@ -419,7 +405,7 @@ impl Claude {
         }
         self.out = None;
         if leftover {
-            self.cleaning = self.begin(Work::Disconnect { logout: false });
+            self.cleaning = self.begin(Work::Disconnect);
             if self.cleaning {
                 self.view = ClaudeCodeView::CleanupPending;
             }

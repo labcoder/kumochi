@@ -7,6 +7,40 @@ use crate::connections::clock::FixedClock;
 use crate::connections::http_client::{Http, Request, Response};
 use crate::connections::oauth::{LaunchError, LaunchTarget};
 
+#[tokio::test]
+async fn an_unproved_revocation_does_not_open_the_provider_connection() {
+    use crate::connections::records::Origin;
+
+    for kind in [Opened::Nothing, Opened::V5] {
+        let opened = OpenedVault::default();
+        opened.set(kind);
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let entry = Secret::new(Revocable {
+            client_id: "fixture-client".to_owned().into(),
+            refresh_token: "fixture-refresh".to_owned().into(),
+            added_at: 0,
+            origin: Origin::Exchange,
+        });
+        let readiness = Arc::new(AtomicBool::new(false));
+        let opened_http = Arc::clone(&readiness);
+        let http: HttpFactory = Arc::new(move || {
+            opened_http.store(true, Ordering::Release);
+            Err(HttpError::Configuration)
+        });
+        revoke_task(
+            opened,
+            vec![entry],
+            Instant::now() + Duration::from_secs(5),
+            [Duration::ZERO; 2],
+            http,
+            send,
+        )
+        .await;
+        assert!(!readiness.load(Ordering::Acquire), "{kind:?}");
+        assert!(matches!(receive.try_recv(), Ok(Input::Revoked(entries)) if entries.is_empty()));
+    }
+}
+
 struct Counted(Arc<AtomicBool>);
 
 impl Http for Counted {
@@ -337,7 +371,10 @@ async fn refresh_and_revocation_time_out_before_a_held_factory_can_dispatch() {
                 )
                 .await;
             } else {
+                let opened = OpenedVault::default();
+                opened.set(Opened::V6);
                 revoke_task(
+                    opened,
                     Vec::new(),
                     deadline,
                     OAuthTuning::default().backoff,

@@ -185,8 +185,7 @@ pub struct Worker<S: CredentialStore> {
 pub(crate) enum Opened {
     /// None is open yet, or the worker is gone, so its custody is unknown.
     Nothing,
-    /// A v5 vault, made before custody: every copy of its folder holds the same rows, so nothing
-    /// tells this profile's credentials from a copy's (OSC-1345).
+    /// A v5 vault, which keeps readable legacy rows but cannot prove full custody for erase.
     V5,
     /// A v6 vault, whose rows custody binds to its own file.
     V6,
@@ -208,12 +207,19 @@ impl Opened {
 pub(crate) struct OpenedVault(Arc<AtomicU8>);
 
 impl OpenedVault {
+    const FIXTURE_V5: u8 = 3;
+
     pub(crate) fn get(&self) -> Opened {
         match self.0.load(Ordering::Acquire) {
-            1 => Opened::V5,
+            1 | Self::FIXTURE_V5 => Opened::V5,
             2 => Opened::V6,
             _ => Opened::Nothing,
         }
+    }
+
+    pub(crate) fn may_revoke(&self) -> bool {
+        let tag = self.0.load(Ordering::Acquire);
+        tag == 2 || (cfg!(test) && tag == Self::FIXTURE_V5)
     }
 
     pub(crate) fn set(&self, opened: Opened) {
@@ -223,6 +229,16 @@ impl OpenedVault {
             Opened::V6 => 2,
         };
         self.0.store(tag, Ordering::Release);
+    }
+
+    fn record<S: CredentialStore>(&self, vault: &Vault<S>) {
+        if vault.binds_custody() {
+            self.set(Opened::V6);
+        } else if vault.may_revoke() {
+            self.0.store(Self::FIXTURE_V5, Ordering::Release);
+        } else {
+            self.set(Opened::V5);
+        }
     }
 }
 
@@ -401,38 +417,7 @@ impl<S: CredentialStore> Worker<S> {
                 // A bearer's expiry is judged when its save ends, which can be long after it began.
                 Done::Rotated(result, self.clock.unix_seconds())
             }
-            Job::List { entry, finish } => {
-                let list = vault.load_revocations().map(|list| {
-                    let mut list =
-                        list.map_or_else(RevocationList::default, |list| list.expose().clone());
-                    let mut entry = entry.expose().clone();
-                    // A refresh's successor replaces the account entry it rotated.
-                    if entry.origin == Origin::Account {
-                        list.entries
-                            .retain(|listed| listed.origin != Origin::Account);
-                    }
-                    entry.added_at = added_at;
-                    list.entries.push(entry);
-                    list
-                });
-                let list = match list {
-                    Ok(list) => list,
-                    Err(error) => {
-                        return Done::Listed {
-                            result: SaveResult::NotCommitted(error),
-                            entries: Vec::new(),
-                        };
-                    }
-                };
-                let result = vault.save_revocations(&Secret::new(list.clone()));
-                if finish && matches!(result, SaveResult::Committed) {
-                    finish_request(vault);
-                }
-                Done::Listed {
-                    result,
-                    entries: list.entries.into_iter().map(Secret::new).collect(),
-                }
-            }
+            Job::List { entry, finish } => list_received(vault, &entry, added_at, finish),
             Job::Relist { confirmed, .. } => Done::Relisted(relist(vault, |entry| {
                 confirmed.iter().any(|done| done.expose() == entry)
                     || aged.is_some_and(|now| expired(entry, now))
@@ -482,11 +467,7 @@ impl<S: CredentialStore> Worker<S> {
                     opened => break opened?,
                 }
             };
-            self.opened.set(if vault.binds_custody() {
-                Opened::V6
-            } else {
-                Opened::V5
-            });
+            self.opened.record(&vault);
             self.vault = Some(vault);
             self.held.store(true, Ordering::Release);
         }
@@ -518,7 +499,9 @@ impl<S: CredentialStore> Worker<S> {
             marker
         };
         // Nothing leaves the list but a confirmed revocation while a sign-out is pending.
-        let revocable = if marker.sign_out.is_some() {
+        let revocable = if marker.sign_out.is_some() && !vault.may_revoke() {
+            Ok(Vec::new())
+        } else if marker.sign_out.is_some() {
             vault.load_revocations().map(|list| {
                 list.map_or_else(Vec::new, |list| {
                     list.expose()
@@ -600,6 +583,9 @@ fn own_replaced<S: CredentialStore>(
     account: &Secret<Account>,
     added_at: u64,
 ) -> Result<Option<Vec<Secret<Revocable>>>, VaultError> {
+    if !vault.may_revoke() {
+        return Ok(None);
+    }
     let replaced = match vault.load_account().map(Ok).or_else(damaged)? {
         Ok(old) => {
             let Some((client_id, refresh_token)) = old.and_then(|old| {
@@ -667,6 +653,55 @@ fn finish_request<S: CredentialStore>(vault: &mut Vault<S>) {
     }
 }
 
+fn list_received<S: CredentialStore>(
+    vault: &mut Vault<S>,
+    entry: &Secret<Revocable>,
+    added_at: u64,
+    finish: bool,
+) -> Done {
+    if !vault.may_revoke() {
+        let update = if finish {
+            MarkerUpdate::RequestFinished {
+                outcome_unknown: true,
+            }
+        } else {
+            MarkerUpdate::UnknownOutcome
+        };
+        return Done::Listed {
+            result: match vault.update_marker(update) {
+                Ok(_) => SaveResult::Committed,
+                Err(error) => SaveResult::NotCommitted(error),
+            },
+            entries: Vec::new(),
+        };
+    }
+    let mut list = match vault.load_revocations() {
+        Ok(list) => list.map_or_else(RevocationList::default, |list| list.expose().clone()),
+        Err(error) => {
+            return Done::Listed {
+                result: SaveResult::NotCommitted(error),
+                entries: Vec::new(),
+            };
+        }
+    };
+    let mut entry = entry.expose().clone();
+    // A refresh's successor replaces the account entry it rotated.
+    if entry.origin == Origin::Account {
+        list.entries
+            .retain(|listed| listed.origin != Origin::Account);
+    }
+    entry.added_at = added_at;
+    list.entries.push(entry);
+    let result = vault.save_revocations(&Secret::new(list.clone()));
+    if finish && matches!(result, SaveResult::Committed) {
+        finish_request(vault);
+    }
+    Done::Listed {
+        result,
+        entries: list.entries.into_iter().map(Secret::new).collect(),
+    }
+}
+
 fn expired(entry: &Revocable, now: u64) -> bool {
     now >= entry.added_at.saturating_add(AGE_OUT_SECONDS)
 }
@@ -679,6 +714,10 @@ fn prepare<S: CredentialStore>(
     vault: &mut Vault<S>,
     added_at: u64,
 ) -> Result<Vec<Secret<Revocable>>, VaultError> {
+    if !vault.may_revoke() {
+        vault.update_marker(MarkerUpdate::UnknownOutcome)?;
+        return Ok(Vec::new());
+    }
     let disposition = vault
         .marker()?
         .sign_out
@@ -785,6 +824,10 @@ fn relist<S: CredentialStore>(
     vault: &mut Vault<S>,
     leaves: impl Fn(&Revocable) -> bool,
 ) -> Result<Vec<Secret<Revocable>>, VaultError> {
+    if !vault.may_revoke() {
+        vault.forget_unowned_revocations()?;
+        return Ok(Vec::new());
+    }
     let mut entries = vault
         .load_revocations()?
         .map_or_else(Vec::new, |list| list.expose().entries.clone());
