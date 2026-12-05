@@ -644,8 +644,8 @@ unlisted verified account once; it doesn't retry a refused send or cross a repla
 GitHub Disconnect can supersede a repository check. While its answer is pending the model
 offers no repositories. For the device flow, display the current code from the model, then
 resolve Copy at the click using the current monotonic time; don't cache the code for clipboard
-use. NativeShell owns the actual clipboard write and expiry refresh. The view and its mount
-follow on Rez after D6b's shared Settings view; Welcome and sign-in flows are unchanged here.
+use. The NativeShell follow-up owns the actual clipboard write and expiry refresh. Welcome
+and sign-in flows are unchanged here.
 
 ## Claude Code
 

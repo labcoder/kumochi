@@ -310,12 +310,13 @@ stateDiagram-v2
     Finding --> Failed: discovery failed
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect
-    SigningIn --> CleanupPending: Cancel, then a Status not signed in or failing
+    SigningIn --> Disconnecting: Cancel, then a Status not signed in or failing
     SigningIn --> Ready: login ends, or Cancel after it saved a sign-in, then Status
-    Ready --> CleanupPending: Disconnect
-    SigningIn --> CleanupPending: Disconnect
-    CleanupPending --> SignedOut: folder and marker gone, then Version and Status
-    CleanupPending --> CleanupPending: Look again retries, but cleanup still cannot finish
+    Ready --> Disconnecting: Disconnect
+    SigningIn --> Disconnecting: Disconnect
+    Disconnecting --> SignedOut: folder and marker gone, then Version and Status
+    Disconnecting --> CleanupPending: cleanup cannot finish
+    CleanupPending --> Disconnecting: retry cleanup
     SigningIn --> Unavailable: a call's processes can't be confirmed ended
     Ready --> Unavailable: a call's processes can't be confirmed ended
 ```
@@ -349,7 +350,7 @@ stateDiagram-v2
   Disconnect left is taken only if it's a plain file with no other name that passes the folder
   checks through its handle. It flushes the marker, runs `auth logout`, and deletes the folder,
   then the marker. If the marker can't be made or taken, nothing is signed out or deleted and the
-  view is `CleanupPending`. A sign-out that exits nonzero, fails to start or is refused by policy
+  wire view is `Disconnecting`. A sign-out that exits nonzero, fails to start or is refused by policy
   still ends in the deletion. One whose processes can't be confirmed ended leaves the lane stuck,
   with the folder in place and the marker down. A second Disconnect while one is pending is
   ignored; one the lane can't queue marks nothing and may be asked again.

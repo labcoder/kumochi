@@ -20,10 +20,19 @@ impl ClaudeAccounts {
         if current != Some(generation) {
             return false;
         }
-        if self.generation == Some(generation)
-            && self.waiting == Some(ConnectionOp::DisconnectClaudeCode)
-            && matches!(view, ClaudeCodeView::Ready { .. })
-        {
+        let before_cleanup = matches!(
+            (self.waiting, self.view, view),
+            (
+                Some(ConnectionOp::DisconnectClaudeCode),
+                _,
+                ClaudeCodeView::Ready { .. }
+            ) | (
+                Some(ConnectionOp::FindClaudeCode),
+                Some(ClaudeCodeView::CleanupPending),
+                ClaudeCodeView::CleanupPending
+            )
+        );
+        if self.generation == Some(generation) && before_cleanup {
             return true;
         }
         self.generation = Some(generation);

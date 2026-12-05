@@ -1077,10 +1077,12 @@ impl Brain {
         ControlToShell::Connections(ConnectionsView {
             anthropic: self.account.connections.anthropic(),
             anthropic_revision: self.account.connections.anthropic_revision(),
-            claude_code: if matches!(self.claude.out, Some(Work::Disconnect { .. })) {
-                ClaudeCodeView::Disconnecting
-            } else {
-                self.claude.view()
+            claude_code: match (self.claude.out, self.claude.view()) {
+                (Some(Work::Disconnect { .. }), _)
+                | (Some(Work::Cleanup), ClaudeCodeView::CleanupPending) => {
+                    ClaudeCodeView::Disconnecting
+                }
+                (_, view) => view,
             },
         })
     }

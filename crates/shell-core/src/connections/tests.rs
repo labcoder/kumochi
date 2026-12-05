@@ -280,7 +280,19 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
         }
     ));
     model.receive(
-        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        &claude(CURRENT, ClaudeCodeView::CleanupPending, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::Disconnecting, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::TurnedOff, KeyView::Missing),
         now,
         unexpected,
     );
