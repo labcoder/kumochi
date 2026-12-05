@@ -1167,9 +1167,25 @@ kept. The pin is written in three `[workspace.dependencies]` entries in the root
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
 
-The backend has one feature on, `shader`, for Kumo. It brings NativeShell's `nsh-gpu` and the
-wgpu 29 stack the renderer crate already builds (the same vendored `wgpu-core`), with
-`pollster`; the lock gains seven packages and no new licence.
+The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
+removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
+An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
+
+Only `nsh-engine` and `nsh-platform-windows` are carried, under `vendor/`. Their published
+0.8.0 packages identify the same `9a8afffa` source revision. Each `patch.diff` records the
+changes from that package, including restoring its NativeShell sibling dependencies to the
+same git revision. The root patches the existing `longbridge/nsh` source rather than adding
+a fork. `cargo xtask check-vendor` checks both resolved paths and both patch records. On an
+upgrade, re-vendor both packages and their Apache licence, reapply or retire the patches,
+and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
+gallery and compatibility fixtures live.
+
+A Windows surface which loses its shader renderer publishes shaders unavailable. Kumo's
+plain pose stays mounted while the worker proves a replacement. Only confirmed Direct3D
+removal can admit one independent device on the same adapter; a core-only loss, failed proof
+or second loss refuses shaders until restart. A fresh window cannot reset that admission.
+Restoring availability waits for the surface to apply the fallback and for the new device
+to return the expected bytes from a GPU copy.
 
 Move all three together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.

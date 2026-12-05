@@ -1031,10 +1031,27 @@ references (including the HAL adapter) drop, the default singleton can open agai
 adapter LUID. That is different from recovering while unproved work is retained: the default
 singleton cannot be reopened then. Last-queue teardown fails pending map and compaction
 requests without mapping anything, and drops work-done callbacks without calling them. A
-poll on a removed device whose queue stays alive still does not answer pending maps; the
-drawing stage maps no buffer outside tests.
+work-done callback has no error argument: callers which also need notification on failure
+must observe device loss separately. A poll on a removed device whose queue stays alive still
+does not answer pending maps; the drawing stage maps no buffer outside tests.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
 dropping the copy once upstream has them.
+
+Queue quarantine alone does **not** reopen NativeShell's shader renderer. Enabling in-process
+shader recovery requires a renderer paired with this core (or an equivalent upstream fix).
+Its replacement must be distinct from the removed device, on the same adapter LUID, and must
+execute a copy and return the expected nonzero bytes before the shell uses it. A core loss
+without confirmed native removal, a refused replacement, or a replacement itself lost during
+proof cannot count as recovery. When shaders are unavailable, Kumo's plain pose is four
+opaque body pieces and two eyes; it does not depend on a GPU readback.
+
+The bound is on **recovery admissions**, not on driver bytes. One drawing device and one
+shader device live at loss can each become one retained device plus one live replacement.
+If both replacements are lost with work unproved, that is up to two retained per owner and
+no further recovery until restart. Already-live shader renderers for other windows may also
+strand; they share the shader owner's one replacement, not one replacement per window.
+Memory depends on the live work and view sizes. Three BGRA textures alone can occupy
+`3 × width × height × 4` bytes per shared frame set, before the fence, heaps and driver state.
 
 ## The label sheet
 

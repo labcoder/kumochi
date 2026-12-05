@@ -21,7 +21,7 @@ pub use event::{
 pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 #[cfg(all(test, windows))]
-pub(crate) use gpu::shader_device;
+pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(any(windows, test))]
@@ -36,7 +36,7 @@ pub(crate) use platform::Timer;
 pub(crate) use platform::{Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{
-    Visual, Watch, Window, Woke, dispatch, join, leave, probe, read_source, refresh, remove, wait,
+    Visual, Window, Woke, dispatch, join, leave, probe, read_source, refresh, wait,
 };
 #[cfg(test)]
 pub(crate) use show::Geometry;

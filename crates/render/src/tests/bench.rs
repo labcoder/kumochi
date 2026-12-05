@@ -513,10 +513,7 @@ fn the_drawing_device_across_a_host_s_life() {
     let frames: Vec<_> = views.iter().map(fixture::sample).collect();
     probe::memory();
     sample("start");
-    let shader = shader_device(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        ..Default::default()
-    });
+    let shader = shader_device();
     thread::sleep(SETTLE);
     sample("shader");
     let (route, through) = sync_channel(9);
