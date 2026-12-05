@@ -167,12 +167,22 @@ fn quitting_hands_back_only_a_waiting_source_and_unavailable_hides_lost_words_no
 fn an_answered_hold_hands_its_run_to_the_ended_receipt() {
     let (mut state, _gate) = holding(Source::Sent);
     let (run, thread) = (RunId(11), ThreadId(7));
-    let think = state.run_state(
+    let named = state.run_state(
         run,
         thread,
-        Phase::Thinking,
+        Phase::Transcribing,
         &hold_step(HoldState::Adopted(GestureId(1))),
     );
+    assert_eq!(named, RunStep::None);
+    let progress = Applied {
+        visible: true,
+        ..Applied::default()
+    };
+    assert_eq!(
+        state.run_state(RunId(12), thread, Phase::Thinking, &progress),
+        RunStep::None
+    );
+    let think = state.run_state(run, thread, Phase::Thinking, &progress);
     assert_eq!(think, RunStep::Thinking);
     let answer = state.run_state(
         run,

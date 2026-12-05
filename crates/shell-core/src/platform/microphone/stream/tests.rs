@@ -16,6 +16,7 @@ const GESTURE: GestureId = GestureId(1);
 struct Borrowed<'a> {
     status: PacketStatus,
     gate: &'a CollectionGate,
+    bytes: &'a [u8],
     returned: Result<(), MicError>,
 }
 
@@ -25,7 +26,7 @@ impl Packet for Borrowed<'_> {
     }
 
     fn samples(&self) -> Result<Option<&[u8]>, MicError> {
-        Ok(Some(&[17, 29]))
+        Ok(Some(self.bytes))
     }
 
     fn release(self) -> Result<(), MicError> {
@@ -36,17 +37,16 @@ impl Packet for Borrowed<'_> {
 
 #[test]
 fn only_a_staged_and_returned_packet_counts_as_collected() {
-    for (captured_at, returned, expected, kept) in [
-        (9, Ok(()), Ok([].as_slice()), 0),
-        (10, Ok(()), Ok([17, 29].as_slice()), 1),
-        (0, Ok(()), Err(MicError::Timestamp), 0),
-        (0, Err(MicError::Unconfirmed), Err(MicError::Unconfirmed), 0),
-        (
-            10,
-            Err(MicError::Unconfirmed),
-            Err(MicError::Unconfirmed),
-            0,
-        ),
+    let bytes: &[u8] = &[17, 29];
+    let unknown = MicError::Unconfirmed;
+    for (captured_at, frames, samples, returned, expected, kept) in [
+        (9, 1, bytes, Ok(()), Ok([].as_slice()), 0),
+        (10, 1, bytes, Ok(()), Ok([17, 29].as_slice()), 1),
+        (0, 1, bytes, Ok(()), Err(MicError::Timestamp), 0),
+        (0, 1, bytes, Err(unknown), Err(unknown), 0),
+        (10, 1, bytes, Err(unknown), Err(unknown), 0),
+        (10, 2, &[17, 29, 7, 8], Ok(()), Err(MicError::Overflow), 0),
+        (10, 1, &[17], Ok(()), Err(MicError::Overflow), 0),
     ] {
         let gate = CollectionGate::default();
         let token = gate.arm(GESTURE).unwrap();
@@ -59,13 +59,14 @@ fn only_a_staged_and_returned_packet_counts_as_collected() {
         let mut scratch = [0, 0];
         let packet = Borrowed {
             status: PacketStatus {
-                frames: 1,
+                frames,
                 position: 0,
                 captured_at,
                 discontinuity: false,
                 timestamp_error: false,
             },
             gate: &gate,
+            bytes: samples,
             returned,
         };
         let result = copy_packet(
@@ -80,7 +81,8 @@ fn only_a_staged_and_returned_packet_counts_as_collected() {
         assert_eq!(
             result.map(|copied| &scratch[..copied]),
             expected,
-            "capture timestamp {captured_at}"
+            "capture timestamp {captured_at}, {frames} frames, {} bytes",
+            samples.len(),
         );
         assert_eq!(token.mode(&session, Instant::now()), Ok(Mode::Release));
         assert_eq!(boundary.kept_frames, kept);

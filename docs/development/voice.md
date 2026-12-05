@@ -1607,9 +1607,10 @@ and precedes any copy, which opens only afterwards under the same claim. Thinkin
 opens the ordinary answer panel without activation or injected focus input, and re-places a
 resting drawing clear of it before the next paint. Answering hands off to ordinary Runs. Only a
 run's first state carries its origin. Runs owns the handoff and reports adoption, ending or
-refusal to shared voice state. Voice keeps the adopted run's receipt for delayed Esc and word
-recovery; it cannot adopt a run from the origin on its own. Answering, Done, Failed or
-Interrupted end the hold without a speech notice, since the run's own error or stop speaks for it.
+refusal to shared voice state. Voice keeps the adopted run's receipt for later progress,
+delayed Esc and word recovery; it cannot adopt a run from the origin on its own. Answering,
+Done, Failed or Interrupted end the hold without a speech notice, since the run's own error
+or stop speaks for it.
 If Runs refuses the matching first state, the hold leaves Transcribing, shows the existing
 failure notice and returns Esc to the ordinary order. A numeric fence and a Stop already sent
 for a run not yet named both refuse its adoption; no second Stop is sent. The individual

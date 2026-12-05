@@ -118,10 +118,11 @@ present with the format it opened with) and its own pump, which collects until
 release or failure. An adapter that borrows packets supplies the native buffer,
 timing metadata and release operation. Shared `copy_packet` checks the capture
 edge, stages a bounded copy, and releases the buffer even for rejected packets.
-A failed release takes precedence over the packet's own verdict. Only a copied,
-successfully released packet counts toward loss accounting or goes to the
-packetizer. On Windows only the calls to WASAPI, flag mapping and polling stay
-in the adapter. Finalization proceeds in order:
+The staging helper returns a release failure before its packet verdict.
+Finalization still keeps a latched boundary fault unless teardown is unconfirmed.
+Only a copied, successfully released packet counts toward loss accounting or
+goes to the packetizer. On Windows the calls to WASAPI, flag mapping and polling
+stay in the adapter. Finalization proceeds in order:
 
 1. A stream that failed to open because release revoked it is an empty release.
    Any other open failure discards.
@@ -215,8 +216,10 @@ changes nothing. The block reads the buffer count from the list's header before
 it touches a buffer, and anything but one buffer of the pinned channels and
 cycle size sets a sticky `Format` fault. A valid cycle counts as progress; only
 while collecting is it copied, under both of the batch copy's authorization
-checks, and only then does a full ring set a sticky `Overflow` fault. The block
-is reachable only as a raw pointer for the device's IO-proc registration, which
+checks, and only then does a full ring set a sticky `Overflow` fault. A filled
+slot has already passed admission: normal key-up bars new copies, but does not
+by itself discard slots committed before it. The block is reachable only as a
+raw pointer for the device's IO-proc registration, which
 the HAL capture change adds; until then nothing registers it.
 
 ## Evidence

@@ -561,18 +561,21 @@ impl State {
                 session: hold.stamp.session,
             };
         }
-        let Some(hold) = self
-            .pending
-            .as_ref()
-            .filter(|hold| hold.terminal.is_none() && adopted == Some(hold.token.gesture()))
-        else {
+        let Some(hold) = self.pending.as_ref().filter(|hold| hold.terminal.is_none()) else {
             return RunStep::None;
         };
+        let thinking = phase == Phase::Thinking
+            && applied.visible
+            && hold
+                .run
+                .is_some_and(|tail| tail.run == run && tail.thread == thread);
+        if adopted != Some(hold.token.gesture()) && !thinking {
+            return RunStep::None;
+        }
         if !matches!(hold.source, Source::Sent) {
             return RunStep::BeforeStop;
         }
         match applied.hold {
-            Some(HoldState::Adopted(_)) if phase == Phase::Thinking => RunStep::Thinking,
             // Speech input finished once the run exists; its own error or stop speaks for it.
             Some(HoldState::Ended(gesture)) => {
                 self.ended = Some((gesture, hold.run));
@@ -580,6 +583,7 @@ impl State {
                 self.status = None;
                 RunStep::Answered(gesture)
             }
+            _ if thinking => RunStep::Thinking,
             _ => RunStep::None,
         }
     }

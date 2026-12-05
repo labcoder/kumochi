@@ -3187,9 +3187,11 @@ fn a_hold_run_stopped_before_naming_releases_escape(cx: &mut TestAppContext) {
     });
     run_state(&owner, 1, Phase::Thinking, origin, cx);
     run_state(&owner, 1, Phase::Interrupted, None, cx);
-    owner.read_with(cx, |owner, _| {
+    owner.update(cx, |owner, _| {
         assert_eq!(owner.voice_escape_owner(), None);
         assert_eq!(owner.voice.state.status, Some(Text::HoldFailed));
+        let revoked = owner.voice.state.revoked(GestureId(1)).unwrap();
+        assert_eq!(revoked.settle(&mut owner.voice.state, Some(RunId(1))), None);
     });
     assert!(!esc_held(&owner, cx));
     assert_eq!(
