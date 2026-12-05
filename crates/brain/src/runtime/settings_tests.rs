@@ -223,6 +223,41 @@ async fn shortcut_save_and_reset_are_answered_in_order_after_persistence() {
 }
 
 #[tokio::test]
+async fn an_uncertain_shortcut_remains_unverified_on_a_new_pair_to_the_same_brain() {
+    let scratch = Scratch::new("settings-uncertain-shortcut");
+    let mut brain = test_support::brain(&scratch, "");
+    let chord = ShortcutChord::new(1, Some(6)).expect("left Ctrl and F6");
+    let release = brain.hold_config_write();
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        assert_eq!(shell.settled().await.shortcut, ShortcutView::Default);
+        shell.scenes().await;
+        shell.send(&op(SettingsOp::SetShortcut(Some(chord)))).await;
+        release.send(Gate::Unconfirmed).expect("held write");
+        assert_eq!(shell.error().await, ErrorKey::SettingsRefused);
+        assert_eq!(shell.answer().await.shortcut, ShortcutView::Unverified);
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+
+    let ((control, data), mut shell) = duplex();
+    let client = async {
+        assert_eq!(shell.settled().await.shortcut, ShortcutView::Unverified);
+        shell.scenes().await;
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    assert_eq!(
+        scratch.config().view().shortcut,
+        ShortcutView::Custom(chord)
+    );
+}
+
+#[tokio::test]
 async fn a_held_write_never_holds_up_stop_and_the_changes_behind_it_wait() {
     let scratch = Scratch::new("settings-held");
     let mut brain = test_support::brain(&scratch, "0 text a\n5000 text never");

@@ -1,4 +1,5 @@
-use super::{Event, Key, Modifier, Reduction, Shortcut};
+use super::capture::{Capture, Outcome};
+use super::{Event, Key, Modifier, Practice, Practiced, Reduction, Shortcut};
 use crate::input::{Edge, Effect, Gesture, PhysicalKey, TalkHeld};
 use kumochi_protocol::message::ShortcutChord;
 use std::time::{Duration, Instant};
@@ -61,6 +62,119 @@ fn ctrl_f6(t: Instant) -> Shortcut {
         LISTENING
     );
     shortcut
+}
+
+#[test]
+fn capture_waits_for_every_release_and_does_not_count_repeats() {
+    let mut capture = Capture::default();
+    for (event, outcome) in [
+        (key(CTRL, 1, Edge::Down, &[1]), None),
+        (Event::Neutral, None),
+        (key(CTRL, 1, Edge::Down, &[1]), None),
+        (key(F6, 2, Edge::Down, &[1, 2]), None),
+        (key(F6, 2, Edge::Down, &[1, 2]), None),
+        (key(CTRL, 1, Edge::Up, &[2]), None),
+        (
+            key(F6, 2, Edge::Up, &[]),
+            Some(Outcome::Accepted(ShortcutChord::new(1, Some(6)).unwrap())),
+        ),
+        (Event::Uncertain, None),
+    ] {
+        assert_eq!(capture.observe(event), outcome);
+    }
+}
+
+#[test]
+fn capture_refuses_the_final_combination_and_stays_refused() {
+    let shift = Key::Modifier(Modifier::LeftShift);
+    for edges in [
+        &[key(CTRL, 1, Edge::Down, &[1]), key(CTRL, 1, Edge::Up, &[])][..],
+        &[
+            key(CTRL, 1, Edge::Down, &[1]),
+            key(ALT, 2, Edge::Down, &[1, 2]),
+            key(shift, 3, Edge::Down, &[1, 2, 3]),
+            key(shift, 3, Edge::Up, &[1, 2]),
+        ],
+        &[
+            key(CTRL, 1, Edge::Down, &[1]),
+            key(Key::Other, 2, Edge::Down, &[1, 2]),
+        ],
+        &[
+            key(CTRL, 1, Edge::Down, &[1]),
+            key(CTRL, 513, Edge::Up, &[1]),
+        ],
+        &[
+            key(CTRL, 1, Edge::Down, &[1]),
+            key(ALT, 2, Edge::Down, &[1]),
+        ],
+    ] {
+        let mut capture = Capture::default();
+        assert_eq!(capture.observe(Event::Neutral), None);
+        for (index, &event) in edges.iter().enumerate() {
+            let refused = (index + 1 == edges.len()).then_some(Outcome::Refused);
+            assert_eq!(capture.observe(event), refused);
+        }
+        assert_eq!(capture.observe(Event::Neutral), None);
+        assert_eq!(capture.observe(key(CTRL, 1, Edge::Down, &[1])), None);
+        assert_eq!(capture.observe(key(ALT, 2, Edge::Down, &[1, 2])), None);
+        assert_eq!(capture.observe(key(CTRL, 1, Edge::Up, &[2])), None);
+        assert_eq!(capture.observe(key(ALT, 2, Edge::Up, &[])), None);
+    }
+}
+
+#[test]
+fn capture_coverage_loss_discards_even_a_frozen_candidate() {
+    let mut capture = Capture::default();
+    for event in [
+        Event::Neutral,
+        key(CTRL, 1, Edge::Down, &[1]),
+        key(ALT, 2, Edge::Down, &[1, 2]),
+        key(ALT, 2, Edge::Up, &[1]),
+    ] {
+        assert_eq!(capture.observe(event), None);
+    }
+    assert_eq!(capture.observe(Event::Uncertain), Some(Outcome::Cancelled));
+    assert_eq!(capture.observe(key(CTRL, 1, Edge::Up, &[])), None);
+}
+
+#[test]
+fn practice_reports_only_completed_gestures_and_never_a_cancelled_hold() {
+    let t = Instant::now();
+    let mut practice = Practice::new(ShortcutChord::new(1, Some(6)).unwrap());
+    for (event, ms, result) in [
+        (Event::Neutral, 0, None),
+        (key(CTRL, 1, Edge::Down, &[1]), 1, None),
+        (key(F6, 2, Edge::Down, &[1, 2]), 2, None),
+        (key(F6, 2, Edge::Up, &[1]), 302, None),
+        (Event::Uncertain, 310, Some(Practiced::Cancelled)),
+        (key(CTRL, 1, Edge::Up, &[]), 311, None),
+    ] {
+        assert_eq!(practice.observe(event, at(t, ms)), result);
+    }
+
+    for (release, second, expected) in [
+        (302, false, Practiced::Held),
+        (50, true, Practiced::DoubleTap),
+    ] {
+        let mut practice = Practice::new(ShortcutChord::new(1, Some(6)).unwrap());
+        assert_eq!(practice.observe(Event::Neutral, t), None);
+        for pass in 0..=u64::from(second) {
+            let start = pass * 100;
+            let end = start + release;
+            for (event, ms, result) in [
+                (key(CTRL, 1, Edge::Down, &[1]), start + 1, None),
+                (key(F6, 2, Edge::Down, &[1, 2]), start + 2, None),
+                (key(F6, 2, Edge::Up, &[1]), end, None),
+                (
+                    key(CTRL, 1, Edge::Up, &[]),
+                    end + 1,
+                    (pass == u64::from(second)).then_some(expected),
+                ),
+            ] {
+                assert_eq!(practice.observe(event, at(t, ms)), result);
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,319 @@
+//! The committed preference and the listener's checked handover.
+
+use kumochi_protocol::message::{ShortcutChord, ShortcutView};
+
+use super::{Practiced, capture::Outcome};
+
+/// What the current editor asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Capture,
+    Try,
+    Save,
+    Restore,
+    Leave,
+}
+
+/// The one listener mode requested by the binding owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Off,
+    Default,
+    Capture(u64),
+    Practice(u64, ShortcutChord),
+    Check(u64, ShortcutChord),
+}
+
+/// Changes only when the binding owner retires the last route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub serial: u64,
+    pub target: Target,
+}
+
+/// A checked change that may be sent on its original Settings pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Write {
+    serial: u64,
+    pair: u64,
+    value: Option<ShortcutChord>,
+}
+
+impl Write {
+    #[must_use]
+    pub fn pair(self) -> u64 {
+        self.pair
+    }
+
+    #[must_use]
+    pub fn value(self) -> Option<ShortcutChord> {
+        self.value
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Refused,
+    Cancelled,
+    ListenerUnavailable,
+    SaveFailed,
+    Practiced(Practiced),
+}
+
+/// We have a listener, or we must not proceed with the requested route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listener {
+    Ready,
+    Unavailable,
+}
+
+#[derive(Debug, Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Capture(u64),
+    Candidate(u64, ShortcutChord),
+    Practice(u64),
+    Check(u64, Option<ShortcutChord>),
+    Writing(Write),
+    Blocked,
+}
+
+/// A Settings reply alone is never a native input lease.
+#[derive(Debug, Default)]
+pub struct Binding {
+    committed: Option<(u64, ShortcutView)>,
+    stage: Stage,
+    serial: u64,
+    checked: bool,
+    unconfirmed: bool,
+    feedback: Option<Feedback>,
+}
+
+impl Binding {
+    /// A view from the currently paired Settings stream. The shortcut's own write settles
+    /// separately; an unrelated view cannot resolve it.
+    pub fn authoritative(&mut self, pair: u64, view: ShortcutView) {
+        if self.committed == Some((pair, view))
+            || self.committed.is_some_and(|(old, _)| old > pair)
+            || matches!(self.stage, Stage::Writing(write) if write.pair == pair)
+        {
+            return;
+        }
+        self.committed = Some((pair, view));
+        self.unconfirmed = false;
+        self.move_to(Stage::Idle, None);
+    }
+
+    pub fn disconnected(&mut self) {
+        if self.committed.take().is_some() {
+            self.move_to(Stage::Idle, None);
+        }
+    }
+
+    #[must_use]
+    pub fn stored(&self) -> Option<ShortcutView> {
+        self.committed.map(|(_, view)| view)
+    }
+
+    #[must_use]
+    pub fn feedback(&self) -> Option<Feedback> {
+        self.feedback
+    }
+
+    #[must_use]
+    pub fn candidate(&self) -> Option<ShortcutChord> {
+        match self.stage {
+            Stage::Candidate(_, chord) => Some(chord),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn saving(&self) -> bool {
+        matches!(self.stage, Stage::Check(..) | Stage::Writing(_))
+    }
+
+    #[must_use]
+    pub fn route(&self) -> Route {
+        let target = match self.stage {
+            Stage::Idle
+                if !self.unconfirmed
+                    && matches!(
+                        self.stored(),
+                        Some(ShortcutView::Default | ShortcutView::Invalid)
+                    ) =>
+            {
+                Target::Default
+            }
+            Stage::Capture(owner) => Target::Capture(owner),
+            Stage::Practice(owner) => self
+                .chord()
+                .map_or(Target::Off, |chord| Target::Practice(owner, chord)),
+            Stage::Check(owner, value) => {
+                Target::Check(owner, value.unwrap_or(ShortcutChord::DEFAULT))
+            }
+            Stage::Idle | Stage::Candidate(..) | Stage::Writing(_) | Stage::Blocked => Target::Off,
+        };
+        Route {
+            serial: self.serial,
+            target,
+        }
+    }
+
+    /// Check both the producer's stamp and the permission at the actual consumer.
+    #[must_use]
+    pub fn current(&self, serial: u64, target: Target) -> bool {
+        self.checked && self.route() == (Route { serial, target })
+    }
+
+    pub fn act(&mut self, owner: u64, action: Action) {
+        if matches!(self.stored(), None | Some(ShortcutView::Unverified))
+            || matches!(self.stage, Stage::Writing(_))
+        {
+            return;
+        }
+        let stage = match (&self.stage, action) {
+            (Stage::Candidate(current, chord), Action::Save) if *current == owner => {
+                Stage::Check(owner, (*chord != ShortcutChord::DEFAULT).then_some(*chord))
+            }
+            (
+                Stage::Capture(current)
+                | Stage::Candidate(current, _)
+                | Stage::Practice(current)
+                | Stage::Check(current, _),
+                Action::Leave,
+            ) if *current == owner => Stage::Idle,
+            (Stage::Idle | Stage::Blocked | Stage::Candidate(..), Action::Capture)
+                if self.chord().is_some() =>
+            {
+                Stage::Capture(owner)
+            }
+            (Stage::Idle | Stage::Blocked, Action::Try) if self.chord().is_some() => {
+                Stage::Practice(owner)
+            }
+            (Stage::Idle | Stage::Blocked | Stage::Candidate(..), Action::Restore) => {
+                Stage::Check(owner, None)
+            }
+            _ => return,
+        };
+        self.move_to(stage, None);
+    }
+
+    /// Accepts only a command from the route that rendered it. Owner-scoped cleanup
+    /// must still end that owner's attempt if its candidate arrived before the cleanup.
+    pub fn act_from(&mut self, serial: u64, owner: u64, action: Action) {
+        if serial == self.serial || action == Action::Leave {
+            self.act(owner, action);
+        }
+    }
+
+    /// Only the current listener may settle an installation or live-route loss.
+    #[must_use]
+    pub fn checked(&mut self, serial: u64, listener: Listener) -> Option<Write> {
+        if serial != self.serial || self.route().target == Target::Off {
+            return None;
+        }
+        if listener == Listener::Unavailable {
+            let feedback = if self.route().target == Target::Default {
+                self.feedback.or(Some(Feedback::ListenerUnavailable))
+            } else {
+                Some(Feedback::ListenerUnavailable)
+            };
+            self.move_to(Stage::Blocked, feedback);
+        } else if let Stage::Check(_, value) = self.stage {
+            let write = Write {
+                serial: serial + 1,
+                pair: self.committed?.0,
+                value,
+            };
+            self.move_to(Stage::Writing(write), None);
+            return Some(write);
+        } else {
+            self.checked = true;
+        }
+        None
+    }
+
+    pub fn captured(&mut self, serial: u64, outcome: Outcome) {
+        let Stage::Capture(owner) = self.stage else {
+            return;
+        };
+        if !self.current(serial, Target::Capture(owner)) {
+            return;
+        }
+        let (stage, feedback) = match outcome {
+            Outcome::Accepted(chord) => (Stage::Candidate(owner, chord), None),
+            Outcome::Refused => (Stage::Idle, Some(Feedback::Refused)),
+            Outcome::Cancelled => (Stage::Idle, Some(Feedback::Cancelled)),
+        };
+        self.move_to(stage, feedback);
+    }
+
+    pub fn practiced(&mut self, serial: u64, outcome: Practiced) {
+        let Target::Practice(owner, chord) = self.route().target else {
+            return;
+        };
+        if self.current(serial, Target::Practice(owner, chord)) {
+            self.move_to(Stage::Idle, Some(Feedback::Practiced(outcome)));
+        }
+    }
+
+    /// An enqueue failure has no authoritative reply. Leave input suspended for an explicit
+    /// retry or a fresh pair.
+    pub fn not_sent(&mut self, write: Write) {
+        if matches!(self.stage, Stage::Writing(pending) if pending == write) {
+            self.unconfirmed = true;
+            self.move_to(Stage::Blocked, Some(Feedback::SaveFailed));
+        }
+    }
+
+    /// Accepts only the queued write's own answer on its own pair. A failed write can rebind
+    /// the old shortcut only when this answer explicitly confirms that value.
+    pub fn saved(&mut self, pair: u64, write: Write, answer: Result<ShortcutView, ShortcutView>) {
+        if pair != write.pair || !matches!(self.stage, Stage::Writing(pending) if pending == write)
+        {
+            return;
+        }
+        let failed = answer.is_err();
+        let view = match answer {
+            Ok(view) | Err(view) => view,
+        };
+        let expected = if failed {
+            self.stored().unwrap_or(ShortcutView::Unverified)
+        } else {
+            write
+                .value
+                .map_or(ShortcutView::Default, ShortcutView::Custom)
+        };
+        self.committed = Some((pair, view));
+        self.unconfirmed = view == ShortcutView::Unverified || expected != view;
+        self.move_to(
+            if self.unconfirmed {
+                Stage::Blocked
+            } else {
+                Stage::Idle
+            },
+            (failed || expected != view).then_some(Feedback::SaveFailed),
+        );
+    }
+
+    fn chord(&self) -> Option<ShortcutChord> {
+        match self.stored()? {
+            ShortcutView::Default | ShortcutView::Invalid => Some(ShortcutChord::DEFAULT),
+            ShortcutView::Custom(chord) => Some(chord),
+            ShortcutView::Unverified => None,
+        }
+    }
+
+    fn move_to(&mut self, stage: Stage, feedback: Option<Feedback>) {
+        self.serial += 1;
+        self.checked = false;
+        self.stage = stage;
+        self.feedback = feedback;
+    }
+}
+
+#[cfg(test)]
+#[path = "binding_tests.rs"]
+mod tests;

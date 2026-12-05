@@ -1200,3 +1200,14 @@ wgpu 29 stack the renderer crate already builds (the same vendored `wgpu-core`),
 
 Move all three together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.
+
+## Shared shortcut section
+
+Settings and Welcome mount `platform::shortcut_section` with an opening unique to that
+instance. The app-wide projection lets separately opened windows read Settings without inheriting
+context from the dock. The root owns the checked Raw Input route;
+the host doesn't write settings or register keys. Leaving the section or its window retires the
+editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+Custom shortcuts are available for local practice, not global recognition.
+An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
+focused pad claims plain Escape but NativeShell still bubbles the notification to Rust handlers.

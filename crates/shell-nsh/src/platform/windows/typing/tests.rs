@@ -24,6 +24,37 @@ use super::menu::{Handoff, Menu};
 use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
 
+#[test]
+fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use std::sync::atomic::Ordering;
+
+    let now = Instant::now();
+    let due = now + ANSWER;
+    let (stop, _stopped) = async_channel::bounded(1);
+    let permit = Lease {
+        serial: 7,
+        epoch: 41,
+    };
+    let pair = Session::detached(3, Incarnation(1));
+    let arrival = Arrival {
+        opening: 1,
+        due,
+        stop,
+        shortcut: Some(PairedLease(permit, pair.clone())),
+    };
+    REQUESTED.store(7, Ordering::SeqCst);
+    ACTIVE.store(41, Ordering::SeqCst);
+    let admitted = arrival.live(now);
+    pair.alive().store(false, Ordering::Release);
+    let late = arrival.live(now);
+    ACTIVE.store(0, Ordering::SeqCst);
+    REQUESTED.store(0, Ordering::SeqCst);
+    assert_eq!((admitted, late), (true, false));
+}
+
 /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
 /// shows the panel.
 fn shown() -> Window {
@@ -48,7 +79,7 @@ fn serve(opening: u64) {
 }
 
 fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {
-    hide(TypingAsk::Hide {
+    hide(&TypingAsk::Hide {
         opening,
         restore: RESTORE,
     })
@@ -599,7 +630,7 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
         }
         assert!(
             panel
-                .end_opening(TypingAsk::Hide {
+                .end_opening(&TypingAsk::Hide {
                     opening: 2,
                     restore: false
                 })
@@ -919,7 +950,7 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     panel.admission.set(Admission::Confirming);
     assert!(
         panel
-            .end_opening(TypingAsk::Hide {
+            .end_opening(&TypingAsk::Hide {
                 opening: 1,
                 restore: false
             })
@@ -1053,7 +1084,7 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
             "a late callback cannot complete a refused opening"
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 7,
                 restore: false
             }),
@@ -1063,7 +1094,7 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
             })
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 7,
                 restore: true
             }),
@@ -1098,7 +1129,7 @@ fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal
             ));
         }
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 1,
                 restore: !restore
             }),
@@ -1106,7 +1137,7 @@ fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal
             "a stale close does not change ownership"
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 2,
                 restore
             }),

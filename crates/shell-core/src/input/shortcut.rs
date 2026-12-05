@@ -1,10 +1,13 @@
-//! Physical evidence for dormant custom chords, using the same gesture timing as the default.
+//! Checked shortcut edges and the same gesture timing as the default.
 
 use std::{fmt, time::Instant};
 
 use kumochi_protocol::message::ShortcutChord;
 
 use super::{ChordEdge, Edge, Effect, Phase, PhysicalKey, TalkHeld, Timing};
+
+pub mod binding;
+pub mod capture;
 
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -249,6 +252,57 @@ fn same_keys(expected: TalkHeld<4>, proof: TalkHeld<4>) -> bool {
             .into_iter()
             .flatten()
             .all(|id| proof.0.contains(&Some(id)))
+}
+
+/// Feedback only; no live input effect leaves a practice attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Practiced {
+    Held,
+    DoubleTap,
+    Cancelled,
+}
+
+/// One focused rehearsal. Success is shown only when every participant has released.
+#[derive(Debug)]
+pub struct Practice {
+    shortcut: Shortcut,
+    pending: Option<Practiced>,
+    ended: bool,
+}
+
+impl Practice {
+    #[must_use]
+    pub fn new(chord: ShortcutChord) -> Self {
+        Self {
+            shortcut: Shortcut::new(chord, 1),
+            pending: None,
+            ended: false,
+        }
+    }
+
+    pub fn observe(&mut self, event: Event, now: Instant) -> Option<Practiced> {
+        if self.ended {
+            return None;
+        }
+        let reduced = self.shortcut.reduce(1, event, now);
+        if reduced.cancelled || event == Event::Uncertain {
+            self.ended = true;
+            return Some(Practiced::Cancelled);
+        }
+        if reduced.effects.contains(&Some(Effect::HoldEnded)) {
+            self.pending = Some(Practiced::Held);
+        }
+        if reduced.effects.contains(&Some(Effect::OpenInput)) {
+            self.pending = Some(Practiced::DoubleTap);
+        }
+        if self.shortcut.held().0 == [None; 4]
+            && let Some(outcome) = self.pending.take()
+        {
+            self.ended = true;
+            return Some(outcome);
+        }
+        None
+    }
 }
 
 #[cfg(test)]

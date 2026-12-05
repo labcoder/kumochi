@@ -196,11 +196,11 @@ pub(super) fn departure(opening: u64) -> Option<Location> {
 /// Stops serving the hide's opening, giving the foreground back first for its `restore` while the
 /// panel still holds it: `Some(true)` then, `Some(false)` for another opening or ask, `None`
 /// inside a dock turn.
-pub(super) fn hide(ask: TypingAsk) -> Option<bool> {
+pub(super) fn hide(ask: &TypingAsk) -> Option<bool> {
     if dock::busy() {
         return None;
     }
-    let TypingAsk::Hide { opening, restore } = ask else {
+    let TypingAsk::Hide { opening, restore } = *ask else {
         return Some(false);
     };
     let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
