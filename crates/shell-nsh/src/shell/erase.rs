@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
@@ -99,11 +100,34 @@ impl Shell {
         true
     }
 
-    /// Tray Settings… opens Settings, unless an erase holds the window.
-    pub(super) fn open_settings(&mut self) {
-        if !self.quit && self.page == Page::Hidden && !self.inert() {
-            self.show(Page::Settings);
-            self.issue_opening();
+    pub(super) fn open_settings(&mut self, mut target: Option<SettingsTarget>) {
+        if self.quit {
+            return;
+        }
+        match self.page {
+            Page::Hidden if self.inert() => return,
+            Page::Hidden => {
+                self.show(Page::Settings);
+                self.issue_opening();
+                target.get_or_insert(SettingsTarget::Section(Section::default()));
+            }
+            Page::Maintenance => target = None,
+            Page::Settings => {}
+        }
+        self.owed.push(Owed::Next(Next::RaiseApp {
+            window: self.window,
+            target,
+        }));
+    }
+
+    pub(super) fn appearance_pressed(&mut self, change: AppearanceChange) {
+        if self.prefs.view_generation().is_some()
+            && !self.inert()
+            && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
+                || self.drawable == Backdrop::Blurred)
+        {
+            let pair = self.session.as_ref().map(|session| (&self.link, session));
+            self.prefs.apply_save(Save::Appearance(change), pair);
         }
     }
 
@@ -132,14 +156,8 @@ impl Shell {
         };
         match press {
             Press::Appearance { opening, change } => {
-                if self.page == Page::Settings
-                    && self.opening == Some(opening)
-                    && !self.inert()
-                    && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
-                        || self.drawable == Backdrop::Blurred)
-                {
-                    let pair = self.session.as_ref().map(|session| (&self.link, session));
-                    self.prefs.apply_save(Save::Appearance(change), pair);
+                if self.page == Page::Settings && self.opening == Some(opening) {
+                    self.appearance_pressed(change);
                 }
             }
             Press::Close { window } if window == self.window => {
@@ -204,8 +222,7 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         });
-        // A closed window needs nothing until it opens.
-        if self.page == Page::Hidden && self.screen.page == Page::Hidden {
+        if self.page == Page::Hidden && self.screen.page == Page::Hidden && self.panel().is_none() {
             return;
         }
         let retry = match self.offer {

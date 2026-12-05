@@ -12,8 +12,8 @@ use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
 use nsh_core::{
-    AccessibilityRole, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue, Points,
-    PressEvent, ROOT_ID, Size,
+    AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
+    Points, PressEvent, ROOT_ID, Size,
 };
 use nsh_platform_windows::DWriteTextEngine;
 use windows::Win32::Foundation::HWND;
@@ -66,6 +66,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     panel.header.set(Some(Header {
         navigation: nav,
         admitted: signal(false),
+        targets: None,
     }));
     let (_arrival, _stopped) = panel.begin(2, now);
     for stage in [Admission::Focusing, Admission::Confirming] {
@@ -118,6 +119,7 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     panel.header.set(Some(Header {
         navigation: nav,
         admitted: signal(false),
+        targets: None,
     }));
     let (_first, _stopped) = panel.begin(1, now);
     panel.finish(1, TypingEvent::Activated(1), now);
@@ -140,7 +142,11 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
-        let panel = Panel::new(send, Owner::current());
+        let settings = Settings {
+            screen: signal(crate::platform::erase::Screen::default()),
+            appearance: crate::ui::theme::LiveAppearance::new(),
+        };
+        let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
         panel.window_life.set(Some(1));
         let field = element_ref();
         panel.field.set(Some(field));
@@ -240,10 +246,11 @@ fn a_tabs_entire_pointer_target_is_clickable_without_an_extra_tab_stop() {
 }
 
 #[test]
-fn ctrl_comma_selects_settings_from_chat_and_tasks() {
-    for start in ["Chat", "Tasks"] {
+fn ctrl_comma_focuses_the_settings_section_from_every_tab() {
+    for start in ["Chat", "Tasks", "Settings"] {
         let (mut core, initial) = mount_panel::<true>();
         let settings = tab_node(&initial, "Settings");
+        let appearance = tab_node(&initial, "Appearance");
         let shortcut = Keystroke::parse("ctrl+,", Os::Windows).expect("a Windows shortcut");
         let binding = initial
             .iter()
@@ -256,9 +263,9 @@ fn ctrl_comma_selects_settings_from_chat_and_tasks() {
                 _ => None,
             })
             .expect("Ctrl+, is available even while the composer is focused");
-        if start == "Tasks" {
+        if start != "Chat" {
             activate_tab(&mut core, tab_node(&initial, start));
-            core.commit().expect("selected Tasks");
+            core.commit().expect("selected starting tab");
         }
         assert!(core.component_event(
             ROOT_ID,
@@ -266,12 +273,20 @@ fn ctrl_comma_selects_settings_from_chat_and_tasks() {
             &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
         ));
         let next = core.commit().expect("selected Settings");
+        if start != "Settings" {
+            assert!(
+                next.items.iter().any(|item| matches!(
+                    item, MountItem::ViewProps { id, props }
+                        if *id == settings && props.accessibility.state.selected
+                )),
+                "from {start}"
+            );
+        }
         assert!(
             next.items.iter().any(|item| matches!(
-                item, MountItem::ViewProps { id, props }
-                    if *id == settings && props.accessibility.state.selected
+                item, MountItem::Command { id, command: Command::Focus } if *id == appearance
             )),
-            "from {start}"
+            "Ctrl+, must focus the current section from {start}"
         );
     }
 }

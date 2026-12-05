@@ -5,11 +5,12 @@ use kumochi_shell_core::escape::{self, Activity, Escape, Panel};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     DockState, Effect, Event, PanelReport, PanelStatus, PeekEvent, Surfaces, Tab,
 };
 
-use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
+use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent};
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,6 +263,21 @@ impl Shell {
                     return;
                 }
                 (id, PanelReport::Dismissed)
+            }
+            TypingEvent::Settings(id, press) => {
+                if !self.quit
+                    && self
+                        .panel()
+                        .is_some_and(|p| p.activated && p.opening.id() == id)
+                {
+                    match press {
+                        SettingsPress::Appearance(change) => self.appearance_pressed(change),
+                        SettingsPress::OpenPrivacy => {
+                            self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
+                        }
+                    }
+                }
+                return;
             }
         };
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {

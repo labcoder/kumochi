@@ -287,6 +287,8 @@ pub struct PanelStatus {
     pub opening: Opening,
     /// A native show has been confirmed, whether or not activation finished.
     pub shown: bool,
+    /// The native owner confirmed it holds input for this opening.
+    pub activated: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -360,6 +362,7 @@ impl Surfaces {
         Some(PanelStatus {
             opening: panel.opening,
             shown: panel.stage != Stage::Asked,
+            activated: matches!(panel.stage, Stage::Activated),
         })
     }
 

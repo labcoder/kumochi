@@ -67,18 +67,12 @@ pub(crate) fn composer_layer(
 pub(crate) fn header(
     navigation: Signal<Navigation>,
     admitted: Signal<bool>,
+    refs: [ElementRef; 3],
     word: impl Fn() -> Option<Text> + 'static,
     choose: impl Fn(Tab, Intent) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let height = || px(theme().number(Size::Header.token()).unwrap_or(60.0));
-    let switch = [
-        (Tab::Chat, Text::PanelChat),
-        (Tab::Tasks, Text::Threads),
-        (Tab::Settings, Text::Settings),
-    ]
-    .into_iter()
-    .fold(
+    let switch = TABS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(nsh_core::geometry::Axis::Horizontal))
             .accessibility_label(Some(strings.get(Text::PanelSections).into()))
@@ -87,12 +81,13 @@ pub(crate) fn header(
             .p(px(3.0))
             .rounded(px(12.0))
             .bg(|| theme().muted),
-        |list, (shown, label)| {
+        |list, ((shown, label), control)| {
             let name = strings.get(label);
             let keyed = choose.clone();
             let pointed = choose.clone();
             list.child(
                 tab()
+                    .element_ref(&control)
                     .selected(move || navigation.get().tab() == shown)
                     .disabled(move || !admitted.get())
                     .accessibility_label(Some(name.clone().into()))
@@ -136,7 +131,7 @@ pub(crate) fn header(
         .flex_row()
         .items_center()
         .gap(px(12.0))
-        .h(height)
+        .h(header_height)
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
         .child(view().w(px(40.0)))
         .child(switch)
@@ -147,6 +142,22 @@ pub(crate) fn header(
                 .line_height(px(16.0))
                 .text_color(|| theme().muted_foreground),
         )
+}
+
+const TABS: [(Tab, Text); 3] = [
+    (Tab::Chat, Text::PanelChat),
+    (Tab::Tasks, Text::Threads),
+    (Tab::Settings, Text::Settings),
+];
+
+pub(crate) fn header_height() -> nsh_core::Points {
+    px(theme().number(Size::Header.token()).unwrap_or(60.0))
+}
+
+pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
+    if let Some((_, control)) = TABS.into_iter().zip(refs).find(|((t, _), _)| *t == tab) {
+        control.focus();
+    }
 }
 
 /// The Tasks body until the task list comes to the panel: neutral copy that claims nothing about

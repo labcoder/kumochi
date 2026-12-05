@@ -4,20 +4,24 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{Backdrop, Category, Look};
+use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, button, checkbox, dialog, radio, radio_group, theme};
+use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    FontWeight, IntoElement, Length, ParentElement, Signal, StyleRefinement, Styled, computed,
-    dynamic, element_ref, px, scroll, signal, text, view, when, window,
+    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll,
+    signal, text, view, when, window,
 };
 
-use crate::ui::theme::{LiveAppearance, Size};
+use super::settings_view::{
+    self, Kind, Settings, action, body, focus_ring, heading, length, muted,
+};
+use crate::ui::theme::Size;
+use kumochi_shell_core::presence::navigation::Section;
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,69 +228,6 @@ fn label(category: Category) -> Text {
     }
 }
 
-fn length(size: Size, fallback: f32) -> f32 {
-    theme().number(size.token()).unwrap_or(fallback)
-}
-
-fn body(content: String) -> impl IntoElement {
-    text(content)
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
-        .text_color(|| theme().foreground)
-}
-
-fn muted(content: String) -> impl IntoElement {
-    text(content)
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
-        .text_color(|| theme().muted_foreground)
-}
-
-fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
-    text(content)
-        .role(AccessibilityRole::Header)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(move || px(length(size, 20.0)))
-        .line_height(move || px(length(leading, 26.0)))
-        .text_color(|| theme().foreground)
-}
-
-/// How a button looks: the destructive commit is filled red, and its opener only red text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Plain,
-    Danger,
-    Destructive,
-}
-
-/// A button that never submits anything but its own press.
-fn action(
-    label: String,
-    kind: Kind,
-    disabled: impl Fn() -> bool + Clone + 'static,
-    pressed: impl Fn() + 'static,
-) -> ButtonElement {
-    let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
-    button()
-        .disabled(disabled)
-        .on_press(pressed)
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .focus_visible(focus_ring)
-        .bg(move || match kind {
-            _ if dim_bg() => theme().muted,
-            Kind::Destructive => theme().destructive,
-            Kind::Plain | Kind::Danger => theme().secondary,
-        })
-        .child(text(label).text_color(move || match kind {
-            _ if dim_text() => theme().muted_foreground,
-            Kind::Destructive => theme().primary_foreground,
-            Kind::Danger => theme().destructive,
-            Kind::Plain => theme().foreground,
-        }))
-}
-
 /// A checkbox with its help line under it, which screen readers read after its name.
 fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElement {
     let described = element_ref();
@@ -319,22 +260,15 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
         .child(view().element_ref(&described).child(muted(help)))
 }
 
-/// The keyboard focus ring, drawn outside the control.
-fn focus_ring(style: StyleRefinement) -> StyleRefinement {
-    style
-        .ring(px(2.0))
-        .ring_color(|| theme().ring)
-        .ring_offset(px(2.0))
-}
-
 /// The app window's content: the page `screen` names, every press told to `tell`.
 pub(crate) fn content(
-    screen: Signal<Screen>,
-    appearance: LiveAppearance,
+    settings: Settings,
+    section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
+    let screen = settings.screen;
     let page = computed(move || screen.with(|screen| screen.page));
     let pad = || px(length(Size::PadWindow, 28.0));
     // The opening the shown confirmation was made under; a new one from the pump closes it.
@@ -343,36 +277,56 @@ pub(crate) fn content(
     view()
         .size_full()
         .bg(|| theme().background)
-        .child(
-            scroll().size_full().child(
-                view()
-                    .p(pad)
-                    .gap(|| px(length(Size::GapGroup, 20.0)))
-                    .child(dynamic(move || {
-                        let tell = tell_page.clone();
-                        let (quit, retry) = (quit.clone(), retry.clone());
-                        match page.get() {
-                            Page::Maintenance => {
-                                maintenance_page(screen, tell, quit, retry).into_element()
-                            }
-                            Page::Settings | Page::Hidden => view()
-                                .gap(|| px(length(Size::GapGroup, 20.0)))
-                                .child(heading(
-                                    Strings::english().get(Text::Settings),
-                                    Size::TextHeading,
-                                    Size::LeadingHeading,
-                                ))
-                                .child(appearance_section(screen, appearance, tell))
-                                .child(dynamic(move || {
-                                    privacy(screen, move || {
-                                        consent.set(screen.with(|screen| screen.opening));
-                                    })
-                                }))
-                                .into_element(),
+        .child(dynamic(move || {
+            let tell = tell_page.clone();
+            match page.get() {
+                Page::Maintenance => scroll()
+                    .size_full()
+                    .child(view().p(pad).child(maintenance_page(
+                        screen,
+                        tell,
+                        quit.clone(),
+                        retry.clone(),
+                    )))
+                    .into_element(),
+                Page::Settings | Page::Hidden => {
+                    let window = screen.with_untracked(|s| s.window);
+                    let save = move |change| {
+                        let opening = screen.with_untracked(|s| {
+                            s.opening
+                                .filter(|_| s.window == window && s.appearance_ready)
+                        });
+                        if let Some(opening) = opening {
+                            tell(Press::Appearance { opening, change });
                         }
-                    })),
-            ),
-        )
+                    };
+                    view()
+                        .size_full()
+                        .p(pad)
+                        .gap(px(12.0))
+                        .child(heading(
+                            Strings::english().get(Text::Settings),
+                            Size::TextHeading,
+                            Size::LeadingHeading,
+                        ))
+                        .child(settings_view::content(
+                            settings,
+                            move || section.get(),
+                            (160.0, settings_view::section_refs()),
+                            move |target| section.set(target),
+                            save,
+                            move || {
+                                consent.set(
+                                    screen.with_untracked(|s| {
+                                        s.opening.filter(|_| s.window == window)
+                                    }),
+                                );
+                            },
+                        ))
+                        .into_element()
+                }
+            }
+        }))
         .child(when(
             move || {
                 let opening = screen.with(|screen| screen.opening);
@@ -380,198 +334,6 @@ pub(crate) fn content(
             },
             move || confirmation(screen, consent, tell.clone()),
         ))
-}
-
-fn appearance_section(
-    screen: Signal<Screen>,
-    appearance: LiveAppearance,
-    tell: impl Fn(Press) + Clone + 'static,
-) -> impl IntoElement {
-    let strings = Strings::english();
-    let window = screen.with_untracked(|screen| screen.window);
-    let save = move |change| {
-        let opening = screen.with_untracked(|screen| {
-            screen
-                .opening
-                .filter(|_| screen.window == window && screen.appearance_ready)
-        });
-        if let Some(opening) = opening {
-            tell(Press::Appearance { opening, change });
-        }
-    };
-    let backdrop = save.clone();
-    view()
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(heading(
-            strings.get(Text::Appearance),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
-        .child(appearance_choices(
-            screen,
-            Text::AppearanceLook,
-            [
-                (Look::MatchSystem, Text::AppearanceSystem),
-                (Look::Dusk, Text::AppearanceDusk),
-                (Look::Day, Text::AppearanceDay),
-            ],
-            move || appearance.saved.get().look,
-            move |look| save(AppearanceChange::Look(look)),
-        ))
-        .child(when(
-            move || appearance.drawable.get() == Backdrop::Blurred,
-            move || {
-                let backdrop = backdrop.clone();
-                appearance_choices(
-                    screen,
-                    Text::AppearanceBackdrop,
-                    [
-                        (Backdrop::Blurred, Text::AppearanceBlurred),
-                        (Backdrop::Solid, Text::AppearanceSolid),
-                    ],
-                    move || appearance.saved.get().backdrop,
-                    move |choice| backdrop(AppearanceChange::Backdrop(choice)),
-                )
-            },
-        ))
-        .child(when(
-            move || screen.with(|screen| screen.appearance_error),
-            move || {
-                view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(body(Strings::english().get(Text::AppearanceNotSaved)))
-            },
-        ))
-}
-
-fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
-    screen: Signal<Screen>,
-    label: Text,
-    choices: [(T, Text); N],
-    selected: impl Fn() -> T + Copy + 'static,
-    save: impl Fn(T) + Clone + 'static,
-) -> impl IntoElement {
-    let strings = Strings::english();
-    let label = strings.get(label);
-    view()
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(body(label.clone()))
-        .child(
-            radio_group()
-                .accessibility_label(label)
-                .flex_row()
-                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                .children(choices.into_iter().map(|(value, text)| {
-                    let save = save.clone();
-                    let disabled = move || screen.with(|screen| !screen.appearance_ready);
-                    let checked = move || selected() == value;
-                    radio()
-                        .checked(checked)
-                        .disabled(disabled)
-                        .on_change(move |_: &bool| save(value))
-                        .focus_visible(focus_ring)
-                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .bg(move || {
-                            if disabled() {
-                                theme().muted
-                            } else if checked() {
-                                theme().primary
-                            } else {
-                                theme().secondary
-                            }
-                        })
-                        .child(
-                            nsh_core::element::text(strings.get(text)).text_color(move || {
-                                if disabled() {
-                                    theme().muted_foreground
-                                } else if checked() {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().foreground
-                                }
-                            }),
-                        )
-                })),
-        )
-}
-
-fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
-    let strings = Strings::english();
-    let (status, link, assistant) =
-        screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
-    let row_state = row(status, link);
-    let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let erase_row = view()
-        .gap(gap)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .child(body(strings.get(Text::EraseTitle)))
-                        .child(muted(strings.get(Text::EraseRowHelp))),
-                )
-                .children(row_state.open.map(|enabled| {
-                    action(
-                        strings.get(Text::EraseOpen),
-                        Kind::Danger,
-                        move || !enabled,
-                        open,
-                    )
-                    .accessibility_label(format!(
-                        "{}, {}",
-                        strings.get(Text::EraseTitle),
-                        strings.get(Text::EraseOpen)
-                    ))
-                })),
-        )
-        .child(
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .gap(gap)
-                .children(
-                    row_state
-                        .lines
-                        .into_iter()
-                        .map(|line| body(strings.with_app(line))),
-                ),
-        );
-    view()
-        .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(heading(
-            strings.get(Text::Privacy),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
-        .child(
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(muted(strings.get(Text::EraseGroup)))
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            view()
-                                .flex_1()
-                                .child(body(strings.with_names(Text::ClearChatTitle, &assistant))),
-                        )
-                        // shortcut: Clear's flow isn't built here, so its row is placed inert.
-                        .child(action(
-                            strings.get(Text::ClearChatOpen),
-                            Kind::Plain,
-                            || true,
-                            || {},
-                        )),
-                )
-                .child(erase_row),
-        )
 }
 
 fn confirmation(

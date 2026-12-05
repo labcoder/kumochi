@@ -744,14 +744,23 @@ A 60-point header sits over the glass: Kumo's place (the overlay draws him there
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. `presence::navigation::Navigation` holds the tab and Settings section;
 every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
-does nothing, until the opening is activated, so nothing takes the keyboard from the field while
-it is being confirmed. Arrowing onto a tab selects it and keeps the focus on the tabs; a click,
-or Enter or Space on the selected tab, moves the focus into it (the field for Chat). Ctrl+,
-selects Settings from any tab. Escape in the header and Escape in the field both go through the
-shell-core Escape decision. Only `Dismiss` reaches presence to close the panel.
+does nothing, until the opening is activated. Input admission ends when the opening starts to
+close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
+on the selected tab, moves focus to the Chat field, the Tasks tab, or the current Settings
+section. Ctrl+, focuses that section even when Settings is already selected. Escape from
+the header, Settings controls or the field goes through the shell-core Escape decision; IME
+composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
+to close the panel and apply the opening's foreground-restore policy.
 Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
 the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
 panel. There is no task count or connection dot: neither has a source on this shell yet.
+
+The panel's 136-point Settings sidebar and the app window render the same section views.
+Either host can save Appearance through the profile settings authority, but panel presses
+belong to the current activated panel, not the app's opening. Delete… in panel Privacy only
+opens or raises the app window on Privacy; it neither prepares nor confirms an erase.
+The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
+Settings updates from either host update the shared view without moving the foreground.
 
 A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
 can take foreground before it requests the context menu, so the adapter distinguishes that press
