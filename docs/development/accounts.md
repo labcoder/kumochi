@@ -571,7 +571,8 @@ recorded unknown instead, so the next sign-out's notice is unconfirmed.
 - A list entry stamped on a clock before 1970 gets `added_at = u64::MAX`, so age-out never
   evicts it early.
 
-**Revocation outside a sign-out.** A pass revokes every listed entry, the account's first, then
+**Revocation outside a sign-out.** With provider custody proved, a pass revokes every listed
+entry, the account's first, then
 rewrites the list without the ones an empty 200 confirmed. Passes run at startup, when an entry
 is added and on `Retry`, never on a timer, one at a time: a request during a pass becomes one more
 pass after it. None runs while the lock is Busy or a sign-out is pending. When the list empties,
@@ -716,7 +717,9 @@ dispatched still lands behind that fence: no later op replaces the sign-out, the
 (`sign_out: Keep/Revoking`, `sweep`, `notice`) before any token-bearing write or delete. If that's
 refused, the view is `NotDurable` with `SignOutNotDurable` and Retry, and use stays fenced in this
 process only: a restart loads the account again. Every later step is safe to repeat, and a restart
-or Retry enters at the first step of the persisted phase:
+or Retry enters at the first step of the persisted phase. The provider steps below describe a
+custody-bound v6 vault. On v5, Prepare persists uncertainty and returns no entries, so sign-out
+goes straight to an unconfirmed Checkpoint and local Delete:
 
 1. **Settle.** The lane's outstanding request runs to its end, and a running revocation pass ends
    first. A queued code is never sent. A stale set gets its own list entry through the lane's own
@@ -737,7 +740,7 @@ or Retry enters at the first step of the persisted phase:
 5. **Delete**, driven by the marker alone. Keep rewrites a readable account to its registration, a
    fresh generation. An account with no record, or with damaged data, is removed, as Erase does;
    a refused read removes nothing: the step is `Refused` and Retry reruns it. Then `revoke` is
-   removed. Each removal is one authority commit; the removed names are swept after it, and a
+   removed. Each removal is one authority commit; owned names are swept after it, and a
    name the store keeps waits for the next start's sweep.
 6. **Finish.** Only once the authority holds neither record current (Keep: only a registration),
    the marker becomes notice-only or empty. Use stays fenced until the vault is read again, so the next sign-in
