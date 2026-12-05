@@ -8,8 +8,8 @@ use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FontWeight, IntoElement,
-    ParentElement, Signal, StyleRefinement, Styled, dynamic, element_ref, px, scroll, text, view,
-    when,
+    ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, element_ref, px, scroll,
+    text, view, when,
 };
 use nsh_core::geometry::Axis;
 
@@ -52,6 +52,7 @@ pub(super) fn content(
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
     let Settings { screen, appearance } = settings;
+    let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let strings = Strings::english();
     let sides = SECTIONS.into_iter().zip(refs).fold(
         tabs()
@@ -120,16 +121,16 @@ pub(super) fn content(
                                     .child(body(assistant))
                                     .into_element()
                             }
-                Section::Appearance => {
-                    let generation = screen.with(|s| s.appearance_generation);
-                    let save = save.clone();
-                    appearance_section(screen, appearance, move |change| {
-                        if let Some(generation) = generation {
-                            save(generation, change);
-                        }
-                    })
-                    .into_element()
-                }
+                            Section::Appearance => {
+                                let generation = displayed_generation.get();
+                                let save = save.clone();
+                                appearance_section(screen, appearance, move |change| {
+                                    if let Some(generation) = generation {
+                                        save(generation, change);
+                                    }
+                                })
+                                .into_element()
+                            }
                             Section::Privacy => privacy(screen, delete.clone()).into_element(),
                         })),
                 ),

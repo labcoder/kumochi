@@ -199,20 +199,52 @@ impl Component for AppSettings {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         use crate::platform::erase::{self, Page, Screen};
+        let screen = signal(Screen {
+            page: Page::Settings,
+            opening: Some(1),
+            appearance_generation: Some(1),
+            ..Screen::default()
+        });
         erase::content(
             Settings {
-                screen: signal(Screen {
-                    page: Page::Settings,
-                    ..Screen::default()
-                }),
+                screen,
                 appearance: crate::ui::theme::LiveAppearance::new(),
             },
             signal(Section::Appearance),
-            |_| {},
+            move |press| {
+                if matches!(press, erase::Press::Appearance { .. }) {
+                    screen.update(|s| s.appearance_error = true);
+                }
+            },
             || {},
             |_| {},
         )
     }
+}
+
+#[test]
+fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
+    let (mut core, items) = mount::<AppSettings>();
+    let radio = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Radio
+                    && !props.accessibility.state.selected =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("unselected Look radio");
+    assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
+    activate_tab(&mut core, radio);
+    let updated = core.commit().expect("the save refusal is shown");
+    assert!(updated.items.iter().any(|item| matches!(
+        item, MountItem::ViewProps { props, .. }
+            if props.accessibility.live_region == nsh_core::LiveRegion::Polite
+    )));
+    assert!(core.listens(radio, EventKind::Press), "same Look control");
 }
 
 #[test]
