@@ -2,10 +2,9 @@ use std::time::Instant;
 
 use kumochi_protocol::message::ControlToBrain;
 use kumochi_shell_core::onboarding::{Exit, Landing, Leave, ThisRun, Welcome};
-use kumochi_shell_core::presence::wanted::{Event, PeekEvent};
 use kumochi_shell_core::settings::Field;
 
-use super::{Owed, Shell};
+use super::Shell;
 use crate::platform::erase::Page;
 use crate::platform::welcome_view::WelcomeInput;
 
@@ -21,9 +20,7 @@ impl Shell {
         } else if !self.inert()
             && let Some(step) = Welcome::begin(view, self.onboarding_run)
         {
-            let close = self.close_panel();
-            self.owed.extend(close.map(Owed::Next));
-            self.surface(Event::Peek(PeekEvent::HoverLeft), now);
+            self.withdraw_profile_surfaces(now);
             self.show(Page::Welcome(step));
         }
     }
@@ -59,7 +56,9 @@ impl Shell {
                     self.show(Page::Welcome(next));
                 }
             }
-            WelcomeInput::Name(name) if step == Welcome::Greeting => {
+            WelcomeInput::Name(name)
+                if step == Welcome::Greeting && !self.prefs.field(Field::Assistant).saving =>
+            {
                 self.prefs.change(Field::Assistant, &name);
             }
             WelcomeInput::SaveName if step == Welcome::Greeting => {

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::rc::Rc;
 
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::Notice;
@@ -43,12 +44,12 @@ impl fmt::Debug for WelcomeInput {
 
 pub(super) fn welcome(
     step: Welcome,
+    window: u64,
     screen: Signal<Screen>,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, WelcomeInput) + Clone + 'static,
 ) -> impl IntoElement {
-    let strings = Strings::english();
-    let window = screen.with(|screen| screen.window);
+    let strings = Rc::new(Strings::english());
     let send = move |input| {
         if let Some(generation) = screen.with(|screen| screen.welcome.generation) {
             onboard(window, generation, input);
@@ -59,11 +60,22 @@ pub(super) fn welcome(
     let field_escape = escape.clone();
     let offline = move || screen.with(|screen| screen.welcome.generation.is_none());
     let dropdown_open = signal(false);
-    let notice = screen.with(|screen| screen.welcome.notice);
+    let notice = computed(move || screen.with(|screen| screen.welcome.notice));
     let title = match step {
-        Welcome::Language => strings.with_app(Text::OnboardingTitle),
+        Welcome::Language => heading(
+            strings.with_app(Text::OnboardingTitle),
+            Size::TextDisplay,
+            Size::LeadingDisplay,
+        )
+        .into_element(),
         Welcome::Greeting => {
-            screen.with(|screen| strings.with_names(Text::OnboardingGreeting, &screen.assistant))
+            let strings = Rc::clone(&strings);
+            dynamic(move || {
+                let title = screen
+                    .with(|screen| strings.with_names(Text::OnboardingGreeting, &screen.assistant));
+                heading(title, Size::TextDisplay, Size::LeadingDisplay)
+            })
+            .into_element()
         }
     };
     let nav = view()
@@ -104,9 +116,9 @@ pub(super) fn welcome(
         })
         .child(dots)
         .children((step == Welcome::Greeting).then(crate::ui::kumo::view::welcome_face))
-        .child(heading(title, Size::TextDisplay, Size::LeadingDisplay))
+        .child(title)
         .child(match step {
-            Welcome::Language => language(&strings, notice, dropdown_open).into_element(),
+            Welcome::Language => language(&strings, notice.get(), dropdown_open).into_element(),
             Welcome::Greeting => {
                 greeting(&strings, screen, send.clone(), field_escape).into_element()
             }
@@ -124,7 +136,9 @@ pub(super) fn welcome(
                     )
                     .element_ref(&next)
                     .accessibility_hint(
-                        notice.map(|notice| strings.get(receipt_text(notice)).into()),
+                        notice
+                            .get()
+                            .map(|notice| strings.get(receipt_text(notice)).into()),
                     )
                     .on_layout(move |_: &Bounds<Points>| {
                         if !focused.get_untracked() && !offline() {
@@ -200,12 +214,13 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> im
 }
 
 fn greeting(
-    strings: &Strings,
+    strings: &Rc<Strings>,
     screen: Signal<Screen>,
     send: impl Fn(WelcomeInput) + Clone + 'static,
     dismiss: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let online = move || screen.with(|screen| screen.welcome.generation.is_some());
+    let editable =
+        move || screen.with(|screen| screen.welcome.generation.is_some() && !screen.welcome.saving);
     let name = computed(move || screen.with(|screen| screen.assistant.clone()));
     let change = send.clone();
     let submit = send.clone();
@@ -220,6 +235,7 @@ fn greeting(
         })
     });
     let label = strings.get(Text::AssistantName);
+    let strings = Rc::clone(strings);
     view()
         .gap(px(8.0))
         .child(body(label.clone()))
@@ -227,7 +243,7 @@ fn greeting(
             text_input()
                 .label(label)
                 .auto_focus(true)
-                .readonly(move || !online())
+                .readonly(move || !editable())
                 .value(move || name.get())
                 .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
                 .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
@@ -249,7 +265,6 @@ fn greeting(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(dynamic(move || {
-                    let strings = Strings::english();
                     let (saving, error, online) = feedback.get();
                     let line = if saving {
                         Some(strings.get(Text::SettingsSaving))

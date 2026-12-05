@@ -173,6 +173,13 @@ impl Shell {
         self.peek.as_ref()?.surfaces.panel()
     }
 
+    pub(super) fn withdraw_profile_surfaces(&mut self, now: Instant) {
+        if let Some(panel) = self.panel() {
+            self.surface(Event::Panel(panel.opening, PanelReport::Refused), now);
+        }
+        self.surface(Event::Peek(PeekEvent::HoverLeft), now);
+    }
+
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();

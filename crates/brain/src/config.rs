@@ -274,7 +274,10 @@ impl Config {
                     "onboarding write unconfirmed; refusing settings changes until restart"
                 );
             }
-            Err(_) => tracing::warn!("onboarding is owed, but could not be recorded"),
+            Err(_) => {
+                self.table = Ok(pending.table);
+                tracing::warn!("onboarding is owed, but could not be recorded");
+            }
         }
     }
 

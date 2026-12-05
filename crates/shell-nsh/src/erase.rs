@@ -360,7 +360,7 @@ pub(crate) fn content(
                                 maintenance_page(screen, tell, quit, retry).into_element()
                             }
                             Page::Welcome(step) => {
-                                welcome(step, screen, tell, onboard.clone()).into_element()
+                                welcome(step, window, screen, tell, onboard.clone()).into_element()
                             }
                             Page::Settings => privacy(screen, move || {
                                 consent.set(screen.with(|screen| screen.opening));

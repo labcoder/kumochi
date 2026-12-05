@@ -243,6 +243,15 @@ fn greeting_saves_a_name_but_not_onboarding_progress() {
         ))]
     );
     assert!(shell.screen.welcome.saving);
+    welcome_input(
+        &mut shell,
+        1,
+        WelcomeInput::Name("Not yet editable".to_owned()),
+    );
+    assert_eq!(shell.screen.assistant, sentinel);
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    assert_eq!(sent(&heard), []);
 
     let mut event = fresh(1);
     let LinkEvent::Settings { view, answer, .. } = &mut event else {
@@ -252,6 +261,7 @@ fn greeting_saves_a_name_but_not_onboarding_progress() {
     *answer = true;
     shell.apply(event);
     shell.erase_screen();
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
     assert!(!shell.screen.welcome.saving);
     assert_eq!(shell.screen.assistant, sentinel);
     close(&mut shell);
@@ -465,6 +475,27 @@ fn presents(shell: &Shell) -> bool {
         .owed
         .iter()
         .any(|owed| matches!(owed, Owed::Next(Next::Present(_))))
+}
+
+#[test]
+fn deferring_welcome_returns_chat_to_the_placed_dock() {
+    let now = Instant::now();
+    let (mut shell, _) = placed_with_settings(now);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    shell.owed.clear();
+    shell.native(NativeEvent::OpenTyping, now);
+    assert!(shell.panel().is_none());
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    shell.native(NativeEvent::OpenTyping, now);
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Open { .. }))))
+    );
 }
 
 /// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is

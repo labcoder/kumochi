@@ -6,7 +6,6 @@ use std::time::Instant;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::Field;
 
@@ -157,13 +156,7 @@ impl Shell {
                     // The profile is the erase's now: a typing panel shown or asked is refused, and
                     // a hovered peek is left.
                     if self.inert() {
-                        if let Some(panel) = self.panel() {
-                            self.surface(
-                                SurfaceEvent::Panel(panel.opening, PanelReport::Refused),
-                                now,
-                            );
-                        }
-                        self.surface(SurfaceEvent::Peek(PeekEvent::HoverLeft), now);
+                        self.withdraw_profile_surfaces(now);
                     }
                 }
             }

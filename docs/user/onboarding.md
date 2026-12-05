@@ -1,5 +1,15 @@
 # Onboarding
 
+## NativeShell
+
+Welcome opens on **Language**. English is the only choice. **Continue** shows Kumo's greeting
+and an optional assistant-name edit. Press Enter or leave the field to save a valid name.
+**Back** returns to Language. **Finish later**, Esc or closing the window saves a valid edit
+and hides Welcome without finishing onboarding. The next launch returns to Language.
+Profiles that have already completed onboarding skip Welcome.
+
+## Original shell
+
 The first time you start Kumochi, a window opens under the dock.
 
 1. **Hi, I'm Kumo.** The assistant's name is in a box you can edit, with Kumo under it. Change it
@@ -23,7 +33,8 @@ Both names can change later in [Settings](settings.md), and they follow the same
 **Finish later**, Esc or closing the window hides onboarding until you next start Kumochi, which
 opens it at the first step you haven't finished. Signing in or chatting after choosing
 **Finish later** doesn't finish onboarding. A valid name you were editing is saved first;
-one that can't be saved is dropped. Press Esc while editing a name to put the saved one back.
+one that can't be saved is dropped. Esc while editing a name restores the saved one instead
+of closing onboarding.
 A ChatGPT or Claude Code sign-in you started at the account step that hasn't finished is cancelled;
 for Claude Code, Kumochi ends the sign-in running in Claude Code's window.
 

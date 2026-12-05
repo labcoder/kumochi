@@ -397,8 +397,9 @@ account, or the store has ever issued a run. The brain works this out once, befo
 served. A readable, unmarked profile with no run history and a signed-out account records
 `onboarded = false` before use, so signing in or chatting after Finish later won't complete
 onboarding on the next launch. Explicit or malformed keys aren't overwritten by this check.
-If the write is refused, this launch still owes onboarding but can't promise another launch
-will remember it after use; an unconfirmed write freezes settings writes until restart.
+If the write is refused, this launch still owes onboarding and includes the marker in
+the next successful settings write. Without a successful write, another launch might not
+remember it after use. An unconfirmed write freezes settings writes until restart.
 `FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
 only when that is further than the stored one; completing `shortcut` changes nothing.

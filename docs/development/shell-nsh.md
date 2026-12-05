@@ -992,6 +992,7 @@ stateDiagram-v2
     Maintenance --> Hidden: ordinary onboarded profile
     Maintenance --> Welcome: ordinary profile owes onboarding
     Hidden --> Welcome: ordinary profile owes onboarding
+    Settings --> Welcome: first ordinary snapshot owes onboarding
     Welcome --> Hidden: Finish later, Close or authoritative completion
 ```
 

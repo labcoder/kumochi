@@ -9,12 +9,14 @@ currently mounts only the start of that flow.
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
 on Language. English is the only choice. Continue opens the greeting, where Enter or leaving
-the assistant-name field uses the same validated settings save. Back returns to Language.
+the assistant-name field uses the same validated settings save. The field is read-only
+until the save is answered. Back returns to Language.
 There is no Continue to an unbuilt page and neither page records completion. Finish later, Escape and window Close
 put onboarding off for this shell process; a new launch returns to Language. Existing
 recorded GPUI progress is left intact.
 
-While Welcome owns the window, the peek, typing and Settings don't open over it. The window
+While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
+open the peek and Chat again after deferral. The window
 keeps its page through an ordinary reconnect; an old window or connection can't act on it.
 After erase, an ordinary Complete received before the settings snapshot appears inline on
 Language, including unconfirmed provider sign-outs and known other-profile entries left
