@@ -530,8 +530,16 @@ impl Panel {
         }
     }
 
+    /// Escape in the mounted field closes the current opening only once its panel was shown. The
+    /// shell's reopen begins without a UI round trip, so an Escape the UI sent for the previous
+    /// opening can arrive after it; one sent for this opening follows its frame and shape answers,
+    /// which the engine handles only after draining the events queued before them.
     fn dismissed(&self, life: u64) {
         if self.window_life.get() == Some(life)
+            && !matches!(
+                self.admission.get(),
+                Admission::Placing | Admission::Shaping
+            )
             && let Some(opening) = self.opening.get()
         {
             self.tell(TypingEvent::Dismissed(opening));
