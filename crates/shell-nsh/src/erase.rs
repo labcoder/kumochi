@@ -6,6 +6,7 @@ use std::fmt;
 
 use kumochi_protocol::message::{Backdrop, Category, Look};
 use kumochi_shell_core::link::LinkState;
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -17,6 +18,7 @@ use nsh_core::element::{
     dynamic, element_ref, px, scroll, signal, text, view, when, window,
 };
 
+use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::ui::theme::{LiveAppearance, Size};
 
 /// The app window's page; `Hidden` closes the window.
@@ -26,6 +28,7 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
+    Welcome(Welcome),
 }
 
 /// Everything the app window shows, as the pump last decided it.
@@ -46,6 +49,7 @@ pub(crate) struct Screen {
     pub(crate) window: u64,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
+    pub(crate) welcome: Detail,
     pub(crate) appearance_ready: bool,
     pub(crate) appearance_error: bool,
 }
@@ -61,6 +65,7 @@ impl Default for Screen {
             opening: None,
             window: 0,
             assistant: String::new(),
+            welcome: Detail::default(),
             appearance_ready: false,
             appearance_error: false,
         }
@@ -81,7 +86,7 @@ impl fmt::Debug for Screen {
             .field("assistant_len", &self.assistant.len())
             .field("appearance_ready", &self.appearance_ready)
             .field("appearance_error", &self.appearance_error)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -224,25 +229,25 @@ fn label(category: Category) -> Text {
     }
 }
 
-fn length(size: Size, fallback: f32) -> f32 {
+pub(super) fn length(size: Size, fallback: f32) -> f32 {
     theme().number(size.token()).unwrap_or(fallback)
 }
 
-fn body(content: String) -> impl IntoElement {
+pub(super) fn body(content: String) -> impl IntoElement {
     text(content)
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().foreground)
 }
 
-fn muted(content: String) -> impl IntoElement {
+pub(super) fn muted(content: String) -> impl IntoElement {
     text(content)
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(|| theme().muted_foreground)
 }
 
-fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
+pub(super) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
     text(content)
         .role(AccessibilityRole::Header)
         .font_weight(FontWeight::SEMIBOLD)
@@ -253,14 +258,15 @@ fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
 
 /// How a button looks: the destructive commit is filled red, and its opener only red text.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Plain,
+    Primary,
     Danger,
     Destructive,
 }
 
 /// A button that never submits anything but its own press.
-fn action(
+pub(super) fn action(
     label: String,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
@@ -276,12 +282,13 @@ fn action(
         .focus_visible(focus_ring)
         .bg(move || match kind {
             _ if dim_bg() => theme().muted,
+            Kind::Primary => theme().primary,
             Kind::Destructive => theme().destructive,
             Kind::Plain | Kind::Danger => theme().secondary,
         })
         .child(text(label).text_color(move || match kind {
             _ if dim_text() => theme().muted_foreground,
-            Kind::Destructive => theme().primary_foreground,
+            Kind::Primary | Kind::Destructive => theme().primary_foreground,
             Kind::Danger => theme().destructive,
             Kind::Plain => theme().foreground,
         }))
@@ -320,7 +327,7 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
 }
 
 /// The keyboard focus ring, drawn outside the control.
-fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+pub(super) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
     style
         .ring(px(2.0))
         .ring_color(|| theme().ring)
@@ -329,13 +336,23 @@ fn focus_ring(style: StyleRefinement) -> StyleRefinement {
 
 /// The app window's content: the page `screen` names, every press told to `tell`.
 pub(crate) fn content(
+    window: u64,
     screen: Signal<Screen>,
     appearance: LiveAppearance,
     tell: impl Fn(Press) + Clone + 'static,
+    onboard: impl Fn(u64, u64, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
-    let page = computed(move || screen.with(|screen| screen.page));
+    let page = computed(move || {
+        screen.with(|screen| {
+            if screen.window == window {
+                screen.page
+            } else {
+                Page::Hidden
+            }
+        })
+    });
     let pad = || px(length(Size::PadWindow, 28.0));
     // The opening the shown confirmation was made under; a new one from the pump closes it.
     let consent = signal(None::<u64>);
@@ -355,7 +372,11 @@ pub(crate) fn content(
                             Page::Maintenance => {
                                 maintenance_page(screen, tell, quit, retry).into_element()
                             }
-                            Page::Settings | Page::Hidden => view()
+                            Page::Welcome(step) => {
+                                welcome(step, window, screen, tell, onboard.clone()).into_element()
+                            }
+                            Page::Hidden => view().into_element(),
+                            Page::Settings => view()
                                 .gap(|| px(length(Size::GapGroup, 20.0)))
                                 .child(heading(
                                     Strings::english().get(Text::Settings),
