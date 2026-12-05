@@ -157,6 +157,95 @@ fn both_models_retry_resumable_downloads_and_remove_without_internet() {
 }
 
 #[test]
+fn global_cancel_keeps_one_usable_button_when_hearing_you_is_pending() {
+    let mut state = connected();
+    receive(&mut state, SpeechInput, PartState::NotInstalled);
+    let install = model(&state, SpeechInput, VoiceHost::default())
+        .setup
+        .expect("install");
+    send(
+        &mut state,
+        install,
+        VoiceAction::Install,
+        SettingsOp::InstallVoice(SpeechInput),
+    );
+    assert!(state.receive_voice(
+        Some(7),
+        7,
+        VoiceView {
+            speech_input: PartState::Verifying,
+            spoken_replies: PartState::Downloading { done: 5, total: 10 },
+        },
+    ));
+    let section = state.voice_section(OFFLINE);
+    assert_eq!(section.hearing_you.setup, None);
+    assert_eq!(
+        section.talking_back.setup.map(|intent| intent.action),
+        Some(VoiceAction::Cancel)
+    );
+
+    state.set_view(saved(SttUnload::Kept), Update::Answer);
+    let section = state.voice_section(OFFLINE);
+    let cancel = section.hearing_you.setup.expect("cancel");
+    assert_eq!(section.talking_back.setup, None);
+    send(
+        &mut state,
+        cancel,
+        VoiceAction::Cancel,
+        SettingsOp::CancelVoiceInstall,
+    );
+    let section = state.voice_section(OFFLINE);
+    assert_eq!(section.hearing_you.setup, None);
+    assert_eq!(section.talking_back.setup, None);
+}
+
+#[test]
+fn removal_cleanup_can_be_retried_offline_without_reinstalling() {
+    let mut state = connected();
+    receive(
+        &mut state,
+        SpokenReplies,
+        PartState::Failed {
+            key: ErrorKey::VoiceStorage,
+            installed: false,
+        },
+    );
+    let row = model(&state, SpokenReplies, OFFLINE);
+    assert_eq!(row.setup, None);
+    assert_eq!(
+        row.failure.as_ref().map(UserError::key),
+        Some(ErrorKey::VoiceStorage)
+    );
+    let remove = row.remove.expect("retry cleanup");
+    send(
+        &mut state,
+        remove,
+        VoiceAction::Remove,
+        SettingsOp::RemoveVoice(SpokenReplies),
+    );
+}
+
+#[test]
+fn an_installed_model_can_be_removed_if_its_failed_worker_holds_no_model() {
+    let mut state = connected();
+    receive(
+        &mut state,
+        SpeechInput,
+        PartState::Failed {
+            key: ErrorKey::VoiceUnavailable,
+            installed: true,
+        },
+    );
+    let row = model(&state, SpeechInput, OFFLINE);
+    assert_eq!(row.setup, None);
+    let remove = row.remove.expect("installed but not held");
+    assert_eq!(remove.action, VoiceAction::Remove);
+    receive(&mut state, SpeechInput, PartState::Unavailable);
+    assert_eq!(model(&state, SpeechInput, OFFLINE).remove, None);
+    assert!(!state.send_voice_setup(remove, Some(7), |_| panic!("worker still holds model")));
+}
+
+#[test]
 fn access_and_selection_follow_the_current_microphone_observation() {
     use VoicePlatformAction::{OpenMicrophonePrivacy, SetMicrophone};
 

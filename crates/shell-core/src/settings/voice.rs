@@ -297,13 +297,9 @@ impl Settings {
         self.view.as_ref()?;
         match self.voice_part_state(part)? {
             PartState::Ready | PartState::Unloaded => {}
-            PartState::Failed {
-                key,
-                installed: true,
-            } if !matches!(
-                key,
-                ErrorKey::UnsupportedPlatform | ErrorKey::VoiceUnavailable
-            ) => {}
+            PartState::Failed { key, installed }
+                if key == ErrorKey::VoiceStorage
+                    || installed && key != ErrorKey::UnsupportedPlatform => {}
             _ => return None,
         }
         Some(VoiceIntent {

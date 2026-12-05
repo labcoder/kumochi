@@ -550,9 +550,10 @@ Hearing you and Talking back read their exact installed model-file sizes from th
 catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
 downloading. The view passes the offered intent to `Save::Voice`; install and retry use
 `InstallVoice` so the existing downloader can reuse verified files and resume a partial.
-Cancel remains one **global** setup action (shown on Hearing you when both parts are busy);
-remove uses `RemoveVoice` for a part the brain shows as installed. Neither waits on the
-shell thread, and the row never infers completion from a request answer.
+Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
+it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
+Neither waits on the shell thread, and the row never infers completion from a request answer.
 
 A lost brain link clears the live state and sends no settings command. With the link up, a
 host-reported loss of Internet suppresses install and retry but not inspecting progress,

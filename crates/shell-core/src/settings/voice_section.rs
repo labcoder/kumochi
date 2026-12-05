@@ -116,7 +116,13 @@ impl VoiceSection<'_> {
 impl Settings {
     pub fn voice_section<'a>(&'a self, host: VoiceHost<'a>) -> VoiceSection<'a> {
         let hearing_you = self.voice_model(SpeechInput, host);
-        let talking_back = self.voice_model(SpokenReplies, host);
+        let mut talking_back = self.voice_model(SpokenReplies, host);
+        if [hearing_you.setup, talking_back.setup]
+            .into_iter()
+            .all(|intent| intent.is_some_and(|intent| intent.action == VoiceAction::Cancel))
+        {
+            talking_back.setup = None;
+        }
         let connected = self.view().is_some();
         let can_play = host.sample_available
             && connected
@@ -159,17 +165,11 @@ impl Settings {
             && setup.is_some_and(|intent| {
                 matches!(intent.action, VoiceAction::Install | VoiceAction::Retry)
             });
-        let cancel_on_input = part == SpokenReplies
-            && self
-                .voice_setup_intent(SpeechInput)
-                .is_some_and(|intent| intent.action == VoiceAction::Cancel);
         VoiceModel {
             installed_bytes: part.files().map(|file| file.bytes).sum(),
             state: self.voice_part_state(part),
             status: self.voice_status(part),
-            setup: setup.filter(|intent| {
-                !(pending || offline || cancel_on_input && intent.action == VoiceAction::Cancel)
-            }),
+            setup: setup.filter(|_| !pending && !offline),
             remove: (!pending).then(|| self.voice_remove_intent(part)).flatten(),
             pending,
             request_error: self.voice_setup_error(part),
