@@ -547,7 +547,7 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
     assert_eq!(names(roaming), [CONFIG_FILE]);
     assert_eq!(
         fs::read_to_string(roaming.join(CONFIG_FILE)).expect("listing"),
-        "[voice]\ninstalled = [\"spoken-replies\"]\n",
+        "settings_format = 1\n[voice]\ninstalled = [\"spoken-replies\"]\n",
         "no name, preference or unlisted part survives"
     );
 }

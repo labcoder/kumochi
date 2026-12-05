@@ -76,6 +76,8 @@ pub enum LinkState {
     OutputUnavailable,
     /// The brain we started exited because Credential Manager is full; Retry starts it again.
     StoreFull,
+    /// The brain left an incompatible or unconfirmed profile untouched.
+    SettingsFormat,
     /// An erase this shell asked for may be recorded: the brain starts a fresh shell, and this
     /// one ends without Quit and never reconnects.
     Restarting,
@@ -2241,6 +2243,15 @@ impl Link {
                     error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
                         self.refuse(events, error.refusal());
+                        return;
+                    }
+                    if error.state() == LinkState::SettingsFormat {
+                        if events
+                            .send_blocking(LinkEvent::State(LinkState::SettingsFormat))
+                            .is_ok()
+                        {
+                            while !self.quitting() && retries.recv_blocking().is_ok() {}
+                        }
                         return;
                     }
                     if !wait_for_retry(events, retries, error.state()) {

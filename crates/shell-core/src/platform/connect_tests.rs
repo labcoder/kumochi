@@ -172,6 +172,27 @@ fn a_launched_brain_that_exits_store_full_ends_the_attempt() {
 }
 
 #[test]
+fn a_launched_brain_that_refuses_the_settings_format_is_not_retried() {
+    let launches = std::cell::Cell::new(0);
+    let result = connect_with(
+        Instant::now() + Duration::from_secs(1),
+        || false,
+        |_| panic!("not quitting"),
+        |_| Err(LinkError::NoBrain),
+        || {
+            launches.set(launches.get() + 1);
+            Ok(|| {
+                Some(i32::from(
+                    kumochi_protocol::constants::BRAIN_EXIT_SETTINGS_FORMAT,
+                ))
+            })
+        },
+    );
+    assert!(matches!(result, Err(LinkError::SettingsFormat)));
+    assert_eq!(launches.get(), 1);
+}
+
+#[test]
 fn a_launched_brain_that_exits_otherwise_is_retried_until_the_deadline() {
     let launches = std::cell::Cell::new(0);
     let tries = std::cell::Cell::new(0);

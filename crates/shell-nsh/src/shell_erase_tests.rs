@@ -432,6 +432,147 @@ fn the_screen_never_prints_the_assistant_s_name() {
     );
 }
 
+#[test]
+fn appearance_follows_current_settings_and_saves_only_from_the_live_window() {
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look, SettingsOp};
+    use kumochi_shell_core::settings::AppearanceChange;
+
+    fn view(shell: &mut Shell, generation: u64, look: Look, backdrop: Backdrop, answer: bool) {
+        let LinkEvent::Settings { mut view, .. } = settings_at(generation, DockPosition::Center)
+        else {
+            panic!("settings fixture");
+        };
+        view.appearance = AppearanceSettings { look, backdrop };
+        shell.apply(LinkEvent::Settings {
+            generation,
+            view,
+            answer,
+        });
+    }
+
+    fn published(shell: &mut Shell) -> Vec<AppearanceSettings> {
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|event| match event {
+                Owed::Next(Next::Appearance(value)) => Some(value),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    view(&mut shell, 1, Look::Dusk, Backdrop::Blurred, false);
+    assert_eq!(
+        published(&mut shell),
+        [AppearanceSettings {
+            look: Look::Dusk,
+            backdrop: Backdrop::Blurred
+        }]
+    );
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::Look(Look::Day),
+        },
+    );
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::Backdrop(Backdrop::Solid),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [
+            ControlToBrain::Settings(SettingsOp::SetLook(Look::Day)),
+            ControlToBrain::Settings(SettingsOp::SetBackdrop(Backdrop::Solid)),
+        ]
+    );
+    assert_eq!(published(&mut shell), []);
+    view(&mut shell, 1, Look::Day, Backdrop::Blurred, true);
+    view(&mut shell, 1, Look::Day, Backdrop::Solid, true);
+    assert_eq!(
+        published(&mut shell),
+        [
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Blurred
+            },
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid
+            },
+        ]
+    );
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    connect(&mut shell, 2);
+    view(&mut shell, 1, Look::MatchSystem, Backdrop::Blurred, false);
+    assert_eq!(published(&mut shell), []);
+    view(&mut shell, 2, Look::Day, Backdrop::Solid, false);
+    assert_eq!(
+        published(&mut shell),
+        [AppearanceSettings {
+            look: Look::Day,
+            backdrop: Backdrop::Solid
+        }]
+    );
+    let current = shell.screen.opening.unwrap();
+    assert_ne!(current, opening);
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::Look(Look::Dusk),
+        },
+    );
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening: current,
+            change: AppearanceChange::Backdrop(Backdrop::Blurred),
+        },
+    );
+    assert_eq!(sent(&heard), []);
+    shell.native(NativeEvent::Drawable(Backdrop::Blurred), Instant::now());
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening: current,
+            change: AppearanceChange::Backdrop(Backdrop::Blurred),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetBackdrop(
+            Backdrop::Blurred
+        ))]
+    );
+}
+
+#[test]
+fn a_refused_profile_shows_the_diagnostic_without_opening_settings() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::SettingsFormat)),
+        Some(Act::Waiting)
+    ));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::ProfileRefused);
+    pick(&mut shell, Pick::Settings);
+    assert_eq!(shell.screen.page, Page::ProfileRefused);
+    assert!(!shell.screen.appearance_ready);
+    assert_eq!(sent(&heard), []);
+}
+
 /// A maintenance start holds the window and the profile: no Settings, no close, one Try again
 /// per Incomplete, the link's own Retry when it fails, and the profile opens only from an
 /// ordinary snapshot after the handover.

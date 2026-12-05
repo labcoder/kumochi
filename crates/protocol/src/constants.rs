@@ -227,6 +227,9 @@ pub const BRAIN_EXIT_BUSY: u8 = 75;
 /// capability: the shell that started it shows how to make room instead of retrying.
 pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 
+/// The brain refused to open a profile without a supported, confirmed settings format.
+pub const BRAIN_EXIT_SETTINGS_FORMAT: u8 = 78;
+
 /// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;

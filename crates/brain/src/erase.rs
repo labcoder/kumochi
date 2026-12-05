@@ -17,7 +17,7 @@ use kumochi_protocol::constants::{
     AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LOGS_DIR, SESSION_LOCK,
     SHELL_LOCK, STORE_FILE,
 };
-use kumochi_protocol::message::{Category, Remaining, ThreadId};
+use kumochi_protocol::message::{Category, Remaining};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 
 use crate::config::Config;
@@ -299,10 +299,9 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
     else {
         return Some(Vec::new());
     };
-    let config = Config::parse(&text, ThreadId(0))?;
     let models = local.join(MODELS_DIR);
     let mut kept = Vec::new();
-    for part in config.installed() {
+    for part in Config::retained_parts(&text)? {
         if crate::runtime::voice::whole(&models, part).ok()? {
             kept.push(part);
         }
@@ -486,7 +485,11 @@ fn listing(kept: &[VoicePart]) -> String {
         .iter()
         .map(|part| format!("{:?}", part.dir()))
         .collect();
-    format!("[voice]\ninstalled = [{}]\n", names.join(", "))
+    format!(
+        "{}[voice]\ninstalled = [{}]\n",
+        crate::config::format::header(),
+        names.join(", ")
+    )
 }
 
 fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {

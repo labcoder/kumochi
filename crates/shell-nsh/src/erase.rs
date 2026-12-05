@@ -4,11 +4,12 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::Category;
+use kumochi_protocol::message::{Backdrop, Category, Look};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
+use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, button, checkbox, dialog, theme};
+use nsh_base::{ButtonElement, button, checkbox, dialog, radio, radio_group, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
@@ -16,7 +17,7 @@ use nsh_core::element::{
     dynamic, element_ref, px, scroll, signal, text, view, when, window,
 };
 
-use crate::ui::theme::Size;
+use crate::ui::theme::{LiveAppearance, Size};
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
+    ProfileRefused,
 }
 
 /// Everything the app window shows, as the pump last decided it.
@@ -45,6 +47,8 @@ pub(crate) struct Screen {
     pub(crate) window: u64,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
+    pub(crate) appearance_ready: bool,
+    pub(crate) appearance_error: bool,
 }
 
 impl Default for Screen {
@@ -58,6 +62,8 @@ impl Default for Screen {
             opening: None,
             window: 0,
             assistant: String::new(),
+            appearance_ready: false,
+            appearance_error: false,
         }
     }
 }
@@ -74,6 +80,8 @@ impl fmt::Debug for Screen {
             .field("opening", &self.opening)
             .field("window", &self.window)
             .field("assistant_len", &self.assistant.len())
+            .field("appearance_ready", &self.appearance_ready)
+            .field("appearance_error", &self.appearance_error)
             .finish()
     }
 }
@@ -81,6 +89,11 @@ impl fmt::Debug for Screen {
 /// What the user did in the app window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Press {
+    /// An appearance choice from the current ordinary Settings opening.
+    Appearance {
+        opening: u64,
+        change: AppearanceChange,
+    },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
     Confirm { opening: u64, remove_models: bool },
     /// Try again on the retry offer the page showed.
@@ -194,6 +207,7 @@ fn link_text(link: LinkState) -> Text {
     match link {
         LinkState::Failed => Text::Failed,
         LinkState::StoreFull => Text::StoreFull,
+        LinkState::SettingsFormat => Text::SettingsFormatHelp,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
         LinkState::Connecting | LinkState::Connected => Text::Connecting,
         LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
@@ -318,6 +332,7 @@ fn focus_ring(style: StyleRefinement) -> StyleRefinement {
 /// The app window's content: the page `screen` names, every press told to `tell`.
 pub(crate) fn content(
     screen: Signal<Screen>,
+    appearance: LiveAppearance,
     tell: impl Fn(Press) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
@@ -342,10 +357,36 @@ pub(crate) fn content(
                             Page::Maintenance => {
                                 maintenance_page(screen, tell, quit, retry).into_element()
                             }
-                            Page::Settings | Page::Hidden => privacy(screen, move || {
-                                consent.set(screen.with(|screen| screen.opening));
-                            })
-                            .into_element(),
+                            Page::ProfileRefused => {
+                                let strings = Strings::english();
+                                view()
+                                    .gap(pad)
+                                    .child(heading(
+                                        strings.get(Text::SettingsFormat),
+                                        Size::TextHeading,
+                                        Size::LeadingHeading,
+                                    ))
+                                    .child(body(strings.get(Text::SettingsFormatHelp)))
+                                    .child(action(
+                                        strings.get(Text::Quit),
+                                        Kind::Plain,
+                                        || false,
+                                        quit,
+                                    ))
+                                    .into_element()
+                            }
+                            Page::Settings | Page::Hidden => view()
+                                .gap(|| px(length(Size::GapGroup, 20.0)))
+                                .child(heading(
+                                    Strings::english().get(Text::Settings),
+                                    Size::TextHeading,
+                                    Size::LeadingHeading,
+                                ))
+                                .child(appearance_section(screen, appearance, tell))
+                                .child(privacy(screen, move || {
+                                    consent.set(screen.with(|screen| screen.opening));
+                                }))
+                                .into_element(),
                         }
                     })),
             ),
@@ -357,6 +398,116 @@ pub(crate) fn content(
             },
             move || confirmation(screen, consent, tell.clone()),
         ))
+}
+
+fn appearance_section(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    tell: impl Fn(Press) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let opening = screen.with(|screen| screen.opening);
+    let save = move |change| {
+        if let Some(opening) = opening {
+            tell(Press::Appearance { opening, change });
+        }
+    };
+    let backdrop = save.clone();
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(heading(
+            strings.get(Text::Appearance),
+            Size::TextTitle,
+            Size::LeadingTitle,
+        ))
+        .child(appearance_choices(
+            screen,
+            Text::AppearanceLook,
+            [
+                (Look::MatchSystem, Text::AppearanceSystem),
+                (Look::Dusk, Text::AppearanceDusk),
+                (Look::Day, Text::AppearanceDay),
+            ],
+            move || appearance.saved.get().look,
+            move |look| save(AppearanceChange::Look(look)),
+        ))
+        .child(when(
+            move || appearance.drawable.get() == Backdrop::Blurred,
+            move || {
+                let backdrop = backdrop.clone();
+                appearance_choices(
+                    screen,
+                    Text::AppearanceBackdrop,
+                    [
+                        (Backdrop::Blurred, Text::AppearanceBlurred),
+                        (Backdrop::Solid, Text::AppearanceSolid),
+                    ],
+                    move || appearance.saved.get().backdrop,
+                    move |choice| backdrop(AppearanceChange::Backdrop(choice)),
+                )
+            },
+        ))
+        .child(when(
+            move || screen.with(|screen| screen.appearance_error),
+            move || {
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+            },
+        ))
+}
+
+fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
+    screen: Signal<Screen>,
+    label: Text,
+    choices: [(T, Text); N],
+    selected: impl Fn() -> T + Copy + 'static,
+    save: impl Fn(T) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(label);
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(body(label.clone()))
+        .child(
+            radio_group()
+                .accessibility_label(label)
+                .flex_row()
+                .gap(px(8.0))
+                .children(choices.into_iter().map(|(value, text)| {
+                    let save = save.clone();
+                    let disabled = move || screen.with(|screen| !screen.appearance_ready);
+                    let checked = move || selected() == value;
+                    radio()
+                        .checked(checked)
+                        .disabled(disabled)
+                        .on_change(move |_| save(value))
+                        .focus_visible(focus_ring)
+                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .bg(move || {
+                            if disabled() {
+                                theme().muted
+                            } else if checked() {
+                                theme().primary
+                            } else {
+                                theme().secondary
+                            }
+                        })
+                        .child(
+                            nsh_core::element::text(strings.get(text)).text_color(move || {
+                                if disabled() {
+                                    theme().muted_foreground
+                                } else if checked() {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
+                        )
+                })),
+        )
 }
 
 fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
@@ -405,11 +556,6 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
         );
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(heading(
-            strings.get(Text::Settings),
-            Size::TextHeading,
-            Size::LeadingHeading,
-        ))
         .child(heading(
             strings.get(Text::Privacy),
             Size::TextTitle,

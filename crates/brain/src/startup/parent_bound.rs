@@ -4,7 +4,7 @@
 //! `first-light`, has prerequisites that are ready; every other build refuses at `ready`.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,24 +161,11 @@ impl Prerequisites for FirstLight {
 /// temporary one a settings write unlinks, or any file a purge leaves. One that can't be checked
 /// counts as there.
 fn untouched(folder: &Path) -> bool {
-    let databases = [STORE_FILE, AUTHORITY_FILE].into_iter().flat_map(|db| {
-        ["", "-wal", "-shm", "-journal"].map(|suffix| {
-            let mut name = folder.join(db).into_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        })
-    });
-    let store = folder.join(STORE_FILE);
-    databases
-        .chain([
-            folder.join(CONFIG_FILE),
-            folder.join(format!("{CONFIG_FILE}.tmp")),
-        ])
-        .chain(crate::store::purge_files(&store))
-        .all(|path| {
-            std::fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        })
+    crate::config::format::untouched(
+        &folder.join(STORE_FILE),
+        &folder.join(AUTHORITY_FILE),
+        &folder.join(CONFIG_FILE),
+    )
 }
 
 /// What each stage was seen to do when the root settled.

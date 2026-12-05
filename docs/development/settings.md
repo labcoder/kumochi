@@ -381,6 +381,8 @@ than growing the window with the text. The existing Settings content region owns
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
+| `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
+| `[appearance] backdrop` | `blurred` or `solid` | `blurred` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
 | `[voice] hold_to_talk` | boolean | `true` |
@@ -532,16 +534,25 @@ no shell is connected, and Quit and close write what's left before they end.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
 
-## When the file is bad
+## Profile admission
 
-- **Missing:** the defaults, and the first change creates it.
+Normal startup checks `settings_format = 1` under the profile writer lock, before opening
+or recovering the store or creating a credential authority. A fresh profile gets that header
+through the atomic settings writer. Missing TOML isn't proof of a fresh profile if any store,
+authority or recovery artifact already exists. Old, future, malformed and unconfirmed
+settings formats refuse startup without migrating or overwriting the profile. The shell shows
+a fixed diagnostic instead of retrying. An already-owed erase still runs: a retained-model
+listing reads only known legacy/current voice data and is rewritten with the current format.
+
+NativeShell saves Look and Backdrop independently. It renders the last confirmed settings,
+never a pending click or a replacement whose durability is unknown. The drawable backdrop
+belongs to the shell, not the save. See [NativeShell's theme](shell-nsh.md#theme-and-tokens).
+
+## When a setting is bad
+
+- **Missing key in a current file:** the default.
 - **A known key with a bad value:** that key reads as its default and stays in the file as it is
   until the user sets it.
-- **Unreadable or not TOML:** the brain runs on the defaults and refuses every change, so the file
-  is never overwritten. Repair or delete it, then restart Kumochi. `onboarded` reads `true`
-  here, and with no roaming root, so a file Kumochi can't save never asks for onboarding.
-- **No roaming root** (a release build's `APPDATA` missing or relative): the defaults, and changes
-  are refused.
 
 ## Tuning
 

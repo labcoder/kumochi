@@ -548,9 +548,14 @@ fn open_state(
         let _ = (mode, exe);
         None
     };
+    let config = crate::config::format::admit(
+        platform::config_dir().as_deref(),
+        store,
+        profile.authority_path(),
+    )?;
     OpenedState::open_marking(
         || super::open_held(profile, store),
-        platform::config_dir,
+        |_| config,
         replay,
         Budget::from_env(),
         acquired,
@@ -573,9 +578,10 @@ fn open_state_held(
         return Err(BrainError::EraseOwed);
     }
     let store = folder.join(STORE_FILE);
+    let config = crate::config::format::admit(Some(&folder), &store, profile.authority_path())?;
     OpenedState::open_marking(
         || super::open_held(profile, &store),
-        || Some(folder),
+        |_| config,
         replay,
         budget,
         acquired,
@@ -606,7 +612,7 @@ impl OpenedState {
         // run starts ahead of the recovery scan. Blocking is fine: nothing else runs on the runtime yet.
         Self::open_marking(
             || super::open_profile(path),
-            config_dir,
+            |main_thread| Config::load(config_dir(), main_thread),
             replay,
             Budget::from_env(),
             acquired,
@@ -616,7 +622,7 @@ impl OpenedState {
     /// `load_marking` with the profile and store from `open`, and the engine's replay or budget.
     fn open_marking(
         open: impl FnOnce() -> Result<(Arc<SessionLock>, Store), BrainError>,
-        config_dir: impl FnOnce() -> Option<PathBuf>,
+        config: impl FnOnce(ThreadId) -> Config,
         replay: Option<Selected>,
         budget: Budget,
         acquired: &mut bool,
@@ -641,7 +647,8 @@ impl OpenedState {
         let main_thread = store.main_thread()?;
         let high_water = store.high_water()?;
         let scenes = store.scenes()?;
-        let config = Config::load(config_dir(), main_thread);
+        let mut config = config(main_thread);
+        config.name_main_thread(main_thread);
         #[cfg(all(windows, feature = "gate-draw-replay", not(debug_assertions)))]
         super::require_draw_model(&config)?;
         Ok(Self {

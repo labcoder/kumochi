@@ -1031,7 +1031,7 @@ impl Presence {
             cx.notify();
         });
         // Only the person can make room, so the peek shows how without waiting for a hover.
-        if state == LinkState::StoreFull
+        if matches!(state, LinkState::StoreFull | LinkState::SettingsFormat)
             && let Err(error) = self.set_panel(PanelVisibility::Visible, cx)
         {
             tracing::error!(%error, "can't show the full credential store's status");

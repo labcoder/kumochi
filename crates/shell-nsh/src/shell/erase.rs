@@ -7,10 +7,11 @@ use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::Field;
+use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::ui::theme::Backdrop;
 
 /// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
 /// is false no build sends a confirmation, though the row and its dialog show. Activation changes
@@ -107,7 +108,7 @@ impl Shell {
     }
 
     /// A page shown after `Hidden` is a new app window.
-    fn show(&mut self, page: Page) {
+    pub(super) fn show(&mut self, page: Page) {
         if self.page == Page::Hidden && page != Page::Hidden {
             self.window += 1;
         }
@@ -130,12 +131,28 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
-            Press::Close { window } if window == self.window => {
-                if self.page == Page::Settings {
+            Press::Appearance { opening, change } => {
+                if self.page == Page::Settings
+                    && self.opening == Some(opening)
+                    && !self.inert()
+                    && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
+                        || self.drawable == Backdrop::Blurred)
+                {
+                    let pair = self.session.as_ref().map(|session| (&self.link, session));
+                    self.prefs.apply_save(Save::Appearance(change), pair);
+                }
+            }
+            Press::Close { window } if window == self.window => match self.page {
+                Page::Settings => {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
-            }
+                Page::ProfileRefused => {
+                    let quit = self.ask_quit();
+                    self.owed.extend(quit.map(Owed::Act));
+                }
+                Page::Maintenance | Page::Hidden => {}
+            },
             // One send per opening, and only one this build may make; the next consent needs a
             // new opening.
             Press::Confirm {
@@ -165,7 +182,7 @@ impl Shell {
             // Nothing shows the page, so nothing could ever answer it: the shell ends on the
             // bounded quit, and the erase stays owed for the next shell.
             Press::Unshown { window } if window == self.window => match self.page {
-                Page::Maintenance => {
+                Page::Maintenance | Page::ProfileRefused => {
                     if let Some(act) = self.ask_quit() {
                         self.owed.push(Owed::Act(act));
                     }
@@ -201,6 +218,8 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
+        let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
+        let appearance_error = self.prefs.appearance_error().is_some();
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -209,6 +228,8 @@ impl Shell {
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
+            && old.appearance_ready == appearance_ready
+            && old.appearance_error == appearance_error
         {
             return;
         }
@@ -221,6 +242,8 @@ impl Shell {
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),
+            appearance_ready,
+            appearance_error,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

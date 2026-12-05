@@ -13,6 +13,11 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 
+In NativeShell, open **Settings…** from the tray. Under **Appearance**, choose **Match system**,
+**Dusk**, or **Day**. You can also choose **Blurred** or **Solid** where the system supports blur.
+If blur isn't available, the dock uses Solid without changing your preference. Changes take
+effect without restarting.
+
 In Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one, wrapping
 at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to reach its controls
 and Space to choose a focused radio.

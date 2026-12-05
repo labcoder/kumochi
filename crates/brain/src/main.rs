@@ -8,7 +8,9 @@ use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
     VOICE_WORKER, logging,
 };
-use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
+use kumochi_protocol::constants::{
+    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_SETTINGS_FORMAT, BRAIN_EXIT_STORE_FULL, ProductIdentity,
+};
 
 #[path = "main/platform.rs"]
 mod platform;
@@ -226,10 +228,10 @@ fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
         }
         Err(error) => {
             log_brain_stopped(&error);
-            if matches!(error, BrainError::CredentialStoreFull) {
-                BRAIN_EXIT_STORE_FULL
-            } else {
-                1
+            match error {
+                BrainError::CredentialStoreFull => BRAIN_EXIT_STORE_FULL,
+                BrainError::SettingsFormat => BRAIN_EXIT_SETTINGS_FORMAT,
+                _ => 1,
             }
         }
     }
