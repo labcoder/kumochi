@@ -1,11 +1,20 @@
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
 use kumochi_protocol::message::{
-    ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelName, NoticeRevision, RunId,
-    RunOrigin, ScreenClass, ScreenHolds, ScreenOff, ThreadId, WorkingTask,
+    ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelName, NoticeRevision, Phase,
+    RunId, RunOrigin, ScreenClass, ScreenHolds, ScreenOff, ThreadId, WorkingTask,
 };
 
-use super::{Applied, Refused, Runs, Target};
+use super::{Refused, RunDisposition, Runs, Target};
 use crate::strings::Text;
+
+/// What this run state did to the hold owned by `Runs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldState {
+    Adopted(GestureId),
+    /// The run took over, possibly on its first state.
+    Ended(GestureId),
+    Refused(GestureId),
+}
 
 /// What the shell took when the keys of a hold that shows the screen at release came up: the
 /// pointer, its path over the hold, the exclusion lease, when the keys were released and when
@@ -387,17 +396,27 @@ impl Runs {
         &mut self,
         run: RunId,
         thread: ThreadId,
+        phase: Phase,
         origin: Option<RunOrigin>,
-        applied: &mut Applied,
-    ) {
-        let Some(RunOrigin::Hold { gesture }) = origin else {
-            return;
-        };
-        if self.hold_high == 0 {
-            return;
+        disposition: RunDisposition,
+        stop: &mut Option<ControlToBrain>,
+    ) -> Option<HoldState> {
+        let ends = matches!(
+            phase,
+            Phase::Answering | Phase::Done | Phase::Interrupted | Phase::Failed
+        );
+        if self.hold.is_some_and(|hold| hold.run == Some(run)) {
+            return if ends {
+                self.hold.take().map(|hold| HoldState::Ended(hold.gesture))
+            } else {
+                None
+            };
         }
-        if self.live.is_some_and(|live| live.run == run) {
-            return;
+        let Some(RunOrigin::Hold { gesture }) = origin else {
+            return None;
+        };
+        if self.hold_high == 0 || self.live.is_some_and(|live| live.run == run) {
+            return None;
         }
         let above_fence = run > self.fence;
         let matches = self.hold.is_some_and(|hold| {
@@ -409,7 +428,7 @@ impl Runs {
                 && hold.thread == self.thread()
                 && hold.thread.is_none_or(|id| id == thread)
         }) && !self.holds(thread);
-        if matches {
+        if matches && disposition == RunDisposition::Live {
             if self.target == Target::New {
                 self.target = if Some(thread) == self.main {
                     Target::Kumo
@@ -417,14 +436,18 @@ impl Runs {
                     Target::Task(thread)
                 };
             }
+            if ends {
+                self.hold = None;
+                return Some(HoldState::Ended(gesture));
+            }
             if let Some(hold) = &mut self.hold {
                 hold.run = Some(run);
             }
-            return;
+            return Some(HoldState::Adopted(gesture));
         }
-        if above_fence {
+        if above_fence && disposition == RunDisposition::Live {
             self.fence = run;
-            applied.stop = Some(ControlToBrain::Stop {
+            *stop = Some(ControlToBrain::Stop {
                 run,
                 revealed: Vec::new(),
             });
@@ -434,7 +457,8 @@ impl Runs {
             .is_some_and(|hold| hold.gesture == gesture && (above_fence || hold.run.is_none()))
         {
             self.cancel_hold();
-            applied.refused_hold = Some(gesture);
+            return Some(HoldState::Refused(gesture));
         }
+        None
     }
 }

@@ -11,7 +11,7 @@ use std::time::Instant;
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
     AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, Incarnation,
-    NoticeRevision, Phase, RunId, RunOrigin, ThreadId,
+    NoticeRevision, Phase, RunId, ThreadId,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
 use crate::link::Session;
 use crate::link::output::Denied;
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
-use crate::runs::{Applied, Refused as RunRefused};
+use crate::runs::{Applied, HoldState, Refused as RunRefused};
 use crate::strings::Text;
 
 const STAMP: Stamp = Stamp {
@@ -29,10 +29,6 @@ const STAMP: Stamp = Stamp {
     session: 4,
     choice: 2,
 };
-
-const HOLD: Option<RunOrigin> = Some(RunOrigin::Hold {
-    gesture: GestureId(1),
-});
 
 /// A pending voice-only hold of gesture 1 on its own armed generation.
 fn holding(source: Source) -> (State, CollectionGate) {
@@ -45,8 +41,9 @@ fn holding(source: Source) -> (State, CollectionGate) {
     (state, gate)
 }
 
-fn visible() -> Applied {
+fn hold_step(step: HoldState) -> Applied {
     Applied {
+        hold: Some(step),
         visible: true,
         ..Applied::default()
     }
@@ -170,26 +167,51 @@ fn quitting_hands_back_only_a_waiting_source_and_unavailable_hides_lost_words_no
 fn an_answered_hold_hands_its_run_to_the_ended_receipt() {
     let (mut state, _gate) = holding(Source::Sent);
     let (run, thread) = (RunId(11), ThreadId(7));
-    let think = state.run_state(run, thread, HOLD, Phase::Thinking, &visible());
+    let named = state.run_state(
+        run,
+        thread,
+        Phase::Transcribing,
+        &hold_step(HoldState::Adopted(GestureId(1))),
+    );
+    assert_eq!(named, RunStep::None);
+    let progress = Applied {
+        visible: true,
+        ..Applied::default()
+    };
+    assert_eq!(
+        state.run_state(RunId(12), thread, Phase::Thinking, &progress),
+        RunStep::None
+    );
+    let think = state.run_state(run, thread, Phase::Thinking, &progress);
     assert_eq!(think, RunStep::Thinking);
-    let answer = state.run_state(run, thread, None, Phase::Answering, &visible());
+    let answer = state.run_state(
+        run,
+        thread,
+        Phase::Answering,
+        &hold_step(HoldState::Ended(GestureId(1))),
+    );
     assert_eq!(answer, RunStep::Answered(GestureId(1)));
     assert!(state.pending.is_none() && state.status.is_none());
-    state.run_state(run, thread, None, Phase::Done, &Applied::default());
+    state.run_state(run, thread, Phase::Done, &Applied::default());
     let (gesture, tail) = state.ended.expect("ended");
     let tail = tail.expect("named");
     assert_eq!(
         (gesture, tail.run, tail.control_closed),
         (GestureId(1), run, true)
     );
-    let other = state.run_state(RunId(12), thread, None, Phase::Done, &visible());
+    let other = state.run_state(RunId(12), thread, Phase::Done, &Applied::default());
     assert_eq!(other, RunStep::None);
 }
 
 #[test]
 fn a_run_before_the_release_was_sent_fails_the_hold() {
     let (mut state, _gate) = holding(Source::Joined(2));
-    let step = state.run_state(RunId(1), ThreadId(7), HOLD, Phase::Thinking, &visible());
+    let step = state.run_state(
+        RunId(1),
+        ThreadId(7),
+        Phase::Thinking,
+        &hold_step(HoldState::Adopted(GestureId(1))),
+    );
     assert_eq!(step, RunStep::BeforeStop);
 }
 
@@ -216,7 +238,12 @@ fn a_lost_brain_restores_words_only_on_their_own_target() {
 fn an_esc_press_stops_only_its_own_hold_run_while_it_still_moves() {
     let (mut state, _gate) = holding(Source::Sent);
     let run = RunId(11);
-    state.run_state(run, ThreadId(7), HOLD, Phase::Answering, &visible());
+    state.run_state(
+        run,
+        ThreadId(7),
+        Phase::Answering,
+        &hold_step(HoldState::Ended(GestureId(1))),
+    );
     assert!(
         state.revoked(GestureId(2)).is_none(),
         "another gesture's press"
@@ -234,7 +261,12 @@ fn an_esc_press_stops_only_its_own_hold_run_while_it_still_moves() {
 #[test]
 fn an_esc_press_leaves_a_run_that_stopped_moving() {
     let (mut state, _gate) = holding(Source::Sent);
-    state.run_state(RunId(11), ThreadId(7), HOLD, Phase::Answering, &visible());
+    state.run_state(
+        RunId(11),
+        ThreadId(7),
+        Phase::Answering,
+        &hold_step(HoldState::Ended(GestureId(1))),
+    );
     let press = state.revoked(GestureId(1)).expect("its own press");
     assert!(press.settle(&mut state, Some(RunId(12))).is_none());
     let (mut state, _gate) = holding(Source::Recording);
