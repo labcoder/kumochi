@@ -89,6 +89,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Drawable(_) => "drawable",
         Next::Screen(_) => "screen",
         Next::Shortcut(_) => "shortcut",
+        Next::Appearance(_) => "appearance",
     }
 }
 

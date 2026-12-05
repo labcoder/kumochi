@@ -19,6 +19,7 @@ fn view(assistant: &str, user: &str) -> SettingsView {
         screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
         show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
+        appearance: kumochi_protocol::message::AppearanceSettings::default(),
     }
 }
 

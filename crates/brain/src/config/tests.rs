@@ -1067,6 +1067,34 @@ fn a_failed_write_changes_neither_the_file_nor_the_settings() {
     assert!(reloaded.view().show_in_taskbar);
 }
 
+#[test]
+fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look};
+
+    let scratch = Scratch::new("settings-appearance-unconfirmed");
+    let dir = dir(&scratch);
+    let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+    apply(&mut config, SettingsOp::SetLook(Look::Day));
+    let staged = config.stage(SettingsOp::SetLook(Look::Dusk)).unwrap();
+    staged.write().unwrap();
+    config.unconfirmed(staged);
+    assert_eq!(
+        config.view().appearance,
+        AppearanceSettings {
+            look: Look::Day,
+            backdrop: Backdrop::Blurred,
+        }
+    );
+    assert!(matches!(
+        config.stage(SettingsOp::SetBackdrop(Backdrop::Solid)),
+        Err(ConfigError::Unconfirmed)
+    ));
+    assert_eq!(
+        Config::load(Some(dir), ThreadId(1)).view().appearance.look,
+        Look::Dusk
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_held_reader_refuses_atomic_config_replacement_without_changing_settings() {
