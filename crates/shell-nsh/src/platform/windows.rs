@@ -145,7 +145,8 @@ impl Component for EmptyApp {
         let requested = signal(preset.and_then(|p| p.backdrop).unwrap_or_default());
         let drawable = signal(theme::Backdrop::Solid);
         let backdrop = theme::backdrop(requested, drawable);
-        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
+        let (kumo, mood) = bar_status(natives.clone());
+        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal, mood);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -170,7 +171,6 @@ impl Component for EmptyApp {
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let speech = announce::start(link.clone(), root);
-        let (kumo, mood) = bar_status(natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),

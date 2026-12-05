@@ -172,6 +172,11 @@ texts! {
     IssueConsentConfirm => "issue-consent-confirm",
     IssueDuplicate => "issue-duplicate",
 
+    // The panel's header
+    PanelChat => "panel-chat",
+    PanelSections => "panel-sections",
+    PanelTasksLater => "panel-tasks-later",
+
     // Settings
     Settings => "settings-title",
     OpenSettings => "action-settings",

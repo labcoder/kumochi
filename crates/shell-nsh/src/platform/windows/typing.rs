@@ -10,15 +10,18 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
+use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::navigation::{Focus, Navigation};
+use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::presence::wanted::Front;
-use nsh_core::JsonValue;
+use nsh_core::{JsonValue, KeyEvent};
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
 };
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native,
-    point, px, signal, size, stored, view,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, StyleRefinement, Styled,
+    effect, element_ref, native, on_key, point, px, signal, size, stored, view,
 };
 
 use super::{binding, dock, typing_view};
@@ -99,6 +102,14 @@ fn input_attributes(pointer: WindowPointerEvents) -> WindowAttributes {
     attrs
 }
 
+/// What the header shows for the window life that made it, reset by every opening.
+#[derive(Clone, Copy)]
+struct Header {
+    navigation: Signal<Navigation>,
+    /// The opening is confirmed in front, so the header may take the keyboard from the field.
+    admitted: Signal<bool>,
+}
+
 #[derive(Clone)]
 struct Arrival {
     opening: u64,
@@ -161,6 +172,8 @@ pub(super) struct Panel {
     /// Its field, once its content rendered.
     field: Cell<Option<ElementRef>>,
     presentation: Option<(Reveal, Signal<Option<u64>>)>,
+    mood: Option<Signal<Mood>>,
+    header: Cell<Option<Header>>,
     draft: RefCell<String>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
@@ -173,15 +186,16 @@ impl Panel {
     /// A panel with no window yet, reporting to `natives` from tasks `root` owns.
     #[cfg(test)]
     fn new(natives: Sender<NativeEvent>, root: Owner) -> Rc<Self> {
-        Self::make(natives, root, None)
+        Self::make(natives, root, None, None)
     }
 
     pub(super) fn new_with_reveal(
         natives: Sender<NativeEvent>,
         root: Owner,
         reveal: Reveal,
+        mood: Signal<Mood>,
     ) -> Rc<Self> {
-        let panel = Self::make(natives, root, Some(reveal));
+        let panel = Self::make(natives, root, Some(reveal), Some(mood));
         let watched = Rc::clone(&panel);
         effect(move || {
             if !reveal.panel_requested() && reveal.panel_content() <= 0.0 {
@@ -191,7 +205,12 @@ impl Panel {
         panel
     }
 
-    fn make(natives: Sender<NativeEvent>, root: Owner, reveal: Option<Reveal>) -> Rc<Self> {
+    fn make(
+        natives: Sender<NativeEvent>,
+        root: Owner,
+        reveal: Option<Reveal>,
+        mood: Option<Signal<Mood>>,
+    ) -> Rc<Self> {
         let (window, opening, field) = Default::default();
         Rc::new(Self {
             natives,
@@ -202,6 +221,8 @@ impl Panel {
             window_life: Cell::default(),
             field,
             presentation: reveal.map(|r| (r, signal(None))),
+            mood,
+            header: Cell::default(),
             draft: RefCell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
@@ -290,6 +311,10 @@ impl Panel {
         if let Some((_, shown)) = self.presentation {
             shown.set(None);
         }
+        if let Some(header) = self.header.get() {
+            header.navigation.set(Navigation::default());
+            header.admitted.set(false);
+        }
         let (stop, stopped) = async_channel::bounded(1);
         let arrival = Arrival {
             opening,
@@ -329,6 +354,7 @@ impl Panel {
     fn discard(&self) {
         self.window_life.set(None);
         self.field.set(None);
+        self.header.set(None);
         self.window.take().iter().for_each(WindowRef::close);
     }
 
@@ -395,6 +421,9 @@ impl Panel {
         let activated = event == TypingEvent::Activated(opening) && arrival.live(now);
         arrival.stop.close();
         if activated {
+            if let Some(header) = self.header.get() {
+                header.admitted.set(true);
+            }
             self.tell(event);
         } else {
             self.refuse_arrival(opening);
@@ -493,9 +522,36 @@ impl Panel {
             }
         });
         let field = element_ref();
+        let (navigation, admitted) = (signal(Navigation::default()), signal(false));
         if self.window_life.get() == Some(life) {
             self.field.set(Some(field));
+            self.header.set(Some(Header {
+                navigation,
+                admitted,
+            }));
         }
+        let shortcut = Rc::clone(self);
+        on_key("mod+,", move |_| {
+            shortcut.navigate(life, |n| n.settings(None));
+        });
+        let chose = Rc::clone(self);
+        let choose = move |tab, intent| chose.navigate(life, |n| n.choose(tab, intent));
+        let mood = self.mood;
+        // The header names no state while Kumo is ready.
+        let word = move || {
+            mood.map(|m| m.get())
+                .filter(|&m| m != Mood::Ready)
+                .map(Mood::word)
+        };
+        let shown_on = move |tab: Tab| {
+            move |s: StyleRefinement| {
+                if navigation.get().tab() == tab {
+                    s
+                } else {
+                    s.hidden()
+                }
+            }
+        };
         // The pin makes the marker under the dock and moves it under the panel on the panel's first
         // frame, which it paints before it reports the first state.
         let adopted = move || JsonValue::Bool(window.state().is_some());
@@ -503,6 +559,7 @@ impl Panel {
         let focused = Rc::clone(self);
         let admitted = Rc::clone(self);
         let escaped = Rc::clone(self);
+        let header_escaped = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()
@@ -534,15 +591,62 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        typing_view::field(
-                            field,
-                            self.draft.borrow().clone(),
-                            move |text| changed.edited(life, text),
-                            move || focused.field_focused(life),
-                            move || escaped.dismissed(life),
-                        ),
+                        view()
+                            .size_full()
+                            // The inactive bodies are out of layout, so Tab, hit testing and a
+                            // reader find only the shown one; the hidden field keeps its draft.
+                            .child(
+                                view()
+                                    .absolute()
+                                    .size_full()
+                                    .style_with(shown_on(Tab::Chat))
+                                    .child(typing_view::field(
+                                        field,
+                                        self.draft.borrow().clone(),
+                                        move |text| changed.edited(life, text),
+                                        move || focused.field_focused(life),
+                                        move || escaped.dismissed(life),
+                                    )),
+                            )
+                            .child(
+                                view()
+                                    .absolute()
+                                    .size_full()
+                                    .style_with(shown_on(Tab::Tasks))
+                                    .child(typing_view::tasks()),
+                            )
+                            .child(
+                                view()
+                                    .on_key_down(move |key: &KeyEvent| {
+                                        if &*key.key == "Escape" {
+                                            header_escaped.dismissed(life);
+                                        }
+                                    })
+                                    .child(typing_view::header(navigation, admitted, word, choose)),
+                            ),
                     )),
             )
+    }
+
+    /// Moves the header for the window life that made it, once the opening is confirmed in front,
+    /// and puts the keyboard where the move says.
+    fn navigate(&self, life: u64, change: impl FnOnce(&mut Navigation) -> Focus) {
+        let Some(header) = self
+            .header
+            .get()
+            .filter(|h| self.window_life.get() == Some(life) && h.admitted.get_untracked())
+        else {
+            return;
+        };
+        let mut navigation = header.navigation.get_untracked();
+        let focus = change(&mut navigation);
+        header.navigation.set(navigation);
+        match focus {
+            Focus::Composer => self.field.get().iter().for_each(ElementRef::focus),
+            // shortcut: the Settings sections arrive with the shared settings view; until then the
+            // keyboard stays on the tabs.
+            Focus::Tabs | Focus::Section(_) => {}
+        }
     }
 
     fn edited(&self, life: u64, text: &str) {

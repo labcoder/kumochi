@@ -200,6 +200,12 @@ rename-one-line = Use one line without control characters.
 task-fallback = a task
 task-focus = You're in: { $task }
 
+# The panel's header
+
+panel-chat = Chat
+panel-sections = Sections
+panel-tasks-later = Tasks come to this panel in a later version.
+
 # Settings
 
 settings-title = Settings
