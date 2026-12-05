@@ -837,7 +837,8 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The focus ring distinguishes keyboard focus on a tab from the selected tab's pill.
+The selected tab label stays underlined when focus moves into the body; an outer ring
+marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed

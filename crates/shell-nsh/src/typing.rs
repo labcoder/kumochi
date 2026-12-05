@@ -128,6 +128,13 @@ pub(crate) fn header(
                                     .text_size(px(14.0))
                                     .line_height(px(20.0))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .style_with(move |style| {
+                                        if selected() {
+                                            style.underline()
+                                        } else {
+                                            style
+                                        }
+                                    })
                                     .text_color(|| theme().foreground),
                             ),
                     ),
@@ -225,7 +232,7 @@ pub(crate) fn field(
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref};
+    use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
     use nsh_platform_windows::DWriteTextEngine;
 
@@ -233,6 +240,48 @@ mod tests {
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
+
+    struct Header;
+
+    impl Component for Header {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let mut navigation = Navigation::default();
+            navigation.choose(Tab::Settings, Intent::Roved);
+            header(
+                signal(navigation),
+                signal(true),
+                std::array::from_fn(|_| element_ref()),
+                || None,
+                |_, _| {},
+            )
+        }
+    }
+
+    #[test]
+    fn only_the_selected_tab_label_is_underlined_without_focus() {
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Extent::new(Points(520.0), Points(60.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Header>(|| ()));
+        let batch = core.commit().expect("the unfocused header");
+        let labels: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } if !text.text.is_empty() => Some((
+                    text.text.as_str(),
+                    text.spans.iter().any(|span| span.style.decoration.underline),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, [("Chat", false), ("Tasks", false), ("Settings", true)]);
+    }
 
     struct Withdrawing;
 
