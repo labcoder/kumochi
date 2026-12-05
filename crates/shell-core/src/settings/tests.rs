@@ -39,7 +39,7 @@ fn connected() -> Settings {
 
 #[test]
 fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
-    use crate::input::shortcut::binding::{Action, Target};
+    use crate::input::shortcut::binding::{Action, Listener, Target};
     use kumochi_protocol::message::{ShortcutChord, ShortcutView};
 
     let chord = ShortcutChord::new(1, Some(6)).unwrap();
@@ -49,10 +49,13 @@ fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
     after.shortcut = ShortcutView::Default;
     let mut settings = Settings::default();
     assert!(settings.receive(Some(5), 5, before.clone(), Update::Unsolicited));
-    assert!(settings.send_taskbar(super::TaskbarChoice::Shown, |_| true));
+    assert_eq!(
+        settings.send_taskbar(super::TaskbarChoice::Shown, |_| true),
+        Ok(true)
+    );
     settings.shortcut.act(1, Action::Restore);
     let serial = settings.shortcut.route().serial;
-    settings.check_shortcut(serial, true, |pair, setting| {
+    settings.check_shortcut(serial, Listener::Ready, |pair, setting| {
         assert_eq!((pair, setting), (5, SettingsOp::SetShortcut(None)));
         true
     });

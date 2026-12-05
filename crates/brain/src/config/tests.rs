@@ -110,7 +110,6 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
 fn an_unconfirmed_shortcut_write_cannot_authorize_either_binding() {
     let scratch = Scratch::new("config-unconfirmed-shortcut");
     let dir = dir(&scratch);
-    let path = dir.join(CONFIG_FILE);
     let load = || Config::load(Some(dir.clone()), ThreadId(1));
     let mut config = load();
     let chord = ShortcutChord::new(1, Some(6)).expect("checked shortcut");

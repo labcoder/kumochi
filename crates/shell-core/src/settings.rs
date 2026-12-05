@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 use kumochi_protocol::voice::VoicePart;
 
 use crate::chat_notice::Source;
-use crate::input::shortcut::binding::{Binding, Write as ShortcutWrite};
+use crate::input::shortcut::binding::{Binding, Listener, Write as ShortcutWrite};
 use crate::strings::{Strings, Text};
 
 mod dock;
@@ -263,7 +263,15 @@ impl Settings {
                         failed,
                         ..
                     }),
-                ) => self.shortcut.saved(pair, *write, *failed, view.shortcut),
+                ) => self.shortcut.saved(
+                    pair,
+                    *write,
+                    if *failed {
+                        Err(view.shortcut)
+                    } else {
+                        Ok(view.shortcut)
+                    },
+                ),
                 _ => self.shortcut.authoritative(pair, view.shortcut),
             }
         }
@@ -569,10 +577,10 @@ impl Settings {
     pub fn check_shortcut(
         &mut self,
         serial: u64,
-        available: bool,
+        listener: Listener,
         send: impl FnOnce(u64, SettingsOp) -> bool,
     ) {
-        let Some(write) = self.shortcut.checked(serial, available) else {
+        let Some(write) = self.shortcut.checked(serial, listener) else {
             return;
         };
         if self.view_generation == Some(write.pair())

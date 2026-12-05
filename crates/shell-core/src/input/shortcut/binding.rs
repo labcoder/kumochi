@@ -60,6 +60,13 @@ pub enum Feedback {
     Practiced(Practiced),
 }
 
+/// We have a listener, or we must not proceed with the requested route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listener {
+    Ready,
+    Unavailable,
+}
+
 #[derive(Debug, Default)]
 enum Stage {
     #[default]
@@ -187,11 +194,11 @@ impl Binding {
 
     /// Only the current listener may settle an installation or live-route loss.
     #[must_use]
-    pub fn checked(&mut self, serial: u64, available: bool) -> Option<Write> {
+    pub fn checked(&mut self, serial: u64, listener: Listener) -> Option<Write> {
         if serial != self.serial || self.route().target == Target::Off {
             return None;
         }
-        if !available {
+        if listener == Listener::Unavailable {
             let feedback = if matches!(self.route().target, Target::Live(_)) {
                 self.feedback.or(Some(Feedback::ListenerUnavailable))
             } else {
@@ -246,11 +253,15 @@ impl Binding {
 
     /// Accepts only the queued write's own answer on its own pair. A failed write can rebind
     /// the old shortcut only when this answer explicitly confirms that value.
-    pub fn saved(&mut self, pair: u64, write: Write, failed: bool, view: ShortcutView) {
+    pub fn saved(&mut self, pair: u64, write: Write, answer: Result<ShortcutView, ShortcutView>) {
         if pair != write.pair || !matches!(self.stage, Stage::Writing(pending) if pending == write)
         {
             return;
         }
+        let failed = answer.is_err();
+        let view = match answer {
+            Ok(view) | Err(view) => view,
+        };
         let expected = if failed {
             self.stored().unwrap_or(ShortcutView::Unverified)
         } else {
