@@ -1,0 +1,393 @@
+//! Shared Settings sections. Hosts choose the destination, authenticate saves and handle Delete.
+
+use kumochi_protocol::message::{Backdrop, Look};
+use kumochi_shell_core::presence::navigation::Section;
+use kumochi_shell_core::settings::AppearanceChange;
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
+use nsh_core::LiveRegion;
+use nsh_core::element::{
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FontWeight, IntoElement,
+    ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, element_ref, px, scroll,
+    text, view, when,
+};
+use nsh_core::geometry::Axis;
+
+use super::erase::{Screen, row};
+use crate::ui::theme::{LiveAppearance, Size};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Settings {
+    pub(crate) screen: Signal<Screen>,
+    pub(crate) appearance: LiveAppearance,
+}
+
+const SECTIONS: [(Section, Text); 3] = [
+    (Section::General, Text::General),
+    (Section::Appearance, Text::Appearance),
+    (Section::Privacy, Text::Privacy),
+];
+
+pub(super) fn section_refs() -> [ElementRef; 3] {
+    SECTIONS.map(|_| element_ref())
+}
+
+pub(super) fn focus_section(refs: [ElementRef; 3], section: Section) {
+    if let Some((_, control)) = SECTIONS
+        .into_iter()
+        .zip(refs)
+        .find(|((s, _), _)| *s == section)
+    {
+        control.focus();
+    }
+}
+
+pub(super) fn content(
+    settings: Settings,
+    section: impl Fn() -> Section + Copy + 'static,
+    sidebar: (f32, [ElementRef; 3]),
+    select: impl Fn(Section) + Clone + 'static,
+    save: impl Fn(u64, AppearanceChange) + Clone + 'static,
+    delete: impl Fn() + Clone + 'static,
+) -> impl IntoElement {
+    let (width, refs) = sidebar;
+    let Settings { screen, appearance } = settings;
+    let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    let strings = Strings::english();
+    let sides = SECTIONS.into_iter().zip(refs).fold(
+        tabs()
+            .orientation(Some(Axis::Vertical))
+            .accessibility_label(Some(strings.get(Text::Settings).into()))
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(width))
+            .p(px(4.0))
+            .gap(px(4.0)),
+        |list, ((target, label), control)| {
+            let label = strings.get(label);
+            let select = select.clone();
+            let selected = move || section() == target;
+            list.child(
+                tab()
+                    .element_ref(&control)
+                    .accessibility_label(Some(label.clone().into()))
+                    .selected(selected)
+                    .focusable(selected)
+                    .on_press(move || select(target))
+                    .focus_visible(focus_ring)
+                    .rounded(|| px(length(Size::RadiusSm, 8.0)))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .bg(move || {
+                        if section() == target {
+                            theme().secondary
+                        } else {
+                            theme().background.opacity(0.0)
+                        }
+                    })
+                    .child(
+                        view()
+                            .accessibility_elements_hidden(true)
+                            .child(body(label)),
+                    ),
+            )
+        },
+    );
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_row()
+        .gap(px(12.0))
+        .child(sides)
+        .child(
+            scroll()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(
+                    view()
+                        .px(px(4.0))
+                        .pb(px(12.0))
+                        .child(dynamic(move || match section() {
+                            Section::General => {
+                                let assistant = screen.with(|s| s.assistant.clone());
+                                view()
+                                    .gap(px(8.0))
+                                    .child(heading(
+                                        strings.get(Text::General),
+                                        Size::TextTitle,
+                                        Size::LeadingTitle,
+                                    ))
+                                    .child(muted(strings.get(Text::AssistantName)))
+                                    .child(body(assistant))
+                                    .into_element()
+                            }
+                            Section::Appearance => {
+                                let generation = displayed_generation.get();
+                                let save = save.clone();
+                                appearance_section(screen, appearance, move |change| {
+                                    if let Some(generation) = generation {
+                                        save(generation, change);
+                                    }
+                                })
+                                .into_element()
+                            }
+                            Section::Privacy => privacy(screen, delete.clone()).into_element(),
+                        })),
+                ),
+        )
+}
+
+pub(super) fn length(size: Size, fallback: f32) -> f32 {
+    theme().number(size.token()).unwrap_or(fallback)
+}
+
+pub(super) fn body(content: String) -> impl IntoElement {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().foreground)
+}
+
+pub(super) fn muted(content: String) -> impl IntoElement {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().muted_foreground)
+}
+
+pub(super) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
+    text(content)
+        .role(AccessibilityRole::Header)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(move || px(length(size, 20.0)))
+        .line_height(move || px(length(leading, 26.0)))
+        .text_color(|| theme().foreground)
+}
+
+/// How a button looks: the destructive commit is filled red, and its opener only red text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Plain,
+    Primary,
+    Danger,
+    Destructive,
+}
+
+/// A button that never submits anything but its own press.
+pub(super) fn action(
+    label: String,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+    pressed: impl Fn() + 'static,
+) -> ButtonElement {
+    let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
+    button()
+        .disabled(disabled)
+        .on_press(pressed)
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(|| px(length(Size::RadiusSm, 8.0)))
+        .focus_visible(focus_ring)
+        .bg(move || match kind {
+            _ if dim_bg() => theme().muted,
+            Kind::Primary => theme().primary,
+            Kind::Destructive => theme().destructive,
+            Kind::Plain | Kind::Danger => theme().secondary,
+        })
+        .child(text(label).text_color(move || match kind {
+            _ if dim_text() => theme().muted_foreground,
+            Kind::Primary | Kind::Destructive => theme().primary_foreground,
+            Kind::Danger => theme().destructive,
+            Kind::Plain => theme().foreground,
+        }))
+}
+
+/// The keyboard focus ring, drawn outside the control.
+pub(super) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+    style
+        .ring(px(2.0))
+        .ring_color(|| theme().ring)
+        .ring_offset(px(2.0))
+}
+
+fn appearance_section(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    save: impl Fn(AppearanceChange) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let backdrop = save.clone();
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(heading(
+            strings.get(Text::Appearance),
+            Size::TextTitle,
+            Size::LeadingTitle,
+        ))
+        .child(appearance_choices(
+            screen,
+            Text::AppearanceLook,
+            [
+                (Look::MatchSystem, Text::AppearanceSystem),
+                (Look::Dusk, Text::AppearanceDusk),
+                (Look::Day, Text::AppearanceDay),
+            ],
+            move || appearance.saved.get().look,
+            move |look| save(AppearanceChange::Look(look)),
+        ))
+        .child(when(
+            move || appearance.drawable.get() == Backdrop::Blurred,
+            move || {
+                let backdrop = backdrop.clone();
+                appearance_choices(
+                    screen,
+                    Text::AppearanceBackdrop,
+                    [
+                        (Backdrop::Blurred, Text::AppearanceBlurred),
+                        (Backdrop::Solid, Text::AppearanceSolid),
+                    ],
+                    move || appearance.saved.get().backdrop,
+                    move |choice| backdrop(AppearanceChange::Backdrop(choice)),
+                )
+            },
+        ))
+        .child(when(
+            move || screen.with(|screen| screen.appearance_error),
+            move || {
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+            },
+        ))
+}
+
+fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
+    screen: Signal<Screen>,
+    label: Text,
+    choices: [(T, Text); N],
+    selected: impl Fn() -> T + Copy + 'static,
+    save: impl Fn(T) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let label = strings.get(label);
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(body(label.clone()))
+        .child(
+            radio_group()
+                .accessibility_label(label)
+                .flex_row()
+                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+                .children(choices.into_iter().map(|(value, text)| {
+                    let save = save.clone();
+                    let disabled =
+                        move || screen.with(|screen| screen.appearance_generation.is_none());
+                    let checked = move || selected() == value;
+                    radio()
+                        .checked(checked)
+                        .disabled(disabled)
+                        .on_change(move |_: &bool| save(value))
+                        .focus_visible(focus_ring)
+                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .bg(move || {
+                            if disabled() {
+                                theme().muted
+                            } else if checked() {
+                                theme().primary
+                            } else {
+                                theme().secondary
+                            }
+                        })
+                        .child(
+                            nsh_core::element::text(strings.get(text)).text_color(move || {
+                                if disabled() {
+                                    theme().muted_foreground
+                                } else if checked() {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
+                        )
+                })),
+        )
+}
+
+fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElement {
+    let strings = Strings::english();
+    let (status, link, assistant) =
+        screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
+    let row_state = row(status, link);
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let erase_row = view()
+        .gap(gap)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    view()
+                        .flex_1()
+                        .child(body(strings.get(Text::EraseTitle)))
+                        .child(muted(strings.get(Text::EraseRowHelp))),
+                )
+                .children(row_state.open.map(|enabled| {
+                    action(
+                        strings.get(Text::EraseOpen),
+                        Kind::Danger,
+                        move || !enabled,
+                        open,
+                    )
+                    .accessibility_label(format!(
+                        "{}, {}",
+                        strings.get(Text::EraseTitle),
+                        strings.get(Text::EraseOpen)
+                    ))
+                })),
+        )
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .gap(gap)
+                .children(
+                    row_state
+                        .lines
+                        .into_iter()
+                        .map(|line| body(strings.with_app(line))),
+                ),
+        );
+    view()
+        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .child(heading(
+            strings.get(Text::Privacy),
+            Size::TextTitle,
+            Size::LeadingTitle,
+        ))
+        .child(
+            view()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(muted(strings.get(Text::EraseGroup)))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            view()
+                                .flex_1()
+                                .child(body(strings.with_names(Text::ClearChatTitle, &assistant))),
+                        )
+                        // shortcut: Clear's flow isn't built here, so its row is placed inert.
+                        .child(action(
+                            strings.get(Text::ClearChatOpen),
+                            Kind::Plain,
+                            || true,
+                            || {},
+                        )),
+                )
+                .child(erase_row),
+        )
+}

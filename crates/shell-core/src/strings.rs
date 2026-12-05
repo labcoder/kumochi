@@ -172,6 +172,11 @@ texts! {
     IssueConsentConfirm => "issue-consent-confirm",
     IssueDuplicate => "issue-duplicate",
 
+    // The panel's header
+    PanelChat => "panel-chat",
+    PanelSections => "panel-sections",
+    PanelTasksLater => "panel-tasks-later",
+
     // Settings
     Settings => "settings-title",
     OpenSettings => "action-settings",
@@ -236,6 +241,21 @@ texts! {
     SpokenRepliesInstalledFailed => "voice-spoken-replies-installed-failed",
     SpokenRepliesNotInstalledFailed => "voice-spoken-replies-not-installed-failed",
     VoiceIdlePolicy => "voice-idle-policy",
+    VoiceUse => "voice-use",
+    VoiceHearingYou => "voice-hearing-you",
+    VoiceTalkingBack => "voice-talking-back",
+    VoiceRemoveModel => "voice-remove-model",
+    VoiceDownloadOffline => "voice-download-offline",
+    VoiceMicrophone => "voice-microphone",
+    VoiceMicrophoneDefault => "voice-microphone-default",
+    VoiceMicrophoneUnknown => "voice-microphone-unknown",
+    VoiceMicrophoneUnavailable => "voice-microphone-unavailable",
+    VoiceMicrophoneBlocked => "voice-microphone-blocked",
+    VoiceMicrophoneOpenWindowsSettings => "voice-microphone-open-windows-settings",
+    VoiceKumo => "voice-kumo",
+    VoiceJuniper => "voice-juniper",
+    VoicePlay => "voice-play",
+    VoiceFreeMemory => "voice-free-memory",
     VoiceKept => "voice-idle-kept",
     Voice15Minutes => "voice-idle-15m",
     Voice1Hour => "voice-idle-1h",

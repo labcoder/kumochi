@@ -31,6 +31,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
+use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -40,7 +41,7 @@ use kumochi_shell_core::presence::wanted::{
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::Runs;
-use kumochi_shell_core::settings::{Save, Settings, Update};
+use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 
 use super::backstop::{Backstop, Order};
@@ -272,10 +273,20 @@ pub(crate) enum TypingEvent {
     Refused(u64),
     /// It lost the foreground.
     Deactivated(u64, Front),
-    /// Escape in its field.
-    Dismissed(u64),
+    /// Escape in the panel, not consumed by a focused control.
+    Escape(u64),
+    Settings(u64, SettingsPress),
     /// The retiring window no longer owns pixels, including during its closing fade.
     Hidden(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsPress {
+    Appearance {
+        generation: u64,
+        change: AppearanceChange,
+    },
+    OpenPrivacy,
 }
 
 /// Whether the hold a capture is for was admitted as a screen hold.
@@ -372,6 +383,10 @@ pub(crate) enum Next {
     Drawable(Backdrop),
     /// What the app window shows changed.
     Screen(Screen),
+    RaiseApp {
+        window: u64,
+        target: Option<SettingsTarget>,
+    },
     Shortcut(ShortcutSection),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
@@ -990,7 +1005,7 @@ impl Shell {
         match pick {
             Pick::Position(_) if self.inert() => None,
             Pick::Settings => {
-                self.open_settings();
+                self.open_settings(None);
                 None
             }
             Pick::Position(position) => {

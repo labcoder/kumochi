@@ -1,14 +1,16 @@
 use std::num::NonZeroU64;
 use std::time::Instant;
 
+use kumochi_shell_core::escape::{self, Activity, Escape, Panel};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     DockState, Effect, Event, PanelReport, PanelStatus, PeekEvent, Surfaces, Tab,
 };
 
-use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
+use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent};
 use crate::platform::erase::Page;
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
@@ -294,7 +296,33 @@ impl Shell {
             TypingEvent::Activated(id) => (id, PanelReport::Activated),
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
-            TypingEvent::Dismissed(id) => (id, PanelReport::Dismissed),
+            TypingEvent::Escape(id) => {
+                let activity = Activity {
+                    working: self.runs.stoppable().is_some(),
+                    ..Activity::default()
+                };
+                if escape::decide(activity, Panel::Open) != Escape::Dismiss {
+                    return;
+                }
+                (id, PanelReport::Dismissed)
+            }
+            TypingEvent::Settings(id, press) => {
+                if !self.quit
+                    && self
+                        .panel()
+                        .is_some_and(|p| p.activated && p.opening.id() == id)
+                {
+                    match press {
+                        SettingsPress::Appearance { generation, change } => {
+                            self.appearance_pressed(generation, change);
+                        }
+                        SettingsPress::OpenPrivacy => {
+                            self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
+                        }
+                    }
+                }
+                return;
+            }
         };
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);

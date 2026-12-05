@@ -419,7 +419,7 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
     for event in [
         TypingEvent::Shown(1),
         TypingEvent::Activated(1),
-        TypingEvent::Dismissed(1),
+        TypingEvent::Escape(1),
         TypingEvent::Hidden(0),
     ] {
         shell.native(NativeEvent::Typing(event), now);

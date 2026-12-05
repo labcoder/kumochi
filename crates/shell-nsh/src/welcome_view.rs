@@ -13,7 +13,8 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::erase::{Kind, Press, Screen, action, body, focus_ring, heading, length, muted};
+use super::erase::{Press, Screen};
+use super::settings_view::{Kind, action, body, focus_ring, heading, length, muted};
 use crate::ui::theme::{Size, text_input};
 
 #[derive(Clone, Default, PartialEq, Eq)]

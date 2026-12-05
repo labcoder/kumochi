@@ -94,9 +94,11 @@ use super::shell::{
 use super::shortcut::Section as ShortcutSection;
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::settings_view::Settings;
 use crate::ui::kumo::Preset;
 use crate::ui::theme;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 
 /// The roles this shell has a backend for, fixed before the app runs: the binding of its own
 /// windows, the dock's keys and the pointer's screen watch.
@@ -146,6 +148,10 @@ impl Component for EmptyApp {
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
         let appearance = theme::LiveAppearance::new();
+        let settings = Settings {
+            screen: signal(Screen::default()),
+            appearance,
+        };
         let backdrop = theme::backdrop(
             move || {
                 preset
@@ -154,7 +160,8 @@ impl Component for EmptyApp {
             },
             appearance.drawable,
         );
-        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
+        let (kumo, mood) = bar_status(natives.clone());
+        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal, mood, settings);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -164,7 +171,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), appearance, asker(&owner));
+        let (show, raise_app) = app_shower(root, natives.clone(), settings, asker(&owner));
         on_quit_request(asker(&owner));
         set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
@@ -179,7 +186,6 @@ impl Component for EmptyApp {
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let speech = announce::start(link.clone(), root);
-        let (kumo, mood) = bar_status(natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -208,6 +214,7 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
+                Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {
                     shortcut::request(next.route);
                     shortcut.set(next);
@@ -274,45 +281,62 @@ type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 fn app_shower(
     root: Owner,
     natives: Sender<NativeEvent>,
-    appearance: theme::LiveAppearance,
+    settings: Settings,
     leave: impl Fn() + Clone + 'static,
-) -> impl Fn(Screen) {
-    let screen = signal(Screen::default());
+) -> (impl Fn(Screen), impl Fn(u64, Option<SettingsTarget>)) {
+    let screen = settings.screen;
+    let section = signal(Section::default());
     let app: AppWindow = Rc::default();
     let tried = Rc::new(std::cell::Cell::new(0_u64));
-    move |next: Screen| {
+    let window = Rc::clone(&app);
+    let raise = move |id, target| {
+        let app = window.borrow();
+        if app.as_ref().is_some_and(|(current, _)| *current != id) {
+            return;
+        }
+        if let Some(SettingsTarget::Section(target)) = target {
+            section.set(target);
+        }
+        if let Some((_, window)) = app.as_ref() {
+            window.focus();
+        }
+    };
+    let show = move |next: Screen| {
         let (page, id) = (next.page, next.window);
+        if page == Page::Maintenance
+            && screen.with_untracked(|s| s.page != page)
+            && let Some((current, window)) = app.borrow().as_ref()
+            && *current == id
+        {
+            window.focus();
+        }
         screen.set(next);
         show_app(
             (page, id),
             root,
             (&app, &tried),
-            screen,
+            (settings, section),
             &natives,
-            appearance,
             leave.clone(),
         );
-    }
+    };
+    (show, raise)
 }
 
-/// Opens the app window for `page` under the pump's `id`, or brings it forward, or closes it for
+/// Opens the app window for `page` under the pump's `id`, or closes it for
 /// `Hidden` or an older id. Each id gets one window: one that isn't open by [`APP_SHOWN_BY`] is
 /// reported `Unshown` under its id and never opened again, so the pump can tell it apart.
 fn show_app(
     (page, id): (Page, u64),
     root: Owner,
     (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
-    screen: Signal<Screen>,
+    (settings, section): (Settings, Signal<Section>),
     natives: &Sender<NativeEvent>,
-    appearance: theme::LiveAppearance,
     leave: impl Fn() + Clone + 'static,
 ) {
     let shown = app.borrow_mut().take();
     match shown {
         Some((current, window)) if current == id && page != Page::Hidden => {
-            if !matches!(page, Page::Welcome(_)) {
-                window.focus();
-            }
             app.replace(Some((current, window)));
             return;
         }
@@ -364,8 +388,8 @@ fn show_app(
         .content(move || {
             erase_view::content(
                 id,
-                screen,
-                appearance,
+                settings,
+                section,
                 tell.clone(),
                 onboard.clone(),
                 leave.clone(),
