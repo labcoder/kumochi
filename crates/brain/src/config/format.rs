@@ -1,6 +1,6 @@
 //! Normal startup admits the settings format before opening persistent profile state.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,15 @@ pub(crate) fn admit(
     store: &Path,
     authority: &Path,
 ) -> Result<Config, BrainError> {
+    admit_confirming(dir, store, authority, File::sync_all)
+}
+
+fn admit_confirming(
+    dir: Option<&Path>,
+    store: &Path,
+    authority: &Path,
+    confirm: impl FnOnce(&File) -> std::io::Result<()>,
+) -> Result<Config, BrainError> {
     let dir = dir.ok_or(BrainError::SettingsUnavailable)?;
     let path = dir.join(CONFIG_FILE);
     let text = platform::read_settings(dir).map_err(|error| {
@@ -71,13 +80,21 @@ pub(crate) fn admit(
         })?;
         text.parse().expect("the settings format header is TOML")
     };
-    if split_roots && !local_exists {
+    if split_roots {
         let parent = authority.parent().ok_or(BrainError::SettingsUnavailable)?;
         platform::product_folder(parent).map_err(|_| BrainError::SettingsUnavailable)?;
-        File::create_new(local)
-            .map_err(|_| BrainError::SettingsUnavailable)?
-            .sync_all()
-            .map_err(|_| BrainError::SettingsUnconfirmed)?;
+        let marker = OpenOptions::new()
+            .write(true)
+            .create_new(!local_exists)
+            .open(local)
+            .map_err(|_| BrainError::SettingsUnavailable)?;
+        let meta = marker
+            .metadata()
+            .map_err(|_| BrainError::SettingsUnavailable)?;
+        if !meta.is_file() || meta.len() != 0 {
+            return Err(BrainError::SettingsFormat);
+        }
+        confirm(&marker).map_err(|_| BrainError::SettingsUnconfirmed)?;
     }
     Ok(Config::read(Some(path), table, ThreadId(0)))
 }
@@ -251,6 +268,26 @@ mod tests {
         ));
         assert_eq!(fs::read_to_string(store).unwrap(), "old store");
         assert!(!old.join(LOCAL_MARKER).exists());
+    }
+
+    #[test]
+    fn a_visible_local_marker_does_not_admit_startup_until_its_flush_succeeds() {
+        let scratch = Scratch::new("settings-format-visible-marker");
+        let dir = scratch.dir();
+        let local = dir.join("local");
+        fs::create_dir_all(&local).unwrap();
+        let store = local.join("store");
+        let authority = local.join("authority");
+        for _ in 0..2 {
+            let result = admit_confirming(Some(dir), &store, &authority, |_| {
+                Err(std::io::Error::other("fixture refuses the flush"))
+            });
+            assert!(matches!(result, Err(BrainError::SettingsUnconfirmed)));
+            assert_eq!(fs::metadata(local.join(LOCAL_MARKER)).unwrap().len(), 0);
+            assert!(!store.exists());
+            assert!(!authority.exists());
+        }
+        assert!(admit(Some(dir), &store, &authority).is_ok());
     }
 
     #[test]
