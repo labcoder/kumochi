@@ -4,8 +4,8 @@
 //! state words are printed: never a version, a path, a frame, a client error or anything Claude
 //! Code printed.
 //!
-//! It never sends `FindClaudeCode`: the brain runs discovery as it starts, and a Find that lands
-//! while that runs queues a second round, during which the brain drops a Connect. It never sends
+//! It sends `FindClaudeCode` only to retry an explicitly requested cleanup. The brain runs
+//! discovery as it starts, and an ordinary Find can delay Connect. It never sends
 //! `CancelClaudeSignIn` either: at the deadline `Quitting` ends the sign-in with the brain's lane.
 
 use std::io::Write;
@@ -97,24 +97,26 @@ fn sign_in(wire: &mut impl Wire, out: &mut impl Write, found: ClaudeCodeView) ->
 
 /// Ok only when the cleanup finished and left nothing signed in.
 fn sign_out(wire: &mut impl Wire, out: &mut impl Write, found: ClaudeCodeView) -> Result<()> {
-    send(wire, ConnectionOp::DisconnectClaudeCode)?;
-    // Only `CleanupPending` answers it: a late discovery view can land first. Found pending, a
-    // failed cleanup the op retries, it's already answered.
-    let now = reach(
-        wire,
-        found,
-        ClaudeCodeView::CleanupPending,
-        "DisconnectClaudeCode",
-    )?;
+    let (op, name) = if found == ClaudeCodeView::CleanupPending {
+        (ConnectionOp::FindClaudeCode, "FindClaudeCode")
+    } else {
+        (ConnectionOp::DisconnectClaudeCode, "DisconnectClaudeCode")
+    };
+    send(wire, op)?;
+    let now = reach(wire, found, ClaudeCodeView::Disconnecting, name)?;
     writeln!(
         out,
         "disconnecting: waiting at most {CLEANUP:?} for the cleanup"
     )?;
-    // A failed deletion stays `CleanupPending` too, so only the deadline tells it apart.
     let end = leave(
         wire,
         now,
-        |view| view == ClaudeCodeView::CleanupPending,
+        |view| {
+            matches!(
+                view,
+                ClaudeCodeView::Disconnecting | ClaudeCodeView::Finding
+            )
+        },
         CLEANUP,
         "cleaning up",
     )?
@@ -125,7 +127,7 @@ fn sign_out(wire: &mut impl Wire, out: &mut impl Write, found: ClaudeCodeView) -
     ensure!(
         matches!(
             end,
-            ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::NotFound
+            ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::NotFound | ClaudeCodeView::TurnedOff
         ),
         "disconnect ended with claude code {}",
         state(end)
@@ -237,6 +239,7 @@ pub(super) fn state(view: ClaudeCodeView) -> String {
         ClaudeCodeView::Ready { version: _ } => "ready".to_owned(),
         ClaudeCodeView::Failed => "failed".to_owned(),
         ClaudeCodeView::CleanupPending => "cleanup pending".to_owned(),
+        ClaudeCodeView::Disconnecting => "disconnecting".to_owned(),
         ClaudeCodeView::InUse => "in use".to_owned(),
         ClaudeCodeView::Unavailable => "unavailable".to_owned(),
         ClaudeCodeView::Busy => "busy".to_owned(),
@@ -387,6 +390,7 @@ mod tests {
     const CONNECT: ControlToBrain = ControlToBrain::Connection(ConnectionOp::ConnectClaudeCode);
     const DISCONNECT: ControlToBrain =
         ControlToBrain::Connection(ConnectionOp::DisconnectClaudeCode);
+    const RETRY_CLEANUP: ControlToBrain = ControlToBrain::Connection(ConnectionOp::FindClaudeCode);
     const QUIT: ControlToBrain = ControlToBrain::Quitting;
     const WAITING: &str = "signing in: finish in Claude Code's console; waiting at most 330s\n";
     const CLEANING: &str = "disconnecting: waiting at most 45s for the cleanup\n";
@@ -648,8 +652,8 @@ mod tests {
         let mut brain = fixture(vec![
             Step::View(ready()),
             Step::Snapshot(ready(), KeyView::Checking),
-            Step::View(ClaudeCodeView::CleanupPending),
-            Step::View(ClaudeCodeView::CleanupPending),
+            Step::View(ClaudeCodeView::Disconnecting),
+            Step::View(ClaudeCodeView::Finding),
             Step::View(signed_out()),
         ]);
         let (out, error, quit_sent) = run(&mut brain, Ask::Disconnect);
@@ -715,7 +719,7 @@ mod tests {
                 Step::View(ClaudeCodeView::NotFound),
                 Step::Late,
                 Step::View(late),
-                Step::View(ClaudeCodeView::CleanupPending),
+                Step::View(ClaudeCodeView::Disconnecting),
                 Step::View(signed_out()),
             ]);
             let (out, error, quit_sent) = run(&mut brain, Ask::Disconnect);
@@ -734,20 +738,23 @@ mod tests {
     fn a_pending_cleanup_is_retried_and_waited_for() {
         let mut done = fixture(vec![
             Step::View(ClaudeCodeView::CleanupPending),
-            Step::View(signed_out()),
+            Step::Snapshot(ClaudeCodeView::CleanupPending, KeyView::Checking),
+            Step::View(ClaudeCodeView::Disconnecting),
+            Step::View(ClaudeCodeView::TurnedOff),
         ]);
         let (out, error, quit_sent) = run(&mut done, Ask::Disconnect);
         assert_eq!(
             out,
-            format!("claude code: cleanup pending\n{CLEANING}claude code: signed out\n")
+            format!("claude code: cleanup pending\n{CLEANING}claude code: turned off\n")
         );
         assert_eq!(error, None);
-        assert_eq!(done.sent, [DISCONNECT, QUIT]);
+        assert_eq!(done.sent, [RETRY_CLEANUP, QUIT]);
         assert!(quit_sent);
 
         let mut stuck = fixture(vec![
             Step::View(ClaudeCodeView::CleanupPending),
             Step::Snapshot(ClaudeCodeView::CleanupPending, KeyView::Checking),
+            Step::View(ClaudeCodeView::Disconnecting),
             Step::Late,
         ]);
         let (out, error, quit_sent) = run(&mut stuck, Ask::Disconnect);
@@ -756,7 +763,7 @@ mod tests {
             error.as_deref(),
             Some("the cleanup didn't finish in 45s; the brain retries it as it starts")
         );
-        assert_eq!(stuck.sent, [DISCONNECT, QUIT]);
+        assert_eq!(stuck.sent, [RETRY_CLEANUP, QUIT]);
         assert!(quit_sent);
     }
 
@@ -764,7 +771,7 @@ mod tests {
     fn a_cleanup_that_fails_or_never_finishes_fails() {
         let mut failed = fixture(vec![
             Step::View(ready()),
-            Step::View(ClaudeCodeView::CleanupPending),
+            Step::View(ClaudeCodeView::Disconnecting),
             Step::View(ClaudeCodeView::InUse),
         ]);
         let (out, error, _) = run(&mut failed, Ask::Disconnect);
@@ -779,7 +786,7 @@ mod tests {
 
         let mut stuck = fixture(vec![
             Step::View(ready()),
-            Step::View(ClaudeCodeView::CleanupPending),
+            Step::View(ClaudeCodeView::Disconnecting),
             Step::Late,
         ]);
         let (out, error, quit_sent) = run(&mut stuck, Ask::Disconnect);

@@ -258,6 +258,8 @@ pub enum ClaudeCodeView {
     Finding,
     /// The lane's queue was too full to take the last call; it drains by itself.
     Busy,
+    /// The lane admitted a Disconnect and has not returned its cleanup result.
+    Disconnecting,
 }
 
 /// Why a found Claude Code isn't used.
@@ -501,6 +503,7 @@ mod tests {
             (ClaudeCodeView::Unavailable, 9),
             (ClaudeCodeView::Finding, 10),
             (ClaudeCodeView::Busy, 11),
+            (ClaudeCodeView::Disconnecting, 12),
         ] {
             assert_eq!(
                 postcard::to_stdvec(&view).expect("encode"),

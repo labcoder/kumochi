@@ -27,6 +27,7 @@ mod scratch;
 pub mod accounts;
 pub mod chat_notice;
 pub mod claude_accounts;
+pub mod connections;
 pub mod credential;
 pub mod drawing;
 pub mod escape;

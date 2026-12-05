@@ -196,6 +196,19 @@ fn a_new_session_never_inherits_an_unsent_accounts_listing() {
 }
 
 #[test]
+fn listing_failure_cannot_settle_a_pending_sign_out() {
+    let now = Instant::now();
+    let mut state = model(connected());
+    assert!(state.send(Some(7), GitHubOp::RefreshRepos, |_| true));
+    assert!(state.send(Some(7), GitHubOp::SignOut, |_| true));
+    assert!(state.receive_error(Some(7), 7, ErrorKey::RequestRefused.into()));
+    assert!(state.receive(Some(7), 7, connected(), now));
+    assert!(!state.allows(Some(7), &GitHubOp::RefreshRepos));
+    assert!(state.receive(Some(7), 7, signed_out(), now));
+    assert!(state.allows(Some(7), &GitHubOp::Connect));
+}
+
+#[test]
 fn sign_out_supersedes_an_acknowledged_listing_without_accepting_duplicate_refreshes() {
     let view = |listing| GitHubView::ConnectedUnlisted {
         login: GitHubLogin::new("example").unwrap(),

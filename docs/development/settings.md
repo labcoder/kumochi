@@ -649,6 +649,37 @@ Missing, mistyped and negative entries use the key's default; nonnegative out-of
 integers clamp. The shell doesn't parse this file. Its required [startup snapshot](ipc.md#the-handshake)
 must match the authenticated connection and its values must already be in range.
 
+## Connections
+
+`shell-core::connections::Connections` is the portable section model. It projects the
+existing ChatGPT account, Claude Code, Anthropic key and GitHub owners as Empty, Checking,
+Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_you` is true
+for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
+not setting up an optional connection does not light the dot.
+
+The shell sets the link generation before forwarding account events in link order. The model
+discards stale generations and returns typed operations through the same control dispatcher as
+the existing accounts surface; it does not discover credentials, perform network or clipboard
+I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read or explicit model-load
+recovery, Anthropic's request-bound reconciliation, or GitHub verification/listing. It never
+uses ChatGPT's generic Retry, Anthropic's legacy Check or Claude Code's Look again: those can
+commit credential changes or complete pending deletion. Claude Code currently has no separate
+non-destructive Check. Cleanup retries are Disconnect actions, not Checks. The view must
+confirm a Disconnect before passing its original action back. An
+action is tied to the displayed row and is invalid after the relevant state changes, the
+section closes, or the link changes. Anthropic key removal still requires the exact authority
+revision and its matching reply. Claude Code reports an admitted cleanup as Disconnecting
+and a settled cleanup requiring retry as CleanupPending, so ordinary progress does not light
+the failure dot or offer a second Disconnect.
+
+Open and close delimit the explicit GitHub repository-listing visit. A visit can list an
+unlisted verified account once; it doesn't retry a refused send or cross a replacement link.
+GitHub Disconnect can supersede a repository check. While its answer is pending the model
+offers no repositories. For the device flow, display the current code from the model, then
+resolve Copy at the click using the current monotonic time; don't cache the code for clipboard
+use. The NativeShell follow-up owns the actual clipboard write and expiry refresh. Welcome
+and sign-in flows are unchanged here.
+
 ## Claude Code
 
 `[claude_code] enabled = false` in `config.toml` turns Claude Code's discovery off: the brain
