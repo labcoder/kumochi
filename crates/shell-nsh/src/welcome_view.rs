@@ -4,7 +4,7 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{SelectEvent, SelectItem, input, select, theme};
+use nsh_base::{SelectEvent, SelectItem, select, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, Interactive, IntoElement, KeyEvent, ParentElement,
@@ -13,7 +13,7 @@ use nsh_core::element::{
 use nsh_core::geometry::{Bounds, Points};
 
 use super::erase::{Kind, Press, Screen, action, body, focus_ring, heading, length, muted};
-use crate::ui::theme::Size;
+use crate::ui::theme::{Size, text_input};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Detail {
@@ -224,7 +224,7 @@ fn greeting(
         .gap(px(8.0))
         .child(body(label.clone()))
         .child(
-            input()
+            text_input()
                 .label(label)
                 .auto_focus(true)
                 .readonly(move || !online())

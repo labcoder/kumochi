@@ -2,8 +2,8 @@
 //! picks. `NativeShell`'s own tokens (`background`, `primary`, `radius`, ...) need no name here:
 //! code reads them as fields of `nsh_base::theme()`.
 
-use nsh_base::{Theme, ThemeError};
-use nsh_core::element::{Memo, Signal, Tokens, computed};
+use nsh_base::{Input, Theme, ThemeError, input, theme};
+use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed};
 use nsh_core::platform::Appearance;
 
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
@@ -13,6 +13,12 @@ const THEME: &str = include_str!("../../theme.json");
 pub(crate) fn tokens() -> Result<Tokens, ThemeError> {
     // What it reports leaving out is empty: the file is compiled in and a test checks that.
     Theme::from_json_lenient(THEME).map(|(theme, _left_out)| theme.into_tokens())
+}
+
+pub(crate) fn text_input() -> Input {
+    input()
+        .text_color(|| theme().foreground)
+        .caret_color(|| color(theme().foreground))
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.

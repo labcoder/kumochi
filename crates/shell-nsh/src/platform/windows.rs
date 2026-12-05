@@ -756,6 +756,58 @@ mod tests {
 
     use super::*;
 
+    struct Greeting;
+
+    impl Component for Greeting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_shell_core::onboarding::Welcome;
+
+            let screen = signal(Screen {
+                assistant: "Kumo".to_owned(),
+                ..Screen::default()
+            });
+            super::super::welcome_view::welcome(Welcome::Greeting, screen, |_| {}, |_, _, _| {})
+        }
+    }
+
+    #[test]
+    fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
+        use nsh_core::{Core, MountItem, Points, Size};
+        use nsh_platform_windows::DWriteTextEngine;
+
+        for (look, color) in [
+            (theme::Look::Day, 0x1B1A_2BFF),
+            (theme::Look::Dusk, 0xF5F3_FFFF),
+        ] {
+            let mut core = Core::new(
+                DWriteTextEngine::default(),
+                Size::new(Points(440.0), Points(500.0)),
+            );
+            core.set_tokens(theme::tokens().expect("the product theme"));
+            core.set_appearance(look.appearance());
+            core.mount_root(&Root::new::<Greeting>(|| ()));
+            let mounted = core.commit().expect("the greeting mounted");
+            let config = mounted
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Input { config, .. } => Some(config),
+                    _ => None,
+                })
+                .expect("the greeting editor");
+            assert_eq!(config.style.color.0, color, "{look:?} text");
+            assert_eq!(
+                config.caret_color.map(|color| color.0),
+                Some(color),
+                "{look:?} caret"
+            );
+        }
+    }
+
     #[test]
     fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {
         let (send, reports) = async_channel::unbounded();
