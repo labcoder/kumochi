@@ -23,6 +23,10 @@ pub(crate) struct Format {
 }
 
 impl Format {
+    pub(crate) fn frame_bytes(self) -> usize {
+        usize::from(self.channels) * self.bytes()
+    }
+
     pub(crate) fn check(self) -> Result<Self, MicError> {
         if !self.valid_rate() || !(1..=2).contains(&self.channels) {
             return Err(MicError::Format);

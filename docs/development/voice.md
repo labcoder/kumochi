@@ -1606,11 +1606,16 @@ opens the source; Listening follows the owner's acceptance of that source's Runn
 and precedes any copy, which opens only afterwards under the same claim. Thinking
 opens the ordinary answer panel without activation or injected focus input, and re-places a
 resting drawing clear of it before the next paint. Answering hands off to ordinary Runs. Only a
-run's first state carries its origin, so the hold remembers the run that state named and matches
-later states by run; Answering, Done, Failed or Interrupted then end it without a speech notice,
-since the run's own error or stop already shows, and Esc returns to the ordinary order. If
-Runs refuses the matching first state, the hold leaves Transcribing, shows the existing failure
-notice and returns Esc to the ordinary order even when the run is already fenced. If native
+run's first state carries its origin. Runs owns the handoff and reports adoption, ending or
+refusal to shared voice state. Voice keeps the adopted run's receipt for later progress,
+delayed Esc and word recovery; it cannot adopt a run from the origin on its own. Answering,
+Done, Failed or Interrupted end the hold without a speech notice, since the run's own error
+or stop speaks for it.
+If Runs refuses the matching first state, the hold leaves Transcribing, shows the existing
+failure notice and returns Esc to the ordinary order. A numeric fence and a Stop already sent
+for a run not yet named both refuse its adoption; no second Stop is sent. The individual
+stop fence stays until any buffered output has been classified, even if the first state
+is already terminal. If native
 input already owns the matching gesture and session's deferred cancel, it alone dispatches it;
 a refused send on that connection still aborts the pipe. A recognised hold refused at admission
 always shows a notice, busy, disabled, unavailable or failed

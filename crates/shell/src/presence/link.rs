@@ -414,7 +414,7 @@ impl Presence {
     ) {
         let (mut applied, notice) = self.runs.apply_run_state(run, thread, phase, error, origin);
         self.marks_run(run, origin, &applied, cx);
-        self.voice_run(run, thread, origin, phase, &applied, cx);
+        self.voice_run(run, thread, phase, &applied, cx);
         diagnostics::record(cx, format_args!("run phase={phase:?}"));
         if let Some(restore) = applied.restore.take() {
             self.restore_submitted_draft(restore, cx);

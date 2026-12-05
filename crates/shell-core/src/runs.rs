@@ -19,7 +19,7 @@ pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
 use hold::Hold;
-pub use hold::{HoldRelease, ScreenLine, ScreenNotice};
+pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
@@ -149,8 +149,7 @@ impl fmt::Debug for Shown {
 #[derive(Default, PartialEq, Eq)]
 pub struct Applied {
     pub input_ended: bool,
-    /// The gesture whose Hold ended because its first state was refused.
-    pub refused_hold: Option<GestureId>,
+    pub hold: Option<HoldState>,
     /// A `Stop` for a run Esc cancelled before it was named.
     pub stop: Option<ControlToBrain>,
     /// Credit for held data frames this state classified.
@@ -168,7 +167,7 @@ impl fmt::Debug for Applied {
             .field("stop", &self.stop)
             .field("credit", &self.credit)
             .field("input_ended", &self.input_ended)
-            .field("refused_hold", &self.refused_hold)
+            .field("hold", &self.hold)
             .field("visible", &self.visible)
             .field("restore_len", &self.restore.as_ref().map(|text| text.len()))
             .finish()
@@ -1217,12 +1216,14 @@ impl Runs {
         }
         let mut applied = Applied::default();
         let newly_named = run > self.answered;
-        let stopped = self.owned_disposition(run) == RunDisposition::Stopped;
+        let disposition = self.owned_disposition(run);
+        let stopped = disposition == RunDisposition::Stopped;
         applied.input_ended = [self.live, self.replaced]
             .into_iter()
             .flatten()
             .any(|live| live.run == run && live.data_ended);
-        self.apply_hold_state(run, thread, origin, &mut applied);
+        applied.hold =
+            self.apply_hold_state(run, thread, phase, origin, disposition, &mut applied.stop);
         let automatic_hold_stop = applied.stop.is_some();
         if newly_named {
             self.answered = run;
@@ -1265,7 +1266,7 @@ impl Runs {
             if self.target == Target::Task(thread) && !deleted {
                 self.selected_admission = Some(run);
             }
-            if run > self.fence {
+            if run > self.fence && !stopped {
                 let live = Live {
                     run,
                     thread,
@@ -1278,13 +1279,6 @@ impl Runs {
                     self.replaced = Some(old);
                 }
             }
-        }
-        if matches!(
-            phase,
-            Phase::Answering | Phase::Done | Phase::Interrupted | Phase::Failed
-        ) && self.hold.is_some_and(|hold| hold.run == Some(run))
-        {
-            self.hold = None;
         }
         if phase == Phase::Answering
             && let Some((_, submitted)) = self.named.as_mut().filter(|(named, _)| *named == run)
@@ -1343,15 +1337,15 @@ impl Runs {
         if let Some(pending) = self.pending_stops.get_mut(&run) {
             pending.thread.get_or_insert(thread);
         }
+        let (credit, input_ended) = self.release(run);
+        applied.credit = credit;
+        applied.input_ended |= input_ended;
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed)
             && let Some(pending) = self.pending_stops.get_mut(&run)
         {
             pending.control_closed = true;
             self.retire_stop(run);
         }
-        let (credit, input_ended) = self.release(run);
-        applied.credit = credit;
-        applied.input_ended |= input_ended;
         if newly_named && automatic_hold_stop {
             let _stop = self.stop_owned(RunTail {
                 run,
