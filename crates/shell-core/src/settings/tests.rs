@@ -64,10 +64,7 @@ fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
     assert!(!settings.receive(Some(5), 4, after.clone(), Update::Answer));
     assert_eq!(settings.shortcut.route().target, Target::Off);
     assert!(settings.receive(Some(5), 5, after, Update::Answer));
-    assert_eq!(
-        settings.shortcut.route().target,
-        Target::Live(ShortcutChord::DEFAULT)
-    );
+    assert_eq!(settings.shortcut.route().target, Target::Default);
 }
 
 #[test]

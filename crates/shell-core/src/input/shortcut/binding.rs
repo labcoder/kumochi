@@ -18,7 +18,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Off,
-    Live(ShortcutChord),
+    Default,
     Capture(u64),
     Practice(u64, ShortcutChord),
     Check(u64, ShortcutChord),
@@ -86,6 +86,7 @@ pub struct Binding {
     stage: Stage,
     serial: u64,
     checked: bool,
+    unconfirmed: bool,
     feedback: Option<Feedback>,
 }
 
@@ -100,6 +101,7 @@ impl Binding {
             return;
         }
         self.committed = Some((pair, view));
+        self.unconfirmed = false;
         self.move_to(Stage::Idle, None);
     }
 
@@ -135,7 +137,15 @@ impl Binding {
     #[must_use]
     pub fn route(&self) -> Route {
         let target = match self.stage {
-            Stage::Idle => self.chord().map_or(Target::Off, Target::Live),
+            Stage::Idle
+                if !self.unconfirmed
+                    && matches!(
+                        self.stored(),
+                        Some(ShortcutView::Default | ShortcutView::Invalid)
+                    ) =>
+            {
+                Target::Default
+            }
             Stage::Capture(owner) => Target::Capture(owner),
             Stage::Practice(owner) => self
                 .chord()
@@ -143,7 +153,7 @@ impl Binding {
             Stage::Check(owner, value) => {
                 Target::Check(owner, value.unwrap_or(ShortcutChord::DEFAULT))
             }
-            Stage::Candidate(..) | Stage::Writing(_) | Stage::Blocked => Target::Off,
+            Stage::Idle | Stage::Candidate(..) | Stage::Writing(_) | Stage::Blocked => Target::Off,
         };
         Route {
             serial: self.serial,
@@ -179,9 +189,7 @@ impl Binding {
             {
                 Stage::Capture(owner)
             }
-            (Stage::Idle | Stage::Blocked | Stage::Candidate(..), Action::Try)
-                if self.chord().is_some() =>
-            {
+            (Stage::Idle | Stage::Blocked, Action::Try) if self.chord().is_some() => {
                 Stage::Practice(owner)
             }
             (Stage::Idle | Stage::Blocked | Stage::Candidate(..), Action::Restore) => {
@@ -192,6 +200,14 @@ impl Binding {
         self.move_to(stage, None);
     }
 
+    /// Accepts only a command from the route that rendered it. Owner-scoped cleanup
+    /// must still end that owner's attempt if its candidate arrived before the cleanup.
+    pub fn act_from(&mut self, serial: u64, owner: u64, action: Action) {
+        if serial == self.serial || action == Action::Leave {
+            self.act(owner, action);
+        }
+    }
+
     /// Only the current listener may settle an installation or live-route loss.
     #[must_use]
     pub fn checked(&mut self, serial: u64, listener: Listener) -> Option<Write> {
@@ -199,7 +215,7 @@ impl Binding {
             return None;
         }
         if listener == Listener::Unavailable {
-            let feedback = if matches!(self.route().target, Target::Live(_)) {
+            let feedback = if self.route().target == Target::Default {
                 self.feedback.or(Some(Feedback::ListenerUnavailable))
             } else {
                 Some(Feedback::ListenerUnavailable)
@@ -247,6 +263,7 @@ impl Binding {
     /// retry or a fresh pair.
     pub fn not_sent(&mut self, write: Write) {
         if matches!(self.stage, Stage::Writing(pending) if pending == write) {
+            self.unconfirmed = true;
             self.move_to(Stage::Blocked, Some(Feedback::SaveFailed));
         }
     }
@@ -270,11 +287,12 @@ impl Binding {
                 .map_or(ShortcutView::Default, ShortcutView::Custom)
         };
         self.committed = Some((pair, view));
+        self.unconfirmed = view == ShortcutView::Unverified || expected != view;
         self.move_to(
-            if view != ShortcutView::Unverified && expected == view {
-                Stage::Idle
-            } else {
+            if self.unconfirmed {
                 Stage::Blocked
+            } else {
+                Stage::Idle
             },
             (failed || expected != view).then_some(Feedback::SaveFailed),
         );

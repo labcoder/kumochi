@@ -14,10 +14,10 @@ fn captured() -> Binding {
     binding.authoritative(PAIR, ShortcutView::Default);
     let default = binding.route().serial;
     assert_eq!(binding.checked(default, Listener::Ready), None);
-    assert!(binding.current(default, Target::Live(ShortcutChord::DEFAULT)));
+    assert!(binding.current(default, Target::Default));
     binding.act(EDITOR, Action::Capture);
     let capture = binding.route().serial;
-    assert!(!binding.current(default, Target::Live(ShortcutChord::DEFAULT)));
+    assert!(!binding.current(default, Target::Default));
     assert_eq!(binding.route().target, Target::Capture(EDITOR));
     assert_eq!(binding.checked(capture, Listener::Ready), None);
     binding.captured(capture, Outcome::Accepted(chord()));
@@ -43,13 +43,8 @@ fn shortcut_persistence_requires_a_current_listener_check_and_a_matching_answer(
     binding.saved(PAIR + 1, write, Ok(ShortcutView::Custom(chord())));
     assert_eq!(binding.route().target, Target::Off);
     binding.saved(PAIR, write, Ok(ShortcutView::Custom(chord())));
-    let live = binding.route();
-    assert_eq!(live.target, Target::Live(chord()));
-    assert!(!binding.current(live.serial, live.target));
-    assert_eq!(binding.checked(live.serial, Listener::Ready), None);
-    assert!(binding.current(live.serial, live.target));
+    assert_eq!(binding.route().target, Target::Off);
     binding.act(EDITOR, Action::Try);
-    assert!(!binding.current(live.serial, live.target));
     assert_eq!(binding.route().target, Target::Practice(EDITOR, chord()));
 }
 
@@ -73,7 +68,7 @@ fn a_refused_restore_does_not_write_or_rearm_from_a_late_success() {
         .expect("fresh explicit restore");
     assert_eq!(write.value(), None);
     binding.saved(PAIR, write, Ok(ShortcutView::Default));
-    assert_eq!(binding.route().target, Target::Live(ShortcutChord::DEFAULT));
+    assert_eq!(binding.route().target, Target::Default);
 }
 
 #[test]
@@ -83,7 +78,7 @@ fn shortcut_dialog_leaving_retires_queued_capture_and_checks_but_not_an_issued_w
     let checking = binding.route();
     binding.act(EDITOR, Action::Leave);
     assert_eq!(binding.checked(checking.serial, Listener::Ready), None);
-    assert_eq!(binding.route().target, Target::Live(ShortcutChord::DEFAULT));
+    assert_eq!(binding.route().target, Target::Default);
 
     binding.act(EDITOR, Action::Capture);
     let capture = binding.route();
@@ -100,7 +95,7 @@ fn shortcut_dialog_leaving_retires_queued_capture_and_checks_but_not_an_issued_w
     assert_eq!(binding.route().target, Target::Off);
     binding.saved(PAIR, write, Ok(ShortcutView::Default));
     assert_eq!(binding.candidate(), None);
-    assert_eq!(binding.route().target, Target::Live(ShortcutChord::DEFAULT));
+    assert_eq!(binding.route().target, Target::Default);
 }
 
 #[test]
@@ -129,9 +124,48 @@ fn readable_profiles_with_missing_or_unsupported_old_values_use_the_default() {
         let mut binding = Binding::default();
         binding.authoritative(PAIR, view);
         let route = binding.route();
-        assert_eq!(route.target, Target::Live(ShortcutChord::DEFAULT));
+        assert_eq!(route.target, Target::Default);
         assert!(!binding.current(route.serial, route.target));
         assert_eq!(binding.checked(route.serial, Listener::Ready), None);
         assert!(binding.current(route.serial, route.target));
     }
+}
+
+#[test]
+fn a_custom_override_equal_to_the_default_is_only_for_practice() {
+    let mut binding = Binding::default();
+    binding.authoritative(PAIR, ShortcutView::Custom(ShortcutChord::DEFAULT));
+    assert_eq!(binding.route().target, Target::Off);
+    binding.act(EDITOR, Action::Try);
+    assert_eq!(
+        binding.route().target,
+        Target::Practice(EDITOR, ShortcutChord::DEFAULT)
+    );
+}
+
+#[test]
+fn entering_and_leaving_practice_cannot_clear_a_failed_write_fence() {
+    let mut binding = captured();
+    binding.act(EDITOR, Action::Save);
+    let write = binding
+        .checked(binding.route().serial, Listener::Ready)
+        .unwrap();
+    binding.not_sent(write);
+    binding.act(EDITOR, Action::Try);
+    binding.act(EDITOR, Action::Leave);
+    assert_eq!(binding.route().target, Target::Off);
+}
+
+#[test]
+fn a_restore_from_an_older_pair_cannot_save_on_its_replacement() {
+    let mut binding = Binding::default();
+    binding.authoritative(PAIR, ShortcutView::Custom(chord()));
+    let stale = binding.route().serial;
+    binding.disconnected();
+    binding.authoritative(PAIR + 1, ShortcutView::Custom(chord()));
+    let next = binding.route();
+    binding.act_from(stale, EDITOR, Action::Restore);
+    assert_eq!(binding.route(), next);
+    assert_eq!(binding.checked(next.serial, Listener::Ready), None);
+    assert_eq!(binding.stored(), Some(ShortcutView::Custom(chord())));
 }
