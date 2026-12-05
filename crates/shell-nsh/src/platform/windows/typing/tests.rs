@@ -495,7 +495,10 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     panel.admission.set(Admission::Acquiring);
     panel.window_life.set(Some(3));
     panel.dismissed(1);
-    assert!(reports.is_empty(), "a discarded field's Escape reports nothing");
+    assert!(
+        reports.is_empty(),
+        "a discarded field's Escape reports nothing"
+    );
 }
 
 #[test]
