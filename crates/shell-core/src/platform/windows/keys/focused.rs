@@ -39,12 +39,19 @@ enum EscapeRoute {
     Cancel,
 }
 
-fn escape_route(waiting: bool, escape: bool, plain: impl FnOnce() -> bool) -> EscapeRoute {
-    match (waiting, escape) {
-        (true, true) => EscapeRoute::WaitForControl,
-        (false, true) if plain() => EscapeRoute::WaitForControl,
-        (_, true) | (true, false) => EscapeRoute::Cancel,
-        (false, false) => EscapeRoute::Read,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Reading,
+    WaitingForEscape,
+    Lost,
+}
+
+fn escape_route(state: State, slot: u16, plain: impl FnOnce() -> bool) -> EscapeRoute {
+    match (state, slot) {
+        (State::WaitingForEscape, 0x1) => EscapeRoute::WaitForControl,
+        (State::Reading, 0x1) if plain() => EscapeRoute::WaitForControl,
+        (State::Reading, slot) if slot != 0x1 => EscapeRoute::Read,
+        _ => EscapeRoute::Cancel,
     }
 }
 
@@ -52,9 +59,8 @@ pub(super) struct Focused {
     owner: HWND,
     layout: HKL,
     origin: Cell<(u64, Instant)>,
-    active: Cell<bool>,
+    state: Cell<State>,
     neutral: Cell<bool>,
-    delegated_escape: Cell<bool>,
     tell: Box<dyn Fn(Event, Instant)>,
 }
 
@@ -75,9 +81,8 @@ impl Keys {
             owner,
             layout,
             origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
-            active: Cell::new(true),
+            state: Cell::new(State::Reading),
             neutral: Cell::new(self.shortcut_neutral()),
-            delegated_escape: Cell::new(false),
             tell: Box::new(tell),
         });
         self.focused.replace(Some(Rc::clone(&focused)));
@@ -149,7 +154,7 @@ impl Focused {
         physical: &RefCell<Physical>,
         now: Instant,
     ) {
-        if !self.active.get() || matches!(raw, Ok(None)) {
+        if self.state.get() == State::Lost || matches!(raw, Ok(None)) {
             return;
         }
         let event = (|| {
@@ -161,13 +166,13 @@ impl Focused {
                 return None;
             }
             let slot = raw.MakeCode | (u16::from(u32::from(raw.Flags) & RI_KEY_E0 != 0) << 8);
-            match escape_route(self.delegated_escape.get(), slot == 0x1, || {
+            match escape_route(self.state.get(), slot, || {
                 delegate_escape(&physical.borrow(), self.layout)
             }) {
                 EscapeRoute::WaitForControl => {
                     // The focused control owns plain Escape and returns focus; the raw copy
                     // suspends this attempt without racing that notification.
-                    self.delegated_escape.set(true);
+                    self.state.set(State::WaitingForEscape);
                     return Some(None);
                 }
                 EscapeRoute::Cancel => return None,
@@ -234,7 +239,7 @@ impl Focused {
     }
 
     fn lost(&self, now: Instant) {
-        if self.active.replace(false) {
+        if self.state.replace(State::Lost) != State::Lost {
             (self.tell)(Event::Uncertain, now);
         }
     }
@@ -264,16 +269,26 @@ fn delegate_escape(physical: &Physical, layout: HKL) -> bool {
 #[test]
 fn plain_escape_suspends_without_racing_the_control_and_modified_escape_cancels() {
     assert_eq!(
-        escape_route(false, true, || true),
+        escape_route(State::Reading, 0x1, || true),
         EscapeRoute::WaitForControl
     );
     assert_eq!(
-        escape_route(true, true, || false),
+        escape_route(State::WaitingForEscape, 0x1, || false),
         EscapeRoute::WaitForControl
     );
-    assert_eq!(escape_route(true, false, || false), EscapeRoute::Cancel);
-    assert_eq!(escape_route(false, true, || false), EscapeRoute::Cancel);
-    assert_eq!(escape_route(false, false, || false), EscapeRoute::Read);
+    assert_eq!(
+        escape_route(State::WaitingForEscape, 0x1D, || false),
+        EscapeRoute::Cancel
+    );
+    assert_eq!(
+        escape_route(State::Reading, 0x1, || false),
+        EscapeRoute::Cancel
+    );
+    assert_eq!(
+        escape_route(State::Reading, 0x1D, || false),
+        EscapeRoute::Read
+    );
+    assert_eq!(escape_route(State::Lost, 0x1, || true), EscapeRoute::Cancel);
 }
 
 #[cfg(test)]
