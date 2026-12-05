@@ -10,8 +10,8 @@ Kumochi never adds a `[tuning]` table itself. Settings saves keep the table Kumo
 
 1. Choose **Quit** in Kumochi. A Settings save can overwrite edits you make while Kumochi runs.
 2. Open `%APPDATA%\Kumochi\config.toml` in a text editor. A debug build uses the `Kumochi Dev`
-   folder instead. Edit the file that a successful first launch created. Keep the
-   `settings_format` line intact; a missing or incompatible marker prevents startup.
+   folder instead. If the file is missing, create the folder if needed and save a plain text file
+   there. Make sure its full name is `config.toml`, not `config.toml.txt`.
 3. Add your override and save the file. The example below sets a limit of four tool calls per
    answer. If `[tuning.runs]` is already in your file, add or update only the `calls_count` line
    under that heading.

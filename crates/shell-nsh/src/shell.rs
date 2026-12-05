@@ -866,7 +866,7 @@ impl Shell {
     fn tell_kumo(&mut self, now: Instant) {
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
         let live = match self.linked {
-            LinkState::Failed | LinkState::StoreFull | LinkState::SettingsFormat => Facts {
+            LinkState::Failed | LinkState::StoreFull => Facts {
                 run: match self.kumo.at(now).run {
                     failed @ Run::Failed(_) => failed,
                     _ => Run::Failed(now),
@@ -912,7 +912,7 @@ impl Shell {
                     announce::StatusEvent::Completion(session.generation(), completed.id)
                 }),
             (Text::PeekShortcutFailed, _) => Some(announce::StatusEvent::ShortcutFailed),
-            (word @ (Text::Failed | Text::PeekStoreFull | Text::SettingsFormat), _) => {
+            (word @ (Text::Failed | Text::PeekStoreFull), _) => {
                 Some(announce::StatusEvent::LinkFailure(word))
             }
             (_, Run::Failed(_)) if key.is_failure() => {
@@ -1244,10 +1244,6 @@ impl Shell {
                 self.forget_scenes();
                 self.prefs.disconnected();
                 match state {
-                    LinkState::SettingsFormat => {
-                        self.show(Page::ProfileRefused);
-                        Some(Act::Waiting)
-                    }
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
                     LinkState::Failed | LinkState::StoreFull if self.offer_on_page() => None,
                     LinkState::Failed | LinkState::StoreFull

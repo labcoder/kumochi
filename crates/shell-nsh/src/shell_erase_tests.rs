@@ -590,22 +590,6 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
     );
 }
 
-#[test]
-fn a_refused_profile_shows_the_diagnostic_without_opening_settings() {
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    assert!(matches!(
-        shell.apply(LinkEvent::State(LinkState::SettingsFormat)),
-        Some(Act::Waiting)
-    ));
-    shell.erase_screen();
-    assert_eq!(shell.screen.page, Page::ProfileRefused);
-    pick(&mut shell, Pick::Settings);
-    assert_eq!(shell.screen.page, Page::ProfileRefused);
-    assert!(!shell.screen.appearance_ready);
-    assert_eq!(sent(&heard), []);
-}
-
 /// A maintenance start holds the window and the profile: no Settings, no close, one Try again
 /// per Incomplete, the link's own Retry when it fails, and the profile opens only from an
 /// ordinary snapshot after the handover.

@@ -8,7 +8,7 @@ The shell shows them and asks for changes; it never reads the file.
 On Windows, `platform::config_dir` asks the shared resolver for the roaming root. A release
 build reads `APPDATA` and requires an absolute path, just as the local data folder requires an
 absolute `LOCALAPPDATA`; missing, empty or relative roots never fall back to the working
-directory and refuse startup. Gate and debug builds take
+directory, and only mean settings can't be saved. Gate and debug builds take
 `KUMOCHI_GATE_APPDATA` with its local half, or the Known Folder, and admit `config.toml` before
 the brain reads it (see [architecture](architecture.md)).
 
@@ -534,29 +534,23 @@ no shell is connected, and Quit and close write what's left before they end.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
 
-## Profile admission
+## NativeShell appearance
 
-Normal startup checks `settings_format = 1` under the profile writer lock, before opening
-or recovering the store or creating a credential authority. A fresh profile gets that header
-through the atomic settings writer. When the local and roaming roots differ, a local
-`profile-settings-v1` marker must also precede database creation; a roaming marker alone
-cannot admit an old store on another machine. Missing TOML isn't proof of a fresh profile
-if any store, authority or recovery artifact already exists. An interrupted temporary
-marker write can be retried if the profile is still fresh. Old, future or malformed settings
-formats refuse startup without migrating or overwriting the profile. The shell shows
-a fixed diagnostic instead of retrying those formats; unavailable I/O takes the usual
-connection failure path. An already-owed erase still runs: a retained-model
-listing reads only known legacy/current voice data and is rewritten with the current format.
+NativeShell saves Look and Backdrop independently and renders only confirmed settings. An
+existing file without `[appearance]` uses Match system and Blurred; saving one choice leaves the
+rest of the file intact. The drawable backdrop can fall back to Solid and hide the control when
+blur is unavailable, without changing the saved choice.
 
-NativeShell saves Look and Backdrop independently. It renders the last confirmed settings,
-never a pending click or a replacement whose durability is unknown. The drawable backdrop
-belongs to the shell, not the save. See [NativeShell's theme](shell-nsh.md#theme-and-tokens).
+## When the file is bad
 
-## When a setting is bad
-
-- **Missing key in a current file:** the default.
+- **Missing:** the defaults, and the first change creates it.
 - **A known key with a bad value:** that key reads as its default and stays in the file as it is
   until the user sets it.
+- **Unreadable or not TOML:** the brain runs on the defaults and refuses every change, so the file
+  is never overwritten. Repair or delete it, then restart Kumochi. `onboarded` reads `true`
+  here, and with no roaming root, so a file Kumochi can't save never asks for onboarding.
+- **No roaming root** (a release build's `APPDATA` missing or relative): the defaults, and changes
+  are refused.
 
 ## Tuning
 

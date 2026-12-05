@@ -555,35 +555,6 @@ async fn run_to(name: &str, ends: Ended, lose: Option<LoseAt>) -> Ran {
 const STAGES: [&str; 4] = ["init", "open", "accounts", "containment"];
 
 #[tokio::test]
-async fn an_unconfirmed_settings_marker_does_not_settle_as_an_unchanged_refusal() {
-    let scratch = Scratch::new("parent-bound-settings-marker");
-    for (error, expected) in [
-        (BrainError::SettingsUnavailable, ParentBoundError::Refused),
-        (
-            BrainError::SettingsUnconfirmed,
-            ParentBoundError::Incomplete,
-        ),
-    ] {
-        let (result, calls) = run_on_fixtures(
-            &scratch,
-            FakePair::default(),
-            &live(),
-            later(),
-            Slot::default(),
-            SessionCustody::fixture(Arc::new(())),
-            Script {
-                open_error: Some(error),
-                ..Script::default()
-            },
-        )
-        .await;
-        assert_eq!(result, Err(expected));
-        assert_eq!(calls, ["init", "open"]);
-        assert!(!scratch.db().exists());
-    }
-}
-
-#[tokio::test]
 async fn a_served_quit_settles_every_stage_and_exits_cleanly() {
     let ran = run_to("pb-quit", Ended::Quit { deadline: later() }, None).await;
     assert_eq!(ran.result, Ok(()));

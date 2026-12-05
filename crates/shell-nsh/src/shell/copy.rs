@@ -167,7 +167,6 @@ impl<'a> Key<'a> {
         if mood == Mood::Failed {
             key.first = match link {
                 LinkState::StoreFull => Text::PeekStoreFull,
-                LinkState::SettingsFormat => Text::SettingsFormat,
                 LinkState::Failed => Text::Failed,
                 _ => match cause {
                     Some(ErrorKey::SessionEnded | ErrorKey::SignInNeeded) => {

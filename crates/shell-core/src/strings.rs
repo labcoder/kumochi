@@ -327,8 +327,6 @@ texts! {
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
     AppearanceNotSaved => "appearance-not-saved",
-    SettingsFormat => "settings-format",
-    SettingsFormatHelp => "settings-format-help",
     SettingsPositionUnavailable => "settings-position-unavailable",
     SettingsTaskbar => "settings-taskbar",
     TaskbarAddFailed => "taskbar-add-failed",

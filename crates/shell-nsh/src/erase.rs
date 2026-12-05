@@ -26,7 +26,6 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
-    ProfileRefused,
 }
 
 /// Everything the app window shows, as the pump last decided it.
@@ -207,7 +206,6 @@ fn link_text(link: LinkState) -> Text {
     match link {
         LinkState::Failed => Text::Failed,
         LinkState::StoreFull => Text::StoreFull,
-        LinkState::SettingsFormat => Text::SettingsFormatHelp,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
         LinkState::Connecting | LinkState::Connected => Text::Connecting,
         LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
@@ -356,24 +354,6 @@ pub(crate) fn content(
                         match page.get() {
                             Page::Maintenance => {
                                 maintenance_page(screen, tell, quit, retry).into_element()
-                            }
-                            Page::ProfileRefused => {
-                                let strings = Strings::english();
-                                view()
-                                    .gap(pad)
-                                    .child(heading(
-                                        strings.get(Text::SettingsFormat),
-                                        Size::TextHeading,
-                                        Size::LeadingHeading,
-                                    ))
-                                    .child(body(strings.get(Text::SettingsFormatHelp)))
-                                    .child(action(
-                                        strings.get(Text::Quit),
-                                        Kind::Plain,
-                                        || false,
-                                        quit,
-                                    ))
-                                    .into_element()
                             }
                             Page::Settings | Page::Hidden => view()
                                 .gap(|| px(length(Size::GapGroup, 20.0)))

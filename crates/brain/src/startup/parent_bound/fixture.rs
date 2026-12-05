@@ -101,7 +101,6 @@ pub(super) struct Scripted<'a> {
     pub(super) calls: Vec<&'static str>,
     lose: Option<(LoseAt, ShellProcess)>,
     settings: bool,
-    open_error: Option<BrainError>,
 }
 
 impl<'a> Scripted<'a> {
@@ -115,7 +114,6 @@ impl<'a> Scripted<'a> {
             calls: Vec::new(),
             lose: None,
             settings: true,
-            open_error: None,
         };
         (pre, holding)
     }
@@ -152,9 +150,6 @@ impl Prerequisites for Scripted<'_> {
         acquired: &mut bool,
     ) -> Result<OpenedState, BrainError> {
         self.calls.push("open");
-        if let Some(error) = self.open_error.take() {
-            return Err(error);
-        }
         let replay = Some(Selected::Fixture(Box::new(
             Fixture::parse(self.script).expect("fixture script"),
         )));
@@ -234,8 +229,6 @@ pub(crate) struct Script {
     /// scratch folder isn't an admitted Support anchor, so its settings read as unreadable, and
     /// that refuses each turn in a thread with no saved model.
     pub(crate) no_settings: bool,
-    /// Fail opening before any store has been touched.
-    pub(crate) open_error: Option<BrainError>,
 }
 
 /// Runs a parent-bound start on `pair` with the fixture stages, `custody` and `item`, as
@@ -253,7 +246,6 @@ pub(crate) async fn run_on_fixtures<S: InstanceStore, P: AdmissionPair>(
     let (mut pre, holding) = Scripted::new(scratch, Start::Held);
     pre.script = script.fixture;
     pre.settings = !script.no_settings;
-    pre.open_error = script.open_error;
     pre.lose = script.lose.map(|at| (at, shell.clone()));
     match script.hold {
         Some(hold) => hold.send(holding).expect("the test takes the hold"),

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::BUILD_ID;
 #[cfg(not(target_os = "macos"))]
-use kumochi_protocol::constants::{BRAIN_EXIT_SETTINGS_FORMAT, BRAIN_EXIT_STORE_FULL};
+use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, DataToBrain, Hello, IssueSession, ShellTuning,
@@ -66,9 +66,6 @@ pub(crate) enum LinkError {
     #[cfg(not(target_os = "macos"))]
     #[error("Credential Manager is full")]
     StoreFull,
-    #[cfg(not(target_os = "macos"))]
-    #[error("the brain refused the profile settings format")]
-    SettingsFormat,
     #[error("no capability yet")]
     Capability(#[from] CredentialError),
     #[error("the brain closed the connection during the handshake")]
@@ -115,8 +112,6 @@ impl LinkError {
             Self::NotOurBrain => ("not_our_brain", None),
             #[cfg(not(target_os = "macos"))]
             Self::StoreFull => ("store_full", None),
-            #[cfg(not(target_os = "macos"))]
-            Self::SettingsFormat => ("settings_format", None),
             Self::Capability(_) => ("capability", None),
             Self::Rejected => ("rejected", None),
             Self::Tuning => ("tuning", None),
@@ -160,10 +155,8 @@ impl LinkError {
     )]
     pub(crate) fn state(&self) -> LinkState {
         #[cfg(not(target_os = "macos"))]
-        match self {
-            Self::StoreFull => return LinkState::StoreFull,
-            Self::SettingsFormat => return LinkState::SettingsFormat,
-            _ => {}
+        if matches!(self, Self::StoreFull) {
+            return LinkState::StoreFull;
         }
         LinkState::Failed
     }
@@ -260,14 +253,9 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
             }
             Err(error) => error,
         };
-        match launched.as_mut().and_then(|exit| exit()) {
-            Some(code) if code == i32::from(BRAIN_EXIT_STORE_FULL) => {
-                return Err(LinkError::StoreFull);
-            }
-            Some(code) if code == i32::from(BRAIN_EXIT_SETTINGS_FORMAT) => {
-                return Err(LinkError::SettingsFormat);
-            }
-            _ => {}
+        // Our brain refused a full store, which no retry makes room in.
+        if launched.as_mut().and_then(|exit| exit()) == Some(i32::from(BRAIN_EXIT_STORE_FULL)) {
+            return Err(LinkError::StoreFull);
         }
         // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
         if quitting() && launched.is_none() {

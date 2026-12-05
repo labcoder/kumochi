@@ -194,11 +194,6 @@ pub const SESSION_LOCK: &str = "session.lock";
 /// The user's settings, in the [`DATA_DIR`] folder under `%APPDATA%`.
 pub const CONFIG_FILE: &str = "config.toml";
 
-/// Top-level marker for the settings file shared by the brain and fixture producers.
-pub const SETTINGS_FORMAT_KEY: &str = "settings_format";
-/// The only settings format normal startup will admit.
-pub const SETTINGS_FORMAT_VERSION: i64 = 1;
-
 /// Log file name prefixes; the appender adds the date. Neither may start with the other, because
 /// the appender prunes old files by prefix and would count the other process's logs.
 pub const BRAIN_LOG: &str = "kumochi-brain";
@@ -231,9 +226,6 @@ pub const BRAIN_EXIT_BUSY: u8 = 75;
 /// A detached brain's exit code when Credential Manager is too full to take its instance
 /// capability: the shell that started it shows how to make room instead of retrying.
 pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
-
-/// The brain refused to open a profile without a supported, confirmed settings format.
-pub const BRAIN_EXIT_SETTINGS_FORMAT: u8 = 78;
 
 /// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
 /// crash backoff and no drawing clear.

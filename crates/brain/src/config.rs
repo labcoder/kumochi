@@ -9,13 +9,9 @@
 use std::io;
 use std::path::PathBuf;
 
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-use crate::platform::SettingsRead;
-use crate::platform::SettingsWrite;
+use crate::platform::{SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-use kumochi_protocol::constants::CONFIG_FILE;
-use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
+use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, DockPosition, ErrorKey, MaxFrameRate,
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
@@ -29,7 +25,6 @@ use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
 };
 
-pub(crate) mod format;
 pub(crate) mod tuning;
 
 const ASSISTANT_NAME: &str = "assistant_name";
@@ -109,8 +104,8 @@ impl ConfigError {
 /// The settings and the file they came from.
 pub(crate) struct Config {
     path: Option<PathBuf>,
-    /// Absent when an offline fixture can't read the file.
-    table: Option<Table>,
+    /// `Err` when the file can't be written over: no home, or unreadable.
+    table: Result<Table, Refusal>,
     view: SettingsView,
     /// `[tuning]`, read once: a change applies at the next start.
     github_tuning: GitHubTuning,
@@ -126,6 +121,12 @@ pub(crate) struct Config {
     in_use: bool,
     /// A write's outcome wasn't proved, so nothing more is written until a restart.
     unconfirmed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    NoHome,
+    Unreadable,
 }
 
 /// Whether the saved default names the local server.
@@ -151,7 +152,7 @@ pub(crate) struct Pending {
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
-            .field("loaded", &self.table.is_some())
+            .field("loaded", &self.table.is_ok())
             .field("keys", &self.table.as_ref().map_or(0, Table::len))
             .finish_non_exhaustive()
     }
@@ -167,38 +168,40 @@ impl std::fmt::Debug for Pending {
 }
 
 impl Config {
-    /// Settings for offline fixtures; normal startup uses [`format::admit`].
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    /// The settings in `config.toml` under `dir`, or the defaults, with the store's main thread,
+    /// which every view names. Only a missing file is writable as new; any other read or parse
+    /// failure refuses every change until the user repairs or removes the file and restarts.
     pub(crate) fn load(dir: Option<PathBuf>, main_thread: ThreadId) -> Self {
         let Some(dir) = dir else {
             tracing::warn!("no settings folder; settings won't be saved");
-            return Self::refusing(None, main_thread);
+            return Self::refusing(None, Refusal::NoHome, main_thread);
         };
         let path = dir.join(CONFIG_FILE);
         let table = match crate::platform::read_settings(&dir) {
             Ok(Some(text)) => {
                 let Ok(table) = text.parse::<Table>() else {
                     tracing::warn!("config.toml doesn't parse; using defaults, not saving");
-                    return Self::refusing(Some(path), main_thread);
+                    return Self::refusing(Some(path), Refusal::Unreadable, main_thread);
                 };
                 table
             }
             Ok(None) => Table::new(),
             Err(SettingsRead::Untrusted) => {
                 tracing::warn!("the settings folder isn't trusted; using defaults, not saving");
-                return Self::refusing(Some(path), main_thread);
+                return Self::refusing(Some(path), Refusal::Unreadable, main_thread);
             }
             Err(SettingsRead::Read(kind)) => {
                 tracing::warn!(kind = ?kind, "config.toml can't be read; not saving");
-                return Self::refusing(Some(path), main_thread);
+                return Self::refusing(Some(path), Refusal::Unreadable, main_thread);
             }
         };
         Self::read(Some(path), table, main_thread)
     }
 
-    /// The speech listing for an already-authorized erase, without loading other settings.
-    pub(crate) fn retained_parts(text: &str) -> Option<Vec<VoicePart>> {
-        format::retention(text).as_ref().map(installed)
+    /// The settings in `text`, which the caller read through its own checked handle, or `None`
+    /// when it doesn't parse. They're never saved.
+    pub(crate) fn parse(text: &str, main_thread: ThreadId) -> Option<Self> {
+        Some(Self::read(None, text.parse().ok()?, main_thread))
     }
 
     fn read(path: Option<PathBuf>, table: Table, main_thread: ThreadId) -> Self {
@@ -213,26 +216,21 @@ impl Config {
             drawing_tuning: DrawingTuning::from_table(&table),
             context_tuning: ContextTuning::from_table(&table),
             shell_tuning: tuning::shell_tuning(&table),
-            table: Some(table),
+            table: Ok(table),
             view,
             in_use: false,
             unconfirmed: false,
         }
     }
 
-    pub(crate) fn name_main_thread(&mut self, main_thread: ThreadId) {
-        self.view.main_thread = main_thread;
-    }
-
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    fn refusing(path: Option<PathBuf>, main_thread: ThreadId) -> Self {
+    fn refusing(path: Option<PathBuf>, refusal: Refusal, main_thread: ThreadId) -> Self {
         let mut view = view_of(&Table::new(), main_thread, true);
         // A file that can't be read may have turned screen holds off, or the screen's picture.
         view.screen_holds = false;
         view.show_screen = false;
         Self {
             path,
-            table: None,
+            table: Err(refusal),
             view,
             github_tuning: GitHubTuning::default(),
             model_tuning: ModelTuning::default(),
@@ -251,7 +249,7 @@ impl Config {
     /// key: the account's first load is signed in, or a run was ever issued. Called once at
     /// start, before any shell is served, so a later sign-in or write never changes the answer.
     pub(crate) fn count_in_use(&mut self, account: &AccountView, high_water: RunId) {
-        let Some(table) = &self.table else {
+        let Ok(table) = &self.table else {
             return;
         };
         self.in_use = matches!(account, AccountView::SignedIn { .. }) || high_water.0 > 0;
@@ -264,7 +262,7 @@ impl Config {
     }
 
     pub(crate) fn implicit_talk_back(&self) -> bool {
-        self.table.as_ref().is_some_and(|table| {
+        self.table.as_ref().is_ok_and(|table| {
             table
                 .get(VOICE)
                 .and_then(Value::as_table)
@@ -273,7 +271,7 @@ impl Config {
     }
 
     pub(crate) fn queued_hold_preferences_known(&self) -> bool {
-        let Some(table) = &self.table else {
+        let Ok(table) = &self.table else {
             return false;
         };
         match table.get(VOICE) {
@@ -330,8 +328,8 @@ impl Config {
     /// name it, so it's [`DefaultIntent::Unknown`], never a guess.
     pub(crate) fn local_intent(&self) -> DefaultIntent {
         match &self.table {
-            None if self.path.is_some() => DefaultIntent::Unknown,
-            Some(table)
+            Err(Refusal::Unreadable) => DefaultIntent::Unknown,
+            Ok(table)
                 if table
                     .get(DEFAULT_MODEL)
                     .and_then(|value| value.get("connection"))
@@ -340,14 +338,14 @@ impl Config {
             {
                 DefaultIntent::Local
             }
-            _ => DefaultIntent::Other,
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
         }
     }
 
     /// `[claude_code] enabled`: on unless it's `false`. Anything else there, or a file that
     /// couldn't be read, turns it off, because it may have said so.
     pub(crate) fn claude_code_enabled(&self) -> bool {
-        let Some(table) = &self.table else {
+        let Ok(table) = &self.table else {
             return false;
         };
         match table.get(CLAUDE_CODE) {
@@ -363,7 +361,7 @@ impl Config {
 
     /// The saved repository and its account, only when both values are valid.
     pub(crate) fn github_default(&self) -> Option<DefaultRepo> {
-        let github = self.table.as_ref()?.get(GITHUB)?.as_table()?;
+        let github = self.table.as_ref().ok()?.get(GITHUB)?.as_table()?;
         let account = github.get(DEFAULT_ACCOUNT)?.as_str()?;
         if !account.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -505,14 +503,33 @@ impl Config {
     /// The parts `[voice] removing` names, by their folder names: a removal that hasn't
     /// finished. A name this build doesn't know names nothing.
     pub(crate) fn removing(&self) -> Vec<VoicePart> {
-        self.table
-            .as_ref()
-            .map_or_else(Vec::new, |table| listed(table, REMOVING))
+        self.listed(REMOVING)
     }
 
     /// The parts `[voice] installed` names and `removing` doesn't: a removal wins.
     pub(crate) fn installed(&self) -> Vec<VoicePart> {
-        self.table.as_ref().map_or_else(Vec::new, installed)
+        let removing = self.removing();
+        let mut installed = self.listed(INSTALLED);
+        installed.retain(|part| !removing.contains(part));
+        installed
+    }
+
+    fn listed(&self, key: &str) -> Vec<VoicePart> {
+        let names = self
+            .table
+            .as_ref()
+            .ok()
+            .and_then(|table| table.get(VOICE))
+            .and_then(Value::as_table)
+            .and_then(|voice| voice.get(key))
+            .and_then(Value::as_array);
+        VoicePart::ALL
+            .into_iter()
+            .filter(|part| {
+                names
+                    .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(part.dir())))
+            })
+            .collect()
     }
 
     /// Stages `part`'s removal as finished: it leaves `removing`, and every other name stays.
@@ -568,15 +585,18 @@ impl Config {
         if self.unconfirmed {
             return Err(ConfigError::Unconfirmed);
         }
-        let path = self.path.clone().ok_or(ConfigError::NoHome)?;
-        let table = self.table.clone().ok_or(ConfigError::Unreadable)?;
-        Ok((path, table))
+        let table = match &self.table {
+            Ok(table) => table.clone(),
+            Err(Refusal::NoHome) => return Err(ConfigError::NoHome),
+            Err(Refusal::Unreadable) => return Err(ConfigError::Unreadable),
+        };
+        Ok((self.path.clone().ok_or(ConfigError::NoHome)?, table))
     }
 
     /// Makes a written change the settings.
     pub(crate) fn commit(&mut self, pending: Pending) {
         self.view = pending.view;
-        self.table = Some(pending.table);
+        self.table = Ok(pending.table);
     }
 
     /// A write whose outcome isn't known: its change may be what the file now holds, so it's
@@ -608,7 +628,6 @@ impl Pending {
     }
 }
 
-/// Adds `part` to the voice table's `key` list once, starting a list where there's none.
 fn appearance_mut(table: &mut Table) -> &mut Table {
     let value = table
         .entry(APPEARANCE)
@@ -617,27 +636,6 @@ fn appearance_mut(table: &mut Table) -> &mut Table {
         *value = Value::Table(Table::new());
     }
     value.as_table_mut().expect("appearance holds a table")
-}
-
-fn installed(table: &Table) -> Vec<VoicePart> {
-    let removing = listed(table, REMOVING);
-    let mut installed = listed(table, INSTALLED);
-    installed.retain(|part| !removing.contains(part));
-    installed
-}
-
-fn listed(table: &Table, key: &str) -> Vec<VoicePart> {
-    let names = table
-        .get(VOICE)
-        .and_then(Value::as_table)
-        .and_then(|voice| voice.get(key))
-        .and_then(Value::as_array);
-    VoicePart::ALL
-        .into_iter()
-        .filter(|part| {
-            names.is_some_and(|names| names.iter().any(|name| name.as_str() == Some(part.dir())))
-        })
-        .collect()
 }
 
 fn appearance_of(table: &Table) -> AppearanceSettings {
@@ -655,6 +653,7 @@ fn appearance_of(table: &Table) -> AppearanceSettings {
     AppearanceSettings { look, backdrop }
 }
 
+/// Adds `part` to the voice table's `key` list once, starting a list where there's none.
 fn listed_add(voice: &mut Table, key: &str, part: VoicePart) {
     let names = voice.entry(key).or_insert_with(|| Value::Array(Vec::new()));
     if !names.is_array() {

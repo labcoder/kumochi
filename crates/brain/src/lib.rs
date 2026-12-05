@@ -148,16 +148,6 @@ pub enum BrainError {
     #[error("can't tell whether the profile owes an erase")]
     EraseOwed,
 
-    /// The profile has no supported settings format.
-    #[error("incompatible profile settings format")]
-    SettingsFormat,
-    /// The settings could not be read or the fresh marker could not be durably saved.
-    #[error("profile settings are unavailable")]
-    SettingsUnavailable,
-    /// The settings marker could not be confirmed after publication.
-    #[error("the profile settings marker may or may not have been written")]
-    SettingsUnconfirmed,
-
     /// The brain's log or the scene thread couldn't start.
     #[error("can't start logging")]
     Logging,
@@ -193,9 +183,6 @@ impl BrainError {
             Self::Accounts(error) => ("accounts", raw(error)),
             Self::Model(_) => ("model", None),
             Self::EraseOwed => ("erase_owed", None),
-            Self::SettingsFormat => ("settings_format", None),
-            Self::SettingsUnavailable => ("settings_unavailable", None),
-            Self::SettingsUnconfirmed => ("settings_unconfirmed", None),
             Self::Logging => ("logging", None),
         }
     }

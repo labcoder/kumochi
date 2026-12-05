@@ -108,7 +108,7 @@ impl Shell {
     }
 
     /// A page shown after `Hidden` is a new app window.
-    pub(super) fn show(&mut self, page: Page) {
+    fn show(&mut self, page: Page) {
         if self.page == Page::Hidden && page != Page::Hidden {
             self.window += 1;
         }
@@ -142,17 +142,12 @@ impl Shell {
                     self.prefs.apply_save(Save::Appearance(change), pair);
                 }
             }
-            Press::Close { window } if window == self.window => match self.page {
-                Page::Settings => {
+            Press::Close { window } if window == self.window => {
+                if self.page == Page::Settings {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
-                Page::ProfileRefused => {
-                    let quit = self.ask_quit();
-                    self.owed.extend(quit.map(Owed::Act));
-                }
-                Page::Maintenance | Page::Hidden => {}
-            },
+            }
             // One send per opening, and only one this build may make; the next consent needs a
             // new opening.
             Press::Confirm {
@@ -182,7 +177,7 @@ impl Shell {
             // Nothing shows the page, so nothing could ever answer it: the shell ends on the
             // bounded quit, and the erase stays owed for the next shell.
             Press::Unshown { window } if window == self.window => match self.page {
-                Page::Maintenance | Page::ProfileRefused => {
+                Page::Maintenance => {
                     if let Some(act) = self.ask_quit() {
                         self.owed.push(Owed::Act(act));
                     }
