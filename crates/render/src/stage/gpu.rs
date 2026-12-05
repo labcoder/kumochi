@@ -522,7 +522,7 @@ impl Gpu {
     ) -> Result<(), GpuFailure> {
         self.usable()?;
         self.hand();
-        let mut uncounted = Uncounted((self.surfaces > 0).then(|| self.pin.clone()));
+        let mut uncounted = Uncounted((self.surfaces > 0).then_some(&self.pin));
         let submitted = scoped(&self.device, || {
             self.queue.submit(finish());
         });
@@ -584,11 +584,11 @@ impl Gpu {
 /// A submission attempted while a surface is configured and not yet counted. Dropped armed, on
 /// a refusal or an unwind out of `Queue::submit`, it pins the device: a surface's release
 /// trusts the count.
-struct Uncounted(Option<surface::Pin>);
+struct Uncounted<'a>(Option<&'a surface::Pin>);
 
-impl Drop for Uncounted {
+impl Drop for Uncounted<'_> {
     fn drop(&mut self) {
-        if let Some(pin) = &self.0 {
+        if let Some(pin) = self.0 {
             pin.pin();
         }
     }
