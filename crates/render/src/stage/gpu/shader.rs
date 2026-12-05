@@ -133,22 +133,23 @@ pub(crate) fn assert_lost_shader_allocations() {
     queue.on_submitted_work_done(move || {
         done.send(()).expect("the test still receives");
     });
-    assert!(watch.mark());
-    assert_eq!(watch.reached(), Some(false));
+    assert!(watch.mark(), "the live queue accepts the private marker");
+    assert_eq!(watch.reached(), Some(false), "the gate holds the copy");
     gate.open();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while watch.reached() == Some(false) && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }
     // Only the test knows the copy finished: even the old allocator can safely release it.
-    assert_eq!(watch.reached(), Some(true));
+    assert_eq!(watch.reached(), Some(true), "the copy finished on the GPU");
     let with_copy = allocated();
     assert!(with_copy > before, "the copy owns GPU allocations");
     super::platform::remove(&device);
     drop(queue);
     assert_eq!(
         completion.try_recv(),
-        Err(std::sync::mpsc::TryRecvError::Disconnected)
+        Err(std::sync::mpsc::TryRecvError::Disconnected),
+        "device loss drops the callback without reporting completion"
     );
     assert_eq!(allocated(), with_copy, "loss is not retirement");
     buffer.destroy();
