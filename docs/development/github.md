@@ -57,6 +57,9 @@ GitHub state without changing generic Accounts errors. An error followed by its
 authoritative view retains the error; a later superseding view may clear it.
 Offline controls leave no reply owed to a replacement session. Full or closed
 control output ends the live connection instead of retrying the refusal.
+Sign-out may supersede a queued repository refresh or listing. The shell owner keeps
+waiting for the signed-out view (or a GitHub-unavailable refusal), not the superseded
+repository result or error.
 
 The Settings section uses this same model for commands, repository selection and
 the fixed verification-page Link. Copy is explicit; it and browser activation both

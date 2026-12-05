@@ -539,6 +539,38 @@ no shell is connected, and Quit and close write what's left before they end.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
 
+## Voice section
+
+`shell-core::settings::Settings::voice_section` projects the saved choices and the current
+brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
+policy. All three retain the ordered Settings answer, pending and refusal behavior.
+
+Hearing you and Talking back read their exact installed model-file sizes from the shared
+catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
+downloading. The view passes the offered intent to `Save::Voice`; install and retry use
+`InstallVoice` so the existing downloader can reuse verified files and resume a partial.
+Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
+it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
+Neither waits on the shell thread, and the row never infers completion from a request answer.
+
+A lost brain link clears the live state and sends no settings command. With the link up, a
+host-reported loss of Internet suppresses install and retry but not inspecting progress,
+cancelling, loading installed speech input, or removing an installed part. If reachability
+is unknown, an explicit install can still try and report the brain's actual failure. The
+host can use OS reachability; it never probes a remote endpoint for this section.
+
+The host supplies observations for microphone devices, permission and sample availability.
+Use stable device IDs, not list positions, and pass an action through a fresh section at
+dispatch. Only a blocked Windows microphone offers `OpenMicrophonePrivacy`; the Windows host
+handles it with `ms-settings:privacy-microphone`. Choosing a microphone is a local host
+action. Play requests the single Juniper sample from the host only when Talking back is
+ready and playback is available, independently of Speak answers aloud. These typed host
+actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
+The NativeShell mount owns those adapters, including keeping device work and playback off
+the UI thread.
+
 ## NativeShell appearance
 
 NativeShell saves Look and Backdrop independently and renders only confirmed settings. An
@@ -615,6 +647,37 @@ provider request bytes. See [tuning](../user/tuning.md) for the examples the doc
 Missing, mistyped and negative entries use the key's default; nonnegative out-of-range
 integers clamp. The shell doesn't parse this file. Its required [startup snapshot](ipc.md#the-handshake)
 must match the authenticated connection and its values must already be in range.
+
+## Connections
+
+`shell-core::connections::Connections` is the portable section model. It projects the
+existing ChatGPT account, Claude Code, Anthropic key and GitHub owners as Empty, Checking,
+Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_you` is true
+for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
+not setting up an optional connection does not light the dot.
+
+The shell sets the link generation before forwarding account events in link order. The model
+discards stale generations and returns typed operations through the same control dispatcher as
+the existing accounts surface; it does not discover credentials, perform network or clipboard
+I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read or explicit model-load
+recovery, Anthropic's request-bound reconciliation, or GitHub verification/listing. It never
+uses ChatGPT's generic Retry, Anthropic's legacy Check or Claude Code's Look again: those can
+commit credential changes or complete pending deletion. Claude Code currently has no separate
+non-destructive Check. Cleanup retries are Disconnect actions, not Checks. The view must
+confirm a Disconnect before passing its original action back. An
+action is tied to the displayed row and is invalid after the relevant state changes, the
+section closes, or the link changes. Anthropic key removal still requires the exact authority
+revision and its matching reply. Claude Code reports an admitted cleanup as Disconnecting
+and a settled cleanup requiring retry as CleanupPending, so ordinary progress does not light
+the failure dot or offer a second Disconnect.
+
+Open and close delimit the explicit GitHub repository-listing visit. A visit can list an
+unlisted verified account once; it doesn't retry a refused send or cross a replacement link.
+GitHub Disconnect can supersede a repository check. While its answer is pending the model
+offers no repositories. For the device flow, display the current code from the model, then
+resolve Copy at the click using the current monotonic time; don't cache the code for clipboard
+use. The NativeShell follow-up owns the actual clipboard write and expiry refresh. Welcome
+and sign-in flows are unchanged here.
 
 ## Claude Code
 

@@ -12,6 +12,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
@@ -19,7 +20,8 @@ use kumochi_shell_core::settings::{AppearanceChange, Update};
 use super::erase::Consent;
 use super::tests::settings_at;
 use super::{
-    Act, Begun, DockGeometry, NativeEvent, Next, Owed, Pick, Quit, Shell, TypingAsk, TypingEvent,
+    Act, Begun, DockGeometry, NativeEvent, Next, Owed, Pick, Quit, SettingsPress, Shell, TypingAsk,
+    TypingEvent,
 };
 use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
@@ -496,6 +498,105 @@ fn presents(shell: &Shell) -> bool {
         .owed
         .iter()
         .any(|owed| matches!(owed, Owed::Next(Next::Present(_))))
+}
+
+#[test]
+fn only_the_active_panel_can_save_appearance_or_raise_app_privacy() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_with_settings(now);
+    let previous_opening = shell.screen.opening.expect("initial Settings opening");
+    close(&mut shell);
+    let closed = shell.window;
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.owed.clear();
+    let privacy = SettingsPress::OpenPrivacy;
+    let appearance = SettingsPress::Appearance {
+        generation: 1,
+        change: AppearanceChange::Look(Look::Day),
+    };
+    let panel_press = |shell: &mut Shell, id, press| {
+        shell.native(NativeEvent::Typing(TypingEvent::Settings(id, press)), now);
+        shell.erase_screen();
+    };
+    let raises = |shell: &Shell| {
+        shell
+            .owed
+            .iter()
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::RaiseApp { window, target }) => Some((*window, *target)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    panel_press(&mut shell, 1, appearance);
+    panel_press(&mut shell, 1, privacy);
+    assert_eq!(sent(&heard), []);
+    assert_eq!(raises(&shell), []);
+
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    panel_press(&mut shell, 2, appearance);
+    panel_press(&mut shell, 2, privacy);
+    assert_eq!(sent(&heard), []);
+    assert_eq!(raises(&shell), []);
+
+    panel_press(&mut shell, 1, appearance);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLook(Look::Day))]
+    );
+    panel_press(&mut shell, 1, privacy);
+    let shown = shell.screen.window;
+    let opening = shell.screen.opening;
+    assert_eq!(shown, closed + 1);
+    assert_eq!(opening, Some(previous_opening + 1));
+    assert_eq!(shell.screen.page, Page::Settings);
+    panel_press(&mut shell, 1, privacy);
+    let destination = (shown, Some(SettingsTarget::Section(Section::Privacy)));
+    assert_eq!(raises(&shell), [destination, destination]);
+    assert_eq!(shell.screen.window, shown);
+    assert_eq!(shell.screen.opening, opening);
+    assert_eq!(sent(&heard), [], "a panel press never confirms an erase");
+}
+
+#[test]
+fn a_queued_panel_appearance_press_cannot_write_the_reconnected_profile() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_with_settings(now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let queued = TypingEvent::Settings(
+        1,
+        SettingsPress::Appearance {
+            generation: 1,
+            change: AppearanceChange::Look(Look::Day),
+        },
+    );
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    open(&mut shell, 2);
+    assert_eq!(shell.panel().expect("panel stayed open").opening.id(), 1);
+    shell.native(NativeEvent::Typing(queued), now);
+    assert_eq!(
+        sent(&heard),
+        [],
+        "a press made under generation 1 cannot write generation 2"
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            1,
+            SettingsPress::Appearance {
+                generation: 2,
+                change: AppearanceChange::Look(Look::Dusk),
+            },
+        )),
+        now,
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLook(Look::Dusk))]
+    );
 }
 
 #[test]

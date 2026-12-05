@@ -200,6 +200,12 @@ rename-one-line = Use one line without control characters.
 task-fallback = a task
 task-focus = You're in: { $task }
 
+# The panel's header
+
+panel-chat = Chat
+panel-sections = Sections
+panel-tasks-later = Tasks come to this panel in a later version.
+
 # Settings
 
 settings-title = Settings
@@ -207,6 +213,13 @@ action-settings = Settings…
 settings-close = Close
 settings-general = General
 settings-accounts = Accounts
+settings-connections = Connections
+connection-chatgpt-plan = ChatGPT plan
+connection-claude-plan = Claude plan
+connection-empty = Not connected
+connection-checking = Checking…
+connection-check = Check connection
+connection-disconnect = Disconnect
 github-waiting = GitHub connections are unavailable. Waiting for the brain.
 github-signed-out = Signed out
 github-removing = Removing saved sign-in…
@@ -265,6 +278,21 @@ voice-spoken-replies-restart-to-hear = Spoken replies are installed. Restart Kum
 voice-spoken-replies-installed-failed = Installed · spoken replies unavailable
 voice-spoken-replies-not-installed-failed = Not installed · spoken replies unavailable
 voice-idle-policy = Unload speech input when idle
+voice-use = Use voice
+voice-hearing-you = Hearing you
+voice-talking-back = Talking back
+voice-remove-model = Remove model
+voice-download-offline = Connect to the internet to download this model.
+voice-microphone = Microphone
+voice-microphone-default = System default
+voice-microphone-unknown = Microphone status unavailable
+voice-microphone-unavailable = No microphone available
+voice-microphone-blocked = Microphone access is blocked.
+voice-microphone-open-windows-settings = Open Windows microphone settings
+voice-kumo = Kumo’s voice
+voice-juniper = Juniper
+voice-play = Play
+voice-free-memory = Free memory when idle
 voice-idle-kept = Keep warm
 voice-idle-15m = After 15 minutes
 voice-idle-1h = After an hour
@@ -648,6 +676,7 @@ claude-status-out = Claude Code { $version } is signed out.
 claude-status-ready = Claude Code { $version } is ready.
 claude-status-signing = Signing in…
 claude-status-cleanup = Cleanup is pending. Choose Look again to retry removing Kumochi’s Claude Code folder.
+claude-status-disconnecting = Removing Kumochi’s Claude Code sign-in…
 claude-status-in-use = Another Kumochi session is using Claude Code. Close that session, then look again.
 claude-status-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.
 claude-status-unsupported =
