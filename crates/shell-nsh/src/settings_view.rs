@@ -188,10 +188,17 @@ pub(super) fn action(
     disabled: impl Fn() -> bool + Clone + 'static,
     pressed: impl Fn() + 'static,
 ) -> ButtonElement {
+    action_button(label, kind, disabled).on_press(pressed)
+}
+
+pub(super) fn action_button(
+    label: String,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
     let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
     button()
         .disabled(disabled)
-        .on_press(pressed)
         .px(px(14.0))
         .py(px(8.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))

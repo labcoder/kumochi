@@ -358,6 +358,67 @@ fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
     })
 }
 
+fn mounted_dusk_shortcut() -> Vec<MountItem> {
+    let (mut core, items) = mount::<AppSettings>();
+    core.set_appearance(crate::ui::theme::appearance(
+        kumochi_protocol::message::Look::Dusk,
+    ));
+    activate_tab(&mut core, tab_node(&items, "Shortcut"));
+    core.commit().expect("Dusk Shortcut opened").items
+}
+
+#[test]
+fn shortcut_editor_status_uses_the_dusk_foreground() {
+    use kumochi_shell_core::strings::{Strings, Text};
+
+    let status = Strings::english().get(Text::ShortcutUnverified);
+    let items = mounted_dusk_shortcut();
+    let text = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { text, .. } if text.text == status => Some(text),
+            _ => None,
+        })
+        .expect("shortcut status");
+    assert_eq!(text.spans[0].style.color.0, 0xF5F3_FFFF);
+}
+
+#[test]
+fn shortcut_editor_exposes_the_focusable_pad_as_a_named_group() {
+    assert!(mounted_dusk_shortcut().iter().any(|item| matches!(
+        item,
+        MountItem::ViewProps { props, .. }
+            if props.accessibility.role == AccessibilityRole::Group
+                && props.accessibility.label.as_deref() == Some("Shortcut")
+                && props.focus_stop(false)
+    )));
+}
+
+#[test]
+fn shortcut_editor_dims_the_disabled_save_action() {
+    let items = mounted_dusk_shortcut();
+    let (label, text) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Save shortcut" => Some((*id, text)),
+            _ => None,
+        })
+        .expect("save control label");
+    let path = path_from_root(&items, label);
+    let fill = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { id, style }
+            if path.contains(id) && style.background_color.0 & 0xff != 0 =>
+        {
+            Some(style.background_color.0)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        (text.spans[0].style.color.0, fill),
+        (0xB4B1_C9FF, Some(0xF5F3_FF0F))
+    );
+}
+
 #[test]
 fn leaving_panel_settings_unmounts_the_shortcut_editor() {
     let (mut core, mut items) = mount_panel::<true>();

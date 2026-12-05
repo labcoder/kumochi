@@ -1227,4 +1227,5 @@ the host doesn't write settings or register keys. Leaving the section or its win
 editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
-focused pad claims plain Escape but NativeShell still bubbles the notification to Rust handlers.
+named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
+notification to Rust handlers.
