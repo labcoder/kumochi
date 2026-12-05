@@ -788,7 +788,12 @@ focus, the panel returns the foreground it acquired before retiring, unless the 
 switched away. A reopen waits for the previous opening to retire its foreground claim, including
 a return deferred by a dock placement. Failure to place, shape or activate it ends the opening.
 A refusal discards a partial first window but hides a reused
-window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
+window without destroying its mounted field. Its callbacks then identify the field, not the
+opening: an Escape counts for an opening only once its panel was shown, because the shell begins a
+reopen without a UI round trip and an Escape the UI sent for the previous opening can arrive
+after it. Focus confirms only an opening waiting for its own field focus, which follows several UI
+round trips, so an earlier focus is always handled first. Committed text still reaches the draft
+after a close, so a composition the blur commits is kept. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
