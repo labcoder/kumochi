@@ -295,6 +295,11 @@ sequenceDiagram
 
 ### Signing in and out
 
+The Settings wire view distinguishes `Disconnecting` (the lane admitted cleanup) from
+`CleanupPending` (it didn't finish). The portable Connections section shows only the latter
+as a failure. It does not repurpose `FindClaudeCode` as Check: discovery can first complete a
+previously marked deletion.
+
 ```mermaid
 stateDiagram-v2
     SignedOut --> Finding: Look again, Version admitted

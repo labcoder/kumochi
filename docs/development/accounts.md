@@ -1,8 +1,9 @@
 # Accounts
 
 The [portable Connections section](settings.md#connections) projects these owners without
-another credential service. An explicit key check can recheck the current saved key; this
-control never retries removal, which stays behind Disconnect confirmation.
+another credential service. An explicit key Check uses request-bound reconciliation,
+which refuses pending removal even after a link replacement; it never uses the legacy Check
+that can retry a previously authorized removal.
 
 ## Anthropic API key
 

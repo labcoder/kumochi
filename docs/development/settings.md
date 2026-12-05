@@ -627,14 +627,17 @@ not setting up an optional connection does not light the dot.
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
 the existing accounts surface; it does not discover credentials, perform network or clipboard
-I/O, or start sign-in. Check routes to the existing saved-sign-in recovery, Claude Code
-discovery, saved Anthropic key check or GitHub verification/listing. Active ChatGPT and Claude
-plan snapshots have no standalone recheck in their account owners: the model does not
-substitute a sign-in or claim to have verified them. Cleanup retries are Disconnect actions,
-not Checks. The view must confirm a Disconnect before passing its original action back. An
+I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read or explicit model-load
+recovery, Anthropic's request-bound reconciliation, or GitHub verification/listing. It never
+uses ChatGPT's generic Retry, Anthropic's legacy Check or Claude Code's Look again: those can
+commit credential changes or complete pending deletion. Claude Code currently has no separate
+non-destructive Check. Cleanup retries are Disconnect actions, not Checks. The view must
+confirm a Disconnect before passing its original action back. An
 action is tied to the displayed row and is invalid after the relevant state changes, the
 section closes, or the link changes. Anthropic key removal still requires the exact authority
-revision and its matching reply.
+revision and its matching reply. Claude Code reports an admitted cleanup as Disconnecting
+and a settled cleanup requiring retry as CleanupPending, so ordinary progress does not light
+the failure dot or offer a second Disconnect.
 
 Open and close delimit the explicit GitHub repository-listing visit. A visit can list an
 unlisted verified account once; it doesn't retry a refused send or cross a replacement link.

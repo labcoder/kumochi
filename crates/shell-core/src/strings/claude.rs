@@ -15,6 +15,7 @@ impl Strings {
             Some(ClaudeCodeView::TurnedOff) => "claude-status-off",
             Some(ClaudeCodeView::SigningIn) => "claude-status-signing",
             Some(ClaudeCodeView::CleanupPending) => "claude-status-cleanup",
+            Some(ClaudeCodeView::Disconnecting) => "claude-status-disconnecting",
             Some(ClaudeCodeView::InUse) => "claude-status-in-use",
             Some(ClaudeCodeView::Unavailable) => "claude-status-unavailable",
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
@@ -79,6 +80,10 @@ mod tests {
             (
                 Some(ClaudeCodeView::CleanupPending),
                 "Cleanup is pending. Choose Look again to retry removing Kumochi’s Claude Code folder.",
+            ),
+            (
+                Some(ClaudeCodeView::Disconnecting),
+                "Removing Kumochi’s Claude Code sign-in…",
             ),
             (
                 Some(ClaudeCodeView::InUse),

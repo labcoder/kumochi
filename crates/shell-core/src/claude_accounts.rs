@@ -20,6 +20,12 @@ impl ClaudeAccounts {
         if current != Some(generation) {
             return false;
         }
+        if self.generation == Some(generation)
+            && self.waiting == Some(ConnectionOp::DisconnectClaudeCode)
+            && matches!(view, ClaudeCodeView::Ready { .. })
+        {
+            return true;
+        }
         self.generation = Some(generation);
         self.view = Some(view);
         self.waiting = None;

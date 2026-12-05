@@ -367,17 +367,12 @@ impl Connections {
 
     fn intent(&self, provider: Provider, kind: ActionKind) -> Option<Intent> {
         let intent = match (provider, kind) {
-            (Provider::ChatGptPlan, ActionKind::Check) => [
-                AccountOp::CheckSavedSignIn,
-                AccountOp::LoadModels,
-                AccountOp::Retry,
-            ]
-            .into_iter()
-            .find(|op| {
-                self.chatgpt.allows(*op)
-                    && !matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. }))
-            })
-            .map(Intent::ChatGpt)?,
+            (Provider::ChatGptPlan, ActionKind::Check) => {
+                [AccountOp::CheckSavedSignIn, AccountOp::LoadModels]
+                    .into_iter()
+                    .find(|op| self.chatgpt.allows(*op))
+                    .map(Intent::ChatGpt)?
+            }
             (Provider::ChatGptPlan, ActionKind::Disconnect) => {
                 let op = match self.chatgpt.view {
                     Some(AccountView::SavedSignInUnavailable {
@@ -388,12 +383,6 @@ impl Connections {
                     _ => AccountOp::SignOut,
                 };
                 self.chatgpt.allows(op).then_some(Intent::ChatGpt(op))?
-            }
-            (Provider::ClaudePlan, ActionKind::Check)
-                if self.claude.view != Some(ClaudeCodeView::CleanupPending)
-                    && self.claude.allows(ConnectionOp::FindClaudeCode) =>
-            {
-                Intent::Claude(ConnectionOp::FindClaudeCode)
             }
             (Provider::ClaudePlan, ActionKind::Disconnect) => {
                 let op = if self.claude.view == Some(ClaudeCodeView::CleanupPending) {
@@ -468,7 +457,11 @@ impl Connections {
                     | ClaudeCodeView::TurnedOff
                     | ClaudeCodeView::SignedOut { .. },
                 ) => Empty,
-                Some(ClaudeCodeView::Finding | ClaudeCodeView::SigningIn) => Checking,
+                Some(
+                    ClaudeCodeView::Finding
+                    | ClaudeCodeView::SigningIn
+                    | ClaudeCodeView::Disconnecting,
+                ) => Checking,
                 Some(ClaudeCodeView::Ready { .. }) => Connected,
                 Some(_) => Failed,
             },

@@ -554,7 +554,9 @@ impl Claude {
                 ErrorKey::ClaudeCodeSignedOut
             }
             ClaudeCodeView::Failed => ErrorKey::ClaudeCodeFailed,
-            ClaudeCodeView::CleanupPending => ErrorKey::ClaudeCodeCleanupPending,
+            ClaudeCodeView::CleanupPending | ClaudeCodeView::Disconnecting => {
+                ErrorKey::ClaudeCodeCleanupPending
+            }
             ClaudeCodeView::Busy => return busy(),
             ClaudeCodeView::Unavailable => ErrorKey::ClaudeCodeUnavailable,
             ClaudeCodeView::Finding | ClaudeCodeView::TurnedOff => return model_unavailable(),
@@ -1075,7 +1077,11 @@ impl Brain {
         ControlToShell::Connections(ConnectionsView {
             anthropic: self.account.connections.anthropic(),
             anthropic_revision: self.account.connections.anthropic_revision(),
-            claude_code: self.claude.view(),
+            claude_code: if matches!(self.claude.out, Some(Work::Disconnect { .. })) {
+                ClaudeCodeView::Disconnecting
+            } else {
+                self.claude.view()
+            },
         })
     }
 

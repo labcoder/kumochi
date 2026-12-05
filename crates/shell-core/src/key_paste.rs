@@ -145,6 +145,12 @@ enum RemovalAttempt {
     Retry { revision: u64 },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckFor {
+    PasteRecovery,
+    Connection,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemovalConfirmation {
     authority_revision: u64,
@@ -160,7 +166,7 @@ pub struct KeyPaste {
     view: Option<KeyView>,
     saved: bool,
     removal: Option<RemovalAttempt>,
-    reconciliation: Option<u64>,
+    reconciliation: Option<(u64, CheckFor)>,
     recovery_read: bool,
     failure: Option<PasteFailure>,
     writer: Weak<()>,
@@ -248,6 +254,7 @@ impl KeyPaste {
             && !self.saving()
             && !self.writing()
             && self.removal.is_none()
+            && self.reconciliation.is_none()
     }
 
     pub fn start_read(&mut self, session: u64, now: Instant) -> Option<ClipboardAttempt> {
@@ -449,7 +456,9 @@ impl KeyPaste {
     }
 
     pub(crate) fn can_check_connection(&self) -> bool {
-        self.removal.is_none() && (self.check_available() || self.can_recheck_saved())
+        self.removal.is_none()
+            && self.reconciliation.is_none()
+            && (self.check_available() || self.can_recheck_saved())
     }
 
     fn can_recheck_saved(&self) -> bool {
@@ -464,13 +473,20 @@ impl KeyPaste {
     }
 
     pub(crate) fn check_connection(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
-        if self.can_check_connection() {
-            if self.can_recheck_saved() {
-                self.send_check(send);
-            } else {
-                self.check(send);
-            }
+        if self.can_check_connection() && !self.reconcile(CheckFor::Connection, send) {
+            self.failure.get_or_insert(PasteFailure::Offline);
         }
+    }
+
+    fn reconcile(&mut self, purpose: CheckFor, send: impl FnOnce(ConnectionOp) -> bool) -> bool {
+        self.request = self.request.wrapping_add(1);
+        if !send(ConnectionOp::ReconcileAnthropicKey {
+            request: self.request,
+        }) {
+            return false;
+        }
+        self.reconciliation = Some((self.request, purpose));
+        true
     }
 
     pub fn check(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
@@ -482,18 +498,9 @@ impl KeyPaste {
             return;
         }
         if self.failure == Some(PasteFailure::Unconfirmed) {
-            self.request = self.request.wrapping_add(1);
-            if send(ConnectionOp::ReconcileAnthropicKey {
-                request: self.request,
-            }) {
-                self.reconciliation = Some(self.request);
-            }
+            self.reconcile(CheckFor::PasteRecovery, send);
             return;
         }
-        self.send_check(send);
-    }
-
-    fn send_check(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
         if send(ConnectionOp::CheckAnthropicKey) {
             self.failure = None;
             self.receive(KeyView::Checking, self.authority_revision);
@@ -506,10 +513,17 @@ impl KeyPaste {
         let ControlToShell::AnthropicKeyReconciled { request, read } = *reply else {
             return;
         };
-        if self.reconciliation != Some(request) {
+        let Some((expected, purpose)) = self.reconciliation else {
+            return;
+        };
+        if expected != request {
             return;
         }
         self.reconciliation = None;
+        if purpose == CheckFor::Connection {
+            self.failure = read.is_none().then_some(PasteFailure::Offline);
+            return;
+        }
         let Some(read) = read else {
             return;
         };

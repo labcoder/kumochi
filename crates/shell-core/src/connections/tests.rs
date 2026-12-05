@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    AccountRecovery, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin, KeyRejection,
-    KeyRemovalFailure, SavedSignInFailure,
+    AccountRecovery, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin, KeyRecoveryRead,
+    KeyRejection, KeyRemovalFailure, SavedSignInFailure,
 };
 use kumochi_scene::text::Bounded;
 
@@ -196,7 +196,7 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
 }
 
 #[test]
-fn claude_plan_checks_discovery_and_recovers_from_refusal() {
+fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     let now = Instant::now();
     let provider = Provider::ClaudePlan;
     let mut model = opened();
@@ -205,17 +205,7 @@ fn claude_plan_checks_discovery_and_recovers_from_refusal() {
         now,
         unexpected,
     );
-    assert_row(&model, now, provider, Status::Empty, &[ActionKind::Check]);
-    let check = action(&model, now, provider, ActionKind::Check);
-    assert!(!model.check(&check, |_| false));
-    assert!(!model.check(&check, unexpected));
-    assert!(model.needs_you(now));
-    assert!(
-        model.check(&action(&model, now, provider, ActionKind::Check), |op| {
-            assert_eq!(op, ControlToBrain::Connection(ConnectionOp::FindClaudeCode));
-            true
-        })
-    );
+    assert_row(&model, now, provider, Status::Empty, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Finding, KeyView::Missing),
         now,
@@ -232,7 +222,7 @@ fn claude_plan_checks_discovery_and_recovers_from_refusal() {
         now,
         unexpected,
     );
-    assert_row(&model, now, provider, Status::Failed, &[ActionKind::Check]);
+    assert_row(&model, now, provider, Status::Failed, &[]);
     model.receive(
         &claude(CURRENT, CLAUDE_READY, KeyView::Missing),
         now,
@@ -246,6 +236,10 @@ fn claude_plan_checks_discovery_and_recovers_from_refusal() {
         &[ActionKind::Disconnect],
     );
     let disconnect = action(&model, now, provider, ActionKind::Disconnect);
+    assert!(!model.disconnect_confirmed(&disconnect, |_| false));
+    assert!(!model.disconnect_confirmed(&disconnect, unexpected));
+    assert!(model.needs_you(now));
+    let disconnect = action(&model, now, provider, ActionKind::Disconnect);
     assert!(model.disconnect_confirmed(&disconnect, |op| {
         assert_eq!(
             op,
@@ -254,11 +248,43 @@ fn claude_plan_checks_discovery_and_recovers_from_refusal() {
         true
     }));
     model.receive(
+        &claude(CURRENT, CLAUDE_READY, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::Disconnecting, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    assert!(!model.needs_you(now));
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::CleanupPending, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Failed,
+        &[ActionKind::Disconnect],
+    );
+    assert!(model.disconnect_confirmed(
+        &action(&model, now, provider, ActionKind::Disconnect),
+        |op| {
+            assert_eq!(op, ControlToBrain::Connection(ConnectionOp::FindClaudeCode));
+            true
+        }
+    ));
+    model.receive(
         &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
         now,
         unexpected,
     );
-    assert_row(&model, now, provider, Status::Empty, &[ActionKind::Check]);
+    assert_row(&model, now, provider, Status::Empty, &[]);
 }
 
 #[test]
@@ -284,7 +310,7 @@ fn claude_key_rechecks_only_its_saved_key() {
         model.check(&action(&model, now, provider, ActionKind::Check), |op| {
             assert_eq!(
                 op,
-                ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey)
+                ControlToBrain::Connection(ConnectionOp::ReconcileAnthropicKey { request: 1 })
             );
             true
         })
@@ -298,6 +324,38 @@ fn claude_key_rechecks_only_its_saved_key() {
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    model.receive(
+        &LinkEvent::KeyStage {
+            generation: CURRENT,
+            reply: ControlToShell::AnthropicKeyReconciled {
+                request: 1,
+                read: Some(KeyRecoveryRead::Present {
+                    revision: 11,
+                    rejection: None,
+                }),
+            },
+        },
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Connected,
+        &[ActionKind::Check, ActionKind::Disconnect],
+    );
+    model.receive(
         &claude(CURRENT, CLAUDE_OUT, KeyView::Rejected(KeyRejection::Credit)),
         now,
         unexpected,
@@ -306,6 +364,64 @@ fn claude_key_rechecks_only_its_saved_key() {
         &model,
         now,
         provider,
+        Status::Failed,
+        &[ActionKind::Check, ActionKind::Disconnect],
+    );
+}
+
+#[test]
+fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(
+        &account(
+            CURRENT,
+            AccountView::SignedIn {
+                plan: PlanState::Enabled,
+                email: None,
+                recovery: Some(AccountRecovery::Retry),
+            },
+        ),
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        Provider::ChatGptPlan,
+        Status::Failed,
+        &[ActionKind::Disconnect],
+    );
+    model.set_session(Some(CURRENT + 1));
+    model.receive(
+        &claude(CURRENT + 1, ClaudeCodeView::InUse, KeyView::Unconfirmed),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, Provider::ClaudePlan, Status::Failed, &[]);
+    let key = action(&model, now, Provider::ClaudeKey, ActionKind::Check);
+    assert!(model.check(&key, |op| {
+        assert_eq!(
+            op,
+            ControlToBrain::Connection(ConnectionOp::ReconcileAnthropicKey { request: 1 })
+        );
+        true
+    }));
+    model.receive(
+        &LinkEvent::KeyStage {
+            generation: CURRENT + 1,
+            reply: ControlToShell::AnthropicKeyReconciled {
+                request: 1,
+                read: None,
+            },
+        },
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        Provider::ClaudeKey,
         Status::Failed,
         &[ActionKind::Check, ActionKind::Disconnect],
     );

@@ -655,6 +655,7 @@ claude-status-out = Claude Code { $version } is signed out.
 claude-status-ready = Claude Code { $version } is ready.
 claude-status-signing = Signing in…
 claude-status-cleanup = Cleanup is pending. Choose Look again to retry removing Kumochi’s Claude Code folder.
+claude-status-disconnecting = Removing Kumochi’s Claude Code sign-in…
 claude-status-in-use = Another Kumochi session is using Claude Code. Close that session, then look again.
 claude-status-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.
 claude-status-unsupported =
