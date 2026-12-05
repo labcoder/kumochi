@@ -124,7 +124,7 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
 
     assert!(
         panel
-            .end_opening(TypingAsk::Hide {
+            .end_opening(&TypingAsk::Hide {
                 opening: 2,
                 restore: false,
             })
@@ -285,6 +285,32 @@ fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control()
 fn the_panel_window_root_listens_for_an_unfocused_escape() {
     let (core, _) = mount::<PanelWindow>();
     assert!(core.key_interest(ROOT_ID));
+}
+
+#[test]
+fn the_panel_root_only_dismisses_on_plain_unconsumed_escape() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    panel.window_life.set(Some(1));
+    panel.opening.set(Some(2));
+    panel.admission.set(Admission::Acquiring);
+    let mut key = nsh_core::KeyEvent::default();
+    key.key = "Escape".into();
+    key.modifiers.shift = true;
+    panel.control_escape(1, &key);
+    assert!(reports.is_empty(), "Shift+Escape belongs to the control");
+    key.modifiers.shift = false;
+    key.default_prevented = true;
+    panel.control_escape(1, &key);
+    assert!(reports.is_empty(), "the control already handled Escape");
+    key.default_prevented = false;
+    panel.control_escape(1, &key);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Escape(2)))
+    ));
 }
 
 fn tab_node(items: &[MountItem], label: &str) -> NodeId {

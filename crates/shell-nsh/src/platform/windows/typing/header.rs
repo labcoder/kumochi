@@ -10,6 +10,7 @@ use nsh_core::element::{
     Accessible, ElementRef, IntoElement, ParentElement, Signal, Styled, View, element_ref, on_key,
     px, signal, view,
 };
+use nsh_core::keymap::Modifiers;
 
 use super::{Panel, typing_view};
 use crate::platform::settings_view;
@@ -129,9 +130,7 @@ impl Panel {
         if &*key.key == "Escape"
             && !key.repeat
             && !key.default_prevented
-            && !key.modifiers.ctrl
-            && !key.modifiers.alt
-            && !key.modifiers.cmd
+            && key.modifiers == Modifiers::default()
         {
             self.escape(life);
         }
