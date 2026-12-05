@@ -776,17 +776,13 @@ fn a_loss_callback_that_polls_its_own_device_returns_and_a_wait_times_out() {
         || {
             let gpu = software(BUDGET);
             let (seen, ran) = std::sync::mpsc::channel();
-            gpu.on_loss(move |device| {
-                drop(device.poll(wgpu::PollType::Poll));
-                seen.send(()).expect("the test holds the receiver");
-            });
+            gpu.on_loss_polling(move || seen.send(()).expect("the test holds the receiver"));
             gpu.remove();
             gpu.step();
             assert_eq!(ran.try_recv(), Ok(()), "the callback polled and returned");
-            let waited = gpu.wait();
             assert!(
-                matches!(waited, Err(wgpu::PollError::Timeout)),
-                "a wait on the removed device times out, not completes or aborts: {waited:?}"
+                gpu.wait_times_out(),
+                "a wait on the removed device times out, not completes or aborts"
             );
         },
     );

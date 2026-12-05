@@ -921,10 +921,10 @@ fn adapter(
     };
     let factory = platform::system_runtime().and_then(|(sdk_path, sdk_version)| {
         let mut descriptor = descriptor();
-        descriptor.backend_options.dx12.agility_sdk = Some(wgpu_types::Dx12AgilitySDK {
+        descriptor.backend_options.dx12.agility_sdk = Some(wgpu::wgt::Dx12AgilitySDK {
             sdk_version,
             sdk_path,
-            on_load_failure: wgpu_types::Dx12AgilitySDKLoadFailure::Error,
+            on_load_failure: wgpu::wgt::Dx12AgilitySDKLoadFailure::Error,
         });
         let instance = wgpu::Instance::new(descriptor);
         let adapter = ready(instance.request_adapter(options))?.ok()?;
@@ -1069,19 +1069,26 @@ impl Gpu {
         self.wait().expect("the submitted work finishes");
     }
 
-    /// One wait of up to ten seconds for every submission. Test only.
-    pub(crate) fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
+    /// Whether a wait for every submission times out. Test only.
+    pub(crate) fn wait_times_out(&self) -> bool {
+        matches!(self.wait(), Err(wgpu::PollError::Timeout))
+    }
+
+    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
         self.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(std::time::Duration::from_secs(10)),
         })
     }
 
-    /// Replaces the loss callback with `then`, handed the device. Test only.
-    pub(crate) fn on_loss(&self, then: impl Fn(&wgpu::Device) + Send + Sync + 'static) {
+    /// Replaces the loss callback with one that polls its own device, then runs `then`. Test
+    /// only.
+    pub(crate) fn on_loss_polling(&self, then: impl Fn() + Send + Sync + 'static) {
         let device = self.device.clone();
-        self.device
-            .set_device_lost_callback(move |_, _| then(&device));
+        self.device.set_device_lost_callback(move |_, _| {
+            drop(device.poll(wgpu::PollType::Poll));
+            then();
+        });
     }
 
     /// The resolved image's pixels, row by row, each as its four bytes `[B, G, R, A]`. Test only:

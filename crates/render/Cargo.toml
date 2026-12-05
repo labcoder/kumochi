@@ -15,8 +15,6 @@ kumochi-shell-core.workspace = true
 lyon = "=1.0.19"
 thiserror.workspace = true
 wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "wgsl"] }
-# The independent-device factory's settings, which wgpu takes but doesn't re-export; wgpu's own.
-wgpu-types = { version = "=29.0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
