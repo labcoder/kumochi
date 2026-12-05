@@ -11,10 +11,18 @@ pub(super) struct Erase {
     /// The profile is in maintenance. It outlives a reconnect: only an ordinary settings snapshot
     /// opens the profile again.
     maintenance: Option<Maintenance>,
-    notice: Option<Notice>,
+    notice: Receipt,
     /// The last retry offer's id: each Incomplete's offer is new, so a press made for an older
     /// one spends nothing.
     offers: u64,
+}
+
+#[derive(Default)]
+enum Receipt {
+    #[default]
+    None,
+    Ready(Notice),
+    Spent,
 }
 
 /// One connection's erase.
@@ -336,7 +344,10 @@ impl Runs {
                     others,
                 },
             ) => {
-                erase.notice = Some(Notice {
+                if matches!(erase.notice, Receipt::Spent) {
+                    return None;
+                }
+                erase.notice = Receipt::Ready(Notice {
                     remote_confirmed,
                     others,
                 });
@@ -386,12 +397,15 @@ impl Runs {
     /// The erase that finished before this profile opened, until the user leaves Welcome's
     /// first step.
     pub fn erase_notice(&self) -> Option<Notice> {
-        self.erase.notice
+        match self.erase.notice {
+            Receipt::Ready(notice) => Some(notice),
+            Receipt::None | Receipt::Spent => None,
+        }
     }
 
     /// The user left Welcome's first step: the notice is never shown again.
     pub fn left_welcome(&mut self) {
-        self.erase.notice = None;
+        self.erase.notice = Receipt::Spent;
     }
 }
 

@@ -5,14 +5,15 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    AppearanceSettings, Backdrop, Category, ControlToBrain, DockPosition, EraseState, Incarnation,
-    Look, Remaining, SettingsOp,
+    AppearanceSettings, AssistantName, Backdrop, Category, ControlToBrain, DockPosition,
+    EraseState, Incarnation, Look, Remaining, SettingsOp,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::PeekEvent;
-use kumochi_shell_core::runs::{EraseStatus, Maintenance};
+use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 
 use super::erase::Consent;
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::welcome_view::WelcomeInput;
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
@@ -52,6 +54,240 @@ fn connect(shell: &mut Shell, generation: u64) {
 fn open(shell: &mut Shell, generation: u64) {
     connect(shell, generation);
     shell.apply(settings_at(generation, DockPosition::Center));
+}
+
+fn fresh(generation: u64) -> LinkEvent {
+    let mut event = settings_at(generation, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = false;
+    event
+}
+
+#[test]
+fn only_a_current_fresh_profile_opens_the_first_run_window() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 2);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+
+    shell.apply(fresh(2));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    let window = shell.screen.window;
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    connect(&mut shell, 3);
+    shell.apply(fresh(3));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(shell.screen.window, window);
+    assert!(!sent(&heard).iter().any(|frame| matches!(
+        frame,
+        ControlToBrain::Settings(kumochi_protocol::message::SettingsOp::FinishOnboarding)
+    )));
+
+    let mut existing = Shell::new(LinkHandle::detached());
+    open(&mut existing, 1);
+    existing.erase_screen();
+    assert_eq!(existing.screen.page, Page::Hidden);
+
+    let mut fresh_launch = Shell::new(LinkHandle::detached());
+    connect(&mut fresh_launch, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.appearance.look = Look::Dusk;
+    fresh_launch.apply(event);
+    fresh_launch.erase_screen();
+    assert_eq!(fresh_launch.screen.page, Page::Welcome(Welcome::Language));
+    assert_eq!(fresh_launch.screen.welcome.notice, None);
+    let appearance = fresh_launch
+        .owed
+        .iter()
+        .position(
+            |owed| matches!(owed, Owed::Next(Next::Appearance(saved)) if saved.look == Look::Dusk),
+        )
+        .expect("saved Dusk appearance");
+    let welcome = fresh_launch
+        .owed
+        .iter()
+        .position(|owed| {
+            matches!(owed, Owed::Next(Next::Screen(screen)) if screen.page == Page::Welcome(Welcome::Language))
+        })
+        .expect("Welcome opens");
+    assert!(appearance < welcome);
+}
+
+fn welcome_input(shell: &mut Shell, generation: u64, input: WelcomeInput) {
+    shell.native(
+        NativeEvent::Welcome {
+            window: shell.screen.window,
+            generation,
+            input,
+        },
+        Instant::now(),
+    );
+    shell.erase_screen();
+}
+
+#[test]
+fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
+    for (remote_confirmed, others) in [(true, 0), (false, 3)] {
+        let mut shell = Shell::new(LinkHandle::detached());
+        let state = EraseState::Complete {
+            remote_confirmed,
+            others,
+        };
+        let receipt = |generation| LinkEvent::ProfileErase {
+            generation,
+            request: None,
+            state,
+            maintenance: false,
+        };
+        let maintenance = if remote_confirmed {
+            None
+        } else {
+            connect(&mut shell, 1);
+            shell.apply(erased(1, None, state));
+            shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            shell.erase_screen();
+            assert_eq!(shell.screen.page, Page::Maintenance);
+            assert_eq!(shell.screen.welcome.notice, None);
+            Some(shell.screen.window)
+        };
+        connect(&mut shell, 2);
+        shell.apply(receipt(2));
+        shell.erase_screen();
+        assert_eq!(
+            shell.screen.page,
+            maintenance.map_or(Page::Hidden, |_| Page::Maintenance)
+        );
+        shell.apply(fresh(2));
+        shell.erase_screen();
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+        if let Some(window) = maintenance {
+            press(&mut shell, Press::Close { window });
+            press(&mut shell, Press::Unshown { window });
+        }
+        let expected = Some(Notice {
+            remote_confirmed,
+            others,
+        });
+        assert_eq!(shell.screen.welcome.notice, expected);
+        let welcome_window = shell.screen.window;
+        pick(&mut shell, Pick::Settings);
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        welcome_input(&mut shell, 2, WelcomeInput::Continue);
+        assert_eq!(shell.screen.welcome.notice, expected);
+        connect(&mut shell, 3);
+        shell.apply(fresh(3));
+        shell.erase_screen();
+        welcome_input(&mut shell, 2, WelcomeInput::Continue);
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+        assert_eq!(shell.screen.window, welcome_window);
+        assert_eq!(shell.screen.welcome.notice, expected);
+        welcome_input(&mut shell, 3, WelcomeInput::Continue);
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Greeting));
+        assert_eq!(shell.runs.erase_notice(), None);
+        shell.apply(receipt(3));
+        welcome_input(&mut shell, 3, WelcomeInput::Back);
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+        assert_eq!(shell.screen.welcome.notice, None);
+    }
+}
+
+#[test]
+fn finish_later_while_offline_spends_the_receipt_without_finishing() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: None,
+        state: EraseState::Complete {
+            remote_confirmed: false,
+            others: 0,
+        },
+        maintenance: false,
+    });
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.welcome.notice,
+        Some(Notice {
+            remote_confirmed: false,
+            others: 0
+        })
+    );
+    sent(&heard);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(shell.runs.erase_notice(), None);
+    connect(&mut shell, 2);
+    shell.apply(fresh(2));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(sent(&heard), []);
+}
+
+#[test]
+fn greeting_saves_a_name_but_not_onboarding_progress() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    sent(&heard);
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    let sentinel = "SENTINEL-NAME";
+    let event = NativeEvent::Welcome {
+        window: shell.screen.window,
+        generation: 1,
+        input: WelcomeInput::Name(sentinel.to_owned()),
+    };
+    let printed = format!("{event:?}");
+    assert!(!printed.contains(sentinel));
+    assert!(!printed.contains(format!("{:?}", sentinel.as_bytes()).trim_matches(['[', ']'])));
+    shell.native(event, Instant::now());
+    welcome_input(&mut shell, 1, WelcomeInput::SaveName);
+    let name = AssistantName::new(sentinel).expect("valid name");
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetAssistantName(
+            name.clone()
+        ))]
+    );
+    assert!(shell.screen.welcome.saving);
+    welcome_input(
+        &mut shell,
+        1,
+        WelcomeInput::Name("Not yet editable".to_owned()),
+    );
+    assert_eq!(shell.screen.assistant, sentinel);
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    assert_eq!(sent(&heard), []);
+
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, answer, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.assistant_name = name;
+    *answer = true;
+    shell.apply(event);
+    shell.erase_screen();
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert!(!shell.screen.welcome.saving);
+    assert_eq!(shell.screen.assistant, sentinel);
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(sent(&heard), []);
 }
 
 fn press(shell: &mut Shell, press: Press) {
@@ -260,6 +496,57 @@ fn presents(shell: &Shell) -> bool {
         .owed
         .iter()
         .any(|owed| matches!(owed, Owed::Next(Next::Present(_))))
+}
+
+#[test]
+fn deferring_welcome_returns_chat_to_the_placed_dock() {
+    let now = Instant::now();
+    let (mut shell, _) = placed_with_settings(now);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    shell.owed.clear();
+    shell.native(NativeEvent::OpenTyping, now);
+    assert!(shell.panel().is_none());
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    shell.native(NativeEvent::OpenTyping, now);
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Open { .. }))))
+    );
+}
+
+#[test]
+fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
+    let now = Instant::now();
+    let opens_peek = |shell: &Shell| {
+        shell.owed.iter().any(
+            |owed| matches!(owed, Owed::Next(Next::Present(p)) if p.peek == Some(Visibility::Open)),
+        )
+    };
+    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+        let (mut ordinary, _) = placed_with_settings(now);
+        assert!(ordinary.apply(LinkEvent::State(stopped)).is_none());
+        assert!(opens_peek(&ordinary));
+
+        let (mut shell, _) = placed_with_settings(now);
+        shell.apply(fresh(1));
+        shell.erase_screen();
+        shell.owed.clear();
+        assert!(shell.apply(LinkEvent::State(stopped)).is_none());
+        shell.erase_screen();
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+        assert!(
+            shell
+                .owed
+                .iter()
+                .any(|owed| matches!(owed, Owed::Next(Next::Offer(Some(1)))))
+        );
+        assert!(!opens_peek(&shell));
+    }
 }
 
 /// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is

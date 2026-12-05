@@ -21,6 +21,7 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
+use kumochi_shell_core::onboarding::ThisRun;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -45,6 +46,7 @@ use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
 use crate::drawing::{Anchor, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::welcome_view::WelcomeInput;
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -105,6 +107,8 @@ pub(crate) use announce::Announcement;
 mod erase;
 #[path = "shell/peek.rs"]
 mod peek;
+#[path = "shell/welcome.rs"]
+mod welcome;
 pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
@@ -149,6 +153,11 @@ pub(crate) enum NativeEvent {
     OpenTyping,
     /// A press in the app window.
     Erase(Press),
+    Welcome {
+        window: u64,
+        generation: u64,
+        input: WelcomeInput,
+    },
     TrayClicked,
     TrayOpen,
     /// The typing panel reported on one of its openings.
@@ -204,6 +213,7 @@ impl fmt::Debug for NativeEvent {
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
+            Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
             Self::Typing(_) => "Typing",
@@ -453,6 +463,7 @@ pub(crate) struct Shell {
     runs: Runs,
     /// The app window's page.
     page: Page,
+    onboarding_run: ThisRun,
     /// What the root was last told the app window shows.
     screen: Screen,
     /// Whether this build takes a confirmation: [`erase::OFFERED`].
@@ -495,6 +506,7 @@ impl Shell {
             owed: Vec::new(),
             runs: Runs::default(),
             page: Page::Hidden,
+            onboarding_run: ThisRun::Owed,
             screen: Screen::default(),
             consent: erase::Consent::SHIPPED,
             opening: None,
@@ -613,7 +625,7 @@ impl Shell {
             NativeEvent::Quitting(_) | NativeEvent::QuitBegun(_) | NativeEvent::Anchored(_)
         );
         let mut answered = None;
-        if self.inert()
+        if (self.inert() || matches!(self.page, Page::Welcome(_)))
             && matches!(
                 event,
                 NativeEvent::OpenTyping
@@ -632,6 +644,14 @@ impl Shell {
         let next = match event {
             NativeEvent::Erase(press) => {
                 self.erase_pressed(press, now);
+                None
+            }
+            NativeEvent::Welcome {
+                window,
+                generation,
+                input,
+            } => {
+                self.welcome_pressed(window, generation, input);
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
@@ -1029,7 +1049,11 @@ impl Shell {
             return;
         }
         let appearance = view.appearance;
-        let pair = self.session.as_ref().map(|session| (&self.link, session));
+        let pair = self
+            .session
+            .as_ref()
+            .filter(|session| session.open())
+            .map(|session| (&self.link, session));
         if self
             .prefs
             .receive_and_replay_dock(pair, generation, view, update)
@@ -1037,6 +1061,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Appearance(appearance)));
             self.want_saved(self.prefs.dock_position_choice());
             self.profile_opened(generation);
+            self.sync_welcome(Instant::now());
         }
     }
 
