@@ -905,7 +905,7 @@ impl Device {
         // index is: that is a loss, never completion, so nothing is retired or released while
         // the GPU (or the software renderer's threads) may still be running it.
         if current_finished_submission == hal::FenceValue::MAX {
-            self.lose_deferred(&mut user_closures);
+            self.lose_deferred(&mut user_closures, "the device was removed");
             return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
         }
 
@@ -5217,15 +5217,15 @@ impl Device {
         Some(error)
     }
 
-    /// Loses a removed device, handing its loss callback to `closures` to run with nothing
-    /// locked, as destroy's is.
-    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures) {
+    /// Loses the device, handing its loss callback to `closures` to run with nothing locked, as
+    /// destroy's is.
+    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures, message: &str) {
         self.valid.store(false, Ordering::Release);
         if let Some(closure) = self.device_lost_closure.lock().take() {
             closures.device_lost_invocations.push(DeviceLostInvocation {
                 closure,
                 reason: DeviceLostReason::Unknown,
-                message: String::from("the device was removed"),
+                message: String::from(message),
             });
         }
     }

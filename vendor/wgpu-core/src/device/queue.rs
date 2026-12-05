@@ -1456,13 +1456,13 @@ impl Queue {
                         (fence.as_mut(), submit_index),
                     )
                 } {
-                    // Direct3D 12 executes the lists before it signals: a removal between the two
-                    // fails the submit with the work possibly running, so nothing it reads is
-                    // freed, and the loss callback waits until nothing is locked.
-                    if e == hal::DeviceError::Lost && self.device.backend() == wgt::Backend::Dx12 {
+                    // Direct3D 12 executes the lists before its one fallible step, the signal: a
+                    // failed submit may leave the work running, so nothing it reads is freed, and
+                    // the loss callback waits until nothing is locked.
+                    if self.device.backend() == wgt::Backend::Dx12 {
                         mem::forget(active_executions);
-                        self.device.lose_deferred(&mut lost_closures);
-                        break 'error Err(DeviceError::Lost.into());
+                        self.device.lose_deferred(&mut lost_closures, &e.to_string());
+                        break 'error Err(DeviceError::from_hal(e).into());
                     }
                     break 'error Err(self.device.handle_hal_error(e).into());
                 }

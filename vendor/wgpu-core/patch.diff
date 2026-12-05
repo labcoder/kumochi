@@ -31,7 +31,7 @@ index 4c76fa6..c0cf12e 100644
  
      /// Poll all devices belonging to the specified backend.
 diff --git a/src/device/queue.rs b/src/device/queue.rs
-index 3000835..0256b0a 100644
+index 3000835..d0e40c3 100644
 --- a/src/device/queue.rs
 +++ b/src/device/queue.rs
 @@ -1,3 +1,4 @@
@@ -121,13 +121,13 @@ index 3000835..0256b0a 100644
 -                {
 -                    break 'error Err(e.into());
 +                } {
-+                    // Direct3D 12 executes the lists before it signals: a removal between the two
-+                    // fails the submit with the work possibly running, so nothing it reads is
-+                    // freed, and the loss callback waits until nothing is locked.
-+                    if e == hal::DeviceError::Lost && self.device.backend() == wgt::Backend::Dx12 {
++                    // Direct3D 12 executes the lists before its one fallible step, the signal: a
++                    // failed submit may leave the work running, so nothing it reads is freed, and
++                    // the loss callback waits until nothing is locked.
++                    if self.device.backend() == wgt::Backend::Dx12 {
 +                        mem::forget(active_executions);
-+                        self.device.lose_deferred(&mut lost_closures);
-+                        break 'error Err(DeviceError::Lost.into());
++                        self.device.lose_deferred(&mut lost_closures, &e.to_string());
++                        break 'error Err(DeviceError::from_hal(e).into());
 +                    }
 +                    break 'error Err(self.device.handle_hal_error(e).into());
                  }
@@ -169,7 +169,7 @@ index 3000835..0256b0a 100644
          let raw = unsafe {
              device
 diff --git a/src/device/resource.rs b/src/device/resource.rs
-index 73043f2..59c2573 100644
+index 73043f2..8790288 100644
 --- a/src/device/resource.rs
 +++ b/src/device/resource.rs
 @@ -1,3 +1,4 @@
@@ -185,7 +185,7 @@ index 73043f2..59c2573 100644
 +        // index is: that is a loss, never completion, so nothing is retired or released while
 +        // the GPU (or the software renderer's threads) may still be running it.
 +        if current_finished_submission == hal::FenceValue::MAX {
-+            self.lose_deferred(&mut user_closures);
++            self.lose_deferred(&mut user_closures, "the device was removed");
 +            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
 +        }
 +
@@ -205,15 +205,15 @@ index 73043f2..59c2573 100644
          Some(error)
      }
  
-+    /// Loses a removed device, handing its loss callback to `closures` to run with nothing
-+    /// locked, as destroy's is.
-+    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures) {
++    /// Loses the device, handing its loss callback to `closures` to run with nothing locked, as
++    /// destroy's is.
++    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures, message: &str) {
 +        self.valid.store(false, Ordering::Release);
 +        if let Some(closure) = self.device_lost_closure.lock().take() {
 +            closures.device_lost_invocations.push(DeviceLostInvocation {
 +                closure,
 +                reason: DeviceLostReason::Unknown,
-+                message: String::from("the device was removed"),
++                message: String::from(message),
 +            });
 +        }
 +    }

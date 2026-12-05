@@ -1018,9 +1018,9 @@ submission or releases a resource, handing the loss callback back to run once no
 (a poll, a failed submission and a failed configure all run it). `Global::device_poll` answers
 that loss as a poll with nothing done, and a wait as a timeout, instead of an error wgpu treats
 as fatal. Upstream reads the fence as completion and frees the frame's resources while the
-device may still run them. On Direct3D 12, a submission that fails with the device lost (a
-removal between running its command lists and signalling the fence) forgets its executions
-instead of freeing them. Two gaps remain for other users of the copy, such as NativeShell's
+device may still run them. On Direct3D 12, a submission that fails at the hal forgets its
+executions instead of freeing them and loses the device: the command lists run before the
+fence's signal, the one step that can fail, as a removal between the two makes it. Two gaps remain for other users of the copy, such as NativeShell's
 shader device: a `Queue` dropped on a removed device still waits, reads completion and retires
 everything it tracks, and a buffer map pending at the loss is never answered. Forgetting in that
 drop would keep a removed singleton device held, so its adapter would open no device again; a
