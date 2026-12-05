@@ -495,14 +495,13 @@ impl Authority {
         session: &SessionLock,
         missing: Missing,
     ) -> Result<Self, AuthorityError> {
-        Self::open_with_host(session, missing, host::Policy::Legacy, || None).map(|authority| {
-            #[cfg(test)]
-            let authority = Self {
-                legacy_fixture: true,
-                ..authority
-            };
-            authority
-        })
+        let authority = Self::open_with_host(session, missing, host::Policy::Legacy, || None)?;
+        #[cfg(test)]
+        let authority = Self {
+            legacy_fixture: true,
+            ..authority
+        };
+        Ok(authority)
     }
 
     fn open_with_host(
