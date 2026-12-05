@@ -450,6 +450,32 @@ onboarding-shortcut = Double-tap { $keys } to chat with { $assistant }
 onboarding-shortcut-help = Try it now: two quick presses of both keys open a typing box under the dock.
 onboarding-finish = Finish
 shortcut-keys = left Ctrl + left Alt
+shortcut-section = Shortcut
+shortcut-capture = Press to set
+shortcut-try = Try it here
+shortcut-save = Save shortcut
+shortcut-unsaved = Not saved:
+shortcut-restore = Restore default
+shortcut-pass-through = Other apps can still respond to these keys.
+shortcut-instructions = Press at least two non-typing keys together, then release them. Press Esc to cancel.
+shortcut-practice = Hold and release the shortcut, or tap it twice. This won’t open chat or record anything.
+shortcut-refused = That combination isn’t supported. Try sided modifiers, with an optional function key pressed last.
+shortcut-cancelled = Shortcut entry ended. Press the button to try again.
+shortcut-unavailable = The shortcut listener is unavailable.
+shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
+shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
+shortcut-unverified = This profile’s shortcut couldn’t be verified. No shortcut is active.
+shortcut-saving = Saving shortcut…
+shortcut-not-saved = The shortcut wasn’t saved.
+shortcut-held = Hold detected.
+shortcut-double-tap = Double tap detected.
+shortcut-left-ctrl = Left Ctrl
+shortcut-right-ctrl = Right Ctrl
+shortcut-left-alt = Left Alt
+shortcut-left-shift = Left Shift
+shortcut-right-shift = Right Shift
+shortcut-left-win = Left Windows
+shortcut-right-win = Right Windows
 
 # ChatGPT accounts
 

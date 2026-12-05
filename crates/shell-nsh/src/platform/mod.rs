@@ -35,6 +35,15 @@ pub(crate) mod erase;
 )]
 #[path = "../shell.rs"]
 pub(crate) mod shell;
+#[path = "../shortcut.rs"]
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "the focused adapter and view host are Windows-only"
+    )
+)]
+pub(crate) mod shortcut;
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only the Windows app opens the app window")
@@ -46,6 +55,13 @@ mod windows;
 
 #[cfg(windows)]
 pub(crate) use windows::{run, start};
+
+/// The shared shortcut section for a mounted Settings or Welcome opening.
+#[cfg(windows)]
+#[expect(dead_code, reason = "the two host mounts land independently")]
+pub(crate) fn shortcut_section(opening: u64) -> impl nsh_core::element::IntoElement {
+    windows::shortcut::section(opening)
+}
 
 /// Off Windows there is no `NativeShell` backend here yet: the brain's 69 for unsupported, before
 /// anything is admitted, opened or logged.

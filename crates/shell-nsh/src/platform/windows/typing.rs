@@ -23,6 +23,7 @@ use nsh_core::element::{
 
 use super::{binding, dock, typing_view};
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
+use crate::platform::shortcut::PairedLease;
 use crate::ui::motion::Reveal;
 
 mod fit;
@@ -104,6 +105,7 @@ struct Arrival {
     opening: u64,
     due: Instant,
     stop: Sender<()>,
+    shortcut: Option<PairedLease>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -126,7 +128,9 @@ enum Close {
 
 impl Arrival {
     fn live(&self, now: Instant) -> bool {
-        !self.stop.is_closed() && now < self.due
+        !self.stop.is_closed()
+            && now < self.due
+            && self.shortcut.as_ref().is_none_or(PairedLease::current)
     }
 }
 
@@ -216,11 +220,22 @@ impl Panel {
     pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
         let panel = Rc::clone(self);
         match ask {
-            TypingAsk::Open { opening, position } => {
+            TypingAsk::Open { opening, position }
+            | TypingAsk::OpenShortcut {
+                opening, position, ..
+            } => {
                 if self.ended.get() {
                     return;
                 }
-                let (arrival, stopped) = self.begin(opening, Instant::now());
+                let shortcut = match ask {
+                    TypingAsk::OpenShortcut { shortcut, .. } => Some(shortcut),
+                    _ => None,
+                };
+                if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
+                    self.tell(TypingEvent::Refused(opening));
+                    return;
+                }
+                let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -242,7 +257,7 @@ impl Panel {
                 });
             }
             TypingAsk::Hide { opening, .. } => {
-                let Some(ask) = self.end_opening(ask) else {
+                let Some(ask) = self.end_opening(&ask) else {
                     return;
                 };
                 self.closing.set(Some(Close::Restoring(opening)));
@@ -250,7 +265,7 @@ impl Panel {
                 if let Some(window) = window {
                     window.set(passive());
                 }
-                let task = move || hide(ask);
+                let task = move || hide(&ask);
                 super::ask(task, None, self.root, move |_| {
                     if panel.closing.get() == Some(Close::Restoring(opening)) {
                         if let Some(field) = panel.field.get() {
@@ -267,8 +282,8 @@ impl Panel {
         }
     }
 
-    fn end_opening(&self, ask: TypingAsk) -> Option<TypingAsk> {
-        let TypingAsk::Hide { opening, restore } = ask else {
+    fn end_opening(&self, ask: &TypingAsk) -> Option<TypingAsk> {
+        let TypingAsk::Hide { opening, restore } = *ask else {
             return None;
         };
         if self.opening.get() != Some(opening) {
@@ -282,7 +297,17 @@ impl Panel {
         Some(TypingAsk::Hide { opening, restore })
     }
 
+    #[cfg(test)]
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
+        self.begin_with_lease(opening, now, None)
+    }
+
+    fn begin_with_lease(
+        &self,
+        opening: u64,
+        now: Instant,
+        shortcut: Option<PairedLease>,
+    ) -> (Arrival, async_channel::Receiver<()>) {
         self.stop_arrival();
         self.closing.set(None);
         self.fit.take();
@@ -295,6 +320,7 @@ impl Panel {
             opening,
             due: now + ANSWER,
             stop,
+            shortcut,
         };
         self.arriving.replace(Some(arrival.clone()));
         self.opening.set(Some(opening));
