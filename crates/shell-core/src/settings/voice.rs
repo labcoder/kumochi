@@ -17,6 +17,7 @@ pub enum VoiceAction {
     Retry,
     Reload,
     Cancel,
+    Remove,
 }
 
 impl VoiceIntent {
@@ -28,6 +29,7 @@ impl VoiceIntent {
             (SpeechInput, VoiceAction::Retry) => Text::VoiceRetryModel,
             (_, VoiceAction::Reload) => Text::VoiceLoadModel,
             (_, VoiceAction::Cancel) => Text::VoiceCancelSetup,
+            (_, VoiceAction::Remove) => Text::VoiceRemoveModel,
         }
     }
 }
@@ -246,7 +248,7 @@ impl Settings {
         true
     }
 
-    fn voice_part_state(&self, part: VoicePart) -> Option<PartState> {
+    pub(super) fn voice_part_state(&self, part: VoicePart) -> Option<PartState> {
         let (_, view) = self.voice?;
         match part {
             SpeechInput => Some(view.speech_input),
@@ -291,6 +293,26 @@ impl Settings {
         })
     }
 
+    pub(super) fn voice_remove_intent(&self, part: VoicePart) -> Option<VoiceIntent> {
+        self.view.as_ref()?;
+        match self.voice_part_state(part)? {
+            PartState::Ready | PartState::Unloaded => {}
+            PartState::Failed {
+                key,
+                installed: true,
+            } if !matches!(
+                key,
+                ErrorKey::UnsupportedPlatform | ErrorKey::VoiceUnavailable
+            ) => {}
+            _ => return None,
+        }
+        Some(VoiceIntent {
+            generation: self.voice?.0,
+            part,
+            action: VoiceAction::Remove,
+        })
+    }
+
     pub fn voice_setup_pending(&self, part: VoicePart) -> bool {
         self.pending.iter().any(|pending| {
             matches!(pending.slot, Slot::Voice(queued, action)
@@ -323,9 +345,11 @@ impl Settings {
         current: Option<u64>,
         send: impl FnOnce(SettingsOp) -> bool,
     ) -> bool {
-        if self.voice_setup_intent(intent.part) != Some(intent)
-            || self.voice_setup_pending(intent.part)
-        {
+        let offered = match intent.action {
+            VoiceAction::Remove => self.voice_remove_intent(intent.part),
+            _ => self.voice_setup_intent(intent.part),
+        };
+        if offered != Some(intent) || self.voice_setup_pending(intent.part) {
             return false;
         }
         let feedback = &mut self.voice_feedback[part_index(intent.part)];
@@ -337,6 +361,7 @@ impl Settings {
             VoiceAction::Install | VoiceAction::Retry => SettingsOp::InstallVoice(intent.part),
             VoiceAction::Reload => SettingsOp::LoadSpeechInput,
             VoiceAction::Cancel => SettingsOp::CancelVoiceInstall,
+            VoiceAction::Remove => SettingsOp::RemoveVoice(intent.part),
         };
         feedback.send_failed = !send(op);
         if feedback.send_failed {
@@ -479,4 +504,4 @@ impl Settings {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

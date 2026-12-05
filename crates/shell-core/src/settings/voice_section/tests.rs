@@ -1,0 +1,300 @@
+use kumochi_protocol::message::{ErrorKey, PartState, SettingsOp, SttUnload, UserError, VoiceView};
+use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+
+use super::super::voice::tests::{connected, saved};
+use super::super::{Update, VoiceIntent};
+use super::*;
+
+const OFFLINE: VoiceHost<'static> = VoiceHost {
+    downloads_offline: true,
+    microphone: Microphone::Unknown,
+    sample_available: false,
+};
+
+fn receive(state: &mut Settings, part: VoicePart, observed: PartState) {
+    let view = match part {
+        SpeechInput => VoiceView {
+            speech_input: observed,
+            spoken_replies: PartState::NotInstalled,
+        },
+        SpokenReplies => VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: observed,
+        },
+        SpokenRepliesGpu => panic!("not part of the section"),
+    };
+    assert!(state.receive_voice(Some(7), 7, view));
+}
+
+fn model<'a>(state: &'a Settings, part: VoicePart, host: VoiceHost<'a>) -> VoiceModel<'a> {
+    let section = state.voice_section(host);
+    match part {
+        SpeechInput => section.hearing_you,
+        SpokenReplies => section.talking_back,
+        SpokenRepliesGpu => panic!("not part of the section"),
+    }
+}
+
+fn send(state: &mut Settings, intent: VoiceIntent, action: VoiceAction, op: SettingsOp) {
+    assert_eq!(intent.action, action);
+    assert!(state.send_voice_setup(intent, Some(7), |sent| {
+        assert_eq!(sent, op);
+        true
+    }));
+}
+
+#[test]
+fn both_models_install_cancel_resume_and_remove_without_losing_offline_actions() {
+    for (part, bytes) in [(SpeechInput, 670_478_772), (SpokenReplies, 65_051_089)] {
+        let mut state = connected();
+        let online = VoiceHost::default();
+        receive(&mut state, part, PartState::NotInstalled);
+        let row = model(&state, part, online);
+        assert_eq!(row.installed_bytes, bytes);
+        assert_eq!(row.remove, None);
+        let offline = model(&state, part, OFFLINE);
+        assert_eq!(offline.setup, None);
+        assert_eq!(offline.notice, Some(Text::VoiceDownloadOffline));
+        let install = row.setup.expect("install");
+        send(
+            &mut state,
+            install,
+            VoiceAction::Install,
+            SettingsOp::InstallVoice(part),
+        );
+        assert!(model(&state, part, online).pending);
+        assert_eq!(model(&state, part, online).setup, None);
+        state.set_view(saved(SttUnload::Kept), Update::Answer);
+
+        let downloading = PartState::Downloading {
+            done: 128,
+            total: bytes,
+        };
+        receive(&mut state, part, downloading);
+        let row = model(&state, part, OFFLINE);
+        assert_eq!(row.state, Some(downloading));
+        assert_eq!(row.notice, None);
+        let cancel = row.setup.expect("cancel remains available offline");
+        send(
+            &mut state,
+            cancel,
+            VoiceAction::Cancel,
+            SettingsOp::CancelVoiceInstall,
+        );
+        assert_eq!(model(&state, part, online).setup, None);
+        assert!(!state.send_voice_setup(cancel, Some(7), |_| panic!("duplicate cancel")));
+        state.set_view(saved(SttUnload::Kept), Update::Answer);
+        receive(&mut state, part, PartState::NotInstalled);
+        assert!(!state.send_voice_setup(cancel, Some(7), |_| panic!("stale cancel")));
+
+        let restart = model(&state, part, online).setup.expect("start again");
+        send(
+            &mut state,
+            restart,
+            VoiceAction::Install,
+            SettingsOp::InstallVoice(part),
+        );
+        state.set_view(saved(SttUnload::Kept), Update::Answer);
+        receive(
+            &mut state,
+            part,
+            PartState::Failed {
+                key: ErrorKey::VoiceDownload,
+                installed: false,
+            },
+        );
+        assert_eq!(
+            model(&state, part, online)
+                .failure
+                .as_ref()
+                .map(UserError::key),
+            Some(ErrorKey::VoiceDownload)
+        );
+        assert_eq!(model(&state, part, OFFLINE).setup, None);
+        let retry = model(&state, part, online)
+            .setup
+            .expect("retry verified partials");
+        send(
+            &mut state,
+            retry,
+            VoiceAction::Retry,
+            SettingsOp::InstallVoice(part),
+        );
+        state.set_view(saved(SttUnload::Kept), Update::Answer);
+        let resumed = PartState::Downloading {
+            done: 256,
+            total: bytes,
+        };
+        receive(&mut state, part, resumed);
+        assert_eq!(model(&state, part, online).state, Some(resumed));
+        receive(&mut state, part, PartState::Ready);
+        let row = model(&state, part, OFFLINE);
+        assert_eq!(row.installed_bytes, bytes);
+        assert_eq!(row.setup, None);
+        let remove = row.remove.expect("remove while offline");
+        send(
+            &mut state,
+            remove,
+            VoiceAction::Remove,
+            SettingsOp::RemoveVoice(part),
+        );
+        assert_eq!(model(&state, part, online).state, Some(PartState::Ready));
+        assert_eq!(model(&state, part, online).remove, None);
+        state.set_view(saved(SttUnload::Kept), Update::Answer);
+        receive(&mut state, part, PartState::NotInstalled);
+        assert!(!state.send_voice_setup(remove, Some(7), |_| panic!("already removed")));
+
+        state.disconnected();
+        assert_eq!(
+            state.voice_section(online).link_notice,
+            Some(Text::SettingsOffline)
+        );
+        assert_eq!(model(&state, part, online).state, None);
+        assert_eq!(model(&state, part, online).setup, None);
+        assert!(!state.send_voice_setup(install, None, |_| panic!("no link")));
+    }
+}
+
+#[test]
+fn access_and_selection_follow_the_current_microphone_observation() {
+    use VoicePlatformAction::{OpenMicrophonePrivacy, SetMicrophone};
+
+    let state = Settings::default();
+    let a = MicrophoneDevice {
+        id: "a",
+        name: "USB microphone",
+    };
+    let b = MicrophoneDevice {
+        id: "b",
+        name: "USB microphone",
+    };
+    let devices = [a, b];
+    let remaining = [a];
+    let available = Microphone::Available {
+        devices: &devices,
+        selected: Some(a.id),
+    };
+    let row = |microphone| {
+        state.voice_section(VoiceHost {
+            microphone,
+            ..OFFLINE
+        })
+    };
+    for (mic, notice, settings_link) in [
+        (
+            Microphone::Unknown,
+            Some(Text::VoiceMicrophoneUnknown),
+            false,
+        ),
+        (
+            Microphone::Unavailable,
+            Some(Text::VoiceMicrophoneUnavailable),
+            false,
+        ),
+        (
+            Microphone::Blocked {
+                windows_settings_available: false,
+            },
+            Some(Text::VoiceMicrophoneBlocked),
+            false,
+        ),
+        (
+            Microphone::Blocked {
+                windows_settings_available: true,
+            },
+            Some(Text::VoiceMicrophoneBlocked),
+            true,
+        ),
+        (available, None, false),
+    ] {
+        let section = row(mic);
+        assert_eq!(section.microphone.notice(), notice);
+        assert!(
+            section.platform_action(OpenMicrophonePrivacy)
+                == settings_link.then_some(OpenMicrophonePrivacy)
+        );
+    }
+    let select = SetMicrophone(Some(b.id));
+    assert!(row(available).platform_action(select) == Some(select));
+    assert!(row(available).platform_action(SetMicrophone(None)) == Some(SetMicrophone(None)));
+    assert!(
+        row(available)
+            .platform_action(SetMicrophone(Some(a.id)))
+            .is_none()
+    );
+    let unplugged = Microphone::Available {
+        devices: &remaining,
+        selected: Some(a.id),
+    };
+    assert!(row(unplugged).platform_action(select).is_none());
+    let blocked = Microphone::Blocked {
+        windows_settings_available: true,
+    };
+    assert!(row(blocked).platform_action(select).is_none());
+}
+
+#[test]
+fn sample_playback_needs_a_ready_model_and_a_host_that_can_play() {
+    let mut state = connected();
+    let play = VoicePlatformAction::PlayKumoVoice;
+    let host = VoiceHost {
+        sample_available: true,
+        ..OFFLINE
+    };
+    receive(&mut state, SpokenReplies, PartState::NotInstalled);
+    assert!(state.voice_section(host).platform_action(play).is_none());
+    receive(&mut state, SpokenReplies, PartState::Ready);
+    let section = state.voice_section(host);
+    assert_eq!(section.speak_answers.choice, Some(false));
+    assert!(section.platform_action(play) == Some(play));
+    assert!(state.voice_section(OFFLINE).platform_action(play).is_none());
+    let remove = section.talking_back.remove.expect("remove");
+    send(
+        &mut state,
+        remove,
+        VoiceAction::Remove,
+        SettingsOp::RemoveVoice(SpokenReplies),
+    );
+    assert!(state.voice_section(host).platform_action(play).is_none());
+}
+
+#[test]
+fn pending_preferences_stay_with_the_ordered_settings_saves() {
+    let mut state = connected();
+    let authoritative = saved(SttUnload::Kept);
+    assert!(state.send_hold_to_talk(false, |op| op == SettingsOp::SetHoldToTalk(false)));
+    assert!(state.send_talk_back(true, || Ok(())));
+    assert!(state.send_stt_unload(SttUnload::After15Min, |op| op
+        == SettingsOp::SetSttUnload(SttUnload::After15Min)));
+    state.set_view(authoritative.clone(), Update::Unsolicited);
+    let section = state.voice_section(OFFLINE);
+    assert_eq!(
+        (section.use_voice.choice, section.use_voice.pending),
+        (Some(false), true)
+    );
+    assert_eq!(
+        (section.speak_answers.choice, section.speak_answers.pending),
+        (Some(true), true)
+    );
+    assert_eq!(
+        (
+            section.free_memory_when_idle.choice,
+            section.free_memory_when_idle.pending
+        ),
+        (Some(SttUnload::After15Min), true)
+    );
+
+    state.error(ErrorKey::SettingsRefused.into());
+    state.set_view(authoritative, Update::Answer);
+    let section = state.voice_section(OFFLINE);
+    assert_eq!(
+        (section.use_voice.choice, section.use_voice.pending),
+        (Some(true), false)
+    );
+    assert_eq!(
+        section.use_voice.error.map(UserError::key),
+        Some(ErrorKey::SettingsRefused)
+    );
+    assert!(section.speak_answers.pending);
+    assert!(section.free_memory_when_idle.pending);
+}

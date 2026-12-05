@@ -14,7 +14,7 @@ fn input_view(speech_input: PartState) -> VoiceView {
     }
 }
 
-fn saved(policy: SttUnload) -> SettingsView {
+pub(in crate::settings) fn saved(policy: SttUnload) -> SettingsView {
     SettingsView {
         assistant_name: AssistantName::new("Kumo").expect("valid"),
         user_name: None,
@@ -35,7 +35,7 @@ fn saved(policy: SttUnload) -> SettingsView {
     }
 }
 
-fn connected() -> Settings {
+pub(in crate::settings) fn connected() -> Settings {
     let mut state = Settings::default();
     state.set_view(saved(SttUnload::Kept), Update::Unsolicited);
     state

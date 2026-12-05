@@ -1,0 +1,193 @@
+//! The shared Settings → Voice section. Reads observations and offers commands; it does no I/O.
+
+use kumochi_protocol::message::{PartState, SttUnload, UserError};
+use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
+
+use super::{Settings, VoiceAction, VoiceIntent};
+use crate::strings::Text;
+
+#[derive(Clone, Copy, Default)]
+pub struct VoiceHost<'a> {
+    /// A known loss of Internet reachability, not a lost brain link. Unknown is not a refusal.
+    pub downloads_offline: bool,
+    pub microphone: Microphone<'a>,
+    /// The host can enqueue a local voice sample now, without interrupting other output.
+    pub sample_available: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct MicrophoneDevice<'a> {
+    /// A stable host device ID, not its display name or position in the list.
+    pub id: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum Microphone<'a> {
+    #[default]
+    Unknown,
+    Unavailable,
+    Blocked {
+        windows_settings_available: bool,
+    },
+    Available {
+        devices: &'a [MicrophoneDevice<'a>],
+        /// `None` selects the system default.
+        selected: Option<&'a str>,
+    },
+}
+
+impl Microphone<'_> {
+    pub fn notice(self) -> Option<Text> {
+        match self {
+            Self::Unknown => Some(Text::VoiceMicrophoneUnknown),
+            Self::Unavailable => Some(Text::VoiceMicrophoneUnavailable),
+            Self::Blocked { .. } => Some(Text::VoiceMicrophoneBlocked),
+            Self::Available { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VoicePlatformAction<'a> {
+    SetMicrophone(Option<&'a str>),
+    OpenMicrophonePrivacy,
+    PlayKumoVoice,
+}
+
+pub struct VoicePreference<'a, T> {
+    pub choice: Option<T>,
+    pub pending: bool,
+    pub error: Option<&'a UserError>,
+    pub send_error: Option<Text>,
+}
+
+pub struct VoiceModel<'a> {
+    /// Catalog file bytes, including all files required by this part, not RAM or a rounded label.
+    pub installed_bytes: u64,
+    /// The brain's current state, including checked byte progress while downloading.
+    pub state: Option<PartState>,
+    pub status: Text,
+    /// Read a fresh section at dispatch, then submit with `Save::Voice`.
+    pub setup: Option<VoiceIntent>,
+    pub remove: Option<VoiceIntent>,
+    pub pending: bool,
+    pub request_error: Option<&'a UserError>,
+    pub failure: Option<UserError>,
+    pub notice: Option<Text>,
+}
+
+pub struct VoiceSection<'a> {
+    pub link_notice: Option<Text>,
+    pub use_voice: VoicePreference<'a, bool>,
+    pub hearing_you: VoiceModel<'a>,
+    pub microphone: Microphone<'a>,
+    pub speak_answers: VoicePreference<'a, bool>,
+    pub speak_restart_needed: bool,
+    pub talking_back: VoiceModel<'a>,
+    pub can_play: bool,
+    pub free_memory_when_idle: VoicePreference<'a, SttUnload>,
+}
+
+impl VoiceSection<'_> {
+    /// Check a host action against fresh observations at dispatch, not the last rendered row.
+    pub fn platform_action<'a>(
+        &self,
+        action: VoicePlatformAction<'a>,
+    ) -> Option<VoicePlatformAction<'a>> {
+        let offered = match (action, self.microphone) {
+            (
+                VoicePlatformAction::SetMicrophone(next),
+                Microphone::Available { devices, selected },
+            ) => next != selected && next.is_none_or(|id| devices.iter().any(|mic| mic.id == id)),
+            (
+                VoicePlatformAction::OpenMicrophonePrivacy,
+                Microphone::Blocked {
+                    windows_settings_available: true,
+                },
+            ) => true,
+            (VoicePlatformAction::PlayKumoVoice, _) => self.can_play,
+            _ => false,
+        };
+        offered.then_some(action)
+    }
+}
+
+impl Settings {
+    pub fn voice_section<'a>(&'a self, host: VoiceHost<'a>) -> VoiceSection<'a> {
+        let hearing_you = self.voice_model(SpeechInput, host.downloads_offline, false);
+        let input_can_cancel = self
+            .voice_setup_intent(SpeechInput)
+            .is_some_and(|intent| intent.action == VoiceAction::Cancel);
+        let talking_back =
+            self.voice_model(SpokenReplies, host.downloads_offline, input_can_cancel);
+        let connected = self.view().is_some();
+        let can_play = host.sample_available
+            && connected
+            && talking_back.state == Some(PartState::Ready)
+            && !talking_back.pending;
+        VoiceSection {
+            link_notice: (!connected).then_some(Text::SettingsOffline),
+            use_voice: VoicePreference {
+                choice: self.hold_to_talk_choice(),
+                pending: self.hold_to_talk_pending(),
+                error: self.hold_to_talk_error(),
+                send_error: None,
+            },
+            hearing_you,
+            microphone: host.microphone,
+            speak_answers: VoicePreference {
+                choice: self.talk_back_choice(),
+                pending: self.talk_back_pending(),
+                error: self.talk_back_error(),
+                send_error: self.talk_back_send_error(),
+            },
+            speak_restart_needed: self.talk_back_restart_needed(),
+            talking_back,
+            can_play,
+            free_memory_when_idle: VoicePreference {
+                choice: self.stt_unload_choice(),
+                pending: self.stt_unload_pending(),
+                error: self.stt_unload_error(),
+                send_error: self
+                    .stt_unload_send_failed()
+                    .then_some(Text::SettingsUnavailable),
+            },
+        }
+    }
+
+    fn voice_model(
+        &self,
+        part: VoicePart,
+        downloads_offline: bool,
+        cancel_on_input: bool,
+    ) -> VoiceModel<'_> {
+        let setup = self.voice_setup_intent(part);
+        let pending = self.voice_setup_pending(part);
+        let offline = downloads_offline
+            && setup.is_some_and(|intent| {
+                matches!(intent.action, VoiceAction::Install | VoiceAction::Retry)
+            });
+        VoiceModel {
+            installed_bytes: part.files().map(|file| file.bytes).sum(),
+            state: self.voice_part_state(part),
+            status: self.voice_status(part),
+            setup: setup.filter(|intent| {
+                !(pending || offline || cancel_on_input && intent.action == VoiceAction::Cancel)
+            }),
+            remove: (!pending).then(|| self.voice_remove_intent(part)).flatten(),
+            pending,
+            request_error: self.voice_setup_error(part),
+            failure: self.voice_setup_failure(part),
+            notice: if offline {
+                Some(Text::VoiceDownloadOffline)
+            } else {
+                self.voice_setup_send_failed(part)
+                    .then_some(Text::SettingsUnavailable)
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
