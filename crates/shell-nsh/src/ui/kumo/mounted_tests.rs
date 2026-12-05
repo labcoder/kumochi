@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
+use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Facts;
@@ -34,7 +35,7 @@ thread_local! {
 /// A later change to what the ground is asked for.
 #[derive(Clone, Copy)]
 enum Choice {
-    Requested(Backdrop),
+    Saved(AppearanceSettings),
     Drawable(Backdrop),
 }
 
@@ -49,18 +50,26 @@ impl Component for Ground {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let geometry = signal(Some(open()));
         let reveal = Reveal::new(geometry, Preset::parse("ready:still"));
-        let requested = signal(Backdrop::Blurred);
-        let drawable = signal(Backdrop::Blurred);
+        let appearance = theme::LiveAppearance::new();
+        appearance.drawable.set(Backdrop::Blurred);
+        appearance.apply(
+            AppearanceSettings {
+                look: theme::Look::Dusk,
+                backdrop: Backdrop::Blurred,
+            },
+            None,
+        );
         for (after, choice) in GROUNDS.take() {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
                 match choice {
-                    Choice::Requested(backdrop) => requested.set(backdrop),
-                    Choice::Drawable(most) => drawable.set(most),
+                    Choice::Saved(saved) => appearance.apply(saved, None),
+                    Choice::Drawable(most) => appearance.drawable.set(most),
                 }
             });
         }
-        let backdrop = theme::backdrop(requested, drawable);
+        let backdrop =
+            theme::backdrop(move || appearance.saved.get().backdrop, appearance.drawable);
         view().child(card::ground(reveal, backdrop))
     }
 }
@@ -751,8 +760,20 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
 #[test]
 fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     GROUNDS.set(vec![
-        (100, Choice::Requested(Backdrop::Solid)),
-        (200, Choice::Requested(Backdrop::Blurred)),
+        (
+            100,
+            Choice::Saved(AppearanceSettings {
+                look: theme::Look::Day,
+                backdrop: Backdrop::Solid,
+            }),
+        ),
+        (
+            200,
+            Choice::Saved(AppearanceSettings {
+                look: theme::Look::Day,
+                backdrop: Backdrop::Blurred,
+            }),
+        ),
         (300, Choice::Drawable(Backdrop::Solid)),
         (400, Choice::Drawable(Backdrop::Blurred)),
     ]);
@@ -761,7 +782,6 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     let _time = clock.enter();
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
-    core.set_appearance(theme::Look::Dusk.appearance());
     core.mount_root(&Root::new::<Ground>(|| ()));
     let mut items = core.commit().map_or_default(|batch| batch.items);
     let (mut at, start) = (clock.now(), clock.now());
@@ -799,7 +819,11 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
             "the open ground repaints in place"
         );
     }
-    // Dusk's `glass`, #121218 at 80%, over the blur; its `background`, #14131C, without.
-    let (glass, solid) = ((0x1212_18CC, true), (0x1413_1CFF, false));
-    assert_eq!(seen, [glass, solid, glass, solid, glass]);
+    let dusk_glass = (0x1212_18CC, true);
+    let day_glass = (0xFAF9_FFDB, true);
+    let day_solid = (0xFAF9_FFFF, false);
+    assert_eq!(
+        seen,
+        [dusk_glass, day_solid, day_glass, day_solid, day_glass]
+    );
 }

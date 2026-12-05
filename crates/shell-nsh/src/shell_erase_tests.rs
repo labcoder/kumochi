@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    AssistantName, Category, ControlToBrain, DockPosition, EraseState, Incarnation, Remaining,
-    SettingsOp,
+    AppearanceSettings, AssistantName, Backdrop, Category, ControlToBrain, DockPosition,
+    EraseState, Incarnation, Look, Remaining, SettingsOp,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
@@ -14,6 +14,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
+use kumochi_shell_core::settings::{AppearanceChange, Update};
 
 use super::erase::Consent;
 use super::tests::settings_at;
@@ -96,10 +97,30 @@ fn only_a_current_fresh_profile_opens_the_first_run_window() {
 
     let mut fresh_launch = Shell::new(LinkHandle::detached());
     connect(&mut fresh_launch, 1);
-    fresh_launch.apply(fresh(1));
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.appearance.look = Look::Dusk;
+    fresh_launch.apply(event);
     fresh_launch.erase_screen();
     assert_eq!(fresh_launch.screen.page, Page::Welcome(Welcome::Language));
     assert_eq!(fresh_launch.screen.welcome.notice, None);
+    let appearance = fresh_launch
+        .owed
+        .iter()
+        .position(
+            |owed| matches!(owed, Owed::Next(Next::Appearance(saved)) if saved.look == Look::Dusk),
+        )
+        .expect("saved Dusk appearance");
+    let welcome = fresh_launch
+        .owed
+        .iter()
+        .position(|owed| {
+            matches!(owed, Owed::Next(Next::Screen(screen)) if screen.page == Page::Welcome(Welcome::Language))
+        })
+        .expect("Welcome opens");
+    assert!(appearance < welcome);
 }
 
 fn welcome_input(shell: &mut Shell, generation: u64, input: WelcomeInput) {
@@ -697,6 +718,162 @@ fn the_screen_never_prints_the_assistant_s_name() {
     assert!(
         !printed.contains(bytes.trim_matches(['[', ']'])),
         "as a byte list"
+    );
+}
+
+#[test]
+fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views() {
+    fn view(shell: &mut Shell, generation: u64, look: Look, backdrop: Backdrop, update: Update) {
+        let LinkEvent::Settings { mut view, .. } = settings_at(generation, DockPosition::Center)
+        else {
+            panic!("settings fixture");
+        };
+        view.appearance = AppearanceSettings { look, backdrop };
+        shell.apply(LinkEvent::Settings {
+            generation,
+            view,
+            answer: update == Update::Answer,
+        });
+    }
+
+    fn published(shell: &mut Shell) -> Vec<AppearanceSettings> {
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|event| match event {
+                Owed::Next(Next::Appearance(value)) => Some(value),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    connect(&mut shell, 1);
+    view(
+        &mut shell,
+        1,
+        Look::Dusk,
+        Backdrop::Blurred,
+        Update::Unsolicited,
+    );
+    assert_eq!(
+        published(&mut shell),
+        [AppearanceSettings {
+            look: Look::Dusk,
+            backdrop: Backdrop::Blurred
+        }]
+    );
+    view(&mut shell, 1, Look::Day, Backdrop::Blurred, Update::Answer);
+    view(&mut shell, 1, Look::Day, Backdrop::Solid, Update::Answer);
+    assert_eq!(
+        published(&mut shell),
+        [
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Blurred
+            },
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid
+            },
+        ]
+    );
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    connect(&mut shell, 2);
+    view(
+        &mut shell,
+        1,
+        Look::MatchSystem,
+        Backdrop::Blurred,
+        Update::Unsolicited,
+    );
+    assert_eq!(published(&mut shell), []);
+    view(
+        &mut shell,
+        2,
+        Look::Day,
+        Backdrop::Solid,
+        Update::Unsolicited,
+    );
+    assert_eq!(
+        published(&mut shell),
+        [AppearanceSettings {
+            look: Look::Day,
+            backdrop: Backdrop::Solid
+        }]
+    );
+}
+
+#[test]
+fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::Look(Look::Day),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLook(Look::Day))]
+    );
+    assert_eq!(
+        shell.prefs.view().unwrap().appearance.look,
+        Look::MatchSystem
+    );
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    connect(&mut shell, 2);
+    let LinkEvent::Settings {
+        mut view,
+        generation,
+        ..
+    } = settings_at(2, DockPosition::Center)
+    else {
+        panic!("settings fixture");
+    };
+    view.appearance.backdrop = Backdrop::Solid;
+    shell.apply(LinkEvent::Settings {
+        view,
+        generation,
+        answer: false,
+    });
+    shell.erase_screen();
+    let current = shell.screen.opening.unwrap();
+    assert_ne!(current, opening);
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening,
+            change: AppearanceChange::Look(Look::Dusk),
+        },
+    );
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening: current,
+            change: AppearanceChange::Backdrop(Backdrop::Blurred),
+        },
+    );
+    assert_eq!(sent(&heard), []);
+    shell.native(NativeEvent::Drawable(Backdrop::Blurred), Instant::now());
+    press(
+        &mut shell,
+        Press::Appearance {
+            opening: current,
+            change: AppearanceChange::Backdrop(Backdrop::Blurred),
+        },
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetBackdrop(
+            Backdrop::Blurred
+        ))]
     );
 }
 

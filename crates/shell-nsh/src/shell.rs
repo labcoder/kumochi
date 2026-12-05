@@ -11,7 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
-    AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration, Narration,
+    AppearanceSettings, AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId,
+    LeaseGeneration, Narration, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -358,6 +359,8 @@ pub(crate) enum Next {
     Drawable(Backdrop),
     /// What the app window shows changed.
     Screen(Screen),
+    /// The current brain's confirmed appearance choices.
+    Appearance(AppearanceSettings),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -1041,6 +1044,27 @@ impl Shell {
         }
     }
 
+    fn receive_settings(&mut self, generation: u64, view: SettingsView, update: Update) {
+        if self.runs.maintenance_connection() {
+            return;
+        }
+        let appearance = view.appearance;
+        let pair = self
+            .session
+            .as_ref()
+            .filter(|session| session.open())
+            .map(|session| (&self.link, session));
+        if self
+            .prefs
+            .receive_and_replay_dock(pair, generation, view, update)
+        {
+            self.owed.push(Owed::Next(Next::Appearance(appearance)));
+            self.want_saved(self.prefs.dock_position_choice());
+            self.profile_opened(generation);
+            self.sync_welcome(Instant::now());
+        }
+    }
+
     /// The binding's retire, for a pump that ends.
     fn retire(&mut self) -> Option<Post> {
         let request = self.dock.retire()?;
@@ -1294,8 +1318,6 @@ impl Shell {
                 }
                 None
             }
-            // A maintenance connection's settings open nothing, not even the dock.
-            LinkEvent::Settings { .. } if self.runs.maintenance_connection() => None,
             LinkEvent::Settings {
                 generation,
                 view,
@@ -1306,17 +1328,11 @@ impl Shell {
                 } else {
                     Update::Unsolicited
                 };
-                let pair = self
-                    .session
-                    .as_ref()
-                    .filter(|session| session.open())
-                    .map(|session| (&self.link, session));
-                if self.prefs.receive_and_replay_dock(pair, generation, view, update)
-                {
-                    self.want_saved(self.prefs.dock_position_choice());
-                    self.profile_opened(generation);
-                    self.sync_welcome(Instant::now());
-                }
+                self.receive_settings(generation, view, update);
+                None
+            }
+            LinkEvent::SpokenRepliesDefaulted { generation, view } => {
+                self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
             }
             // A refused save on this connection puts the dock back where the brain holds it.
@@ -1359,7 +1375,6 @@ impl Shell {
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::TextReady { .. }
-            | LinkEvent::SpokenRepliesDefaulted { .. }
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }

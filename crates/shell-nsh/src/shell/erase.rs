@@ -7,11 +7,12 @@ use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::Field;
+use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::welcome_view::Detail;
+use crate::ui::theme::Backdrop;
 
 /// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
 /// is false no build sends a confirmation, though the row and its dialog show. Activation changes
@@ -135,6 +136,17 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
+            Press::Appearance { opening, change } => {
+                if self.page == Page::Settings
+                    && self.opening == Some(opening)
+                    && !self.inert()
+                    && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
+                        || self.drawable == Backdrop::Blurred)
+                {
+                    let pair = self.session.as_ref().map(|session| (&self.link, session));
+                    self.prefs.apply_save(Save::Appearance(change), pair);
+                }
+            }
             Press::Close { window } if window == self.window => match self.page {
                 Page::Settings => {
                     self.page = Page::Hidden;
@@ -221,6 +233,8 @@ impl Shell {
             }
             _ => Detail::default(),
         };
+        let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
+        let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -230,6 +244,8 @@ impl Shell {
             && old.window == self.window
             && old.assistant == assistant
             && old.welcome == welcome
+            && old.appearance_ready == appearance_ready
+            && old.appearance_error == appearance_error
         {
             return;
         }
@@ -243,6 +259,8 @@ impl Shell {
             window: self.window,
             assistant: assistant.to_owned(),
             welcome,
+            appearance_ready,
+            appearance_error,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

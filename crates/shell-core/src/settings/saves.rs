@@ -1,7 +1,8 @@
 //! Settings save dispatch and the native work that surrounds a save.
 
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, ControlToBrain, DockPosition, MaxFrameRate, ModelSlug, SttUnload,
+    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, Look, MaxFrameRate,
+    ModelSlug, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -24,6 +25,23 @@ pub enum Save {
     ShowScreen(bool),
     SttUnload(SttUnload),
     Voice(VoiceIntent),
+    /// Save one choice without changing the other appearance settings.
+    Appearance(AppearanceChange),
+}
+
+/// One independent appearance preference to save in the brain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceChange {
+    /// Set the palette.
+    Look(Look),
+    /// Set the requested material.
+    Backdrop(Backdrop),
+}
+
+impl AppearanceChange {
+    pub(super) fn same_field(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +96,7 @@ impl Settings {
                 self.send_default_model(connection, model, send)
             }
             Save::FrameRate(rate) => self.send_max_frame_rate(rate, send),
+            Save::Appearance(change) => self.send_appearance(change, send),
             Save::DockPosition(position) => self.send_dock_position(position, send),
             Save::Taskbar(choice) => {
                 let result = self.send_taskbar(choice, send);

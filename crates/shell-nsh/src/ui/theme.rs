@@ -2,12 +2,40 @@
 //! picks. `NativeShell`'s own tokens (`background`, `primary`, `radius`, ...) need no name here:
 //! code reads them as fields of `nsh_base::theme()`.
 
+use kumochi_protocol::message::AppearanceSettings;
+pub(crate) use kumochi_protocol::message::{Backdrop, Look};
 use nsh_base::{Input, Theme, ThemeError, input, theme};
-use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed};
+use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed, set_color_scheme, signal};
 use nsh_core::platform::Appearance;
 
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
 const THEME: &str = include_str!("../../theme.json");
+
+/// One appearance for the application surface and all windows it opens.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveAppearance {
+    pub(crate) saved: Signal<AppearanceSettings>,
+    pub(crate) drawable: Signal<Backdrop>,
+}
+
+impl LiveAppearance {
+    pub(crate) fn new() -> Self {
+        Self {
+            saved: signal(AppearanceSettings::default()),
+            drawable: signal(Backdrop::Solid),
+        }
+    }
+
+    pub(crate) fn apply(self, saved: AppearanceSettings, fixture: Option<Look>) {
+        let previous = self.saved.get_untracked();
+        if previous != saved {
+            self.saved.set(saved);
+        }
+        if previous.look != saved.look && fixture.is_none() {
+            set_color_scheme(appearance(saved.look));
+        }
+    }
+}
 
 /// The theme file's tokens over `NativeShell`'s defaults; an error when the file isn't JSON.
 pub(crate) fn tokens() -> Result<Tokens, ThemeError> {
@@ -127,54 +155,29 @@ token_names! {
     }
 }
 
-/// The look a person picks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Look {
-    /// Dusk or Day, as the system is dark or light.
-    #[default]
-    MatchSystem,
-    /// The theme file's dark set.
-    Dusk,
-    /// The theme file's light set.
-    Day,
-}
-
-impl Look {
-    /// The appearance `NativeShell` shows it in.
-    pub(crate) const fn appearance(self) -> Appearance {
-        match self {
-            Self::MatchSystem => Appearance::System,
-            Self::Dusk => Appearance::Dark,
-            Self::Day => Appearance::Light,
-        }
+/// The appearance `NativeShell` shows this palette in.
+pub(crate) const fn appearance(look: Look) -> Appearance {
+    match look {
+        Look::MatchSystem => Appearance::System,
+        Look::Dusk => Appearance::Dark,
+        Look::Day => Appearance::Light,
     }
 }
 
-/// The ground a person picks for the peek and the panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Backdrop {
-    /// The `glass` tint over the system's blur of what is behind the dock.
-    #[default]
-    Blurred,
-    /// The opaque `background`.
-    Solid,
-}
-
-impl Backdrop {
-    /// What the ground asks for: this choice where the system can draw it (`drawable`), Solid
-    /// where it can draw only Solid or can't tell. A request, not a result: `NativeShell` can
-    /// still fail to make the blur.
-    pub(crate) const fn within(self, drawable: Self) -> Self {
-        match (self, drawable) {
-            (Self::Blurred, Self::Blurred) => Self::Blurred,
-            _ => Self::Solid,
-        }
+/// What the ground requests; `NativeShell` can still fail to make the blur.
+const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
+    match (requested, drawable) {
+        (Backdrop::Blurred, Backdrop::Blurred) => Backdrop::Blurred,
+        _ => Backdrop::Solid,
     }
 }
 
 /// The ground the peek and the panel draw: `requested` within `drawable`, following both.
-pub(crate) fn backdrop(requested: Signal<Backdrop>, drawable: Signal<Backdrop>) -> Memo<Backdrop> {
-    computed(move || requested.get().within(drawable.get()))
+pub(crate) fn backdrop(
+    requested: impl Fn() -> Backdrop + 'static,
+    drawable: Signal<Backdrop>,
+) -> Memo<Backdrop> {
+    computed(move || effective(requested(), drawable.get()))
 }
 
 #[cfg(test)]
@@ -298,9 +301,9 @@ mod tests {
     #[test]
     fn each_look_shows_in_its_appearance() {
         assert_eq!(Look::default(), Look::MatchSystem);
-        assert_eq!(Look::MatchSystem.appearance(), Appearance::System);
-        assert_eq!(Look::Dusk.appearance(), Appearance::Dark);
-        assert_eq!(Look::Day.appearance(), Appearance::Light);
+        assert_eq!(appearance(Look::MatchSystem), Appearance::System);
+        assert_eq!(appearance(Look::Dusk), Appearance::Dark);
+        assert_eq!(appearance(Look::Day), Appearance::Light);
     }
 
     #[test]
@@ -313,7 +316,7 @@ mod tests {
             (Backdrop::Solid, Backdrop::Solid, Backdrop::Solid),
         ] {
             assert_eq!(
-                choice.within(drawable),
+                effective(choice, drawable),
                 asked,
                 "{choice:?} within {drawable:?}"
             );

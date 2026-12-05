@@ -17,7 +17,7 @@ mod model;
 mod options;
 mod saves;
 mod voice;
-pub use saves::{AfterSave, BeforeSave, Save, SaveOutcome};
+pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 
@@ -97,6 +97,7 @@ enum Slot {
     Name(Field),
     /// The frame rate has no draft; the rate is kept so a quick second choice compares to it.
     FrameRate(MaxFrameRate),
+    Appearance(AppearanceChange),
     Dock(DockPosition),
     Taskbar(TaskbarChoice),
     SttUnload(SttUnload),
@@ -117,6 +118,7 @@ impl Slot {
         match (self, other) {
             (Self::Voice(left, _), Self::Voice(right, _)) => left == right,
             (Self::Name(one), Self::Name(other)) => one == other,
+            (Self::Appearance(one), Self::Appearance(other)) => one.same_field(other),
             (Self::FrameRate(_), Self::FrameRate(_))
             | (Self::Dock(_), Self::Dock(_))
             | (Self::Taskbar(_), Self::Taskbar(_))
@@ -135,6 +137,7 @@ impl Slot {
         match self {
             Self::Name(field) => Some(field),
             Self::FrameRate(_)
+            | Self::Appearance(_)
             | Self::Dock(_)
             | Self::Taskbar(_)
             | Self::SttUnload(_)
@@ -191,6 +194,7 @@ pub struct Settings {
     stt_send_failed: bool,
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
+    appearance_send_failed: bool,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
     /// The newest default model sent and not yet answered.
@@ -312,6 +316,11 @@ impl Settings {
 
     pub fn notice(&self) -> Option<&UserError> {
         self.notice.as_ref()
+    }
+
+    /// A refusal for an appearance save, not an account or another settings operation.
+    pub fn appearance_not_saved(&self) -> bool {
+        self.appearance_send_failed || matches!(self.notice_slot, Some(Slot::Appearance(_)))
     }
 
     pub fn dock_notice(&self) -> Option<Text> {
@@ -471,6 +480,7 @@ impl Settings {
             .find_map(|pending| match pending.slot {
                 Slot::FrameRate(rate) => Some(rate),
                 Slot::Name(_)
+                | Slot::Appearance(_)
                 | Slot::Dock(_)
                 | Slot::Taskbar(_)
                 | Slot::SttUnload(_)
@@ -501,6 +511,49 @@ impl Settings {
         }
         self.pending.push_back(Pending {
             slot: Slot::FrameRate(rate),
+            failed: false,
+            reset_draft: false,
+        });
+        true
+    }
+
+    fn send_appearance(
+        &mut self,
+        change: AppearanceChange,
+        send: impl FnOnce(SettingsOp) -> bool,
+    ) -> bool {
+        let Some(saved) = self.view().map(|view| view.appearance) else {
+            return false;
+        };
+        let (saved, op) = match change {
+            AppearanceChange::Look(look) => (
+                AppearanceChange::Look(saved.look),
+                SettingsOp::SetLook(look),
+            ),
+            AppearanceChange::Backdrop(backdrop) => (
+                AppearanceChange::Backdrop(saved.backdrop),
+                SettingsOp::SetBackdrop(backdrop),
+            ),
+        };
+        let latest = self
+            .pending
+            .iter()
+            .rev()
+            .find_map(|pending| match pending.slot {
+                Slot::Appearance(queued) if !pending.failed && queued.same_field(change) => {
+                    Some(queued)
+                }
+                _ => None,
+            });
+        if latest.unwrap_or(saved) == change {
+            return false;
+        }
+        self.appearance_send_failed = !send(op);
+        if self.appearance_send_failed {
+            return false;
+        }
+        self.pending.push_back(Pending {
+            slot: Slot::Appearance(change),
             failed: false,
             reset_draft: false,
         });
@@ -701,6 +754,7 @@ impl Settings {
         self.stt_send_failed = false;
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
+        self.appearance_send_failed = false;
         self.pending.clear();
         self.models.clear();
         self.model_queued = None;
