@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use crate::platform::SettingsRead;
 use crate::platform::SettingsWrite;
 use crate::store::choice::StoredChoice;
-use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+use kumochi_protocol::constants::CONFIG_FILE;
+use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, DockPosition, ErrorKey, MaxFrameRate,
     OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
