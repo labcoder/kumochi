@@ -381,6 +381,8 @@ than growing the window with the text. The existing Settings content region owns
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
+| `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
+| `[appearance] backdrop` | `blurred` or `solid` | `blurred` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
 | `[voice] hold_to_talk` | boolean | `true` |
@@ -531,6 +533,13 @@ no shell is connected, and Quit and close write what's left before they end.
   it.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
+
+## NativeShell appearance
+
+NativeShell saves Look and Backdrop independently and renders only confirmed settings. An
+existing file without `[appearance]` uses Match system and Blurred; saving one choice leaves the
+rest of the file intact. The drawable backdrop can fall back to Solid and hide the control when
+blur is unavailable, without changing the saved choice.
 
 ## When the file is bad
 

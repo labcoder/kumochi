@@ -73,6 +73,7 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         screen_holds: true,
         show_screen: false,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
+        appearance: kumochi_protocol::message::AppearanceSettings::default(),
     };
     let on = SettingsView {
         talk_back: true,
