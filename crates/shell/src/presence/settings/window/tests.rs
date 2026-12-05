@@ -1552,8 +1552,9 @@ fn sign_out_discloses_possible_registration_removal_before_the_plan_changes(
     use gpui_kit::component::WindowExt as _;
 
     const DESCRIPTION: &str = concat!(
-        "This stops using your account now, tries to end its session at OpenAI, and removes ",
-        "its saved sign-in from Windows Credential Manager. It doesn't delete your tasks.\n\n",
+        "This stops using your account and removes its saved sign-in from this profile. ",
+        "Kumochi only tries to end the OpenAI session and delete saved credentials when it ",
+        "can prove ownership. It doesn't delete your tasks.\n\n",
         "Signing out may also remove the app registration saved on this computer. ",
         "If it does, signing in again registers the app anew.",
     );
