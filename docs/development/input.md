@@ -45,7 +45,7 @@ The shell recognizes one shortcut, left Ctrl plus left Alt, with Raw Input and n
 keyboard hook. It also decides locally what Esc does, before the brain hears of it. Holding
 the shortcut admits voice-only input; it grants no screen capture authority.
 
-## Dormant custom recognition
+## Shortcut capture, practice and binding
 
 `shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
 the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
@@ -77,6 +77,18 @@ typing or picture paths. Raw Input still passes keys to the foreground app. Cust
 never register a projected Escape; the validator refuses reserved projections and native
 activation still needs a proven non-claiming cancel path and fresh evidence before deferred
 effects can run. The default's Escape lease and release path are unchanged.
+
+`Capture` takes one scoped press, validates the full candidate on its first proven break, and
+offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
+uses the same recognizer but offers only hold or double-tap feedback after a clean release; it
+doesn't issue input, speech, capture or focus effects.
+
+`Binding` retires the listener route before an edit, practice or change. A check on the current
+route authorizes one `SetShortcut` on the same open Settings pair. The shell's existing Settings
+FIFO matches the slot's own answer before it offers any live binding. Native installation and
+fresh neutral are separate from the preference. A readable profile with a missing or unsupported
+override keeps the default without a migration. An unreadable profile or indeterminate write is
+unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
 
 ## From key to Listening
 

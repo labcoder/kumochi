@@ -499,6 +499,14 @@ mod tests {
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
                 &[2],
             ),
+            (
+                SettingsView {
+                    shortcut: ShortcutView::Unverified,
+                    ..wire_view()
+                },
+                [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
+                &[3],
+            ),
         ] {
             for (tag, suffix, message) in [
                 (

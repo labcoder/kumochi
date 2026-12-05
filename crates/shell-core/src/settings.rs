@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
 use kumochi_protocol::voice::VoicePart;
 
 use crate::chat_notice::Source;
+use crate::input::shortcut::binding::{Binding, Write as ShortcutWrite};
 use crate::strings::{Strings, Text};
 
 mod dock;
@@ -87,6 +88,7 @@ enum Slot {
     FrameRate(MaxFrameRate),
     Dock(DockPosition),
     Taskbar(TaskbarChoice),
+    Shortcut(ShortcutWrite),
     SttUnload(SttUnload),
     HoldToTalk(bool),
     TalkBack(bool),
@@ -108,6 +110,7 @@ impl Slot {
             (Self::FrameRate(_), Self::FrameRate(_))
             | (Self::Dock(_), Self::Dock(_))
             | (Self::Taskbar(_), Self::Taskbar(_))
+            | (Self::Shortcut(_), Self::Shortcut(_))
             | (Self::SttUnload(_), Self::SttUnload(_))
             | (Self::HoldToTalk(_), Self::HoldToTalk(_))
             | (Self::TalkBack(_), Self::TalkBack(_))
@@ -125,6 +128,7 @@ impl Slot {
             Self::FrameRate(_)
             | Self::Dock(_)
             | Self::Taskbar(_)
+            | Self::Shortcut(_)
             | Self::SttUnload(_)
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
@@ -164,6 +168,7 @@ pub struct Settings {
     pub claude: crate::claude_accounts::ClaudeAccounts,
     pub github: crate::github_connections::GitHubConnections,
     pub key_paste: crate::key_paste::KeyPaste,
+    pub shortcut: Binding,
     pub native_taskbar_notice: Option<Text>,
     view: Option<SettingsView>,
     view_generation: Option<u64>,
@@ -249,6 +254,19 @@ impl Settings {
         }
         self.talk_back_deferred =
             view.talk_back && (self.talk_back_deferred || update == Update::SpokenRepliesDefaulted);
+        if let Some(pair) = self.view_generation {
+            match (update, self.pending.front()) {
+                (
+                    Update::Answer,
+                    Some(Pending {
+                        slot: Slot::Shortcut(write),
+                        failed,
+                        ..
+                    }),
+                ) => self.shortcut.saved(pair, *write, *failed, view.shortcut),
+                _ => self.shortcut.authoritative(pair, view.shortcut),
+            }
+        }
         self.view = Some(view);
         if update != Update::Answer {
             return None;
@@ -465,6 +483,7 @@ impl Settings {
                 Slot::Name(_)
                 | Slot::Dock(_)
                 | Slot::Taskbar(_)
+                | Slot::Shortcut(_)
                 | Slot::SttUnload(_)
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
@@ -544,6 +563,29 @@ impl Settings {
             reset_draft: false,
         });
         Ok(true)
+    }
+
+    /// Resolves a native handover check and sends only its checked write on the same pair.
+    pub fn check_shortcut(
+        &mut self,
+        serial: u64,
+        available: bool,
+        send: impl FnOnce(u64, SettingsOp) -> bool,
+    ) {
+        let Some(write) = self.shortcut.checked(serial, available) else {
+            return;
+        };
+        if self.view_generation == Some(write.pair())
+            && send(write.pair(), SettingsOp::SetShortcut(write.value()))
+        {
+            self.pending.push_back(Pending {
+                slot: Slot::Shortcut(write),
+                failed: false,
+                reset_draft: false,
+            });
+        } else {
+            self.shortcut.not_sent(write);
+        }
     }
 
     /// Queues `FinishOnboarding` in the ordered answer queue, so the brain's one answer to it
@@ -688,6 +730,7 @@ impl Settings {
         }
         self.view = None;
         self.view_generation = None;
+        self.shortcut.disconnected();
         self.voice = None;
         self.voice_feedback = Default::default();
         self.stt_send_failed = false;

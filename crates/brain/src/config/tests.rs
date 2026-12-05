@@ -96,7 +96,7 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
     let corrupt = "[shortcut";
     std::fs::write(&path, corrupt).expect("seeded");
     let config = load();
-    assert_eq!(config.view().shortcut, ShortcutView::Default);
+    assert_eq!(config.view().shortcut, ShortcutView::Unverified);
     assert!(!config.view().show_screen);
     assert!(!config.view().screen_holds);
     assert!(matches!(
@@ -104,6 +104,25 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
         Err(ConfigError::Unreadable)
     ));
     assert_eq!(std::fs::read_to_string(&path).expect("readable"), corrupt);
+}
+
+#[test]
+fn an_unconfirmed_shortcut_write_cannot_authorize_either_binding() {
+    let scratch = Scratch::new("config-unconfirmed-shortcut");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    let mut config = load();
+    let chord = ShortcutChord::new(1, Some(6)).expect("checked shortcut");
+    let pending = config
+        .stage(SettingsOp::SetShortcut(Some(chord)))
+        .expect("staged");
+    pending
+        .write()
+        .expect("a replacement can have reached disk");
+    config.unconfirmed(pending);
+    assert_eq!(config.view().shortcut, ShortcutView::Unverified);
+    assert_eq!(load().view().shortcut, ShortcutView::Custom(chord));
 }
 
 #[test]

@@ -225,6 +225,7 @@ impl Config {
         // A file that can't be read may have turned screen holds off, or the screen's picture.
         view.screen_holds = false;
         view.show_screen = false;
+        view.shortcut = ShortcutView::Unverified;
         Self {
             path,
             table: Err(refusal),
@@ -590,6 +591,7 @@ impl Config {
         self.commit(pending);
         self.view.screen_holds = false;
         self.view.show_screen = false;
+        self.view.shortcut = ShortcutView::Unverified;
         self.unconfirmed = true;
     }
 }

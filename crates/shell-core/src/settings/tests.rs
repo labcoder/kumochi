@@ -38,6 +38,36 @@ fn connected() -> Settings {
 }
 
 #[test]
+fn only_the_shortcut_slots_paired_answer_can_activate_its_write() {
+    use crate::input::shortcut::binding::{Action, Target};
+    use kumochi_protocol::message::{ShortcutChord, ShortcutView};
+
+    let chord = ShortcutChord::new(1, Some(6)).unwrap();
+    let mut before = view("Kumo", None);
+    before.shortcut = ShortcutView::Custom(chord);
+    let mut after = before.clone();
+    after.shortcut = ShortcutView::Default;
+    let mut settings = Settings::default();
+    assert!(settings.receive(Some(5), 5, before.clone(), Update::Unsolicited));
+    assert!(settings.send_taskbar(super::TaskbarChoice::Shown, |_| true));
+    settings.shortcut.act(1, Action::Restore);
+    let serial = settings.shortcut.route().serial;
+    settings.check_shortcut(serial, true, |pair, setting| {
+        assert_eq!((pair, setting), (5, SettingsOp::SetShortcut(None)));
+        true
+    });
+    assert!(settings.receive(Some(5), 5, after.clone(), Update::Unsolicited));
+    assert!(settings.receive(Some(5), 5, before, Update::Answer));
+    assert!(!settings.receive(Some(5), 4, after.clone(), Update::Answer));
+    assert_eq!(settings.shortcut.route().target, Target::Off);
+    assert!(settings.receive(Some(5), 5, after, Update::Answer));
+    assert_eq!(
+        settings.shortcut.route().target,
+        Target::Live(ShortcutChord::DEFAULT)
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "all save paths share one FIFO and one disconnect, so the table and replay assertions belong together"
