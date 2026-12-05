@@ -769,7 +769,7 @@ mod tests {
                 assistant: "Kumo".to_owned(),
                 ..Screen::default()
             });
-            super::super::welcome_view::welcome(Welcome::Greeting, screen, |_| {}, |_, _, _| {})
+            super::super::welcome_view::welcome(Welcome::Greeting, 0, screen, |_| {}, |_, _, _| {})
         }
     }
 
