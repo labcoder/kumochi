@@ -1491,6 +1491,29 @@ fn the_start_answer_outlives_other_writes_and_finishing_onboarding_is_saved() {
 }
 
 #[test]
+fn an_unfinished_fresh_profile_still_owes_onboarding_after_use_and_relaunch() {
+    let scratch = Scratch::new("config-onboarding-owed-after-use");
+    let path = dir(&scratch);
+    let signed_out = AccountView::SignedOut {
+        revocation_unconfirmed: false,
+    };
+    let mut first = Config::load(Some(path.clone()), ThreadId(1));
+    first.count_in_use(&signed_out, RunId(0));
+    assert!(!first.view().onboarded);
+    assert_eq!(
+        saved(&path.join(CONFIG_FILE))
+            .get("onboarded")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    drop(first);
+
+    let mut reopened = Config::load(Some(path), ThreadId(1));
+    reopened.count_in_use(&signed_out, RunId(1));
+    assert!(!reopened.view().onboarded);
+}
+
+#[test]
 fn completed_onboarding_steps_only_move_forward_and_the_finish_clears_them() {
     let scratch = Scratch::new("config-onboarding-from");
     let fresh = dir(&scratch);

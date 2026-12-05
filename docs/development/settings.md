@@ -375,7 +375,7 @@ than growing the window with the text. The existing Settings content region owns
 |---|---|---|
 | `assistant_name` | 1–24 characters | `Kumo` |
 | `user_name` | 1–24 characters, or absent | absent (unset) |
-| `onboarded` | boolean | absent: `true` for a profile in use at start, else `false` |
+| `onboarded` | boolean | absent: `true` for a profile in use at start, else `false`; a known fresh profile records `false` before ordinary use |
 | `onboarding_from` | `welcome`, `your_name`, `accounts` or `shortcut` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
@@ -394,8 +394,12 @@ also reads an along-edge entry as `top_center`. The nine named values don't need
 **Onboarding** is owed while `onboarded` reads `false`. With no `onboarded` key, a profile
 already in use counts as onboarded: at start the account's first load is a signed-in ChatGPT
 account, or the store has ever issued a run. The brain works this out once, before any shell is
-served, so a later sign-in or a write of another setting never changes it. `FinishOnboarding`
-writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
+served. A readable, unmarked profile with no run history and a signed-out account records
+`onboarded = false` before use, so signing in or chatting after Finish later won't complete
+onboarding on the next launch. Explicit or malformed keys aren't overwritten by this check.
+If the write is refused, this launch still owes onboarding but can't promise another launch
+will remember it after use; an unconfirmed write freezes settings writes until restart.
+`FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
 only when that is further than the stored one; completing `shortcut` changes nothing.
 

@@ -21,8 +21,8 @@ Both names can change later in [Settings](settings.md), and they follow the same
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 
 **Finish later**, Esc or closing the window hides onboarding until you next start Kumochi, which
-opens it at the first step you haven't finished. Once you've signed in or chatted, it doesn't
-come back by itself. A valid name you were editing is saved first;
+opens it at the first step you haven't finished. Signing in or chatting after choosing
+**Finish later** doesn't finish onboarding. A valid name you were editing is saved first;
 one that can't be saved is dropped. Press Esc while editing a name to put the saved one back.
 A ChatGPT or Claude Code sign-in you started at the account step that hasn't finished is cancelled;
 for Claude Code, Kumochi ends the sign-in running in Claude Code's window.

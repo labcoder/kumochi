@@ -5,12 +5,14 @@ use std::time::Instant;
 
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::Field;
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::welcome_view::Detail;
 
 /// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
 /// is false no build sends a confirmation, though the row and its dialog show. Activation changes
@@ -106,10 +108,14 @@ impl Shell {
         }
     }
 
-    /// A page shown after `Hidden` is a new app window.
-    fn show(&mut self, page: Page) {
-        if self.page == Page::Hidden && page != Page::Hidden {
+    /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
+    pub(super) fn show(&mut self, page: Page) {
+        if page != Page::Hidden
+            && (self.page == Page::Hidden
+                || matches!(self.page, Page::Welcome(_)) != matches!(page, Page::Welcome(_)))
+        {
             self.window += 1;
+            self.opening = None;
         }
         self.page = page;
     }
@@ -130,12 +136,14 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
-            Press::Close { window } if window == self.window => {
-                if self.page == Page::Settings {
+            Press::Close { window } if window == self.window => match self.page {
+                Page::Settings => {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
-            }
+                Page::Welcome(_) => self.dismiss_welcome(),
+                Page::Hidden | Page::Maintenance => {}
+            },
             // One send per opening, and only one this build may make; the next consent needs a
             // new opening.
             Press::Confirm {
@@ -174,6 +182,7 @@ impl Shell {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
+                Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden => {}
             },
             // About an app window the page has since left.
@@ -201,6 +210,25 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
+        let welcome = match self.page {
+            Page::Welcome(step) => {
+                let mut detail = Detail {
+                    generation: self.prefs.view_generation(),
+                    ..Detail::default()
+                };
+                match step {
+                    Welcome::Language => detail.notice = self.runs.erase_notice(),
+                    Welcome::Greeting => {
+                        let name = self.prefs.field(Field::Assistant);
+                        detail.saving = name.saving;
+                        detail.editing = self.prefs.editing(Field::Assistant);
+                        detail.error.clone_from(&name.error);
+                    }
+                }
+                detail
+            }
+            _ => Detail::default(),
+        };
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -209,6 +237,7 @@ impl Shell {
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
+            && old.welcome == welcome
         {
             return;
         }
@@ -221,6 +250,7 @@ impl Shell {
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),
+            welcome,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

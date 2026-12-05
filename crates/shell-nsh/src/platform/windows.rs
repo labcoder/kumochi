@@ -295,7 +295,9 @@ fn show_app(
     let shown = app.borrow_mut().take();
     match shown {
         Some((current, window)) if current == id && page != Page::Hidden => {
-            window.focus();
+            if !matches!(page, Page::Welcome(_)) {
+                window.focus();
+            }
             app.replace(Some((current, window)));
             return;
         }
@@ -313,18 +315,47 @@ fn show_app(
         let natives = natives.clone();
         move |offer: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(offer))))
     };
+    let onboard = {
+        let natives = natives.clone();
+        move |window, generation, input| {
+            drop(natives.try_send(NativeEvent::Welcome {
+                window,
+                generation,
+                input,
+            }));
+        }
+    };
     let closed = tell.clone();
     let unshown = {
         let tell = tell.clone();
         move || tell(Press::Unshown { window: id })
     };
+    let welcome = matches!(page, Page::Welcome(_));
+    let mut attributes = app_window_attributes();
+    if welcome {
+        attributes.min_size = Some(Some(nsh_core::element::size(px(360.0), px(320.0))));
+    }
+    let (width, height) = if welcome {
+        (440.0, 500.0)
+    } else {
+        (640.0, 600.0)
+    };
     let declared = window()
-        .id("app")
+        .id(if welcome { "welcome" } else { "app" })
         .kind(WindowKind::Normal)
-        .attributes(app_window_attributes())
-        .default_size(nsh_core::element::size(px(640.0), px(600.0)))
+        .attributes(attributes)
+        .default_size(nsh_core::element::size(px(width), px(height)))
         .on_close_press(move |_| closed(Press::Close { window: id }))
-        .content(move || erase_view::content(screen, tell.clone(), leave.clone(), retry.clone()));
+        .content(move || {
+            erase_view::content(
+                id,
+                screen,
+                tell.clone(),
+                onboard.clone(),
+                leave.clone(),
+                retry.clone(),
+            )
+        });
     let Some(window) = open_window(declared) else {
         unshown();
         return;

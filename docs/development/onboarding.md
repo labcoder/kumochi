@@ -1,11 +1,26 @@
 # Onboarding
 
-On a launch where the brain's first `SettingsView` says `onboarded: false`, the shell opens one
-window under the dock: the welcome, where the assistant's name can change, the user's own name,
-then the account step, which offers every model connection, then the shortcut, which is also the
-finish. The
-brain decides whether onboarding is owed and remembers which steps were completed (see
-[settings](settings.md)); the shell keeps nothing durable.
+The brain decides whether onboarding is owed and remembers which steps were completed (see
+[settings](settings.md)); the shell keeps nothing durable. GPUI opens the welcome under the
+dock, then asks for the user's name, an account connection and the shortcut. NativeShell
+currently mounts only the start of that flow.
+
+## NativeShell: Language and greeting
+
+An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
+on Language. English is the only choice. Continue opens the greeting, where the assistant's
+name uses the same validated settings save. Back returns to Language. There is no Continue to
+an unbuilt page and neither page records completion. Finish later, Escape and window Close
+put onboarding off for this shell process; a new launch returns to Language. Existing
+recorded GPUI progress is left intact.
+
+While Welcome owns the window, the peek, typing and Settings don't open over it. The window
+keeps its page through an ordinary reconnect; an old window or connection can't act on it.
+After erase, an ordinary Complete received before the settings snapshot appears inline on
+Language, including unconfirmed provider sign-outs and known other-profile entries left
+untouched. The receipt isn't stored on disk; leaving Language spends it for this shell, so
+Back or reconnect can't bring it back. Maintenance itself never mounts Welcome or displays an
+ordinary success notice. See [the NativeShell host](shell-nsh.md#delete-everything).
 
 ## Who owns what
 
@@ -89,7 +104,7 @@ flowchart TD
   bring the window to the front.
   It joins capture exclusion (`exclusion::Slot::Onboarding`), since it shows names.
 - **The account step** shows until Not now or Continue completes it; connecting alone doesn't, so
-  a window closed after connecting resumes there unless the profile is now in use. Its one button
+  a window closed after connecting resumes there when onboarding is still owed. Its one button
   reads Not now (ghost) until a model connection is usable (a complete `ChatGPT` account, or
   Claude Code `Ready`), then Continue. Focus goes to the window's root, so Enter starts nothing.
   Once a `ChatGPT` sign-in this window asked for completes, the plan line shows beside the button.
