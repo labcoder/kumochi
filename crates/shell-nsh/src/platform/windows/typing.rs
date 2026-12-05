@@ -662,15 +662,16 @@ impl Panel {
         }
     }
 
-    /// Escape in the mounted field closes the current opening only once its panel was shown. The
-    /// shell's reopen begins without a UI round trip, so an Escape the UI sent for the previous
-    /// opening can arrive after it; one sent for this opening follows its frame and shape answers,
-    /// which the engine handles only after draining the events queued before them.
+    /// Escape in the mounted field is reported for the current opening only once its panel was shown
+    /// and while it is not refused. The shell begins a reopen without a UI round trip, so an Escape
+    /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
+    /// no later than the turn after the frame answer, before it can poll the shape answer that shows
+    /// the panel.
     fn dismissed(&self, life: u64) {
         if self.window_life.get() == Some(life)
-            && !matches!(
+            && matches!(
                 self.admission.get(),
-                Admission::Placing | Admission::Shaping
+                Admission::Acquiring | Admission::Focusing | Admission::Confirming
             )
             && let Some(opening) = self.opening.get()
         {
