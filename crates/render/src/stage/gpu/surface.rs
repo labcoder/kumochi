@@ -185,10 +185,18 @@ impl Gpu {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         });
-        let samples = self
-            .live()
-            .and(made)
-            .inspect_err(|_| self.budget.refund(bytes))?;
+        let samples = match self.live().and(made) {
+            Ok(samples) => samples,
+            Err(failure) => {
+                self.budget.refund(bytes);
+                // A configure that met a loss may have left a swap chain the GPU still holds.
+                if failure == GpuFailure::Lost {
+                    mem::forget(surface);
+                    self.pin.pin();
+                }
+                return Err(failure);
+            }
+        };
         self.surfaces += 1;
         Ok(Surface {
             gpu: self.id,
@@ -295,10 +303,11 @@ impl Gpu {
     /// retired, reading the watch and polling without blocking up to 2,000 times a millisecond
     /// apart, about 2 s. A device still there owes the proof too: a removal just after a check
     /// that found it there would meet whatever its queue hadn't finished. A device lost at rest,
-    /// latched or as Direct3D reports it, is polled the same way, and its count retires at the
-    /// first read: the marker read before the loss proved its work done, and a removed device's
-    /// callbacks never run. Otherwise, once pinned, with the device lost and its rest not proved,
-    /// or with the polls run out, it forgets the surface, keeps its charge and pins the device.
+    /// latched or as Direct3D reports it, drops the surface at the first read, with no poll and
+    /// its count left unretired: the marker read before the loss proved its work done, and a
+    /// removed device's callbacks never run. Otherwise, once pinned, with the device lost and its
+    /// rest not proved, or with the polls run out, it forgets the surface, keeps its charge and
+    /// pins the device.
     ///
     /// # Errors
     /// Hands `surface` back untouched when another device made it.

@@ -254,7 +254,7 @@ fn work_handed_after_a_rest_is_unproved_and_a_removal_then_forgets_the_surface()
             assert_eq!(
                 (gpu.pinned(), gpu.spent()),
                 (true, false),
-                "work in flight at a loss poisons, as before, and the device is kept"
+                "work in flight at a loss pins, as before, and the device is kept"
             );
             gpu.release_built(built).expect("its own geometry");
         },
@@ -288,7 +288,7 @@ fn a_marker_reached_but_not_read_before_a_removal_proves_nothing() {
             );
             assert!(!gpu.rested(), "nothing read the marker as reached in time");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(gpu.pinned(), "and the release poisons");
+            assert!(gpu.pinned(), "and the release pins");
             gpu.release_built(built).expect("its own geometry");
         },
     );
@@ -443,7 +443,7 @@ fn a_draw_refused_after_the_take_discards_the_image_and_the_next_present_shows()
     );
     assert_eq!(surface.swap_chain()[0], presents, "nothing was presented");
     assert_eq!(gpu.submitted(), submitted, "nothing was submitted");
-    assert!(!gpu.pinned(), "a refusal on a valid device poisons nothing");
+    assert!(!gpu.pinned(), "a refusal on a valid device pins nothing");
     assert_eq!(
         gpu.present(&surface, &buf, &[&built], ORIGIN),
         Ok(ONE_DRAWN)
@@ -540,7 +540,7 @@ fn a_removal_nothing_has_seen_still_forgets_the_surface_at_release() {
             gpu.remove();
             assert!(!gpu.flagged(), "no call has seen the removal");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(gpu.pinned(), "Direct3D's own answer poisons");
+            assert!(gpu.pinned(), "Direct3D's own answer pins");
             gpu.release_built(built).expect("its own geometry");
         },
     );
@@ -569,16 +569,16 @@ fn a_destroyed_device_with_a_surface_configured_forgets_it_at_release() {
                 "the latch holds a loss Direct3D doesn't report"
             );
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(gpu.pinned(), "the latch alone poisons");
+            assert!(gpu.pinned(), "the latch alone pins");
             gpu.release_built(built).expect("its own geometry");
         },
     );
 }
 
 #[test]
-fn a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue() {
+fn a_panic_with_the_image_held_pins_the_surface_device_and_queue() {
     in_child(
-        "a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue",
+        "a_panic_with_the_image_held_pins_the_surface_device_and_queue",
         || {
             let mut gpu = software(BUDGET);
             let instance = gpu.instance();
@@ -617,9 +617,9 @@ fn a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue() {
 }
 
 #[test]
-fn a_submission_refused_with_a_surface_configured_poisons_and_the_release_forgets() {
+fn a_submission_refused_with_a_surface_configured_pins_and_the_release_forgets() {
     in_child(
-        "a_submission_refused_with_a_surface_configured_poisons_and_the_release_forgets",
+        "a_submission_refused_with_a_surface_configured_pins_and_the_release_forgets",
         || {
             let mut gpu = software(BUDGET);
             let visual = visual();
@@ -630,7 +630,7 @@ fn a_submission_refused_with_a_surface_configured_poisons_and_the_release_forget
                 gpu.draw(&doomed, &FrameBuf::new(), None, &[], ORIGIN),
                 Err(GpuFailure::Poisoned)
             );
-            assert!(gpu.pinned(), "an uncounted submission poisons");
+            assert!(gpu.pinned(), "an uncounted submission pins");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
             gpu.release_target(doomed).expect("its own target");
         },
@@ -655,18 +655,15 @@ fn a_submission_refused_before_any_surface_leaves_a_later_release_clean() {
         Ok(ONE_DRAWN)
     );
     assert_eq!(release(&mut gpu, surface), Released::Dropped);
-    assert!(
-        !gpu.pinned(),
-        "with no surface up, a refusal poisons nothing"
-    );
+    assert!(!gpu.pinned(), "with no surface up, a refusal pins nothing");
     gpu.release_built(built).expect("its own geometry");
     gpu.release_target(doomed).expect("its own target");
 }
 
 #[test]
-fn a_surface_dropped_without_release_poisons_and_every_entry_refuses() {
+fn a_surface_dropped_without_release_pins_and_every_entry_refuses() {
     in_child(
-        "a_surface_dropped_without_release_poisons_and_every_entry_refuses",
+        "a_surface_dropped_without_release_pins_and_every_entry_refuses",
         || {
             let mut gpu = software(BUDGET);
             let visual = visual();
@@ -720,7 +717,7 @@ fn a_release_whose_work_has_not_retired_forgets_the_surface_and_keeps_its_charge
                 charged,
                 "a forgotten surface keeps its charge"
             );
-            assert!(gpu.pinned(), "and poisons");
+            assert!(gpu.pinned(), "and pins");
         },
     );
 }
@@ -754,9 +751,9 @@ fn a_removed_device_s_fence_retires_nothing_and_its_poll_answers_lost() {
 }
 
 #[test]
-fn a_removal_before_a_configure_is_refused_with_nothing_charged() {
+fn a_removal_before_a_configure_is_refused_with_nothing_charged_and_pins() {
     in_child(
-        "a_removal_before_a_configure_is_refused_with_nothing_charged",
+        "a_removal_before_a_configure_is_refused_with_nothing_charged_and_pins",
         || {
             let mut gpu = software(BUDGET);
             let charged = gpu.charged();
@@ -764,13 +761,57 @@ fn a_removal_before_a_configure_is_refused_with_nothing_charged() {
             let visual = visual();
             assert_eq!(gpu.surface(&visual, [8, 8]).err(), Some(GpuFailure::Lost));
             assert_eq!(gpu.charged(), charged);
+            assert!(
+                gpu.pinned(),
+                "the swap chain the configure met the loss with is forgotten"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_loss_callback_that_polls_its_own_device_returns_and_a_wait_times_out() {
+    in_child(
+        "a_loss_callback_that_polls_its_own_device_returns_and_a_wait_times_out",
+        || {
+            let gpu = software(BUDGET);
+            let (seen, ran) = std::sync::mpsc::channel();
+            gpu.on_loss(move |device| {
+                drop(device.poll(wgpu::PollType::Poll));
+                seen.send(()).expect("the test holds the receiver");
+            });
+            gpu.remove();
+            gpu.step();
+            assert_eq!(ran.try_recv(), Ok(()), "the callback polled and returned");
+            let waited = gpu.wait();
+            assert!(
+                matches!(waited, Err(wgpu::PollError::Timeout)),
+                "a wait on the removed device times out, not completes or aborts: {waited:?}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_device_dropped_before_its_surface_is_retained_once() {
+    in_child(
+        "a_device_dropped_before_its_surface_is_retained_once",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            rest(&mut gpu);
+            drop(gpu);
+            assert_eq!(Gpu::retained(), 1, "a device still holding a surface");
+            drop(surface);
+            assert_eq!(Gpu::retained(), 1, "counted once");
         },
     );
 }
 
 /// Opens a device with a 2048 by 2048 surface, presents one frame and removes the device at once,
-/// while the software renderer is still running the frame, then gives everything back and drops
-/// the device. Whether a device opened.
+/// with the frame's rest unproved (the software renderer may still be running it), then gives
+/// everything back and drops the device. Whether a device opened.
 fn strand_mid_frame() -> bool {
     let Ok(mut gpu) = Gpu::software(GPU_BUDGET) else {
         return false;

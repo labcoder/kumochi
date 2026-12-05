@@ -1393,9 +1393,8 @@ fn unasked(rig: &mut Rig) -> Option<Woke> {
     woke
 }
 
-/// Opens a host, for which the stage has to open a new device, as Direct3D 12 does only once
-/// nothing holds the removed one, and presents one picture: one answer, and the new swap chain's
-/// one present.
+/// Opens a host, for which the stage has to open a new device beside the retained removed one,
+/// and presents one picture: one answer, and the new swap chain's one present.
 #[cfg(windows)]
 fn redraws(rig: &mut Rig) {
     let (next, _) = open(rig);

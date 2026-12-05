@@ -904,8 +904,18 @@ impl Device {
         // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
         // index is: that is a loss, never completion, so nothing is retired or released while
         // the GPU (or the software renderer's threads) may still be running it.
+        // The loss callback is handed back to run with nothing locked, as destroy's is.
         if current_finished_submission == hal::FenceValue::MAX {
-            self.lose("the device was removed");
+            self.valid.store(false, Ordering::Release);
+            if let Some(closure) = self.device_lost_closure.lock().take() {
+                user_closures
+                    .device_lost_invocations
+                    .push(DeviceLostInvocation {
+                        closure,
+                        reason: DeviceLostReason::Unknown,
+                        message: String::from("the device was removed"),
+                    });
+            }
             return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
         }
 
@@ -5163,6 +5173,8 @@ impl Device {
                         // https://github.com/gfx-rs/wgpu/issues/7363
                     }
                     Err(e) => {
+                        // A loss hands back its callback; nothing is locked here.
+                        user_callbacks.fire();
                         break 'error e.into();
                     }
                 }

@@ -1866,15 +1866,19 @@ impl Global {
         api_log!("Device::poll {poll_type:?}");
 
         let device = self.hub.devices.get(device_id);
+        let nonblocking = matches!(poll_type, wgt::PollType::Poll);
 
         let (closures, result) = device.poll_and_return_closures(poll_type);
 
         closures.fire();
 
-        // A lost device has run its loss callback; its poll reports nothing done rather than an
-        // error wgpu treats as fatal.
+        // A lost device has run its loss callback. Its poll reports nothing done, and its wait
+        // times out, rather than failing with an error wgpu treats as fatal.
         match result {
-            Err(WaitIdleError::Device(DeviceError::Lost)) => Ok(wgt::PollStatus::Poll),
+            Err(WaitIdleError::Device(DeviceError::Lost)) if nonblocking => {
+                Ok(wgt::PollStatus::Poll)
+            }
+            Err(WaitIdleError::Device(DeviceError::Lost)) => Err(WaitIdleError::Timeout),
             result => result,
         }
     }

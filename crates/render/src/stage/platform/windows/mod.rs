@@ -125,8 +125,13 @@ pub(crate) fn surface(
 
 /// The folder of the system's own `D3D12Core.dll` and the SDK version it exports: what wgpu's
 /// independent-device factory loads, so no runtime ships with the app. None when the system has
-/// no such runtime.
+/// no such runtime. Read once: the probe keeps the runtime loaded for the process.
 pub(crate) fn system_runtime() -> Option<(String, u32)> {
+    static RUNTIME: std::sync::OnceLock<Option<(String, u32)>> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(probe_runtime).clone()
+}
+
+fn probe_runtime() -> Option<(String, u32)> {
     let mut folder = [0u16; 260];
     // SAFETY: the buffer is writable and its length is passed with it.
     let len = unsafe { GetSystemDirectoryW(Some(&mut folder)) };

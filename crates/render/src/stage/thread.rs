@@ -413,8 +413,8 @@ impl Stage {
     }
 
     /// A surface on the kept device, or on a new one. A kept device lost at rest is dropped
-    /// first, while its proof still stands: a configure would hand it work, fail and leave it
-    /// kept for good.
+    /// first, while its proof still stands: a configure would hand it work and fail, and the
+    /// device would then be retained instead of torn down.
     fn surface(&mut self, window: &Window, size: [u32; 2]) -> Result<Surface, GpuFailure> {
         self.shed();
         let gpu = match &mut self.gpu {

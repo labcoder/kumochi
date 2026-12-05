@@ -594,12 +594,13 @@ impl Drop for Uncounted<'_> {
     }
 }
 
-/// A device is torn down only at proved rest, read first if it isn't yet: a removal after that
-/// read meets nothing in flight. One pinned, or whose rest can't be proved, is retained for the
-/// process with its watch, so nothing frees what its queue may still be running, and counted.
+/// A device is torn down only at proved rest with no surface left on it, read first if it isn't
+/// yet: a removal after that read meets nothing in flight. One pinned, still holding a surface,
+/// or whose rest can't be proved, is retained for the process with its watch, so nothing frees
+/// what its queue may still be running, and counted once.
 impl Drop for Gpu {
     fn drop(&mut self) {
-        if self.pin.pinned() || !self.prove_rest(surface::POLLS) {
+        if self.pin.pinned() || self.surfaces != 0 || !self.prove_rest(surface::POLLS) {
             self.pin.pin();
             mem::forget(self.watch.take());
             let count = if self.independent { 1 } else { ABANDONED + 1 };
@@ -901,11 +902,6 @@ fn stage<const N: usize>(
     Some(())
 }
 
-/// Runs `create` in error scopes for validation and memory.
-///
-/// # Errors
-/// [`GpuFailure::Refused`] when either caught an error, [`GpuFailure::NoDevice`] when wgpu
-/// didn't answer at once.
 /// The instance and adapter a device opens on, and whether its devices are independent of every
 /// other device in the process, so a new one opens while a removed one is retained. The system
 /// runtime's independent-device factory comes first. The singleton path is the fallback only
@@ -953,6 +949,11 @@ fn adapter(
     }
 }
 
+/// Runs `create` in error scopes for validation and memory.
+///
+/// # Errors
+/// [`GpuFailure::Refused`] when either caught an error, [`GpuFailure::NoDevice`] when wgpu
+/// didn't answer at once.
 fn scoped<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, GpuFailure> {
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let valid = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1063,14 +1064,24 @@ impl Gpu {
         self.lost.load(Ordering::Acquire)
     }
 
-    /// Waits up to ten seconds for every submission, running its work-done callback. Test only:
-    /// a waiting poll panics on a device error.
+    /// Waits up to ten seconds for every submission, running its work-done callback. Test only.
     pub(crate) fn settle(&self) {
-        let wait = wgpu::PollType::Wait {
+        self.wait().expect("the submitted work finishes");
+    }
+
+    /// One wait of up to ten seconds for every submission. Test only.
+    pub(crate) fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        self.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(std::time::Duration::from_secs(10)),
-        };
-        self.device.poll(wait).expect("the submitted work finishes");
+        })
+    }
+
+    /// Replaces the loss callback with `then`, handed the device. Test only.
+    pub(crate) fn on_loss(&self, then: impl Fn(&wgpu::Device) + Send + Sync + 'static) {
+        let device = self.device.clone();
+        self.device
+            .set_device_lost_callback(move |_, _| then(&device));
     }
 
     /// The resolved image's pixels, row by row, each as its four bytes `[B, G, R, A]`. Test only:
