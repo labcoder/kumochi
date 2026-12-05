@@ -18,9 +18,14 @@ mod model;
 mod options;
 mod saves;
 mod voice;
+mod voice_section;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
+pub use voice_section::{
+    Microphone, MicrophoneDevice, VoiceHost, VoiceModel, VoicePlatformAction, VoicePreference,
+    VoiceSection,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {

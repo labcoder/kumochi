@@ -539,6 +539,38 @@ no shell is connected, and Quit and close write what's left before they end.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
 
+## Voice section
+
+`shell-core::settings::Settings::voice_section` projects the saved choices and the current
+brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
+policy. All three retain the ordered Settings answer, pending and refusal behavior.
+
+Hearing you and Talking back read their exact installed model-file sizes from the shared
+catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
+downloading. The view passes the offered intent to `Save::Voice`; install and retry use
+`InstallVoice` so the existing downloader can reuse verified files and resume a partial.
+Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
+it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
+Neither waits on the shell thread, and the row never infers completion from a request answer.
+
+A lost brain link clears the live state and sends no settings command. With the link up, a
+host-reported loss of Internet suppresses install and retry but not inspecting progress,
+cancelling, loading installed speech input, or removing an installed part. If reachability
+is unknown, an explicit install can still try and report the brain's actual failure. The
+host can use OS reachability; it never probes a remote endpoint for this section.
+
+The host supplies observations for microphone devices, permission and sample availability.
+Use stable device IDs, not list positions, and pass an action through a fresh section at
+dispatch. Only a blocked Windows microphone offers `OpenMicrophonePrivacy`; the Windows host
+handles it with `ms-settings:privacy-microphone`. Choosing a microphone is a local host
+action. Play requests the single Juniper sample from the host only when Talking back is
+ready and playback is available, independently of Speak answers aloud. These typed host
+actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
+The NativeShell mount owns those adapters, including keeping device work and playback off
+the UI thread.
+
 ## NativeShell appearance
 
 NativeShell saves Look and Backdrop independently and renders only confirmed settings. An
