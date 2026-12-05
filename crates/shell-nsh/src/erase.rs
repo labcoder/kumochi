@@ -383,8 +383,10 @@ pub(crate) fn content(
                                     Size::LeadingHeading,
                                 ))
                                 .child(appearance_section(screen, appearance, tell))
-                                .child(privacy(screen, move || {
-                                    consent.set(screen.with(|screen| screen.opening));
+                                .child(dynamic(move || {
+                                    privacy(screen, move || {
+                                        consent.set(screen.with(|screen| screen.opening));
+                                    })
                                 }))
                                 .into_element(),
                         }
@@ -406,8 +408,13 @@ fn appearance_section(
     tell: impl Fn(Press) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let opening = screen.with(|screen| screen.opening);
+    let window = screen.with_untracked(|screen| screen.window);
     let save = move |change| {
+        let opening = screen.with_untracked(|screen| {
+            screen
+                .opening
+                .filter(|_| screen.window == window && screen.appearance_ready)
+        });
         if let Some(opening) = opening {
             tell(Press::Appearance { opening, change });
         }
@@ -473,7 +480,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .gap(px(8.0))
+                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                 .children(choices.into_iter().map(|(value, text)| {
                     let save = save.clone();
                     let disabled = move || screen.with(|screen| !screen.appearance_ready);

@@ -194,6 +194,11 @@ pub const SESSION_LOCK: &str = "session.lock";
 /// The user's settings, in the [`DATA_DIR`] folder under `%APPDATA%`.
 pub const CONFIG_FILE: &str = "config.toml";
 
+/// Top-level marker for the settings file shared by the brain and fixture producers.
+pub const SETTINGS_FORMAT_KEY: &str = "settings_format";
+/// The only settings format normal startup will admit.
+pub const SETTINGS_FORMAT_VERSION: i64 = 1;
+
 /// Log file name prefixes; the appender adds the date. Neither may start with the other, because
 /// the appender prunes old files by prefix and would count the other process's logs.
 pub const BRAIN_LOG: &str = "kumochi-brain";

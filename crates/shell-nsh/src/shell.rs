@@ -912,7 +912,7 @@ impl Shell {
                     announce::StatusEvent::Completion(session.generation(), completed.id)
                 }),
             (Text::PeekShortcutFailed, _) => Some(announce::StatusEvent::ShortcutFailed),
-            (word @ (Text::Failed | Text::PeekStoreFull), _) => {
+            (word @ (Text::Failed | Text::PeekStoreFull | Text::SettingsFormat), _) => {
                 Some(announce::StatusEvent::LinkFailure(word))
             }
             (_, Run::Failed(_)) if key.is_failure() => {

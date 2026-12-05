@@ -182,6 +182,7 @@ pub struct Settings {
     stt_send_failed: bool,
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
+    appearance_send_failed: bool,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
     /// The newest default model sent and not yet answered.
@@ -306,12 +307,8 @@ impl Settings {
     }
 
     /// A refusal for an appearance save, not an account or another settings operation.
-    pub fn appearance_error(&self) -> Option<&UserError> {
-        if matches!(self.notice_slot, Some(Slot::Appearance(_))) {
-            self.notice()
-        } else {
-            None
-        }
+    pub fn appearance_not_saved(&self) -> bool {
+        self.appearance_send_failed || matches!(self.notice_slot, Some(Slot::Appearance(_)))
     }
 
     pub fn dock_notice(&self) -> Option<Text> {
@@ -540,7 +537,11 @@ impl Settings {
                 }
                 _ => None,
             });
-        if latest.unwrap_or(saved) == change || !send(op) {
+        if latest.unwrap_or(saved) == change {
+            return false;
+        }
+        self.appearance_send_failed = !send(op);
+        if self.appearance_send_failed {
             return false;
         }
         self.pending.push_back(Pending {
@@ -745,6 +746,7 @@ impl Settings {
         self.stt_send_failed = false;
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
+        self.appearance_send_failed = false;
         self.pending.clear();
         self.models.clear();
         self.model_queued = None;

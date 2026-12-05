@@ -278,8 +278,19 @@ impl Folders {
         for folder in [&local, &settings] {
             fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
         }
-        fs::write(settings.join(CONFIG_FILE), SETTINGS).context("writing the gate settings")?;
-        Ok(Self { local, roaming })
+        let folders = Self { local, roaming };
+        folders.write_settings(SETTINGS)?;
+        Ok(folders)
+    }
+
+    fn write_settings(&self, text: &str) -> Result<()> {
+        use kumochi_protocol::constants::{SETTINGS_FORMAT_KEY, SETTINGS_FORMAT_VERSION};
+
+        fs::write(
+            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
+            format!("{SETTINGS_FORMAT_KEY} = {SETTINGS_FORMAT_VERSION}\n{text}"),
+        )
+        .context("writing the gate settings")
     }
 
     /// The launch's own voice models folder, under its local half.
@@ -292,48 +303,36 @@ impl Folders {
     /// Lists speech input as installed with Hold to talk on, so the brain loads the model the run
     /// placed in [`Self::models`] at start.
     pub(crate) fn install_speech_input(&self) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            format!(
-                "{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\nhold_to_talk = true\n",
-                kumochi_protocol::voice::VoicePart::SpeechInput.dir()
-            ),
-        )
-        .context("writing the gate settings")
+        self.write_settings(&format!(
+            "{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\nhold_to_talk = true\n",
+            kumochi_protocol::voice::VoicePart::SpeechInput.dir()
+        ))
     }
 
     /// Makes the drawing replay the default, caps frames at `max_frame_rate` and lists spoken
     /// replies as installed with talk-back on, so the brain loads the voice the run placed in
     /// [`Self::models`] and speaks the narrated replay.
     pub(crate) fn narrate_drawing(&self, max_frame_rate: u16) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            format!(
+        self.write_settings(
+            &format!(
                 "default_model = {{ connection = \"ChatGpt\", model = \"draw-replay\", effort = \"Low\" }}\nmax_frame_rate = {max_frame_rate}\n{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\ntalk_back = true\n",
                 kumochi_protocol::voice::VoicePart::SpokenReplies.dir()
             ),
         )
-        .context("writing the gate settings")
     }
 
     /// Leaves onboarding owed, so the shell opens the onboarding window at start.
     pub(crate) fn owe_onboarding(&self) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            OWING_ONBOARDING,
-        )
-        .context("writing the gate settings")
+        self.write_settings(OWING_ONBOARDING)
     }
 
     /// Makes `model` on `connection` the default, at low effort.
     pub(crate) fn choose_model(&self, connection: &str, model: &str) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            format!(
+        self.write_settings(
+            &format!(
                 "default_model = {{ connection = \"{connection}\", model = \"{model}\", effort = \"Low\" }}\n{SETTINGS}"
             ),
         )
-        .context("writing the gate settings")
     }
 
     /// Points `command`'s data and settings folders here through the override pair. It leaves
@@ -1079,7 +1078,7 @@ mod tests {
         let folders = Folders::create(&dir).expect("folders");
         assert_eq!(
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "onboarded = true\n\n[claude_code]\nenabled = false\n"
+            "settings_format = 1\nonboarded = true\n\n[claude_code]\nenabled = false\n"
         );
         assert!(dir.join("local").is_dir());
         let mut command = Command::new("unused");
@@ -1102,13 +1101,13 @@ mod tests {
             .expect("a default model");
         assert_eq!(
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "default_model = { connection = \"AnthropicKey\", model = \"claude-haiku-5-5\", \
+            "settings_format = 1\ndefault_model = { connection = \"AnthropicKey\", model = \"claude-haiku-5-5\", \
              effort = \"Low\" }\nonboarded = true\n\n[claude_code]\nenabled = false\n"
         );
         folders.install_speech_input().expect("speech input listed");
         assert_eq!(
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "onboarded = true\n\n[claude_code]\nenabled = false\n\n[voice]\n\
+            "settings_format = 1\nonboarded = true\n\n[claude_code]\nenabled = false\n\n[voice]\n\
              installed = [\"speech-input\"]\nhold_to_talk = true\n"
         );
         folders
@@ -1122,6 +1121,7 @@ mod tests {
         assert_eq!(
             settings,
             toml::toml! {
+                settings_format = 1
                 default_model = { connection = "ChatGpt", model = "draw-replay", effort = "Low" }
                 max_frame_rate = 60
                 onboarded = true
@@ -1135,7 +1135,7 @@ mod tests {
         folders.owe_onboarding().expect("owing onboarding");
         assert_eq!(
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "[claude_code]\nenabled = false\n"
+            "settings_format = 1\n[claude_code]\nenabled = false\n"
         );
     }
 

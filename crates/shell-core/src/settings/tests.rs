@@ -65,20 +65,27 @@ fn appearance_saves_follow_their_own_pending_field_and_an_unsolicited_view_is_no
     state.set_view(saved.clone(), Update::SpokenRepliesDefaulted);
     state.error(UserError::new(ErrorKey::SettingsRefused, vec![], vec![]).unwrap());
     state.set_view(saved.clone(), Update::Answer);
-    assert_eq!(
-        state.appearance_error().map(UserError::key),
-        Some(ErrorKey::SettingsRefused)
-    );
+    assert!(state.appearance_not_saved());
     let mut after_backdrop = saved;
     after_backdrop.appearance.backdrop = Backdrop::Solid;
     state.set_view(after_backdrop.clone(), Update::Answer);
-    assert_eq!(
-        state.appearance_error().map(UserError::key),
-        Some(ErrorKey::SettingsRefused)
-    );
+    assert!(state.appearance_not_saved());
     state.set_view(after_backdrop, Update::Answer);
     assert_eq!(state.view().unwrap().appearance.backdrop, Backdrop::Solid);
-    assert_eq!(state.appearance_error(), None);
+    assert!(!state.appearance_not_saved());
+}
+
+#[test]
+fn an_appearance_send_refusal_is_visible_and_keeps_the_confirmed_value() {
+    use super::AppearanceChange;
+    use kumochi_protocol::message::Look;
+
+    let mut state = connected();
+    assert!(!state.send_appearance(AppearanceChange::Look(Look::Day), |_| false));
+    assert!(state.appearance_not_saved());
+    assert_eq!(state.view().unwrap().appearance.look, Look::MatchSystem);
+    assert!(state.send_appearance(AppearanceChange::Look(Look::Day), |_| true));
+    assert!(!state.appearance_not_saved());
 }
 
 #[test]

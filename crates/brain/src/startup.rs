@@ -62,6 +62,7 @@ struct Stages {
     profile: Option<Arc<SessionLock>>,
     /// A store may have opened for these stages, whether or not one is still here.
     acquired: bool,
+    settings_unconfirmed: bool,
     /// The issue sessions reserved so far, which the Brain goes on from.
     epochs: crate::runtime::IssueEpochs,
 }
@@ -479,7 +480,11 @@ impl Stages {
         Shutdown {
             quit: None,
             store,
-            settings: Stage::Confirmed,
+            settings: if self.settings_unconfirmed {
+                Stage::Unconfirmed
+            } else {
+                Stage::Confirmed
+            },
             claude: Stage::Confirmed,
             account,
         }

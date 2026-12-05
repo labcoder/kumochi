@@ -90,6 +90,7 @@ or cancel it. The draft stays there. While Settings is open, the status panel is
 close Settings to reach Retry. Retry and Quit are also in the dock's native menu.
 
 If the dock says **Check settings**, open Settings for the full explanation. A successful retry
-of the field that failed clears that notice. If the settings file can't be read, repair or
-delete `config.toml` in `%APPDATA%\Kumochi` and restart the app. Debug builds use
+of the field that failed clears that notice. If the settings file can't be read, preserve it
+and restore a compatible copy before restarting. Do not delete `config.toml` from an
+existing profile. Debug builds use
 `%APPDATA%\Kumochi Dev`, separate from an installed copy.

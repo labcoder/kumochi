@@ -219,7 +219,7 @@ impl Shell {
         };
         let assistant = self.prefs.value(Field::Assistant);
         let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
-        let appearance_error = self.prefs.appearance_error().is_some();
+        let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
             && old.status == status

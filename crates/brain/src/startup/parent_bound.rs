@@ -300,7 +300,11 @@ impl<S: InstanceStore> Root<S> {
             .as_ref()
             .expect("admission holds the attempt before any stage starts")
             .custody();
-        let opened = pre.open(custody, &mut self.stages.acquired)?;
+        let opened = pre
+            .open(custody, &mut self.stages.acquired)
+            .inspect_err(|error| {
+                self.stages.settings_unconfirmed = matches!(error, BrainError::SettingsUnconfirmed);
+            })?;
         self.stages
             .start(
                 opened,
