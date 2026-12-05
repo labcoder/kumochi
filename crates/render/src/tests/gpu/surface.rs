@@ -29,6 +29,14 @@ const ONE_DRAWN: Drawn = Drawn {
     unbuilt: 0,
 };
 
+#[test]
+fn a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy() {
+    in_child(
+        "a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy",
+        crate::stage::assert_lost_shader_allocations,
+    );
+}
+
 /// Runs `case` when this is the copy, or else runs test `name` alone in a copy and checks that
 /// exactly that one test ran and passed within the deadline. The parent holds the device lock
 /// while the copy runs, so device work takes turns.

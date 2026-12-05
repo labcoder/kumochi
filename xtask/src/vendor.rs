@@ -2,7 +2,7 @@
 //! there. A dependency bump that asks for another version leaves the `[patch.crates-io]` entry
 //! unused, and Cargo only warns, so the patched behavior would quietly disappear. A crate that
 //! records its changes as `patch.diff`, a unified diff against the published crate, also fails
-//! unless that diff still applies in reverse to the copy, and wgpu-core fails without its record.
+//! unless that diff still applies in reverse to the copy; the GPU recovery patches require theirs.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub(crate) fn run() -> Result<()> {
         let (name, version) = package_id(&manifest)
             .with_context(|| format!("{} names no package and version", manifest_path.display()))?;
         // GPUI's Linux back end locks wgpu-core 30 too, so the bare name would be ambiguous.
-        let spec = if name == RECORDED {
+        let spec = if name == "wgpu-core" {
             format!("{name}@{version}")
         } else {
             name.to_owned()
@@ -72,8 +72,8 @@ pub(crate) fn run() -> Result<()> {
 /// The vendored crate's changes over the published one, as a unified diff with paths from its root.
 const PATCH: &str = "patch.diff";
 
-/// The crate vendored for its recorded fix, so a copy without `patch.diff` has lost the fix.
-const RECORDED: &str = "wgpu-core";
+/// A copy without `patch.diff` has lost its recovery fix's record.
+const RECORDED: &[&str] = &["wgpu-core", "nsh-engine", "nsh-platform-windows"];
 
 /// Whether `dir`, the copy of `name`, records its changes, failing when the record no longer
 /// applies in reverse, as when a recorded change is undone or edited, or when [`RECORDED`]'s
@@ -82,7 +82,7 @@ fn recorded_changes_apply(root: &Path, dir: &Path, name: &str) -> Result<bool> {
     let patch = dir.join(PATCH);
     if !patch.exists() {
         ensure!(
-            name != RECORDED,
+            !RECORDED.contains(&name),
             "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
             dir.display()
         );
@@ -239,14 +239,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("vendor-required-{}", std::process::id()));
         let dir = root.join("vendor").join("crate");
         std::fs::create_dir_all(&dir).expect("a scratch crate");
-        let missing = recorded_changes_apply(&root, &dir, RECORDED).expect_err("a missing record");
-        assert_eq!(
-            missing.to_string(),
-            format!(
-                "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
-                dir.display()
-            )
-        );
+        for name in RECORDED {
+            let missing = recorded_changes_apply(&root, &dir, name).expect_err("a missing record");
+            assert_eq!(
+                missing.to_string(),
+                format!(
+                    "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
+                    dir.display()
+                )
+            );
+        }
         assert!(!recorded_changes_apply(&root, &dir, "crate").expect("an optional record"));
         std::fs::remove_dir_all(&root).expect("the scratch crate goes");
     }

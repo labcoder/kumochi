@@ -8,17 +8,21 @@ use super::ready;
 /// pinned revision (Direct3D 12, low power, its limits and memory hint), with one pipeline drawn
 /// once, so the runtime, driver and compiler state the shell's shader Kumo loads is already here.
 pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
+    shader_device_on(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        ..Default::default()
+    })
+}
+
+fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         flags: wgpu::InstanceFlags::empty(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        ..wgpu::RequestAdapterOptions::default()
-    }))
-    .and_then(Result::ok)
-    .expect("an adapter");
+    let adapter = ready(instance.request_adapter(options))
+        .and_then(Result::ok)
+        .expect("an adapter");
     let required_limits = wgpu::Limits {
         max_non_sampler_bindings: 65_536,
         ..wgpu::Limits::downlevel_webgl2_defaults()
@@ -101,4 +105,57 @@ pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
         .poll(wait)
         .expect("the shader device's frame finishes");
     (device, queue)
+}
+
+pub(crate) fn assert_lost_shader_allocations() {
+    let (device, queue) = shader_device_on(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    });
+    let allocated = || {
+        device
+            .generate_allocator_report()
+            .expect("a Direct3D 12 allocator")
+            .total_allocated_bytes
+    };
+    let before = allocated();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 65_536,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut watch = super::Watch::new(&device).expect("a live device");
+    let gate = watch.hold(&device);
+    queue.write_buffer(&buffer, 0, &[9, 5, 2, 7]);
+    queue.submit([]);
+    let (done, completion) = std::sync::mpsc::channel();
+    queue.on_submitted_work_done(move || {
+        done.send(()).expect("the test still receives");
+    });
+    assert!(watch.mark(), "the live queue accepts the private marker");
+    assert_eq!(watch.reached(), Some(false), "the gate holds the copy");
+    gate.open();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while watch.reached() == Some(false) && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    // Only the test knows the copy finished: even the old allocator can safely release it.
+    assert_eq!(watch.reached(), Some(true), "the copy finished on the GPU");
+    let with_copy = allocated();
+    assert!(with_copy > before, "the copy owns GPU allocations");
+    super::platform::remove(&device);
+    drop(queue);
+    assert_eq!(
+        completion.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected),
+        "device loss drops the callback without reporting completion"
+    );
+    assert_eq!(allocated(), with_copy, "loss is not retirement");
+    buffer.destroy();
+    assert_eq!(
+        allocated(),
+        with_copy,
+        "destroy transfers the raw allocation"
+    );
 }

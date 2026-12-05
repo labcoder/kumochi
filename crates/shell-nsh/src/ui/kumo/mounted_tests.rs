@@ -236,6 +236,33 @@ fn announcements(items: &[MountItem]) -> Vec<&str> {
 }
 
 #[test]
+fn a_shader_refused_after_mount_shows_the_plain_body_and_both_eyes() {
+    let (mut peek, first) = mount("ready", &[]);
+    assert!(matches!(layers(&first).as_slice(), [Some(_)]));
+    peek.core.set_environment(nsh_core::element::Environment {
+        shaders: false,
+        ..Default::default()
+    });
+    let next = peek.step();
+    let fills: Vec<_> = next
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewStyle { style, .. } if style.background_color.0 & 0xff != 0 => {
+                assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits());
+                Some(style.background_color)
+            }
+            _ => None,
+        })
+        .collect();
+    let [body, rest @ .., left, right] = fills.as_slice() else {
+        panic!("the plain pose is mounted in the same commit as the refusal");
+    };
+    assert_eq!(rest, [*body; 3]);
+    assert_eq!(left, right);
+    assert_ne!(body, left);
+}
+
+#[test]
 fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
     let fills = |preset| {
         let (_, items) = mount(preset, &[]);

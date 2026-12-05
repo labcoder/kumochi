@@ -33,7 +33,7 @@ use std::{
 pub use draw::{Drawn, View};
 pub use label::Page;
 #[cfg(all(test, windows))]
-pub(crate) use shader::shader_device;
+pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
