@@ -142,7 +142,12 @@ list the same names, or when Dusk and Day don't define the same names. They chec
 values against the design, not every one.
 
 The dock's pill takes the opaque `background` and Kumo's five tones draw the cloud on the peek.
-The dock follows the system appearance.
+Tray **Settings… → Appearance** saves Look in the brain. The initial ordinary settings
+snapshot, accepted answers and reconnect snapshots use the same generation-checked path.
+The application root passes the saved Look to NativeShell's live color-scheme action, which
+updates the window surface, including any open Settings window and typing panel. Returning to
+Match system restores live system theme tracking. Gate capture presets can override display,
+but never write the choices to disk.
 
 ### The backdrop
 
@@ -159,11 +164,11 @@ is three quarters of `foreground`: composited from the tokens, `muted-foreground
 
 The root owns three values:
 
-- `requested`: the person's choice. Today only a Gate preset's `solid` option writes it. The
-  live preference, its storage and the Backdrop choice in the panel belong to the theme
-  preference work.
+- `requested`: the last confirmed choice from the brain, shared with the Settings window.
 - `drawable`: the richest backdrop the system can draw now. It starts at Solid.
-- `backdrop`: `requested.within(drawable)`, which the ground reads.
+- `backdrop`: the requested material limited to what is drawable, which the ground reads.
+  If Blurred is unavailable, Settings hides its Backdrop row and the card is Solid without
+  changing the saved choice. The pill and the Settings page remain opaque.
 
 The ground's colour and its backdrop are reactive props, so a change repaints an open peek or
 panel in place.
@@ -990,8 +995,8 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 ## Delete everything
 
 The app window (`erase.rs`, id `app`) is a normal, resizable window with a taskbar entry and a
-520 by 480 minimum. It is the smallest Settings host Delete everything needs: one page with
-Settings → Privacy's "Your data" group, and the maintenance page. The tray's **Settings…** opens
+520 by 480 minimum. The app window hosts Appearance and Settings → Privacy's "Your data"
+group, as well as the maintenance page. The tray's **Settings…** opens
 it. The panel has no Settings tab yet, and there is no Welcome: NativeShell has no onboarding, so
 the one-time Complete notice that shell-core keeps (`Runs::erase_notice`) has nowhere to show
 until it does. Activation waits on that too.

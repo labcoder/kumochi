@@ -1,4 +1,4 @@
-// Modified for Kumochi: reports a lost device instead of panicking (docs/development/render.md).
+// Modified for Kumochi: reports a lost device instead of panicking, and keeps a failed submission's work (docs/development/render.md).
 use alloc::{boxed::Box, string::ToString, sync::Arc, vec, vec::Vec};
 use core::{
     iter,
@@ -1200,6 +1200,7 @@ impl Queue {
         api_log!("Queue::submit");
 
         let submit_index;
+        let mut lost_closures = crate::device::UserClosures::default();
 
         let res = 'error: {
             let snatch_guard = self.device.snatchable_lock.read();
@@ -1454,10 +1455,16 @@ impl Queue {
                         &submit_surface_textures,
                         (fence.as_mut(), submit_index),
                     )
-                }
-                .map_err(|e| self.device.handle_hal_error(e))
-                {
-                    break 'error Err(e.into());
+                } {
+                    // Direct3D 12 executes the lists before its one fallible step, the signal: a
+                    // failed submit may leave the work running, so nothing it reads is freed, and
+                    // the loss callback waits until nothing is locked.
+                    if self.device.backend() == wgt::Backend::Dx12 {
+                        mem::forget(active_executions);
+                        self.device.lose_deferred(&mut lost_closures, &e.to_string());
+                        break 'error Err(DeviceError::from_hal(e).into());
+                    }
+                    break 'error Err(self.device.handle_hal_error(e).into());
                 }
 
                 drop(command_index_guard);
@@ -1488,7 +1495,10 @@ impl Queue {
                         wgt::PollStatus::QueueEmpty | wgt::PollStatus::Poll
                     ));
                 }
-                Err(WaitIdleError::Device(err)) => break 'error Err(QueueSubmitError::Queue(err)),
+                Err(WaitIdleError::Device(err)) => {
+                    lost_closures = closures;
+                    break 'error Err(QueueSubmitError::Queue(err));
+                }
                 Err(WaitIdleError::WrongSubmissionIndex(..)) => {
                     unreachable!("Cannot get WrongSubmissionIndex from Poll")
                 }
@@ -1500,7 +1510,10 @@ impl Queue {
 
         let callbacks = match res {
             Ok(ok) => ok,
-            Err(e) => return Err((submit_index, e)),
+            Err(e) => {
+                lost_closures.fire();
+                return Err((submit_index, e));
+            }
         };
 
         // the closures should execute with nothing locked!

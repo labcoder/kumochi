@@ -349,7 +349,7 @@ mod tests {
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
-        core.set_appearance(Look::Day.appearance());
+        core.set_appearance(crate::ui::theme::appearance(Look::Day));
         core.mount_root(&Root::new::<Composer>(|| ()));
         let initial = core.commit().expect("the composer mounted");
         let fields: Vec<_> = initial
@@ -432,7 +432,7 @@ mod tests {
                     ..Default::default()
                 });
                 core.set_tokens(palette::tokens().expect("the product theme"));
-                core.set_appearance(look.appearance());
+                core.set_appearance(crate::ui::theme::appearance(look));
                 core.mount_root(&Root::new::<Composer>(|| ()));
                 let items = core.commit().expect("the field mounted").items;
                 let (id, config) = items

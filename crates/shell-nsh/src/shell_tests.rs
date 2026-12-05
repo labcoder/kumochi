@@ -531,6 +531,7 @@ pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent 
             screen_holds: DEFAULT_SCREEN_HOLDS,
             show_screen: DEFAULT_SHOW_SCREEN,
             shortcut: ShortcutView::Default,
+            appearance: kumochi_protocol::message::AppearanceSettings::default(),
         },
         answer: false,
     }
@@ -645,7 +646,9 @@ fn owed(shell: &mut Shell) -> Vec<String> {
         .filter(|owed| {
             !matches!(
                 owed,
-                Owed::Next(Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_))
+                Owed::Next(
+                    Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_) | Next::Appearance(_)
+                )
             )
         })
         .map(|owed| match owed {
@@ -670,6 +673,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
             Owed::Next(Next::Announce(_)) => "announce".to_owned(),
             Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),
+            Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
         })
         .collect()
 }

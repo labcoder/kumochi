@@ -532,6 +532,7 @@ impl Panel {
         // frame, which it paints before it reports the first state.
         let adopted = move || JsonValue::Bool(window.state().is_some());
         let admitted = Rc::clone(self);
+        let escaped = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()

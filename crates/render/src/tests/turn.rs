@@ -29,9 +29,8 @@ use windows::Win32::Foundation::HWND;
 
 use super::{FAMILY, filler};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId, Open,
-    OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown,
-    SubmissionId, Tick,
+    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostId, Open, Opened,
+    Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{Control, Signal, Stage, Submission, Timer, Turn, fresh, queues},
@@ -310,8 +309,8 @@ fn every_control_taken_gets_one_report_in_the_order_sent() {
     #[cfg(windows)]
     let result = Ok(rig.stage.window().expect("a live host").opened());
     #[cfg(not(windows))]
-    let result = Err(OpenFailure {
-        kind: HostFailure::Window,
+    let result = Err(crate::OpenFailure {
+        kind: crate::HostFailure::Window,
         gone: true,
     });
     assert_eq!(
@@ -1113,14 +1112,14 @@ fn at_the_in_flight_limit_a_turn_takes_no_frame_and_drops_nothing_until_work_ret
     });
     rig.turn();
     assert_eq!(
-        (rig.reports(), Gpu::poisoned()),
+        (rig.reports(), Gpu::retained()),
         (
             vec![Report::Retired {
                 request: retire,
                 host,
                 gone: true
             }],
-            false
+            0
         ),
         "a retire at the limit is answered"
     );
@@ -1303,11 +1302,11 @@ fn a_frame_that_unlists_a_picture_and_carries_a_batch_presents_the_cut_before_it
 
 #[cfg(windows)]
 #[test]
-fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every_open_off() {
+fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_the_next_host_draws() {
     super::gpu::surface::in_child_at(
         concat!(
             "tests::turn::",
-            "a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every_open_off"
+            "a_removed_device_answers_nothing_presented_ends_the_host_once_and_the_next_host_draws"
         ),
         || {
             let (mut rig, host, hwnd) = opened();
@@ -1322,18 +1321,13 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every
             rig.list(host, &[(1, &one, None)], None);
             rig.turn();
             let later = rig.reports();
-            let (retire, open, next) = (RequestId::next(), RequestId::next(), HostId::next());
+            let retire = RequestId::next();
             rig.send(Control::Retire {
                 request: retire,
                 host,
             });
-            rig.send(Control::Open {
-                open: Open::default(),
-                request: open,
-                host: next,
-            });
             rig.turn();
-            let reopened = rig.reports();
+            let retired = rig.reports();
             let dropped = vec![(earned(&[Outcome::Dropped]), None)];
             assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
             assert_eq!((answers(&lost), lost.len()), (dropped.clone(), 2));
@@ -1346,24 +1340,19 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every
             );
             assert_eq!((answers(&later), later.len()), (dropped, 1));
             assert_eq!(
-                reopened,
-                [
-                    Report::Retired {
+                (retired, Gpu::retained(), probe::exists(hwnd)),
+                (
+                    vec![Report::Retired {
                         request: retire,
                         host,
                         gone: true
-                    },
-                    Report::Opened {
-                        request: open,
-                        host: next,
-                        result: Err(OpenFailure {
-                            kind: HostFailure::Device,
-                            gone: true
-                        })
-                    }
-                ]
+                    }],
+                    1,
+                    false
+                ),
+                "the device lost with its frame unproved is retained, not torn down"
             );
-            assert!(!probe::exists(hwnd));
+            redraws(&mut rig);
         },
     );
 }
@@ -1404,8 +1393,8 @@ fn unasked(rig: &mut Rig) -> Option<Woke> {
     woke
 }
 
-/// Opens a host, for which the stage has to open a new device, as Direct3D 12 does only once
-/// nothing holds the removed one, and presents one picture: one answer, and the new swap chain's
+/// Opens a host, for which the stage has to open a new device, beside a retained removed one or
+/// after a lost one was torn down, and presents one picture: one answer, and the new swap chain's
 /// one present.
 #[cfg(windows)]
 fn redraws(rig: &mut Rig) {
@@ -1455,14 +1444,14 @@ fn a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws() {
                 "once, with nothing sent"
             );
             assert_eq!(
-                (retired, Gpu::poisoned(), probe::exists(hwnd)),
+                (retired, Gpu::retained(), probe::exists(hwnd)),
                 (
                     vec![Report::Retired {
                         request: retire,
                         host,
                         gone: true
                     }],
-                    false,
+                    0,
                     false
                 ),
                 "the surface is dropped, not forgotten"
@@ -1496,8 +1485,8 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
         }]
     );
     assert_eq!(
-        (rig.stage.device().is_none(), Gpu::poisoned()),
-        (true, false),
+        (rig.stage.device().is_none(), Gpu::retained()),
+        (true, 0),
         "a stage with no host holds no device, and nothing was forgotten"
     );
     redraws(&mut rig);
@@ -1565,8 +1554,8 @@ fn a_device_no_host_holds_goes_once_its_rest_is_proved_with_nothing_more_asked()
     assert!(!gpu.rested(), "work handed, rest unproved");
     settle(&mut rig);
     assert_eq!(
-        (rig.reports(), rig.stage.device().is_none(), Gpu::poisoned()),
-        (Vec::new(), true, false),
+        (rig.reports(), rig.stage.device().is_none(), Gpu::retained()),
+        (Vec::new(), true, 0),
         "the read that proves rest drops the device no host holds"
     );
     drop(target);
@@ -1588,8 +1577,8 @@ fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws(
             let woke = unasked(&mut rig);
             assert_eq!(woke, Some(Woke::Device), "the removal wakes the stage");
             assert_eq!(
-                (rig.reports(), Gpu::poisoned(), rig.stage.device().is_none()),
-                (Vec::new(), false, true),
+                (rig.reports(), Gpu::retained(), rig.stage.device().is_none()),
+                (Vec::new(), 0, true),
                 "no host to end, and the lost device is dropped"
             );
             redraws(&mut rig);
@@ -1611,18 +1600,18 @@ fn an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device() {
             rig.stage.device().expect("the lent device").remove();
             // No turn reads the removal before the open is taken.
             redraws(&mut rig);
-            assert!(!Gpu::poisoned(), "nothing was forgotten");
+            assert_eq!(Gpu::retained(), 0, "nothing was retained");
         },
     );
 }
 
 #[cfg(windows)]
 #[test]
-fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poisoned() {
+fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_the_next_host_draws() {
     super::gpu::surface::in_child_at(
         concat!(
             "tests::turn::",
-            "a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poisoned"
+            "a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_the_next_host_draws"
         ),
         || {
             let (mut rig, host, hwnd) = opened();
@@ -1637,15 +1626,10 @@ fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poi
             let woke = unasked(&mut rig);
             assert_eq!(woke, Some(Woke::Device), "the removal wakes the stage");
             let ended = rig.reports();
-            let (retire, open, next) = (RequestId::next(), RequestId::next(), HostId::next());
+            let retire = RequestId::next();
             rig.send(Control::Retire {
                 request: retire,
                 host,
-            });
-            rig.send(Control::Open {
-                open: Open::default(),
-                request: open,
-                host: next,
             });
             rig.turn();
             assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
@@ -1658,28 +1642,19 @@ fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poi
                 "once, with nothing sent"
             );
             assert_eq!(
-                (rig.reports(), Gpu::poisoned(), probe::exists(hwnd)),
+                (rig.reports(), Gpu::retained(), probe::exists(hwnd)),
                 (
-                    vec![
-                        Report::Retired {
-                            request: retire,
-                            host,
-                            gone: true
-                        },
-                        Report::Opened {
-                            request: open,
-                            host: next,
-                            result: Err(OpenFailure {
-                                kind: HostFailure::Device,
-                                gone: true
-                            })
-                        }
-                    ],
-                    true,
+                    vec![Report::Retired {
+                        request: retire,
+                        host,
+                        gone: true
+                    }],
+                    1,
                     false
                 ),
-                "the surface is forgotten and every open stays off"
+                "the surface is forgotten and the device retained, not torn down"
             );
+            redraws(&mut rig);
         },
     );
 }
@@ -2305,14 +2280,14 @@ fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_afte
         )
     );
     assert_eq!(
-        (rig.reports(), Gpu::poisoned()),
+        (rig.reports(), Gpu::retained()),
         (
             vec![Report::Retired {
                 request: retire,
                 host,
                 gone: true
             }],
-            false
+            0
         )
     );
 }

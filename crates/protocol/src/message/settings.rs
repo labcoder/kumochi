@@ -198,6 +198,39 @@ impl OnboardingStep {
     }
 }
 
+/// The palette choice, independent of the system's current theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    /// Follow the system's light or dark appearance.
+    #[default]
+    MatchSystem,
+    /// Use the dark palette.
+    Dusk,
+    /// Use the light palette.
+    Day,
+}
+
+/// The requested material, independent of what a particular system can draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    /// Tint the system blur where available.
+    #[default]
+    Blurred,
+    /// Draw the opaque surface.
+    Solid,
+}
+
+/// The saved `NativeShell` appearance choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppearanceSettings {
+    /// Which palette to use.
+    pub look: Look,
+    /// Which material to request.
+    pub backdrop: Backdrop,
+}
+
 /// A settings change, shell to brain. Each one is answered by exactly one
 /// [`super::ControlToShell::Settings`] with `answer` set, in order, while its connection lasts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +273,10 @@ pub enum SettingsOp {
     LoadSpeechInput,
     /// Save a checked shortcut override or remove it to restore the default setting.
     SetShortcut(Option<ShortcutChord>),
+    /// Choose the `NativeShell` palette.
+    SetLook(Look),
+    /// Choose the `NativeShell` backdrop material.
+    SetBackdrop(Backdrop),
 }
 
 /// The initial held-speech choice, also used by older settings files without the key.
@@ -303,6 +340,8 @@ pub struct SettingsView {
     pub show_screen: bool,
     /// The shortcut choice as saved, independent of the live input binding.
     pub shortcut: ShortcutView,
+    /// How `NativeShell` should look, before applying platform capability.
+    pub appearance: AppearanceSettings,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -413,6 +452,7 @@ mod tests {
             screen_holds: crate::message::DEFAULT_SCREEN_HOLDS,
             show_screen: crate::message::DEFAULT_SHOW_SCREEN,
             shortcut: crate::message::ShortcutView::Default,
+            appearance: crate::message::AppearanceSettings::default(),
         }
     }
 
@@ -464,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_notices_append_the_same_shortcut_field_before_the_reply_flag() {
+    fn settings_and_notices_append_appearance_after_shortcut_before_the_reply_flag() {
         use super::{ShortcutChord, ShortcutView};
         use crate::frame::{self, Pipe};
         use crate::message::ControlToShell;
@@ -474,7 +514,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0][..],
+                &[0, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -482,10 +522,14 @@ mod tests {
                     hold_to_talk: false,
                     screen_holds: true,
                     shortcut: ShortcutView::Custom(chord),
+                    appearance: super::AppearanceSettings {
+                        look: super::Look::Dusk,
+                        backdrop: super::Backdrop::Solid,
+                    },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24],
+                &[1, 2, 1, 24, 1, 1],
             ),
             (
                 SettingsView {
@@ -494,10 +538,14 @@ mod tests {
                     hold_to_talk: false,
                     show_screen: true,
                     shortcut: ShortcutView::Invalid,
+                    appearance: super::AppearanceSettings {
+                        look: super::Look::Day,
+                        backdrop: super::Backdrop::Blurred,
+                    },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2],
+                &[2, 2, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -527,6 +575,20 @@ mod tests {
                     Some(message)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn appearance_operations_append_without_renumbering_existing_operations() {
+        for (op, expected) in [
+            (SettingsOp::SetLook(super::Look::MatchSystem), [18, 0]),
+            (SettingsOp::SetLook(super::Look::Dusk), [18, 1]),
+            (SettingsOp::SetLook(super::Look::Day), [18, 2]),
+            (SettingsOp::SetBackdrop(super::Backdrop::Blurred), [19, 0]),
+            (SettingsOp::SetBackdrop(super::Backdrop::Solid), [19, 1]),
+        ] {
+            assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
+            assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);
         }
     }
 
