@@ -375,7 +375,7 @@ than growing the window with the text. The existing Settings content region owns
 |---|---|---|
 | `assistant_name` | 1–24 characters | `Kumo` |
 | `user_name` | 1–24 characters, or absent | absent (unset) |
-| `onboarded` | boolean | absent: `true` for a profile in use at start, else `false` |
+| `onboarded` | boolean | absent: `true` for a profile in use at start, else `false`; a known fresh profile records `false` before ordinary use |
 | `onboarding_from` | `welcome`, `your_name`, `accounts` or `shortcut` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
@@ -397,8 +397,13 @@ also reads an along-edge entry as `top_center`. The nine named values don't need
 **Onboarding** is owed while `onboarded` reads `false`. With no `onboarded` key, a profile
 already in use counts as onboarded: at start the account's first load is a signed-in ChatGPT
 account, or the store has ever issued a run. The brain works this out once, before any shell is
-served, so a later sign-in or a write of another setting never changes it. `FinishOnboarding`
-writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
+served. A readable, unmarked profile with no run history and a signed-out account records
+`onboarded = false` before use, so signing in or chatting after Finish later won't complete
+onboarding on the next launch. Explicit or malformed keys aren't overwritten by this check.
+If the write is refused, this launch still owes onboarding and includes the marker in
+the next successful settings write. Without a successful write, another launch might not
+remember it after use. An unconfirmed write freezes settings writes until restart.
+`FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
 only when that is further than the stored one; completing `shortcut` changes nothing.
 
@@ -534,6 +539,38 @@ no shell is connected, and Quit and close write what's left before they end.
   it.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
+
+## Voice section
+
+`shell-core::settings::Settings::voice_section` projects the saved choices and the current
+brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
+policy. All three retain the ordered Settings answer, pending and refusal behavior.
+
+Hearing you and Talking back read their exact installed model-file sizes from the shared
+catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
+downloading. The view passes the offered intent to `Save::Voice`; install and retry use
+`InstallVoice` so the existing downloader can reuse verified files and resume a partial.
+Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
+it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
+Neither waits on the shell thread, and the row never infers completion from a request answer.
+
+A lost brain link clears the live state and sends no settings command. With the link up, a
+host-reported loss of Internet suppresses install and retry but not inspecting progress,
+cancelling, loading installed speech input, or removing an installed part. If reachability
+is unknown, an explicit install can still try and report the brain's actual failure. The
+host can use OS reachability; it never probes a remote endpoint for this section.
+
+The host supplies observations for microphone devices, permission and sample availability.
+Use stable device IDs, not list positions, and pass an action through a fresh section at
+dispatch. Only a blocked Windows microphone offers `OpenMicrophonePrivacy`; the Windows host
+handles it with `ms-settings:privacy-microphone`. Choosing a microphone is a local host
+action. Play requests the single Juniper sample from the host only when Talking back is
+ready and playback is available, independently of Speak answers aloud. These typed host
+actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
+The NativeShell mount owns those adapters, including keeping device work and playback off
+the UI thread.
 
 ## NativeShell appearance
 

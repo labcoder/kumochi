@@ -5,12 +5,14 @@ use std::time::Instant;
 
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
+use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
 /// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
@@ -99,18 +101,50 @@ impl Shell {
         true
     }
 
-    /// Tray Settings… opens Settings, unless an erase holds the window.
-    pub(super) fn open_settings(&mut self) {
-        if !self.quit && self.page == Page::Hidden && !self.inert() {
-            self.show(Page::Settings);
-            self.issue_opening();
+    pub(super) fn open_settings(&mut self, mut target: Option<SettingsTarget>) {
+        if self.quit {
+            return;
+        }
+        match self.page {
+            Page::Hidden if self.inert() => return,
+            Page::Welcome(_) => return,
+            Page::Hidden => {
+                self.show(Page::Settings);
+                self.issue_opening();
+                target.get_or_insert(SettingsTarget::Section(Section::default()));
+            }
+            Page::Maintenance => target = None,
+            Page::Settings => {}
+        }
+        self.owed.push(Owed::Next(Next::RaiseApp {
+            window: self.window,
+            target,
+        }));
+    }
+
+    pub(super) fn appearance_pressed(&mut self, generation: u64, change: AppearanceChange) {
+        if self.prefs.view_generation() == Some(generation)
+            && !self.inert()
+            && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
+                || self.drawable == Backdrop::Blurred)
+            && let Some(session) = self
+                .session
+                .as_ref()
+                .filter(|s| s.open() && s.generation() == generation)
+        {
+            self.prefs
+                .apply_save(Save::Appearance(change), Some((&self.link, session)));
         }
     }
 
-    /// A page shown after `Hidden` is a new app window.
-    fn show(&mut self, page: Page) {
-        if self.page == Page::Hidden && page != Page::Hidden {
+    /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
+    pub(super) fn show(&mut self, page: Page) {
+        if page != Page::Hidden
+            && (self.page == Page::Hidden
+                || matches!(self.page, Page::Welcome(_)) != matches!(page, Page::Welcome(_)))
+        {
             self.window += 1;
+            self.opening = None;
         }
         self.page = page;
     }
@@ -134,20 +168,19 @@ impl Shell {
             Press::Appearance { opening, change } => {
                 if self.page == Page::Settings
                     && self.opening == Some(opening)
-                    && !self.inert()
-                    && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
-                        || self.drawable == Backdrop::Blurred)
+                    && let Some(generation) = self.prefs.view_generation()
                 {
-                    let pair = self.session.as_ref().map(|session| (&self.link, session));
-                    self.prefs.apply_save(Save::Appearance(change), pair);
+                    self.appearance_pressed(generation, change);
                 }
             }
-            Press::Close { window } if window == self.window => {
-                if self.page == Page::Settings {
+            Press::Close { window } if window == self.window => match self.page {
+                Page::Settings => {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
-            }
+                Page::Welcome(_) => self.dismiss_welcome(),
+                Page::Hidden | Page::Maintenance => {}
+            },
             // One send per opening, and only one this build may make; the next consent needs a
             // new opening.
             Press::Confirm {
@@ -161,13 +194,7 @@ impl Shell {
                     // The profile is the erase's now: a typing panel shown or asked is refused, and
                     // a hovered peek is left.
                     if self.inert() {
-                        if let Some(panel) = self.panel() {
-                            self.surface(
-                                SurfaceEvent::Panel(panel.opening, PanelReport::Refused),
-                                now,
-                            );
-                        }
-                        self.surface(SurfaceEvent::Peek(PeekEvent::HoverLeft), now);
+                        self.withdraw_profile_surfaces(now);
                     }
                 }
             }
@@ -186,6 +213,7 @@ impl Shell {
                     self.page = Page::Hidden;
                     self.opening = None;
                 }
+                Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden => {}
             },
             // About an app window the page has since left.
@@ -204,8 +232,7 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         });
-        // A closed window needs nothing until it opens.
-        if self.page == Page::Hidden && self.screen.page == Page::Hidden {
+        if self.page == Page::Hidden && self.screen.page == Page::Hidden && self.panel().is_none() {
             return;
         }
         let retry = match self.offer {
@@ -213,7 +240,25 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
-        let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
+        let welcome = match self.page {
+            Page::Welcome(step) => {
+                let mut detail = Detail {
+                    generation: self.prefs.view_generation(),
+                    ..Detail::default()
+                };
+                match step {
+                    Welcome::Language => detail.notice = self.runs.erase_notice(),
+                    Welcome::Greeting => {
+                        let name = self.prefs.field(Field::Assistant);
+                        detail.saving = name.saving;
+                        detail.error.clone_from(&name.error);
+                    }
+                }
+                detail
+            }
+            _ => Detail::default(),
+        };
+        let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
@@ -223,7 +268,8 @@ impl Shell {
             && old.opening == self.opening
             && old.window == self.window
             && old.assistant == assistant
-            && old.appearance_ready == appearance_ready
+            && old.welcome == welcome
+            && old.appearance_generation == appearance_generation
             && old.appearance_error == appearance_error
         {
             return;
@@ -237,7 +283,8 @@ impl Shell {
             opening: self.opening,
             window: self.window,
             assistant: assistant.to_owned(),
-            appearance_ready,
+            welcome,
+            appearance_generation,
             appearance_error,
         };
         self.screen = screen.clone();

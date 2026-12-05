@@ -104,7 +104,7 @@ impl Presence {
                 let _sent = self.save_setting(field, cx);
             }
             Route::Accounts => self.open_accounts(cx)?,
-            Route::Settings => self.open_general(cx)?,
+            Route::Settings(_) => self.open_general(cx)?,
             Route::Usage => {
                 if self.settings.read(cx).accounts.waiting.is_none() {
                     cx.open_url(MANAGE_USAGE_URL);
@@ -147,7 +147,7 @@ impl TextView {
                     Route::Account(op) => connected && settings.accounts.allows(op),
                     Route::SettingsRetry(field) => connected && !settings.field(field).saving,
                     Route::Usage => settings.accounts.waiting.is_none(),
-                    Route::Accounts | Route::Settings => true,
+                    Route::Accounts | Route::Settings(_) => true,
                 };
                 let owner = self.owner.clone();
                 let rendered = Rc::clone(notice);

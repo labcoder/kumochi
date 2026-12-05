@@ -10,22 +10,29 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
+use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::navigation::Navigation;
 use kumochi_shell_core::presence::wanted::Front;
+#[cfg(test)]
+use kumochi_shell_core::presence::wanted::Tab;
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
 };
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native,
-    point, px, signal, size, stored, view,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, native, point, px, signal, size, stored, view,
 };
 
 use super::{binding, dock, typing_view};
+use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
+use crate::platform::shortcut::PairedLease;
 use crate::ui::motion::Reveal;
 
 mod fit;
+mod header;
 mod menu;
 mod serving;
 #[expect(
@@ -40,6 +47,7 @@ mod shape;
 mod transient;
 
 use fit::{Fit, Fitted};
+use header::Header;
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
 use serving::{Location, confirm_field, departure, ensure_shape, frame, hide, show};
 
@@ -104,6 +112,7 @@ struct Arrival {
     opening: u64,
     due: Instant,
     stop: Sender<()>,
+    shortcut: Option<PairedLease>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -126,7 +135,9 @@ enum Close {
 
 impl Arrival {
     fn live(&self, now: Instant) -> bool {
-        !self.stop.is_closed() && now < self.due
+        !self.stop.is_closed()
+            && now < self.due
+            && self.shortcut.as_ref().is_none_or(PairedLease::current)
     }
 }
 
@@ -161,6 +172,9 @@ pub(super) struct Panel {
     /// Its field, once its content rendered.
     field: Cell<Option<ElementRef>>,
     presentation: Option<(Reveal, Signal<Option<u64>>)>,
+    mood: Option<Signal<Mood>>,
+    settings: Option<Settings>,
+    header: Cell<Option<Header>>,
     draft: RefCell<String>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
@@ -173,15 +187,17 @@ impl Panel {
     /// A panel with no window yet, reporting to `natives` from tasks `root` owns.
     #[cfg(test)]
     fn new(natives: Sender<NativeEvent>, root: Owner) -> Rc<Self> {
-        Self::make(natives, root, None)
+        Self::make(natives, root, None, None, None)
     }
 
     pub(super) fn new_with_reveal(
         natives: Sender<NativeEvent>,
         root: Owner,
         reveal: Reveal,
+        mood: Signal<Mood>,
+        settings: Settings,
     ) -> Rc<Self> {
-        let panel = Self::make(natives, root, Some(reveal));
+        let panel = Self::make(natives, root, Some(reveal), Some(mood), Some(settings));
         let watched = Rc::clone(&panel);
         effect(move || {
             if !reveal.panel_requested() && reveal.panel_content() <= 0.0 {
@@ -191,7 +207,13 @@ impl Panel {
         panel
     }
 
-    fn make(natives: Sender<NativeEvent>, root: Owner, reveal: Option<Reveal>) -> Rc<Self> {
+    fn make(
+        natives: Sender<NativeEvent>,
+        root: Owner,
+        reveal: Option<Reveal>,
+        mood: Option<Signal<Mood>>,
+        settings: Option<Settings>,
+    ) -> Rc<Self> {
         let (window, opening, field) = Default::default();
         Rc::new(Self {
             natives,
@@ -202,6 +224,9 @@ impl Panel {
             window_life: Cell::default(),
             field,
             presentation: reveal.map(|r| (r, signal(None))),
+            mood,
+            settings,
+            header: Cell::default(),
             draft: RefCell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
@@ -216,11 +241,22 @@ impl Panel {
     pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
         let panel = Rc::clone(self);
         match ask {
-            TypingAsk::Open { opening, position } => {
+            TypingAsk::Open { opening, position }
+            | TypingAsk::OpenShortcut {
+                opening, position, ..
+            } => {
                 if self.ended.get() {
                     return;
                 }
-                let (arrival, stopped) = self.begin(opening, Instant::now());
+                let shortcut = match ask {
+                    TypingAsk::OpenShortcut { shortcut, .. } => Some(shortcut),
+                    _ => None,
+                };
+                if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
+                    self.tell(TypingEvent::Refused(opening));
+                    return;
+                }
+                let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -242,7 +278,7 @@ impl Panel {
                 });
             }
             TypingAsk::Hide { opening, .. } => {
-                let Some(ask) = self.end_opening(ask) else {
+                let Some(ask) = self.end_opening(&ask) else {
                     return;
                 };
                 self.closing.set(Some(Close::Restoring(opening)));
@@ -250,7 +286,7 @@ impl Panel {
                 if let Some(window) = window {
                     window.set(passive());
                 }
-                let task = move || hide(ask);
+                let task = move || hide(&ask);
                 super::ask(task, None, self.root, move |_| {
                     if panel.closing.get() == Some(Close::Restoring(opening)) {
                         if let Some(field) = panel.field.get() {
@@ -267,14 +303,17 @@ impl Panel {
         }
     }
 
-    fn end_opening(&self, ask: TypingAsk) -> Option<TypingAsk> {
-        let TypingAsk::Hide { opening, restore } = ask else {
+    fn end_opening(&self, ask: &TypingAsk) -> Option<TypingAsk> {
+        let TypingAsk::Hide { opening, restore } = *ask else {
             return None;
         };
         if self.opening.get() != Some(opening) {
             return None;
         }
         self.opening.set(None);
+        if let Some(header) = self.header.get() {
+            header.admitted.set(false);
+        }
         if self.stop_arrival() {
             self.refuse_arrival(opening);
         }
@@ -282,7 +321,17 @@ impl Panel {
         Some(TypingAsk::Hide { opening, restore })
     }
 
+    #[cfg(test)]
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
+        self.begin_with_lease(opening, now, None)
+    }
+
+    fn begin_with_lease(
+        &self,
+        opening: u64,
+        now: Instant,
+        shortcut: Option<PairedLease>,
+    ) -> (Arrival, async_channel::Receiver<()>) {
         self.stop_arrival();
         self.closing.set(None);
         self.fit.take();
@@ -290,11 +339,16 @@ impl Panel {
         if let Some((_, shown)) = self.presentation {
             shown.set(None);
         }
+        if let Some(header) = self.header.get() {
+            header.navigation.set(Navigation::default());
+            header.admitted.set(false);
+        }
         let (stop, stopped) = async_channel::bounded(1);
         let arrival = Arrival {
             opening,
             due: now + ANSWER,
             stop,
+            shortcut,
         };
         self.arriving.replace(Some(arrival.clone()));
         self.opening.set(Some(opening));
@@ -329,6 +383,7 @@ impl Panel {
     fn discard(&self) {
         self.window_life.set(None);
         self.field.set(None);
+        self.header.set(None);
         self.window.take().iter().for_each(WindowRef::close);
     }
 
@@ -395,6 +450,9 @@ impl Panel {
         let activated = event == TypingEvent::Activated(opening) && arrival.live(now);
         arrival.stop.close();
         if activated {
+            if let Some(header) = self.header.get() {
+                header.admitted.set(true);
+            }
             self.tell(event);
         } else {
             self.refuse_arrival(opening);
@@ -499,13 +557,12 @@ impl Panel {
         // The pin makes the marker under the dock and moves it under the panel on the panel's first
         // frame, which it paints before it reports the first state.
         let adopted = move || JsonValue::Bool(window.state().is_some());
-        let changed = Rc::clone(self);
-        let focused = Rc::clone(self);
         let admitted = Rc::clone(self);
-        let escaped = Rc::clone(self);
+        let escape = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()
+            .on_key_down(move |key: &nsh_core::KeyEvent| escape.control_escape(life, key))
             .child(
                 native(binding::PANEL_MARKER)
                     .prop(binding::ADOPTED, adopted)
@@ -534,13 +591,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        typing_view::field(
-                            field,
-                            self.draft.borrow().clone(),
-                            move |text| changed.edited(life, text),
-                            move || focused.field_focused(life),
-                            move || escaped.dismissed(life),
-                        ),
+                        self.bodies(life, field),
                     )),
             )
     }
@@ -552,12 +603,12 @@ impl Panel {
         }
     }
 
-    /// Escape in the mounted field is reported for the current opening only once its panel was shown
+    /// Escape in the mounted panel is reported for the current opening only once it was shown
     /// and while it is not refused. The shell begins a reopen without a UI round trip, so an Escape
     /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
     /// no later than the turn after the frame answer, before it can poll the shape answer that shows
     /// the panel.
-    fn dismissed(&self, life: u64) {
+    fn escape(&self, life: u64) {
         if self.window_life.get() == Some(life)
             && matches!(
                 self.admission.get(),
@@ -565,7 +616,7 @@ impl Panel {
             )
             && let Some(opening) = self.opening.get()
         {
-            self.tell(TypingEvent::Dismissed(opening));
+            self.tell(TypingEvent::Escape(opening));
         }
     }
 

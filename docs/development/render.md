@@ -259,8 +259,8 @@ A pinned device (below) is retained for the process, never torn down. One lost a
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
 A pin can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists and then
-fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core forgets the
-submission's encoders and temporary resources instead of dropping them ("The carried
+fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core tracks the
+submission's encoders and temporary resources as unfenced instead of dropping them ("The carried
 wgpu-core"), since the GPU may be running them. A configure that fails after Direct3D 12 made the
 swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
 1504 to 1533).
@@ -481,8 +481,8 @@ flowchart TD
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
   resource the frame uses stays held by its submission. That is what makes dropping the other
-  handles of a pinned device safe. `Queue`'s own drop retires without that check, so the pin
-  keeps one clone of the queue and a retained device's queue never drops.
+  handles of a pinned device safe. The pin keeps one clone of the queue. Other users which drop
+  the last queue handle are protected at that boundary too ("The carried wgpu-core").
 - **The owner of teardown.** `Gpu`'s own drop. A device is torn down only at proved rest, read
   first if it isn't yet (up to 2,000 reads a millisecond apart), so a removal after the read
   meets nothing in flight. One that is pinned, still holds a surface, or whose rest can't be
@@ -1017,17 +1017,72 @@ loss: `Device::maintain` marks the device invalid and returns the loss before it
 submission or releases a resource, handing the loss callback back to run once nothing is locked
 (a poll, a failed submission and a failed configure all run it). `Global::device_poll` answers
 that loss as a poll with nothing done, and a wait as a timeout, instead of an error wgpu treats
-as fatal. Upstream reads the fence as completion and frees the frame's resources while the
-device may still run them. On Direct3D 12, a submission that fails at the hal forgets its
-executions instead of freeing them and loses the device: the command lists run before the
-fence's signal, the one step that can fail, as a removal between the two makes it. Two gaps remain for other users of the copy, such as NativeShell's
-shader device: a `Queue` dropped on a removed device still waits, reads completion and retires
-everything it tracks, and a buffer map pending at the loss is never answered. Forgetting in that
-drop would keep a removed singleton device held, so its adapter would open no device again; a
-user needs a rest proof of its own, as the stage has. The stage never drops a retained device's
-queue (the pin holds a clone) and maps no buffer outside tests.
+as fatal. On Direct3D 12 the HAL executes the command lists before it signals the fence. If
+that signal fails, the executions stay in the lifetime tracker at the reserved removal value;
+even an explicit buffer or texture destroy can still find its submission.
+
+Dropping the last queue uses a finite fence reading covering the last successful submission,
+not a successful wait alone. A removal or an unfenced tail never runs completion processing.
+If submissions are still tracked, their raw queue, pending writes, lifetime tracker and device
+stay together until process exit. Resource destruction can still reach those lists after the
+public queue handle is gone: it transfers ownership instead of freeing the allocation under
+the GPU. If a live poll had already retired all submissions, nothing needs retaining. After all
+references (including the HAL adapter) drop, the default singleton can open again on the same
+adapter LUID. That is different from recovering while unproved work is retained: the default
+singleton cannot be reopened then. Last-queue teardown fails pending map and compaction
+requests without mapping anything, and drops work-done callbacks without calling them. A
+work-done callback has no error argument: callers which also need notification on failure
+must observe device loss separately. A poll on a removed device whose queue stays alive still
+does not answer pending maps; the drawing stage maps no buffer outside tests.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
 dropping the copy once upstream has them.
+
+Queue quarantine alone does **not** reopen NativeShell's shader renderer. Enabling in-process
+shader recovery requires a renderer paired with this core (or an equivalent upstream fix).
+Its replacement must be distinct from the removed device, on the same adapter LUID, and must
+execute a copy and return the expected nonzero bytes before the shell uses it. A core loss
+without confirmed native removal, a refused replacement, or a replacement itself lost during
+proof cannot count as recovery. When shaders are unavailable, Kumo's plain pose is four
+opaque body pieces and two eyes; it does not depend on a GPU readback.
+
+On the tested Windows 11 runtime, the independent factory could create a distinct WARP
+device while its default singleton was healthy, but returned `DXGI_ERROR_DEVICE_REMOVED`
+for that same adapter after removal. The discrete GPU was still available. The shader
+owner refused it: Kumo stays plain, and opening another window cannot retry. This is
+not the default-singleton reopen at proved rest, where **all** references have been dropped.
+
+The bound is on **recovery admissions**, not on driver bytes. One drawing device and one
+shader device live at loss can each become one retained device plus one live replacement.
+If both replacements are lost with work unproved, that is up to two retained per owner and
+no further recovery until restart. Already-live shader renderers for other windows may also
+strand; they share the shader owner's one replacement, not one replacement per window.
+Memory depends on the live work and view sizes. Three BGRA textures alone can occupy
+`3 × width × height × 4` bytes per shared frame set, before the fence, heaps and driver state.
+
+On Windows 11 with an RTX 3090, three fresh processes each rendered a 256 × 256 shader,
+left one shared texture unacknowledged, lost the device, rendered again on the proved
+replacement, then lost that device too. These are MiB above each process's pre-device
+baseline; the GPU columns are the local and nonlocal DXGI charges, not extra private RAM.
+
+| Shader state | Process private | GPU local | GPU nonlocal |
+| --- | ---: | ---: | ---: |
+| Original rendering | 172.3–174.3 | 23.8 | 34.2 |
+| Original retained, before replacement | 172.5–173.7 | 23.8 | 34.2 |
+| Original retained, replacement rendering | 193.6–205.9 | 47.7 | 68.3 |
+| Both retained, no further shader open | 193.4–205.8 | 47.7 | 68.3 |
+
+A private finite marker confirmed the GPU had finished before each synthetic removal,
+without retiring the final small copy in wgpu. No D3D11 consumer imported the texture.
+The separate 2,048 × 2,048 drawing measurement retained about 170 MiB private and
+118 MiB local GPU memory after one loss. Neither fixture measures a full desktop reset,
+additional windows, or the two owners losing devices together.
+
+Checking for a finished frame on a healthy, unchanged 256 × 256 view cost about **0.49 µs
+more per call** on the same GPU. In four interleaved before/after pairs at 96 DPI, median
+time went from 1.563–1.567 µs to 2.052–2.059 µs; p95 went from 1.589–1.628 µs to
+2.083–2.168 µs. Each arm checked the rendered pixels, warmed the collector, then timed
+3,276,800 calls in batches in a debug test build. This includes polling and the healthy
+device check, not a new render, a presentation, or whole-frame latency.
 
 ## The label sheet
 

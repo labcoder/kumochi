@@ -1,14 +1,17 @@
 use std::num::NonZeroU64;
 use std::time::Instant;
 
+use kumochi_shell_core::escape::{self, Activity, Escape, Panel};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     DockState, Effect, Event, PanelReport, PanelStatus, PeekEvent, Surfaces, Tab,
 };
 
-use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
+use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent};
+use crate::platform::erase::Page;
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +130,7 @@ pub(super) struct Peek {
     surfaces: Surfaces,
     mask: Option<Mask>,
     hiding: Option<u64>,
+    shortcut: Option<(u64, super::ShortcutLease)>,
 }
 
 #[derive(Debug)]
@@ -141,6 +145,7 @@ impl Default for Peek {
             surfaces: Surfaces::unplaced(),
             mask: None,
             hiding: None,
+            shortcut: None,
         }
     }
 }
@@ -173,7 +178,23 @@ impl Shell {
         self.peek.as_ref()?.surfaces.panel()
     }
 
+    pub(super) fn withdraw_profile_surfaces(&mut self, now: Instant) {
+        if let Some(panel) = self.panel() {
+            self.surface(Event::Panel(panel.opening, PanelReport::Refused), now);
+        }
+        self.surface(Event::Peek(PeekEvent::HoverLeft), now);
+    }
+
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
+        self.surface_from_shortcut(event, now, None);
+    }
+
+    pub(super) fn surface_from_shortcut(
+        &mut self,
+        event: Event,
+        now: Instant,
+        lease: Option<super::ShortcutLease>,
+    ) {
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         let pixels = peek.mask.as_ref().and_then(|mask| mask.confirmed);
@@ -191,14 +212,24 @@ impl Shell {
         {
             return;
         }
+        let before = peek.surfaces.panel().map(|p| p.opening.id());
         let [native, waited, wake] = peek.surfaces.step(now, event);
+        let after = peek.surfaces.panel().map(|p| p.opening.id());
+        if before != after {
+            peek.shortcut = after.zip(lease);
+        }
         if !self.quit
             && !self.dock.settled()
             && let Some(mask) = &mut peek.mask
         {
+            let visibility = peek.surfaces.wanted().peek;
             let want = Presentation {
                 panel: peek.surfaces.panel().map(|p| p.opening.id()),
-                peek: peek.surfaces.wanted().peek,
+                peek: if matches!(self.page, Page::Welcome(_)) {
+                    visibility.map(|_| Visibility::Rest)
+                } else {
+                    visibility
+                },
             };
             if mask.requested != want {
                 mask.requested = want;
@@ -214,9 +245,18 @@ impl Shell {
                     debug_assert_eq!(ask.tab, Tab::Chat, "the existing field serves Chat only");
                     self.capture.revoke();
                     peek.hiding = None;
-                    TypingAsk::Open {
-                        opening: opening.id(),
-                        position,
+                    let opening = opening.id();
+                    if let Some((_, shortcut)) = peek.shortcut.filter(|(id, _)| *id == opening) {
+                        let Some(pair) = self.session.clone() else {
+                            continue;
+                        };
+                        TypingAsk::OpenShortcut {
+                            opening,
+                            position,
+                            shortcut: super::PairedLease(shortcut, pair),
+                        }
+                    } else {
+                        TypingAsk::Open { opening, position }
                     }
                 }
                 Effect::HidePanel { opening, restore } => {
@@ -256,7 +296,33 @@ impl Shell {
             TypingEvent::Activated(id) => (id, PanelReport::Activated),
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
-            TypingEvent::Dismissed(id) => (id, PanelReport::Dismissed),
+            TypingEvent::Escape(id) => {
+                let activity = Activity {
+                    working: self.runs.stoppable().is_some(),
+                    ..Activity::default()
+                };
+                if escape::decide(activity, Panel::Open) != Escape::Dismiss {
+                    return;
+                }
+                (id, PanelReport::Dismissed)
+            }
+            TypingEvent::Settings(id, press) => {
+                if !self.quit
+                    && self
+                        .panel()
+                        .is_some_and(|p| p.activated && p.opening.id() == id)
+                {
+                    match press {
+                        SettingsPress::Appearance { generation, change } => {
+                            self.appearance_pressed(generation, change);
+                        }
+                        SettingsPress::OpenPrivacy => {
+                            self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
+                        }
+                    }
+                }
+                return;
+            }
         };
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);

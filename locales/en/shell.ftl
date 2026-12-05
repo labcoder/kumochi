@@ -200,6 +200,12 @@ rename-one-line = Use one line without control characters.
 task-fallback = a task
 task-focus = You're in: { $task }
 
+# The panel's header
+
+panel-chat = Chat
+panel-sections = Sections
+panel-tasks-later = Tasks come to this panel in a later version.
+
 # Settings
 
 settings-title = Settings
@@ -265,6 +271,21 @@ voice-spoken-replies-restart-to-hear = Spoken replies are installed. Restart Kum
 voice-spoken-replies-installed-failed = Installed · spoken replies unavailable
 voice-spoken-replies-not-installed-failed = Not installed · spoken replies unavailable
 voice-idle-policy = Unload speech input when idle
+voice-use = Use voice
+voice-hearing-you = Hearing you
+voice-talking-back = Talking back
+voice-remove-model = Remove model
+voice-download-offline = Connect to the internet to download this model.
+voice-microphone = Microphone
+voice-microphone-default = System default
+voice-microphone-unknown = Microphone status unavailable
+voice-microphone-unavailable = No microphone available
+voice-microphone-blocked = Microphone access is blocked.
+voice-microphone-open-windows-settings = Open Windows microphone settings
+voice-kumo = Kumo’s voice
+voice-juniper = Juniper
+voice-play = Play
+voice-free-memory = Free memory when idle
 voice-idle-kept = Keep warm
 voice-idle-15m = After 15 minutes
 voice-idle-1h = After an hour
@@ -432,6 +453,11 @@ erase-others-left = { $count ->
 # Onboarding
 
 onboarding-title = Welcome to { $app }
+onboarding-language = Language
+onboarding-english = English
+onboarding-back = Back
+onboarding-greeting = Hi, I’m { $assistant }
+onboarding-greeting-help = You can give me a different name if you like.
 onboarding-close = Finish later
 onboarding-continue = Continue
 # { $name } marks where the name input sits; text may come before or after it.
@@ -448,6 +474,32 @@ onboarding-shortcut = Double-tap { $keys } to chat with { $assistant }
 onboarding-shortcut-help = Try it now: two quick presses of both keys open a typing box under the dock.
 onboarding-finish = Finish
 shortcut-keys = left Ctrl + left Alt
+shortcut-section = Shortcut
+shortcut-capture = Press to set
+shortcut-try = Try it here
+shortcut-save = Save shortcut
+shortcut-unsaved = Not saved:
+shortcut-restore = Restore default
+shortcut-pass-through = Other apps can still respond to these keys.
+shortcut-instructions = Press at least two non-typing keys together, then release them. Press Esc to cancel.
+shortcut-practice = Hold and release the shortcut, or tap it twice. This won’t open chat or record anything.
+shortcut-refused = That combination isn’t supported. Try sided modifiers, with an optional function key pressed last.
+shortcut-cancelled = Shortcut entry ended. Press the button to try again.
+shortcut-unavailable = The shortcut listener is unavailable.
+shortcut-global-unavailable = The custom shortcut is saved, but isn’t active outside this control.
+shortcut-old-value = The saved combination isn’t supported. The profile uses the default choice.
+shortcut-unverified = This profile’s shortcut couldn’t be verified. No shortcut is active.
+shortcut-saving = Saving shortcut…
+shortcut-not-saved = The shortcut wasn’t saved.
+shortcut-held = Hold detected.
+shortcut-double-tap = Double tap detected.
+shortcut-left-ctrl = Left Ctrl
+shortcut-right-ctrl = Right Ctrl
+shortcut-left-alt = Left Alt
+shortcut-left-shift = Left Shift
+shortcut-right-shift = Right Shift
+shortcut-left-win = Left Windows
+shortcut-right-win = Right Windows
 
 # ChatGPT accounts
 

@@ -6,7 +6,16 @@ use kumochi_shell_core::platform::presence::WindowError;
 use kumochi_shell_core::platform::presence::focus::Foreground;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
+use nsh_core::keymap::{KeyMatch, Keystroke};
+use nsh_core::platform::Os;
+use nsh_core::{
+    AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
+    Points, PressEvent, ROOT_ID, Size,
+};
+use nsh_platform_windows::DWriteTextEngine;
 use windows::Win32::Foundation::HWND;
 
 use super::super::binding::tests::{Window, panel_under};
@@ -14,6 +23,37 @@ use super::super::dock::tests::inside;
 use super::menu::{Handoff, Menu};
 use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
+
+#[test]
+fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    use std::sync::atomic::Ordering;
+
+    let now = Instant::now();
+    let due = now + ANSWER;
+    let (stop, _stopped) = async_channel::bounded(1);
+    let permit = Lease {
+        serial: 7,
+        epoch: 41,
+    };
+    let pair = Session::detached(3, Incarnation(1));
+    let arrival = Arrival {
+        opening: 1,
+        due,
+        stop,
+        shortcut: Some(PairedLease(permit, pair.clone())),
+    };
+    REQUESTED.store(7, Ordering::SeqCst);
+    ACTIVE.store(41, Ordering::SeqCst);
+    let admitted = arrival.live(now);
+    pair.alive().store(false, Ordering::Release);
+    let late = arrival.live(now);
+    ACTIVE.store(0, Ordering::SeqCst);
+    REQUESTED.store(0, Ordering::SeqCst);
+    assert_eq!((admitted, late), (true, false));
+}
 
 /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
 /// shows the panel.
@@ -39,10 +79,512 @@ fn serve(opening: u64) {
 }
 
 fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {
-    hide(TypingAsk::Hide {
+    hide(&TypingAsk::Hide {
         opening,
         restore: RESTORE,
     })
+}
+
+#[test]
+fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let now = Instant::now();
+    let nav = signal(Navigation::default());
+    panel.window_life.set(Some(2));
+    panel.header.set(Some(Header {
+        navigation: nav,
+        admitted: signal(false),
+        targets: None,
+    }));
+    let (_arrival, _stopped) = panel.begin(2, now);
+    for stage in [Admission::Focusing, Admission::Confirming] {
+        panel.admission.set(stage);
+        panel.navigate(2, |n| n.choose(Tab::Tasks, Intent::Activated));
+        assert_eq!(nav.get_untracked().tab(), Tab::Chat, "tab press");
+        panel.navigate(2, |n| n.settings(None));
+        assert_eq!(nav.get_untracked().tab(), Tab::Chat, "Ctrl+,");
+        assert!(reports.is_empty());
+    }
+
+    panel.finish(2, TypingEvent::Activated(2), now);
+    panel.finish(2, TypingEvent::Activated(2), now);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Activated(2)))
+    ));
+    assert!(reports.is_empty(), "one outcome");
+
+    panel.navigate(1, |n| n.choose(Tab::Tasks, Intent::Activated));
+    assert_eq!(nav.get_untracked().tab(), Tab::Chat, "discarded window");
+    panel.navigate(2, |n| n.settings(None));
+    assert_eq!(nav.get_untracked().tab(), Tab::Settings, "current window");
+
+    assert!(
+        panel
+            .end_opening(&TypingAsk::Hide {
+                opening: 2,
+                restore: false,
+            })
+            .is_some()
+    );
+    panel.navigate(2, |n| n.choose(Tab::Tasks, Intent::Activated));
+    assert_eq!(
+        nav.get_untracked().tab(),
+        Tab::Settings,
+        "closing no longer owns input"
+    );
+}
+
+#[test]
+fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, _reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let now = Instant::now();
+    let nav = signal(Navigation::default());
+    panel.window_life.set(Some(1));
+    panel.header.set(Some(Header {
+        navigation: nav,
+        admitted: signal(false),
+        targets: None,
+    }));
+    let (_first, _stopped) = panel.begin(1, now);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    panel.navigate(1, |n| {
+        n.settings(Some(SettingsTarget::Section(Section::Privacy)))
+    });
+    assert_eq!(nav.get_untracked().tab(), Tab::Settings);
+
+    let (_second, _stopped) = panel.begin(2, now);
+    panel.navigate(1, |n| n.choose(Tab::Tasks, Intent::Activated));
+    assert_eq!(nav.get_untracked().tab(), Tab::Chat, "reset on reopen");
+    assert_eq!(nav.get_untracked().section(), Section::Appearance);
+}
+
+struct MountedPanel<const ACTIVE: bool>;
+
+impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (send, _reports) = async_channel::unbounded();
+        let settings = Settings {
+            screen: signal(crate::platform::erase::Screen::default()),
+            appearance: crate::ui::theme::LiveAppearance::new(),
+        };
+        let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        if ACTIVE {
+            panel.finish(1, TypingEvent::Activated(1), now);
+        }
+        bodies
+    }
+}
+
+fn mount_panel<const ACTIVE: bool>() -> (Core<DWriteTextEngine>, Vec<MountItem>) {
+    mount::<MountedPanel<ACTIVE>>()
+}
+
+fn mount<C: Component<Props = ()>>() -> (Core<DWriteTextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(
+        DWriteTextEngine::default(),
+        Size::new(Points(520.0), Points(600.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_environment(Environment {
+        os: Os::Windows,
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<C>(|| ()));
+    let items = core.commit().expect("mounted panel").items;
+    (core, items)
+}
+
+struct PanelWindow;
+
+impl Component for PanelWindow {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (send, _reports) = async_channel::unbounded();
+        Panel::new(send, Owner::current()).content(1)
+    }
+}
+
+struct AppSettings;
+
+impl Component for AppSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{self, Page, Screen};
+        let screen = signal(Screen {
+            page: Page::Settings,
+            opening: Some(1),
+            window: 1,
+            appearance_generation: Some(1),
+            ..Screen::default()
+        });
+        erase::content(
+            1,
+            Settings {
+                screen,
+                appearance: crate::ui::theme::LiveAppearance::new(),
+            },
+            signal(Section::Appearance),
+            move |press| {
+                if matches!(press, erase::Press::Appearance { .. }) {
+                    screen.update(|s| s.appearance_error = true);
+                }
+            },
+            |_, _, _| {},
+            || {},
+            |_| {},
+        )
+    }
+}
+
+#[test]
+fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
+    let (mut core, items) = mount::<AppSettings>();
+    let radio = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Radio
+                    && !props.accessibility.state.selected =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("unselected Look radio");
+    assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
+    activate_tab(&mut core, radio);
+    let updated = core.commit().expect("the save refusal is shown");
+    assert!(updated.items.iter().any(|item| matches!(
+        item, MountItem::ViewProps { props, .. }
+            if props.accessibility.live_region == nsh_core::LiveRegion::Polite
+    )));
+    assert!(core.listens(radio, EventKind::Press), "same Look control");
+}
+
+#[test]
+fn the_panel_window_root_listens_for_an_unfocused_escape() {
+    let (core, _) = mount::<PanelWindow>();
+    assert!(core.key_interest(ROOT_ID));
+}
+
+#[test]
+fn the_panel_root_only_dismisses_on_plain_unconsumed_escape() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    panel.window_life.set(Some(1));
+    panel.opening.set(Some(2));
+    panel.admission.set(Admission::Acquiring);
+    let mut key = nsh_core::KeyEvent::default();
+    key.key = "Escape".into();
+    key.modifiers.shift = true;
+    panel.control_escape(1, &key);
+    assert!(reports.is_empty(), "Shift+Escape belongs to the control");
+    key.modifiers.shift = false;
+    key.default_prevented = true;
+    panel.control_escape(1, &key);
+    assert!(reports.is_empty(), "the control already handled Escape");
+    key.default_prevented = false;
+    panel.control_escape(1, &key);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Escape(2)))
+    ));
+}
+
+fn tab_node(items: &[MountItem], label: &str) -> NodeId {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Tab
+                    && props.accessibility.label.as_deref() == Some(label) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("tab mounted")
+}
+
+fn activate_tab(core: &mut Core<DWriteTextEngine>, id: NodeId) {
+    assert!(core.component_event(
+        id,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default())
+    ));
+}
+
+fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
+    let mut path = vec![id];
+    while let Some(parent) = items.iter().rev().find_map(|item| match item {
+        MountItem::Insert { parent, child, .. } if Some(child) == path.last() => Some(*parent),
+        _ => None,
+    }) {
+        path.push(parent);
+    }
+    path.reverse();
+    path
+}
+
+fn mounted_input(items: &[MountItem]) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("a composer")
+}
+
+#[test]
+fn the_header_precedes_the_composer_in_the_mounted_focus_tree() {
+    let (_core, items) = mount_panel::<true>();
+    let header = path_from_root(&items, tab_node(&items, "Chat"));
+    let composer = path_from_root(&items, mounted_input(&items));
+    let common = header
+        .iter()
+        .zip(&composer)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let parent = header[common - 1];
+    let mut children = Vec::new();
+    for item in items {
+        if let MountItem::Insert {
+            parent: owner,
+            child,
+            before,
+        } = item
+            && owner == parent
+        {
+            let at = before
+                .and_then(|next| children.iter().position(|id| *id == next))
+                .unwrap_or(children.len());
+            children.insert(at, child);
+        }
+    }
+    assert_eq!(children.first(), Some(&header[common]));
+    assert_eq!(children.get(1), Some(&composer[common]));
+}
+
+#[test]
+fn only_the_active_body_is_exposed_to_a_screen_reader() {
+    let (mut core, items) = mount_panel::<true>();
+    let field = path_from_root(&items, mounted_input(&items));
+    let appearance = path_from_root(&items, tab_node(&items, "Appearance"));
+    let hidden = |path: &[NodeId], batches: &[MountItem]| {
+        path.iter().any(|node| {
+            batches.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if id == node => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            }) == Some(true)
+        })
+    };
+    assert!(!hidden(&field, &items), "Chat starts exposed");
+    assert!(
+        hidden(&appearance, &items),
+        "inactive Settings is not exposed"
+    );
+    let settings = tab_node(&items, "Settings");
+    let mut mounted = items;
+    activate_tab(&mut core, settings);
+    mounted.extend(core.commit().expect("Settings selected").items);
+    assert!(hidden(&field, &mounted), "inactive Chat is not exposed");
+    assert!(!hidden(&appearance, &mounted), "active Settings is exposed");
+}
+
+#[test]
+fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
+    let (mut panel, mut items) = mount_panel::<true>();
+    activate_tab(&mut panel, tab_node(&items, "Settings"));
+    items.extend(panel.commit().expect("Settings selected").items);
+    for (mut core, mut items) in [(panel, items), mount::<AppSettings>()] {
+        let previous = tab_node(&items, "Appearance");
+        let selected = tab_node(&items, "Privacy");
+        assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));
+        assert!(core.component_event(
+            selected,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+        let batch = core.commit().expect("Privacy selected").items;
+        assert!(batch.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == selected
+        )));
+        items.extend(batch);
+        let stop = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.focus_stop(true)),
+                _ => None,
+            })
+        };
+        assert_eq!((stop(previous), stop(selected)), (Some(false), Some(true)));
+    }
+}
+
+#[test]
+fn tabs_are_disabled_and_take_no_focus_during_arrival() {
+    let (_core, items) = mount_panel::<false>();
+    for label in ["Chat", "Tasks", "Settings"] {
+        let tab = tab_node(&items, label);
+        let props = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == tab => Some(props),
+                _ => None,
+            })
+            .expect("tab properties");
+        assert!(props.accessibility.state.disabled, "{label} is enabled");
+        assert!(!props.focus_stop(true), "{label} can take focus");
+    }
+}
+
+#[test]
+fn a_tabs_entire_pointer_target_is_clickable_without_an_extra_tab_stop() {
+    let (_core, items) = mount_panel::<true>();
+    let tab = tab_node(&items, "Chat");
+    let pointer = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == tab => Some(*child),
+            _ => None,
+        })
+        .expect("pointer target inside the roving tab");
+    let frame = |node| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                _ => None,
+            })
+            .expect("target laid out")
+    };
+    assert_eq!(frame(pointer).origin, nsh_core::Point::default());
+    assert_eq!(frame(pointer).size, frame(tab).size, "padding is clickable");
+    assert!(items.iter().rev().any(|item| matches!(
+        item, MountItem::ViewProps { id, props } if *id == pointer && !props.focus_stop(true)
+    )));
+}
+
+#[test]
+fn ctrl_comma_focuses_the_settings_section_from_every_tab() {
+    for start in ["Chat", "Tasks", "Settings"] {
+        let (mut core, initial) = mount_panel::<true>();
+        let settings = tab_node(&initial, "Settings");
+        let appearance = tab_node(&initial, "Appearance");
+        let shortcut = Keystroke::parse("ctrl+,", Os::Windows).expect("a Windows shortcut");
+        let binding = initial
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Keymap(map) => match map.find(shortcut, start == "Chat", false) {
+                    KeyMatch::Fire(id) => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("Ctrl+, is available even while the composer is focused");
+        if start != "Chat" {
+            activate_tab(&mut core, tab_node(&initial, start));
+            core.commit().expect("selected starting tab");
+        }
+        assert!(core.component_event(
+            ROOT_ID,
+            EventKind::KeyCommand,
+            &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+        ));
+        let next = core.commit().expect("selected Settings");
+        if start != "Settings" {
+            assert!(
+                next.items.iter().any(|item| matches!(
+                    item, MountItem::ViewProps { id, props }
+                        if *id == settings && props.accessibility.state.selected
+                )),
+                "from {start}"
+            );
+        }
+        assert!(
+            next.items.iter().any(|item| matches!(
+                item, MountItem::Command { id, command: Command::Focus } if *id == appearance
+            )),
+            "Ctrl+, must focus the current section from {start}"
+        );
+    }
+}
+
+#[test]
+fn switching_tabs_keeps_the_edited_field_mounted() {
+    let (mut core, initial) = mount_panel::<true>();
+    let input = initial
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .expect("a composer");
+    let draft = "a draft";
+    core.input_changed(input, draft, 1);
+    assert!(core.component_event(
+        input,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: draft.into(),
+            count: 1,
+        }
+    ));
+    for tab in ["Tasks", "Settings", "Chat"] {
+        let id = tab_node(&initial, tab);
+        activate_tab(&mut core, id);
+        let next = core.commit().expect("a tab switch");
+        assert!(
+            next.items.iter().any(|item| matches!(
+                item, MountItem::ViewProps { id: changed, props }
+                    if *changed == id && props.accessibility.state.selected
+            )),
+            "{tab} selected"
+        );
+        assert!(
+            !next.items.iter().any(|item| matches!(
+                item, MountItem::Remove { id } | MountItem::Delete { id } if *id == input
+            )),
+            "{tab} detached the edited field"
+        );
+        assert!(
+            !next.items.iter().any(|item| matches!(
+                item, MountItem::InputValue { id, text, .. } if *id == input && text != draft
+            )),
+            "{tab} replaced the draft"
+        );
+    }
 }
 
 #[test]
@@ -114,7 +656,7 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
         }
         assert!(
             panel
-                .end_opening(TypingAsk::Hide {
+                .end_opening(&TypingAsk::Hide {
                     opening: 2,
                     restore: false
                 })
@@ -434,7 +976,7 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     panel.admission.set(Admission::Confirming);
     assert!(
         panel
-            .end_opening(TypingAsk::Hide {
+            .end_opening(&TypingAsk::Hide {
                 opening: 1,
                 restore: false
             })
@@ -450,7 +992,7 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     for stage in [Admission::Placing, Admission::Shaping] {
         let (_second, _stopped) = panel.begin(2, now);
         panel.admission.set(stage);
-        panel.dismissed(1);
+        panel.escape(1);
         panel.field_focused(1);
         assert!(
             reports.is_empty(),
@@ -459,20 +1001,20 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
         assert!(panel.admission.get() == stage);
     }
     panel.admission.set(Admission::Acquiring);
-    panel.dismissed(1);
+    panel.escape(1);
     assert!(
         matches!(
             reports.try_recv(),
-            Ok(NativeEvent::Typing(TypingEvent::Dismissed(2)))
+            Ok(NativeEvent::Typing(TypingEvent::Escape(2)))
         ),
         "the shown panel's own Escape closes it"
     );
     for stage in [Admission::Focusing, Admission::Confirming] {
         panel.admission.set(stage);
-        panel.dismissed(1);
+        panel.escape(1);
         assert!(matches!(
             reports.try_recv(),
-            Ok(NativeEvent::Typing(TypingEvent::Dismissed(2)))
+            Ok(NativeEvent::Typing(TypingEvent::Escape(2)))
         ));
     }
     panel.admission.set(Admission::Acquiring);
@@ -487,14 +1029,14 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
         reports.try_recv(),
         Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
     ));
-    panel.dismissed(1);
+    panel.escape(1);
     panel.field_focused(1);
     assert!(reports.is_empty(), "a refused opening reports nothing more");
 
     let (_third, _stopped) = panel.begin(3, now);
     panel.admission.set(Admission::Acquiring);
     panel.window_life.set(Some(3));
-    panel.dismissed(1);
+    panel.escape(1);
     assert!(
         reports.is_empty(),
         "a discarded field's Escape reports nothing"
@@ -568,7 +1110,7 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
             "a late callback cannot complete a refused opening"
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 7,
                 restore: false
             }),
@@ -578,7 +1120,7 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
             })
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 7,
                 restore: true
             }),
@@ -613,7 +1155,7 @@ fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal
             ));
         }
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 1,
                 restore: !restore
             }),
@@ -621,7 +1163,7 @@ fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal
             "a stale close does not change ownership"
         );
         assert_eq!(
-            panel.end_opening(TypingAsk::Hide {
+            panel.end_opening(&TypingAsk::Hide {
                 opening: 2,
                 restore
             }),

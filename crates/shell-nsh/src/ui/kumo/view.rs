@@ -282,6 +282,19 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
 
+pub(crate) fn welcome_face() -> View {
+    let place = computed(|| {
+        Some(Place {
+            k: [32.0, 49.0, 28.0, 0.0],
+            ..Place::default()
+        })
+    });
+    let words = signal(super::words(&super::FrameState::IDLE));
+    view()
+        .items_center()
+        .child(view().size(px(64.0)).child(plain(place, words)))
+}
+
 /// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
 fn blob(
     place: Memo<Option<Place>>,

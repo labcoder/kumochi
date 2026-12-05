@@ -45,7 +45,7 @@ The shell recognizes one shortcut, left Ctrl plus left Alt, with Raw Input and n
 keyboard hook. It also decides locally what Esc does, before the brain hears of it. Holding
 the shortcut admits voice-only input; it grants no screen capture authority.
 
-## Dormant custom recognition
+## Shortcut capture, practice and binding
 
 `shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
 the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
@@ -72,11 +72,43 @@ Esc during a custom tap or hold cancels the same way, and the chord's later rele
 finish it as a tap, hold or double-tap. Only a newer generation's neutral observation rearms
 the reducer.
 
-No shipping caller selects a stored binding or routes custom effects into the live hold,
-typing or picture paths. Raw Input still passes keys to the foreground app. Custom chords
-never register a projected Escape; the validator refuses reserved projections and native
-activation still needs a proven non-claiming cancel path and fresh evidence before deferred
-effects can run. The default's Escape lease and release path are unchanged.
+NativeShell selects custom chords only for the focused section. They don't route to the live
+hold, typing or picture paths, and never register a projected Escape. Global custom recognition
+still needs an attended physical AltGr check and a verified non-claiming cancellation path. Raw
+Input passes keys to the foreground app. The default's Escape lease and release behavior are
+unchanged.
+
+`Capture` takes one scoped press, validates the full candidate on its first proven break, and
+offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
+uses the same recognizer but offers only hold or double-tap feedback after a clean release; it
+doesn't issue input, speech, capture or focus effects.
+
+`Binding` retires the listener route before an edit, practice or change. A check on the current
+route authorizes one `SetShortcut` on the same open Settings pair. The shell's existing Settings
+FIFO matches the slot's own answer before it offers any live binding. Native installation and
+fresh neutral are separate from the preference. A readable profile with a missing or unsupported
+override keeps the default without a migration. An unreadable profile or indeterminate write is
+unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
+
+On Windows, the focused section reuses the dock's single Raw Input registration and physical
+device bank. Starting it checks that the editor is owned and in front. For each eligible record
+it checks the current layout and exact down set against the desktop's current key state. Presses
+before neutral do not count. Losing the window, layout, device or input evidence ends the attempt
+without a success or an inferred release. The section reports only the normalized candidate or a
+local outcome, never raw key text or physical identities. It doesn't need a global hook or a
+second timer. Its positive practice result arrives only after release.
+
+A plain Esc on the focused capture or practice control belongs to the UI. A fresh Raw Input press
+after neutral suspends the attempt before another key can advance it; the focused Escape
+notification retires the attempt and restores the invoking button. Releasing Esc held on entry
+can establish neutral, but doesn't wait for a UI press that never arrived. A modified Escape
+cancels without claiming a key or restoring focus. Unmount and loss of focus always revoke the
+attempt.
+
+Suspending the default also retires its queued typing requests: the pump checks the binding
+serial, and the native arrival checks the same neutral lease again before opening or moving
+focus. Passing the old lease check once doesn't let it survive a later retire. An ordinary new
+typing request from the tray doesn't carry a shortcut lease.
 
 ## From key to Listening
 

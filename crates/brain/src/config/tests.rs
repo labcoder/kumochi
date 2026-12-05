@@ -96,7 +96,7 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
     let corrupt = "[shortcut";
     std::fs::write(&path, corrupt).expect("seeded");
     let config = load();
-    assert_eq!(config.view().shortcut, ShortcutView::Default);
+    assert_eq!(config.view().shortcut, ShortcutView::Unverified);
     assert!(!config.view().show_screen);
     assert!(!config.view().screen_holds);
     assert!(matches!(
@@ -104,6 +104,24 @@ fn an_invalid_shortcut_falls_back_without_erasing_it_or_relaxing_privacy() {
         Err(ConfigError::Unreadable)
     ));
     assert_eq!(std::fs::read_to_string(&path).expect("readable"), corrupt);
+}
+
+#[test]
+fn an_unconfirmed_shortcut_write_cannot_authorize_either_binding() {
+    let scratch = Scratch::new("config-unconfirmed-shortcut");
+    let dir = dir(&scratch);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    let mut config = load();
+    let chord = ShortcutChord::new(1, Some(6)).expect("checked shortcut");
+    let pending = config
+        .stage(SettingsOp::SetShortcut(Some(chord)))
+        .expect("staged");
+    pending
+        .write()
+        .expect("a replacement can have reached disk");
+    config.unconfirmed(pending);
+    assert_eq!(config.view().shortcut, ShortcutView::Unverified);
+    assert_eq!(load().view().shortcut, ShortcutView::Custom(chord));
 }
 
 #[test]
@@ -1517,6 +1535,54 @@ fn the_start_answer_outlives_other_writes_and_finishing_onboarding_is_saved() {
         Some(true)
     );
     assert!(Config::load(Some(fresh), ThreadId(1)).view().onboarded);
+}
+
+#[test]
+fn an_unfinished_fresh_profile_still_owes_onboarding_after_use_and_relaunch() {
+    let scratch = Scratch::new("config-onboarding-owed-after-use");
+    let path = dir(&scratch);
+    let signed_out = AccountView::SignedOut {
+        revocation_unconfirmed: false,
+    };
+    let mut first = Config::load(Some(path.clone()), ThreadId(1));
+    first.count_in_use(&signed_out, RunId(0));
+    assert!(!first.view().onboarded);
+    assert_eq!(
+        saved(&path.join(CONFIG_FILE))
+            .get("onboarded")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    drop(first);
+
+    let mut reopened = Config::load(Some(path), ThreadId(1));
+    reopened.count_in_use(&signed_out, RunId(1));
+    assert!(!reopened.view().onboarded);
+}
+
+#[test]
+fn a_refused_onboarding_marker_is_carried_into_the_next_successful_write() {
+    let scratch = Scratch::new("config-onboarding-marker-refused");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let temp = dir.join(format!("{CONFIG_FILE}.tmp"));
+    std::fs::write(&path, "future_key = 7\n").expect("seeded");
+    std::fs::create_dir(&temp).expect("blocker");
+    let signed_out = AccountView::SignedOut {
+        revocation_unconfirmed: false,
+    };
+    let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+    config.count_in_use(&signed_out, RunId(0));
+    assert!(!config.view().onboarded);
+    assert_eq!(saved(&path).get("onboarded"), None);
+
+    std::fs::remove_dir(&temp).expect("unblocked");
+    apply(&mut config, SettingsOp::SetAssistantName(name("Nimbus")));
+    assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
+    let mut reopened = Config::load(Some(dir), ThreadId(1));
+    reopened.count_in_use(&signed_out, RunId(1));
+    assert_eq!(reopened.view().assistant_name.as_str(), "Nimbus");
+    assert!(!reopened.view().onboarded);
 }
 
 #[test]

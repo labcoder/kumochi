@@ -4,6 +4,7 @@ use std::{fmt, rc::Rc};
 
 use kumochi_protocol::message::{AccountOp, Action, ErrorKey, RunId, ThreadId, UserError};
 
+use crate::presence::navigation::{Section, SettingsTarget};
 use crate::settings::Field;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub enum Route {
     Account(AccountOp),
     SettingsRetry(Field),
     Accounts,
-    Settings,
+    Settings(SettingsTarget),
     Usage,
 }
 
@@ -65,7 +66,8 @@ impl Notice {
             Action::Enable => Route::Account(AccountOp::EnablePlan),
             Action::ManageUsage => Route::Usage,
             Action::OpenSettings => match self.source {
-                Source::Settings(_) => Route::Settings,
+                // The fields whose saves can be refused are General's names.
+                Source::Settings(_) => Route::Settings(SettingsTarget::Section(Section::General)),
                 Source::Run(_) | Source::Account | Source::Drawing { .. } => Route::Accounts,
             },
         })
@@ -209,6 +211,7 @@ mod tests {
         assert!(!Rc::ptr_eq(&restored, &next));
     }
 
+    use crate::presence::navigation::{Section, SettingsTarget};
     use crate::settings::Field;
 
     #[test]
@@ -358,7 +361,10 @@ mod tests {
             notice.route(Action::Retry),
             Some(Route::SettingsRetry(Field::Assistant))
         );
-        assert_eq!(notice.route(Action::OpenSettings), Some(Route::Settings));
+        assert_eq!(
+            notice.route(Action::OpenSettings),
+            Some(Route::Settings(SettingsTarget::Section(Section::General)))
+        );
         notice.source = Source::Settings(None);
         assert_eq!(notice.route(Action::Retry), None);
         notice.source = Source::Drawing {

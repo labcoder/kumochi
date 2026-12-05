@@ -42,6 +42,7 @@ mod dock_view;
 )]
 mod fullscreen;
 mod keys;
+pub(super) mod shortcut;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
@@ -81,7 +82,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    effect, element_ref, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
+    effect, element_ref, global, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -90,11 +91,14 @@ use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
+use super::shortcut::Section as ShortcutSection;
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
+use crate::platform::settings_view::Settings;
 use crate::ui::kumo::Preset;
 use crate::ui::theme;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 
 /// The roles this shell has a backend for, fixed before the app runs: the binding of its own
 /// windows, the dock's keys and the pointer's screen watch.
@@ -139,10 +143,15 @@ impl Component for EmptyApp {
         let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
         let cleanups = watch_platform(link.clone(), natives.clone());
+        let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
         let appearance = theme::LiveAppearance::new();
+        let settings = Settings {
+            screen: signal(Screen::default()),
+            appearance,
+        };
         let backdrop = theme::backdrop(
             move || {
                 preset
@@ -151,7 +160,8 @@ impl Component for EmptyApp {
             },
             appearance.drawable,
         );
-        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
+        let (kumo, mood) = bar_status(natives.clone());
+        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal, mood, settings);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -161,7 +171,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), appearance, asker(&owner));
+        let (show, raise_app) = app_shower(root, natives.clone(), settings, asker(&owner));
         on_quit_request(asker(&owner));
         set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
@@ -176,7 +186,6 @@ impl Component for EmptyApp {
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let speech = announce::start(link.clone(), root);
-        let (kumo, mood) = bar_status(natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -205,6 +214,11 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
+                Next::RaiseApp { window, target } => raise_app(window, target),
+                Next::Shortcut(next) => {
+                    shortcut::request(next.route);
+                    shortcut.set(next);
+                }
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => announce::post(&speech, said),
@@ -276,43 +290,62 @@ type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 fn app_shower(
     root: Owner,
     natives: Sender<NativeEvent>,
-    appearance: theme::LiveAppearance,
+    settings: Settings,
     leave: impl Fn() + Clone + 'static,
-) -> impl Fn(Screen) {
-    let screen = signal(Screen::default());
+) -> (impl Fn(Screen), impl Fn(u64, Option<SettingsTarget>)) {
+    let screen = settings.screen;
+    let section = signal(Section::default());
     let app: AppWindow = Rc::default();
     let tried = Rc::new(std::cell::Cell::new(0_u64));
-    move |next: Screen| {
+    let window = Rc::clone(&app);
+    let raise = move |id, target| {
+        let app = window.borrow();
+        if app.as_ref().is_some_and(|(current, _)| *current != id) {
+            return;
+        }
+        if let Some(SettingsTarget::Section(target)) = target {
+            section.set(target);
+        }
+        if let Some((_, window)) = app.as_ref() {
+            window.focus();
+        }
+    };
+    let show = move |next: Screen| {
         let (page, id) = (next.page, next.window);
+        if page == Page::Maintenance
+            && screen.with_untracked(|s| s.page != page)
+            && let Some((current, window)) = app.borrow().as_ref()
+            && *current == id
+        {
+            window.focus();
+        }
         screen.set(next);
         show_app(
             (page, id),
             root,
             (&app, &tried),
-            screen,
+            (settings, section),
             &natives,
-            appearance,
             leave.clone(),
         );
-    }
+    };
+    (show, raise)
 }
 
-/// Opens the app window for `page` under the pump's `id`, or brings it forward, or closes it for
+/// Opens the app window for `page` under the pump's `id`, or closes it for
 /// `Hidden` or an older id. Each id gets one window: one that isn't open by [`APP_SHOWN_BY`] is
 /// reported `Unshown` under its id and never opened again, so the pump can tell it apart.
 fn show_app(
     (page, id): (Page, u64),
     root: Owner,
     (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
-    screen: Signal<Screen>,
+    (settings, section): (Settings, Signal<Section>),
     natives: &Sender<NativeEvent>,
-    appearance: theme::LiveAppearance,
     leave: impl Fn() + Clone + 'static,
 ) {
     let shown = app.borrow_mut().take();
     match shown {
         Some((current, window)) if current == id && page != Page::Hidden => {
-            window.focus();
             app.replace(Some((current, window)));
             return;
         }
@@ -330,22 +363,44 @@ fn show_app(
         let natives = natives.clone();
         move |offer: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(offer))))
     };
+    let onboard = {
+        let natives = natives.clone();
+        move |window, generation, input| {
+            drop(natives.try_send(NativeEvent::Welcome {
+                window,
+                generation,
+                input,
+            }));
+        }
+    };
     let closed = tell.clone();
     let unshown = {
         let tell = tell.clone();
         move || tell(Press::Unshown { window: id })
     };
+    let welcome = matches!(page, Page::Welcome(_));
+    let mut attributes = app_window_attributes();
+    if welcome {
+        attributes.min_size = Some(Some(nsh_core::element::size(px(360.0), px(320.0))));
+    }
+    let (width, height) = if welcome {
+        (440.0, 500.0)
+    } else {
+        (640.0, 600.0)
+    };
     let declared = window()
-        .id("app")
+        .id(if welcome { "welcome" } else { "app" })
         .kind(WindowKind::Normal)
-        .attributes(app_window_attributes())
-        .default_size(nsh_core::element::size(px(640.0), px(600.0)))
+        .attributes(attributes)
+        .default_size(nsh_core::element::size(px(width), px(height)))
         .on_close_press(move |_| closed(Press::Close { window: id }))
         .content(move || {
             erase_view::content(
-                screen,
-                appearance,
+                id,
+                settings,
+                section,
                 tell.clone(),
+                onboard.clone(),
                 leave.clone(),
                 retry.clone(),
             )
@@ -386,6 +441,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
     // Queued before the pump's first bind or placement makes the dock and its keys.
     let started = run_on_main_thread(move || {
         binding::watch(route.clone());
+        shortcut::wire(route.clone());
         dock::watch_cleanup(reports);
         let backdrop = backdrop::start(route.clone());
         fullscreen::start();
@@ -749,6 +805,58 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    struct Greeting;
+
+    impl Component for Greeting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_shell_core::onboarding::Welcome;
+
+            let screen = signal(Screen {
+                assistant: "Kumo".to_owned(),
+                ..Screen::default()
+            });
+            super::super::welcome_view::welcome(Welcome::Greeting, 0, screen, |_| {}, |_, _, _| {})
+        }
+    }
+
+    #[test]
+    fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
+        use nsh_core::{Core, MountItem, Points, Size};
+        use nsh_platform_windows::DWriteTextEngine;
+
+        for (look, color) in [
+            (theme::Look::Day, 0x1B1A_2BFF),
+            (theme::Look::Dusk, 0xF5F3_FFFF),
+        ] {
+            let mut core = Core::new(
+                DWriteTextEngine::default(),
+                Size::new(Points(440.0), Points(500.0)),
+            );
+            core.set_tokens(theme::tokens().expect("the product theme"));
+            core.set_appearance(theme::appearance(look));
+            core.mount_root(&Root::new::<Greeting>(|| ()));
+            let mounted = core.commit().expect("the greeting mounted");
+            let config = mounted
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Input { config, .. } => Some(config),
+                    _ => None,
+                })
+                .expect("the greeting editor");
+            assert_eq!(config.style.color.0, color, "{look:?} text");
+            assert_eq!(
+                config.caret_color.map(|color| color.0),
+                Some(color),
+                "{look:?} caret"
+            );
+        }
+    }
 
     #[test]
     fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {

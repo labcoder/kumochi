@@ -18,9 +18,11 @@ use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::input::TalkHeld;
+use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
+use kumochi_shell_core::onboarding::ThisRun;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -29,6 +31,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
+use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -38,13 +41,17 @@ use kumochi_shell_core::presence::wanted::{
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::Runs;
-use kumochi_shell_core::settings::{Save, Settings, Update};
+use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
 use crate::drawing::{Anchor, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::shortcut::{
+    Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
+};
+use crate::platform::welcome_view::WelcomeInput;
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -105,6 +112,8 @@ pub(crate) use announce::Announcement;
 mod erase;
 #[path = "shell/peek.rs"]
 mod peek;
+#[path = "shell/welcome.rs"]
+mod welcome;
 pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
@@ -149,6 +158,11 @@ pub(crate) enum NativeEvent {
     OpenTyping,
     /// A press in the app window.
     Erase(Press),
+    Welcome {
+        window: u64,
+        generation: u64,
+        input: WelcomeInput,
+    },
     TrayClicked,
     TrayOpen,
     /// The typing panel reported on one of its openings.
@@ -160,6 +174,7 @@ pub(crate) enum NativeEvent {
     },
     /// The dock's keys couldn't be armed.
     KeysLost,
+    Shortcut(ShortcutEvent),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
     Display(Changed),
@@ -204,11 +219,13 @@ impl fmt::Debug for NativeEvent {
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
+            Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
             Self::Typing(_) => "Typing",
             Self::Keys { .. } => "Keys",
             Self::KeysLost => "KeysLost",
+            Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
             Self::WatchStarted { .. } => "WatchStarted",
@@ -225,8 +242,10 @@ impl fmt::Debug for NativeEvent {
 pub(crate) enum KeyEffect {
     /// A double tap: the typing panel opens.
     OpenInput,
+    CheckedOpen(ShortcutLease),
     /// A hold took its chord Esc; with no microphone here, it collects nothing.
     Recognized(GestureId),
+    CheckedHold(ShortcutLease, GestureId),
     /// A hold ended, released or cancelled.
     Ended(GestureId),
 }
@@ -254,10 +273,20 @@ pub(crate) enum TypingEvent {
     Refused(u64),
     /// It lost the foreground.
     Deactivated(u64, Front),
-    /// Escape in its field.
-    Dismissed(u64),
+    /// Escape in the panel, not consumed by a focused control.
+    Escape(u64),
+    Settings(u64, SettingsPress),
     /// The retiring window no longer owns pixels, including during its closing fade.
     Hidden(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsPress {
+    Appearance {
+        generation: u64,
+        change: AppearanceChange,
+    },
+    OpenPrivacy,
 }
 
 /// Whether the hold a capture is for was admitted as a screen hold.
@@ -300,10 +329,15 @@ pub(crate) enum WatchAsk {
 }
 
 /// What the shell asks of the typing panel, each for one opening.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TypingAsk {
     /// Open against the dock placed at `position`, then take the foreground once.
     Open { opening: u64, position: Position },
+    OpenShortcut {
+        opening: u64,
+        position: Position,
+        shortcut: PairedLease,
+    },
     /// Hide, giving the foreground back first only for `restore`.
     Hide { opening: u64, restore: bool },
 }
@@ -349,6 +383,11 @@ pub(crate) enum Next {
     Drawable(Backdrop),
     /// What the app window shows changed.
     Screen(Screen),
+    RaiseApp {
+        window: u64,
+        target: Option<SettingsTarget>,
+    },
+    Shortcut(ShortcutSection),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -429,6 +468,7 @@ pub(crate) struct Shell {
     ended: bool,
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
+    shortcut: ShortcutSection,
     attention: Attention,
     copy: copy::Key<'static>,
     /// Whether the view's peek is open, so each opening is announced once.
@@ -453,6 +493,7 @@ pub(crate) struct Shell {
     runs: Runs,
     /// The app window's page.
     page: Page,
+    onboarding_run: ThisRun,
     /// What the root was last told the app window shows.
     screen: Screen,
     /// Whether this build takes a confirmation: [`erase::OFFERED`].
@@ -479,6 +520,7 @@ impl Shell {
             decided: None,
             ended: false,
             prefs: Settings::default(),
+            shortcut: ShortcutSection::default(),
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
@@ -495,6 +537,7 @@ impl Shell {
             owed: Vec::new(),
             runs: Runs::default(),
             page: Page::Hidden,
+            onboarding_run: ThisRun::Owed,
             screen: Screen::default(),
             consent: erase::Consent::SHIPPED,
             opening: None,
@@ -613,7 +656,7 @@ impl Shell {
             NativeEvent::Quitting(_) | NativeEvent::QuitBegun(_) | NativeEvent::Anchored(_)
         );
         let mut answered = None;
-        if self.inert()
+        if (self.inert() || matches!(self.page, Page::Welcome(_)))
             && matches!(
                 event,
                 NativeEvent::OpenTyping
@@ -622,7 +665,10 @@ impl Shell {
                     | NativeEvent::PeekClicked
                     | NativeEvent::Pointer(PeekEvent::HoverEntered | PeekEvent::BarTapped)
                     | NativeEvent::Keys {
-                        effect: KeyEffect::OpenInput | KeyEffect::Recognized(_),
+                        effect: KeyEffect::OpenInput
+                            | KeyEffect::CheckedOpen(_)
+                            | KeyEffect::Recognized(_)
+                            | KeyEffect::CheckedHold(..),
                         ..
                     }
             )
@@ -632,6 +678,18 @@ impl Shell {
         let next = match event {
             NativeEvent::Erase(press) => {
                 self.erase_pressed(press, now);
+                None
+            }
+            NativeEvent::Shortcut(event) => {
+                self.shortcut_heard(event);
+                None
+            }
+            NativeEvent::Welcome {
+                window,
+                generation,
+                input,
+            } => {
+                self.welcome_pressed(window, generation, input);
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
@@ -779,6 +837,9 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                let serial = self.prefs.shortcut.route().serial;
+                self.prefs
+                    .check_shortcut(serial, Listener::Unavailable, |_, _| false);
                 if self.keys.current.take().is_some() {
                     self.surface(
                         SurfaceEvent::Peek(PeekEvent::TurnEnded(Ending::Dropped)),
@@ -855,6 +916,7 @@ impl Shell {
             self.quitting = None;
         }
         let post = next.map(|request| self.post(request));
+        self.publish_shortcut();
         self.excluding(now);
         self.tell_kumo(now);
         post
@@ -943,7 +1005,7 @@ impl Shell {
         match pick {
             Pick::Position(_) if self.inert() => None,
             Pick::Settings => {
-                self.open_settings();
+                self.open_settings(None);
                 None
             }
             Pick::Position(position) => {
@@ -986,7 +1048,13 @@ impl Shell {
         }
         match effect {
             KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
+            KeyEffect::CheckedOpen(serial) if self.shortcut_current(serial) => {
+                self.surface_from_shortcut(SurfaceEvent::DoubleTap, now, Some(serial));
+            }
             KeyEffect::Recognized(gesture) => self.keys.current = Some(gesture),
+            KeyEffect::CheckedHold(serial, gesture) if self.shortcut_current(serial) => {
+                self.keys.current = Some(gesture);
+            }
             KeyEffect::Ended(gesture) if self.keys.current == Some(gesture) => {
                 self.keys.current = None;
                 // shortcut: no voice owner admits a screen hold here, so every hold's end is
@@ -995,7 +1063,7 @@ impl Shell {
                 self.request_capture(CaptureFor::Gesture(gesture), refused, now)
                     .ok();
             }
-            KeyEffect::Ended(_) => {}
+            KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {
             let event = if held {
@@ -1004,6 +1072,62 @@ impl Shell {
                 PeekEvent::TurnBegan
             };
             self.surface(SurfaceEvent::Peek(event), now);
+        }
+    }
+
+    fn shortcut_current(&self, lease: ShortcutLease) -> bool {
+        lease.current()
+            && self.session.as_ref().is_some_and(Session::open)
+            && self
+                .prefs
+                .shortcut
+                .current(lease.serial, ShortcutTarget::Default)
+    }
+
+    fn shortcut_heard(&mut self, event: ShortcutEvent) {
+        if self.inert() {
+            return;
+        }
+        match event {
+            ShortcutEvent::Act {
+                owner,
+                serial,
+                action,
+            } => self.prefs.shortcut.act_from(serial, owner, action),
+            ShortcutEvent::Checked(serial, available) => {
+                let (link, session) = (&self.link, self.session.as_ref());
+                self.prefs.check_shortcut(serial, available, |pair, op| {
+                    session.is_some_and(|session| {
+                        session.generation() == pair
+                            && link.send_control(session, ControlToBrain::Settings(op))
+                    })
+                });
+            }
+            ShortcutEvent::Captured(serial, outcome) => {
+                self.prefs.shortcut.captured(serial, outcome);
+            }
+            ShortcutEvent::Practiced(serial, outcome) => {
+                self.prefs.shortcut.practiced(serial, outcome);
+            }
+        }
+    }
+
+    fn publish_shortcut(&mut self) {
+        if self.inert() || self.quit {
+            self.prefs.shortcut.disconnected();
+        } else if self.keys.failed && self.prefs.shortcut.route().target == ShortcutTarget::Default
+        {
+            let serial = self.prefs.shortcut.route().serial;
+            self.prefs
+                .check_shortcut(serial, Listener::Unavailable, |_, _| false);
+        }
+        let section = ShortcutSection::from(&self.prefs.shortcut);
+        if section != self.shortcut {
+            if section.route != self.shortcut.route {
+                ShortcutLease::retire(self.shortcut.route.serial);
+            }
+            self.shortcut = section;
+            self.owed.push(Owed::Next(Next::Shortcut(section)));
         }
     }
 
@@ -1029,7 +1153,11 @@ impl Shell {
             return;
         }
         let appearance = view.appearance;
-        let pair = self.session.as_ref().map(|session| (&self.link, session));
+        let pair = self
+            .session
+            .as_ref()
+            .filter(|session| session.open())
+            .map(|session| (&self.link, session));
         if self
             .prefs
             .receive_and_replay_dock(pair, generation, view, update)
@@ -1037,6 +1165,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Appearance(appearance)));
             self.want_saved(self.prefs.dock_position_choice());
             self.profile_opened(generation);
+            self.sync_welcome(Instant::now());
         }
     }
 
@@ -1367,6 +1496,7 @@ impl Shell {
             LinkEvent::FixtureEngineActive { .. } => None,
         };
         let now = Instant::now();
+        self.publish_shortcut();
         self.excluding(now);
         let before = self.kumo.at(now).run;
         self.tell_kumo(now);
@@ -1404,6 +1534,8 @@ impl Shell {
         self.voice.quit();
         self.offer = Offer::None;
         self.attention.disconnected();
+        self.prefs.shortcut.disconnected();
+        self.publish_shortcut();
         (!std::mem::replace(&mut self.quit, true)).then_some(act)
     }
 

@@ -36,6 +36,7 @@ pub mod messages {
         }
     }
 }
+pub mod navigation;
 pub mod perch;
 pub mod pull_dock {
     pub mod machine;

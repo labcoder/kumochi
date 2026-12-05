@@ -1,14 +1,20 @@
 //! The transparent Chat content above the dock's glass. Its composer reports committed edits
 //! only; the owner keeps the draft across window lifetimes. Enter never submits it.
 
-use crate::ui::{motion::ComposerFrame, theme::Size};
+use crate::ui::{
+    motion::ComposerFrame,
+    theme::{Size, text_input},
+};
+use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::theme;
+use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color,
-    computed, input, px, view,
+    Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
+    ParentElement, Signal, Styled, color, computed, px, text, view,
 };
+use nsh_core::{LiveRegion, PressEvent};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -58,6 +64,125 @@ pub(crate) fn composer_layer(
         )
 }
 
+/// The panel's header: Kumo's place (the overlay draws him there), the Chat, Tasks and Settings
+/// tabs as one switch, and Kumo's state word. Its tabs take no input until `admitted`, so nothing
+/// can take the focus from the field before the opening is confirmed in front.
+pub(crate) fn header(
+    navigation: Signal<Navigation>,
+    admitted: Signal<bool>,
+    refs: [ElementRef; 3],
+    word: impl Fn() -> Option<Text> + 'static,
+    choose: impl Fn(Tab, Intent) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    let switch =
+        TABS.into_iter().zip(refs).fold(
+            tabs()
+                .orientation(Some(nsh_core::geometry::Axis::Horizontal))
+                .accessibility_label(Some(strings.get(Text::PanelSections).into()))
+                .indicator_class(Some("inset-y-[3px] rounded-[9px] bg-background".into()))
+                .flex_row()
+                .p(px(3.0))
+                .rounded(px(12.0))
+                .bg(|| theme().muted),
+            |list, ((shown, label), control)| {
+                let name = strings.get(label);
+                let keyed = choose.clone();
+                let pointed = choose.clone();
+                let selected = move || navigation.get().tab() == shown;
+                list.child(
+                    tab()
+                        .element_ref(&control)
+                        .selected(selected)
+                        .focusable(move || selected() && admitted.get())
+                        .focus_visible(crate::platform::settings_view::focus_ring)
+                        .rounded(px(9.0))
+                        .disabled(move || !admitted.get())
+                        .accessibility_label(Some(name.clone().into()))
+                        // A key or a reader: moving onto another tab roves, the selected one activates.
+                        // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
+                        // pin tells a reader's activation from an arrow's.
+                        .on_press(move || {
+                            let intent = if navigation.get_untracked().tab() == shown {
+                                Intent::Activated
+                            } else {
+                                Intent::Roved
+                            };
+                            keyed(shown, intent);
+                        })
+                        .child(
+                            view()
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .items_center()
+                                .justify_center()
+                                .focusable(false)
+                                .accessibility_elements_hidden(true)
+                                // A pointer press lands here, before the tab list sees it.
+                                .on_press(move |e: &PressEvent| {
+                                    if admitted.get_untracked() && e.clicks > 0 {
+                                        pointed(shown, Intent::Activated);
+                                    }
+                                })
+                                .child(
+                                    text(name)
+                                        .text_size(px(14.0))
+                                        .line_height(px(20.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .style_with(move |style| {
+                                            if selected() { style.underline() } else { style }
+                                        })
+                                        .text_color(|| theme().foreground),
+                                ),
+                        ),
+                )
+            },
+        );
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .h(header_height)
+        .flex_shrink_0()
+        .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
+        .child(view().w(px(40.0)))
+        .child(switch)
+        .child(
+            text(move || word().map_or_default(|w| strings.get(w)))
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_size(px(12.0))
+                .line_height(px(16.0))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+const TABS: [(Tab, Text); 3] = [
+    (Tab::Chat, Text::PanelChat),
+    (Tab::Tasks, Text::Threads),
+    (Tab::Settings, Text::Settings),
+];
+
+pub(crate) fn header_height() -> nsh_core::Points {
+    px(theme().number(Size::Header.token()).unwrap_or(60.0))
+}
+
+pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
+    if let Some((_, control)) = TABS.into_iter().zip(refs).find(|((t, _), _)| *t == tab) {
+        control.focus();
+    }
+}
+
+/// The Tasks body until the task list comes to the panel: neutral copy that claims nothing about
+/// the list.
+pub(crate) fn tasks() -> impl IntoElement {
+    view().size_full().items_center().justify_center().child(
+        text(Strings::english().get(Text::PanelTasksLater))
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().muted_foreground),
+    )
+}
+
 /// The composer in the empty conversation; the backdrop and Kumo belong to the overlay.
 pub(crate) fn field(
     field: ElementRef,
@@ -69,7 +194,7 @@ pub(crate) fn field(
     let inset = || px(theme().number(Size::PadPanel.token()).unwrap_or(16.0));
     let hint = Strings::english().get(Text::ChatEmpty);
     view().size_full().child(
-        input()
+        text_input()
             .element_ref(&field)
             // The name a screen reader says as Chat opens and focuses it.
             .label(hint.clone())
@@ -94,7 +219,6 @@ pub(crate) fn field(
             .placeholder_color(|| color(theme().foreground.opacity(0.75)))
             .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
             .bg(|| theme().muted)
-            .text_color(|| theme().foreground)
             .focus(|s| {
                 s.outline(px(2.0))
                     .outline_offset(px(2.0))
@@ -105,7 +229,7 @@ pub(crate) fn field(
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref};
+    use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
     use nsh_platform_windows::DWriteTextEngine;
 
@@ -113,6 +237,53 @@ mod tests {
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
+
+    struct Header;
+
+    impl Component for Header {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let mut navigation = Navigation::default();
+            navigation.choose(Tab::Settings, Intent::Roved);
+            header(
+                signal(navigation),
+                signal(true),
+                std::array::from_fn(|_| element_ref()),
+                || None,
+                |_, _| {},
+            )
+        }
+    }
+
+    #[test]
+    fn only_the_selected_tab_label_is_underlined_without_focus() {
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Extent::new(Points(520.0), Points(60.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Header>(|| ()));
+        let batch = core.commit().expect("the unfocused header");
+        let labels: Vec<_> = batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } if !text.text.is_empty() => Some((
+                    text.text.as_str(),
+                    text.spans
+                        .iter()
+                        .any(|span| span.style.decoration.underline),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [("Chat", false), ("Tasks", false), ("Settings", true)]
+        );
+    }
 
     struct Withdrawing;
 

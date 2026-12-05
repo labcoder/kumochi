@@ -23,9 +23,9 @@ getrandom = { version = "0.3", features = ["std"] }
 gpui-kit = "0.8.1"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.8.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
-# nsh-core has no default features; of the Windows backend's, only `shader` is on, for Kumo.
+# The Windows shader renderer opts into recovery paired with the carried wgpu-core.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false, features = ["shader"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false, features = ["dx12-shader-recovery"] }
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -127,3 +127,7 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
+
+[patch."https://github.com/longbridge/nsh"]
+nsh-engine = { path = "vendor/nsh-engine" }
+nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

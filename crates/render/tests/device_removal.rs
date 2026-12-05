@@ -28,8 +28,7 @@ struct Opened {
 }
 
 impl Opened {
-    fn new() -> Self {
-        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    fn adapter() -> wgpu::Adapter {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
             flags: wgpu::InstanceFlags::empty(),
@@ -39,7 +38,12 @@ impl Opened {
             force_fallback_adapter: true,
             ..Default::default()
         };
-        let adapter = ready(instance.request_adapter(&options)).expect("the software adapter");
+        ready(instance.request_adapter(&options)).expect("the software adapter")
+    }
+
+    fn new() -> Self {
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let adapter = Self::adapter();
         let (device, queue) =
             ready(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
         let lost = Arc::new(AtomicBool::new(false));
@@ -51,7 +55,13 @@ impl Opened {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: false,
         });
-        queue.submit([]);
+        let submission = queue.submit([]);
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .expect("the initialization submission finishes before removal");
         Self {
             device,
             queue,
@@ -111,4 +121,57 @@ fn a_removal_before_a_write_gives_no_view_and_reports_the_loss() {
         "no view on a removed device"
     );
     assert!(opened.lost(), "the refused write reports the loss");
+}
+
+#[test]
+fn dropping_the_last_queue_observes_loss_and_a_resting_singleton_can_reopen() {
+    let Opened {
+        device,
+        queue,
+        buffer,
+        lost,
+        _turn,
+    } = Opened::new();
+    let luid = platform::adapter_id(&device);
+    let waiting = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let (send, recv) = std::sync::mpsc::channel();
+    waiting.map_async(wgpu::MapMode::Read, .., move |result| {
+        send.send(result).expect("the test still receives");
+    });
+    platform::remove(&device);
+    drop(queue);
+    assert!(
+        lost.load(Ordering::Acquire),
+        "the last queue reports loss without a subsequent poll"
+    );
+    assert_eq!(recv.try_recv(), Ok(Err(wgpu::BufferAsyncError)));
+    drop((waiting, buffer, device));
+    let (device, queue) =
+        ready(Opened::adapter().request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("the same adapter reopens its default device after a loss at rest");
+    assert_eq!(platform::adapter_id(&device), luid);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let expected = [9, 5, 2, 7];
+    queue.write_buffer(&buffer, 0, &expected);
+    let submission = queue.submit([]);
+    buffer.map_async(wgpu::MapMode::Read, .., |result| {
+        result.expect("the replacement maps the copy");
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("the replacement finishes the copy");
+    assert_eq!(&*buffer.get_mapped_range(..), expected);
 }

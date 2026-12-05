@@ -229,6 +229,7 @@ impl Config {
         // A file that can't be read may have turned screen holds off, or the screen's picture.
         view.screen_holds = false;
         view.show_screen = false;
+        view.shortcut = ShortcutView::Unverified;
         Self {
             path,
             table: Err(refusal),
@@ -246,15 +247,43 @@ impl Config {
         }
     }
 
-    /// Counts a profile already in use as onboarded while `config.toml` has no `onboarded`
-    /// key: the account's first load is signed in, or a run was ever issued. Called once at
-    /// start, before any shell is served, so a later sign-in or write never changes the answer.
+    /// Uses the legacy in-use test for unmarked profiles, and records a known fresh profile's
+    /// unfinished onboarding before ordinary use can give it history. Called once at start.
     pub(crate) fn count_in_use(&mut self, account: &AccountView, high_water: RunId) {
         let Ok(table) = &self.table else {
             return;
         };
         self.in_use = matches!(account, AccountView::SignedIn { .. }) || high_water.0 > 0;
         self.view.onboarded = onboarded(table).unwrap_or(self.in_use);
+        if !self.in_use
+            && !table.contains_key(ONBOARDED)
+            && matches!(account, AccountView::SignedOut { .. })
+        {
+            self.remember_onboarding_owed();
+        }
+    }
+
+    fn remember_onboarding_owed(&mut self) {
+        let Ok((path, mut table)) = self.editable() else {
+            tracing::warn!("unable to record that onboarding is owed");
+            return;
+        };
+        table.insert(ONBOARDED.to_owned(), Value::Boolean(false));
+        let view = view_of(&table, self.view.main_thread, self.in_use);
+        let pending = Pending { path, table, view };
+        match pending.write() {
+            Ok(()) => self.commit(pending),
+            Err(ConfigError::Unconfirmed) => {
+                self.unconfirmed(pending);
+                tracing::warn!(
+                    "onboarding write unconfirmed; refusing settings changes until restart"
+                );
+            }
+            Err(_) => {
+                self.table = Ok(pending.table);
+                tracing::warn!("onboarding is owed, but could not be recorded");
+            }
+        }
     }
 
     /// The settings now.
@@ -615,6 +644,7 @@ impl Config {
         self.view.appearance = confirmed;
         self.view.screen_holds = false;
         self.view.show_screen = false;
+        self.view.shortcut = ShortcutView::Unverified;
         self.unconfirmed = true;
     }
 }

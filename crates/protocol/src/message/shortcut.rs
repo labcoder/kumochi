@@ -32,7 +32,7 @@ struct ShortcutParts {
 pub struct InvalidShortcutChord;
 
 impl ShortcutChord {
-    /// Left Ctrl + left Alt. A stored choice does not change the live binding yet.
+    /// Left Ctrl + left Alt. A stored choice does not itself authorize recognition.
     pub const DEFAULT: Self = Self {
         modifiers: LEFT_CTRL | LEFT_ALT,
         function: None,
@@ -112,17 +112,19 @@ pub enum ShortcutView {
     Default,
     /// An override passed storage validation; this does not authorize recognition.
     Custom(ShortcutChord),
-    /// The saved value is invalid and was left untouched.
+    /// The profile was read, but its override is invalid and was left untouched.
     Invalid,
+    /// The profile could not be read or the write's durability could not be confirmed.
+    Unverified,
 }
 
 impl ShortcutView {
-    /// The stored preference with default fallback, not an armed binding.
+    /// The stored preference with a display fallback, never an input authority.
     #[must_use]
     pub fn effective(self) -> ShortcutChord {
         match self {
             Self::Custom(chord) => chord,
-            Self::Default | Self::Invalid => ShortcutChord::DEFAULT,
+            Self::Default | Self::Invalid | Self::Unverified => ShortcutChord::DEFAULT,
         }
     }
 }

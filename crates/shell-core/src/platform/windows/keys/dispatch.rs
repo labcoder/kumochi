@@ -49,6 +49,9 @@ use crate::input::{Edge, Event, Key, PhysicalKey};
 use crate::platform::delivery::{Deliver, EventTime, Refusal};
 use crate::platform::screen_watch;
 
+#[path = "focused.rs"]
+mod focused;
+
 /// The keyboard gesture's next one-shot deadline. Other proxy timers must not use this ID.
 const DEADLINE_TIMER: usize = 1;
 /// HID generic desktop page, keyboard usage.
@@ -94,6 +97,8 @@ pub struct Keys {
     sessions: Cell<bool>,
     desktop: Cell<Option<HWINEVENTHOOK>>,
     physical: RefCell<Physical>,
+    focused: RefCell<Option<Rc<focused::Focused>>>,
+    shortcut_epoch: Cell<u64>,
     layout: Cell<Option<HKL>>,
     escapes: Rc<Escapes>,
     /// Whether a panel is in front, so a plain Esc is the panel's.
@@ -132,6 +137,8 @@ impl Keys {
             sessions: Cell::new(false),
             desktop: Cell::new(None),
             physical: RefCell::default(),
+            focused: RefCell::default(),
+            shortcut_epoch: Cell::new(0),
             layout: Cell::new(None),
             escapes: Rc::default(),
             owns_escape,
@@ -171,13 +178,13 @@ impl Keys {
                     && matches!(raw.MakeCode, 0x1D | 0x38)
                     && u32::from(raw.Flags) & (RI_KEY_BREAK | RI_KEY_E0 | RI_KEY_E1) == 0
                 {
-                    // SAFETY: this thread is dispatching the queued WM_INPUT message.
-                    let queued = unsafe { GetMessageTime() }.cast_unsigned();
-                    let now = crate::platform::keyboard_ticks();
-                    let low = u32::try_from(now & u64::from(u32::MAX)).expect("low clock word");
-                    at.queued_press = Some(now.saturating_sub(u64::from(low.wrapping_sub(queued))));
+                    at.queued_press = Some(queued_keyboard_tick());
                 }
-                let Some((event, physical)) = self.input(raw, &mut at, foreground_layout) else {
+                let decoded = self.input(raw, &mut at, foreground_layout);
+                if let Some(focused) = self.focused_scope() {
+                    focused.read(raw, decoded, &self.physical, at.instant);
+                }
+                let Some((event, physical)) = decoded else {
                     return false;
                 };
                 id = physical;
@@ -219,6 +226,10 @@ impl Keys {
             }
             _ => return false,
         };
+        if event == Event::Reset || event == Event::Escape {
+            self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
+            self.focused_lost(at.instant);
+        }
         self.forward(hwnd, event, id, at);
         message == WM_TIMER
             || message == DESKTOP_SWITCHED
@@ -457,6 +468,14 @@ impl Keys {
     }
 }
 
+fn queued_keyboard_tick() -> u64 {
+    // SAFETY: this thread is dispatching the queued WM_INPUT message.
+    let queued = unsafe { GetMessageTime() }.cast_unsigned();
+    let now = crate::platform::keyboard_ticks();
+    let low = u32::try_from(now & u64::from(u32::MAX)).expect("low clock word");
+    now.saturating_sub(u64::from(low.wrapping_sub(queued)))
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl Keys {
     /// Decodes `raw` as `WM_INPUT` does, in `layout`, and leaves the event no layout to recheck.
@@ -545,6 +564,7 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
 /// Stops what `arm` started, on the thread that armed it, with `hwnd`, the window it armed, still
 /// alive: before that window is destroyed. Once it is gone, the calls made with `hwnd` only fail.
 pub fn disarm(hwnd: HWND, keys: &Keys) {
+    keys.focused_lost(Instant::now());
     keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
     if let Some(hook) = keys.desktop.take() {
         // SAFETY: the hook was set on this thread by `arm` and is removed once.
