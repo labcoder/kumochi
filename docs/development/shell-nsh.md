@@ -1008,7 +1008,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
 maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
-opens Appearance and Settings → Privacy's "Your data" group; the panel has no Settings tab yet.
+opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-language-and-greeting)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
@@ -1016,6 +1016,7 @@ onboarding. Erase remains disabled.
 ```mermaid
 stateDiagram-v2
     Hidden --> Settings: tray Settings…
+    Hidden --> Settings: panel Delete… opens Privacy
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1037,7 +1038,7 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- In the panel, **Delete…** only opens or raises the app window on Privacy. In the app window, **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
 - The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
