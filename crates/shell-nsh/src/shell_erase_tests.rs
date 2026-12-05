@@ -498,6 +498,36 @@ fn deferring_welcome_returns_chat_to_the_placed_dock() {
     );
 }
 
+#[test]
+fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
+    let now = Instant::now();
+    let opens_peek = |shell: &Shell| {
+        shell.owed.iter().any(
+            |owed| matches!(owed, Owed::Next(Next::Present(p)) if p.peek == Some(Visibility::Open)),
+        )
+    };
+    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+        let (mut ordinary, _) = placed_with_settings(now);
+        assert!(ordinary.apply(LinkEvent::State(stopped)).is_none());
+        assert!(opens_peek(&ordinary));
+
+        let (mut shell, _) = placed_with_settings(now);
+        shell.apply(fresh(1));
+        shell.erase_screen();
+        shell.owed.clear();
+        assert!(shell.apply(LinkEvent::State(stopped)).is_none());
+        shell.erase_screen();
+        assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+        assert!(
+            shell
+                .owed
+                .iter()
+                .any(|owed| matches!(owed, Owed::Next(Next::Offer(Some(1)))))
+        );
+        assert!(!opens_peek(&shell));
+    }
+}
+
 /// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is
 /// dismissed, and hovering or tapping the dock opens no peek.
 #[test]

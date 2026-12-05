@@ -16,8 +16,9 @@ put onboarding off for this shell process; a new launch returns to Language. Exi
 recorded GPUI progress is left intact.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
-open the peek and Chat again after deferral. The window
-keeps its page through an ordinary reconnect; an old window or connection can't act on it.
+open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot
+open the failure peek over Welcome. The window keeps its page through an ordinary reconnect;
+an old window or connection can't act on it.
 After erase, an ordinary Complete received before the settings snapshot appears inline on
 Language, including unconfirmed provider sign-outs and known other-profile entries left
 untouched. The receipt isn't stored on disk; leaving Language spends it for this shell, so

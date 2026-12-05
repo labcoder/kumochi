@@ -20,8 +20,8 @@ impl Shell {
         } else if !self.inert()
             && let Some(step) = Welcome::begin(view, self.onboarding_run)
         {
-            self.withdraw_profile_surfaces(now);
             self.show(Page::Welcome(step));
+            self.withdraw_profile_surfaces(now);
         }
     }
 
