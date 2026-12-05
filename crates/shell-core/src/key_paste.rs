@@ -448,6 +448,31 @@ impl KeyPaste {
             || (self.available() && self.view == Some(KeyView::Unconfirmed))
     }
 
+    pub(crate) fn can_check_connection(&self) -> bool {
+        self.removal.is_none() && (self.check_available() || self.can_recheck_saved())
+    }
+
+    fn can_recheck_saved(&self) -> bool {
+        self.available()
+            && self.authority_revision.is_some()
+            && matches!(self.view, Some(KeyView::Ready | KeyView::Rejected(_)))
+            && self.failure != Some(PasteFailure::Unconfirmed)
+    }
+
+    pub(crate) fn reconciling(&self) -> bool {
+        self.reconciliation.is_some()
+    }
+
+    pub(crate) fn check_connection(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
+        if self.can_check_connection() {
+            if self.can_recheck_saved() {
+                self.send_check(send);
+            } else {
+                self.check(send);
+            }
+        }
+    }
+
     pub fn check(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
         if !self.check_available() {
             return;
@@ -465,6 +490,10 @@ impl KeyPaste {
             }
             return;
         }
+        self.send_check(send);
+    }
+
+    fn send_check(&mut self, send: impl FnOnce(ConnectionOp) -> bool) {
         if send(ConnectionOp::CheckAnthropicKey) {
             self.failure = None;
             self.receive(KeyView::Checking, self.authority_revision);

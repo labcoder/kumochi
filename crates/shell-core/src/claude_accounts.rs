@@ -12,6 +12,10 @@ pub struct ClaudeAccounts {
 }
 
 impl ClaudeAccounts {
+    pub(crate) fn pending(&self) -> Option<ConnectionOp> {
+        self.waiting
+    }
+
     pub fn receive(&mut self, current: Option<u64>, generation: u64, view: ClaudeCodeView) -> bool {
         if current != Some(generation) {
             return false;

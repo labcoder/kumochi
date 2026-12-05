@@ -1,0 +1,527 @@
+//! The portable Settings section. The account owners still gate every operation.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use kumochi_protocol::message::{
+    AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
+    GitHubOp, GitHubView, KeyView, PlanState, RepoName, UserCode,
+};
+
+use crate::accounts::Accounts;
+use crate::claude_accounts::ClaudeAccounts;
+use crate::github_connections::GitHubConnections;
+use crate::key_paste::{KeyPaste, Removal, RemovalConfirmation};
+use crate::link::LinkEvent;
+use crate::strings::Text;
+
+/// The connections supported as engines or integrations in this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    ChatGptPlan,
+    ClaudePlan,
+    ClaudeKey,
+    GitHub,
+}
+
+impl Provider {
+    const ALL: [Self; 4] = [
+        Self::ChatGptPlan,
+        Self::ClaudePlan,
+        Self::ClaudeKey,
+        Self::GitHub,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::ChatGptPlan => 0,
+            Self::ClaudePlan => 1,
+            Self::ClaudeKey => 2,
+            Self::GitHub => 3,
+        }
+    }
+
+    /// The row heading.
+    pub const fn title(self) -> Text {
+        match self {
+            Self::ChatGptPlan => Text::ConnectionChatGptPlan,
+            Self::ClaudePlan => Text::ConnectionClaudePlan,
+            Self::ClaudeKey => Text::AnthropicTitle,
+            Self::GitHub => Text::GitHubProvider,
+        }
+    }
+}
+
+/// A row's top-level status, independent of the action it can take next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Empty,
+    Checking,
+    Connected,
+    Failed,
+}
+
+impl Status {
+    /// The localized status label.
+    pub const fn text(self) -> Text {
+        match self {
+            Self::Empty => Text::ConnectionEmpty,
+            Self::Checking => Text::ConnectionChecking,
+            Self::Connected => Text::Connected,
+            Self::Failed => Text::Failed,
+        }
+    }
+}
+
+/// What the control says. Disconnect is only dispatched after user confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    Check,
+    Disconnect,
+    CopyCode,
+}
+
+impl ActionKind {
+    /// The localized control label.
+    pub const fn text(self) -> Text {
+        match self {
+            Self::Check => Text::ConnectionCheck,
+            Self::Disconnect => Text::ConnectionDisconnect,
+            Self::CopyCode => Text::GitHubCopyCode,
+        }
+    }
+}
+
+/// A control bound to the row it was displayed for, not just its provider.
+#[derive(Clone, Debug)]
+pub struct Action {
+    provider: Provider,
+    kind: ActionKind,
+    origin: Arc<()>,
+}
+
+impl Action {
+    /// What the user can do with this control.
+    pub const fn kind(&self) -> ActionKind {
+        self.kind
+    }
+}
+
+/// A provider's status and the controls currently available.
+#[derive(Debug)]
+pub struct Row {
+    pub provider: Provider,
+    pub status: Status,
+    pub needs_you: bool,
+    pub actions: Vec<Action>,
+}
+
+enum Intent {
+    ChatGpt(AccountOp),
+    Claude(ConnectionOp),
+    CheckKey,
+    RetryKeyRemoval,
+    RemoveKey(RemovalConfirmation),
+    GitHub(GitHubOp),
+}
+
+/// The section's account projections and visit lifecycle. No network, credential or clipboard I/O.
+#[derive(Default)]
+pub struct Connections {
+    session: Option<u64>,
+    open: bool,
+    origins: [Arc<()>; 4],
+    chatgpt: Accounts,
+    claude: ClaudeAccounts,
+    key: KeyPaste,
+    github: GitHubConnections,
+}
+
+impl Connections {
+    /// Apply the link lifecycle before delivering messages from a new session.
+    pub fn set_session(&mut self, current: Option<u64>) {
+        if self.session == current {
+            return;
+        }
+        if self.session.is_some() {
+            self.github.disconnected();
+        }
+        self.session = current;
+        self.origins = Default::default();
+        self.chatgpt.disconnected();
+        self.claude.disconnected();
+        self.key.disconnected();
+        if let Some(generation) = current {
+            self.github.connected(generation);
+        }
+    }
+
+    /// Enter the section and request the saved GitHub account's repositories if unlisted.
+    pub fn open(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
+        if !self.open {
+            self.open = true;
+            self.github.open_accounts_visit(self.session);
+            self.list_repositories(send);
+        }
+    }
+
+    /// End the visit and retire controls from the closed view.
+    pub fn close(&mut self) {
+        self.open = false;
+        self.origins = Default::default();
+        self.github.close_accounts_visit();
+    }
+
+    /// Accept ordered link events, ignoring answers from a replaced session.
+    pub fn receive(
+        &mut self,
+        event: &LinkEvent,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
+        match event {
+            LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
+                self.chatgpt
+                    .receive(self.session, *generation, view.clone());
+                self.invalidate(Provider::ChatGptPlan);
+            }
+            LinkEvent::Error { generation, error } if self.session == Some(*generation) => {
+                let previous = self.chatgpt.error.clone();
+                self.chatgpt.error(error);
+                if self.chatgpt.error != previous {
+                    self.invalidate(Provider::ChatGptPlan);
+                }
+            }
+            LinkEvent::Connections { generation, view } if self.session == Some(*generation) => {
+                let claude_changed =
+                    self.claude.view != Some(view.claude_code) || self.claude.pending().is_some();
+                self.claude
+                    .receive(self.session, *generation, view.claude_code);
+                if claude_changed {
+                    self.invalidate(Provider::ClaudePlan);
+                }
+                if self.key.receive(view.anthropic, view.anthropic_revision) {
+                    self.invalidate(Provider::ClaudeKey);
+                }
+            }
+            LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
+                match reply {
+                    ControlToShell::AnthropicKeyRemoved { .. } => self.key.removed(reply),
+                    ControlToShell::AnthropicKeyReconciled { .. } => self.key.reconciled(reply),
+                    _ => return,
+                }
+                self.invalidate(Provider::ClaudeKey);
+            }
+            LinkEvent::GitHub { generation, view } if self.session == Some(*generation) => {
+                self.github
+                    .receive(self.session, *generation, view.clone(), now);
+                self.invalidate(Provider::GitHub);
+                self.list_repositories(send);
+            }
+            LinkEvent::GitHubError { generation, error } if self.session == Some(*generation) => {
+                self.github
+                    .receive_error(self.session, *generation, error.clone());
+                self.invalidate(Provider::GitHub);
+            }
+            _ => {}
+        }
+    }
+
+    fn list_repositories(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
+        if self.github.list_on_accounts_visit(self.session) {
+            self.invalidate(Provider::GitHub);
+            self.github
+                .send(self.session, GitHubOp::ListReposIfUnlisted, |op| {
+                    send(ControlToBrain::GitHub(op))
+                });
+        }
+    }
+
+    /// Rows in Settings order. Closed sections have no live controls.
+    pub fn rows(&self, now: Instant) -> [Row; 4] {
+        Provider::ALL.map(|provider| {
+            let (status, needs_you) = self.status(provider, now);
+            let actions = [
+                ActionKind::Check,
+                ActionKind::Disconnect,
+                ActionKind::CopyCode,
+            ]
+            .into_iter()
+            .filter(|kind| match kind {
+                ActionKind::CopyCode => {
+                    provider == Provider::GitHub && self.device_code(now).is_some()
+                }
+                _ => self.intent(provider, *kind).is_some(),
+            })
+            .filter(|_| self.open)
+            .map(|kind| Action {
+                provider,
+                kind,
+                origin: Arc::clone(&self.origins[provider.index()]),
+            })
+            .collect();
+            Row {
+                provider,
+                status,
+                needs_you,
+                actions,
+            }
+        })
+    }
+
+    /// Whether to mark Settings even when the section isn't mounted.
+    pub fn needs_you(&self, now: Instant) -> bool {
+        Provider::ALL
+            .into_iter()
+            .any(|provider| self.status(provider, now).1)
+    }
+
+    /// The current code for display, with seconds remaining, for this open section only.
+    pub fn device_code(&self, now: Instant) -> Option<(&UserCode, u64)> {
+        self.open
+            .then(|| self.github.code(self.session, now))
+            .flatten()
+    }
+
+    /// Resolve a Copy click at the time of the click; never put code text in the action itself.
+    pub fn copy_code(&self, action: &Action, now: Instant) -> Option<&UserCode> {
+        if action.kind != ActionKind::CopyCode || !self.current(action) {
+            return None;
+        }
+        self.device_code(now).map(|(code, _)| code)
+    }
+
+    /// The last listed repositories, or none while unlisted or disconnecting.
+    pub fn repositories(&self) -> Option<&[RepoName]> {
+        if self.github.disconnecting() {
+            return None;
+        }
+        match self.github.view.as_ref() {
+            Some(GitHubView::Connected { repos, .. }) => Some(repos),
+            _ => None,
+        }
+    }
+
+    /// Dispatch the current Check. A refused send consumes the control too.
+    pub fn check(&mut self, action: &Action, send: impl FnOnce(ControlToBrain) -> bool) -> bool {
+        self.activate(action, ActionKind::Check, send)
+    }
+
+    /// Dispatch the current Disconnect only after the user confirms it.
+    pub fn disconnect_confirmed(
+        &mut self,
+        action: &Action,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) -> bool {
+        self.activate(action, ActionKind::Disconnect, send)
+    }
+
+    fn activate(
+        &mut self,
+        action: &Action,
+        kind: ActionKind,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) -> bool {
+        if action.kind != kind || !self.current(action) {
+            return false;
+        }
+        let Some(intent) = self.intent(action.provider, action.kind) else {
+            return false;
+        };
+        self.invalidate(action.provider);
+        match intent {
+            Intent::ChatGpt(op) => self
+                .chatgpt
+                .send(op, |op| send(ControlToBrain::AccountOp(op))),
+            Intent::Claude(op) => self
+                .claude
+                .send(op, |op| send(ControlToBrain::Connection(op))),
+            Intent::GitHub(op) => self
+                .github
+                .send(self.session, op, |op| send(ControlToBrain::GitHub(op))),
+            Intent::CheckKey | Intent::RetryKeyRemoval | Intent::RemoveKey(_) => {
+                let mut queued = false;
+                let record = |op| {
+                    queued = send(ControlToBrain::Connection(op));
+                    queued
+                };
+                if let Intent::RemoveKey(confirmation) = intent {
+                    self.key.remove(confirmation, record);
+                } else if matches!(intent, Intent::RetryKeyRemoval) {
+                    self.key.check(record);
+                } else {
+                    self.key.check_connection(record);
+                }
+                queued
+            }
+        }
+    }
+
+    fn current(&self, action: &Action) -> bool {
+        self.open && Arc::ptr_eq(&action.origin, &self.origins[action.provider.index()])
+    }
+
+    fn invalidate(&mut self, provider: Provider) {
+        self.origins[provider.index()] = Arc::default();
+    }
+
+    fn intent(&self, provider: Provider, kind: ActionKind) -> Option<Intent> {
+        let intent = match (provider, kind) {
+            (Provider::ChatGptPlan, ActionKind::Check) => [
+                AccountOp::CheckSavedSignIn,
+                AccountOp::LoadModels,
+                AccountOp::Retry,
+            ]
+            .into_iter()
+            .find(|op| {
+                self.chatgpt.allows(*op)
+                    && !matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. }))
+            })
+            .map(Intent::ChatGpt)?,
+            (Provider::ChatGptPlan, ActionKind::Disconnect) => {
+                let op = match self.chatgpt.view {
+                    Some(AccountView::SavedSignInUnavailable {
+                        forget: Some(revision),
+                        ..
+                    }) => AccountOp::ForgetSavedSignIn(revision),
+                    Some(AccountView::SigningOut { .. }) => AccountOp::Retry,
+                    _ => AccountOp::SignOut,
+                };
+                self.chatgpt.allows(op).then_some(Intent::ChatGpt(op))?
+            }
+            (Provider::ClaudePlan, ActionKind::Check)
+                if self.claude.view != Some(ClaudeCodeView::CleanupPending)
+                    && self.claude.allows(ConnectionOp::FindClaudeCode) =>
+            {
+                Intent::Claude(ConnectionOp::FindClaudeCode)
+            }
+            (Provider::ClaudePlan, ActionKind::Disconnect) => {
+                let op = if self.claude.view == Some(ClaudeCodeView::CleanupPending) {
+                    ConnectionOp::FindClaudeCode
+                } else {
+                    ConnectionOp::DisconnectClaudeCode
+                };
+                self.claude.allows(op).then_some(Intent::Claude(op))?
+            }
+            (Provider::ClaudeKey, ActionKind::Check) if self.key.can_check_connection() => {
+                Intent::CheckKey
+            }
+            (Provider::ClaudeKey, ActionKind::Disconnect) => {
+                if self.key.removal() == Removal::Retry {
+                    Intent::RetryKeyRemoval
+                } else {
+                    Intent::RemoveKey(self.key.removal_confirmation()?)
+                }
+            }
+            (Provider::GitHub, ActionKind::Check) => Intent::GitHub(GitHubOp::RefreshRepos),
+            (Provider::GitHub, ActionKind::Disconnect) => {
+                let op = if matches!(self.github.view, Some(GitHubView::SignedOut { .. })) {
+                    GitHubOp::RetryCleanup
+                } else {
+                    GitHubOp::SignOut
+                };
+                Intent::GitHub(op)
+            }
+            _ => return None,
+        };
+        if let Intent::GitHub(op) = &intent
+            && !self.github.allows(self.session, op)
+        {
+            return None;
+        }
+        Some(intent)
+    }
+
+    fn status(&self, provider: Provider, now: Instant) -> (Status, bool) {
+        use Status::{Checking, Connected, Empty, Failed};
+        let status = match provider {
+            Provider::ChatGptPlan if self.chatgpt.waiting.is_some() => Checking,
+            Provider::ChatGptPlan if self.chatgpt.error.is_some() || self.chatgpt.send_failed => {
+                Failed
+            }
+            Provider::ChatGptPlan => match self.chatgpt.view {
+                None
+                | Some(AccountView::SignedOut {
+                    revocation_unconfirmed: false,
+                }) => Empty,
+                Some(
+                    AccountView::SigningIn
+                    | AccountView::SigningOut {
+                        cleanup: Cleanup::Running,
+                        ..
+                    }
+                    | AccountView::SavedSignInUnavailable { checking: true, .. },
+                ) => Checking,
+                Some(AccountView::SignedIn {
+                    plan: PlanState::Enabled,
+                    recovery: None,
+                    ..
+                }) => Connected,
+                Some(_) => Failed,
+            },
+            Provider::ClaudePlan if self.claude.pending().is_some() => Checking,
+            Provider::ClaudePlan if self.claude.send_failed => Failed,
+            Provider::ClaudePlan => match self.claude.view {
+                None
+                | Some(
+                    ClaudeCodeView::NotFound
+                    | ClaudeCodeView::TurnedOff
+                    | ClaudeCodeView::SignedOut { .. },
+                ) => Empty,
+                Some(ClaudeCodeView::Finding | ClaudeCodeView::SigningIn) => Checking,
+                Some(ClaudeCodeView::Ready { .. }) => Connected,
+                Some(_) => Failed,
+            },
+            Provider::ClaudeKey
+                if self.key.removal() == Removal::Waiting
+                    || self.key.saving()
+                    || self.key.reconciling() =>
+            {
+                Checking
+            }
+            Provider::ClaudeKey
+                if self.key.removal() == Removal::Retry || self.key.failure().is_some() =>
+            {
+                Failed
+            }
+            Provider::ClaudeKey => match self.key.view() {
+                None | Some(KeyView::Missing) => Empty,
+                Some(KeyView::Checking) => Checking,
+                Some(KeyView::Ready) => Connected,
+                Some(KeyView::UnsupportedPlatform) if !self.key.saved() => Empty,
+                Some(_) => Failed,
+            },
+            Provider::GitHub if self.github.disconnecting() => Checking,
+            Provider::GitHub if self.github.error.is_some() || self.github.send_failed => Failed,
+            Provider::GitHub if self.github.pending().is_some() => Checking,
+            Provider::GitHub => match self.github.view {
+                None | Some(GitHubView::SignedOut { cleanup: None }) => Empty,
+                Some(GitHubView::AwaitingUser { .. }) => {
+                    return (
+                        if self.github.code(self.session, now).is_some() {
+                            Checking
+                        } else {
+                            Failed
+                        },
+                        true,
+                    );
+                }
+                Some(
+                    GitHubView::Requesting
+                    | GitHubView::ConnectedUnlisted { listing: true, .. }
+                    | GitHubView::SignedOut {
+                        cleanup: Some(Cleanup::Running),
+                    },
+                ) => Checking,
+                Some(GitHubView::Connected { .. } | GitHubView::ConnectedUnlisted { .. }) => {
+                    Connected
+                }
+                Some(_) => Failed,
+            },
+        };
+        (status, status == Failed)
+    }
+}
+
+#[cfg(test)]
+mod tests;

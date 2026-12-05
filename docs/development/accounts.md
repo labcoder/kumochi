@@ -1,5 +1,9 @@
 # Accounts
 
+The [portable Connections section](settings.md#connections) projects these owners without
+another credential service. An explicit key check can recheck the current saved key; this
+control never retries removal, which stays behind Disconnect confirmation.
+
 ## Anthropic API key
 
 Settings → Accounts shows the Anthropic API key row for pasting, checking, and removing a key.

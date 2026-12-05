@@ -32,6 +32,17 @@ pub struct GitHubConnections {
 }
 
 impl GitHubConnections {
+    pub(crate) fn pending(&self) -> Option<&GitHubOp> {
+        self.waiting.as_ref()
+    }
+
+    pub(crate) fn disconnecting(&self) -> bool {
+        matches!(
+            self.waiting,
+            Some(GitHubOp::SignOut | GitHubOp::RetryCleanup)
+        )
+    }
+
     pub fn status(&self) -> Text {
         match self.waiting {
             Some(GitHubOp::Connect) => return Text::GitHubRequesting,
@@ -207,6 +218,9 @@ impl GitHubConnections {
         if !self.accept(current, generation) {
             return false;
         }
+        if self.disconnecting() && !matches!(view, GitHubView::SignedOut { .. }) {
+            return true;
+        }
         let settled = match &self.waiting {
             Some(GitHubOp::Connect) => matches!(
                 view,
@@ -223,7 +237,6 @@ impl GitHubConnections {
                 view,
                 GitHubView::Requesting | GitHubView::AwaitingUser { .. }
             ),
-            Some(GitHubOp::SignOut) => matches!(view, GitHubView::SignedOut { .. }),
             _ => true,
         };
         self.accounts_visit = match (self.accounts_visit, &view) {
@@ -283,10 +296,28 @@ impl GitHubConnections {
             self.error = None;
         }
         self.unexplained = false;
+        self.receive_challenge(&view, now);
+        self.view = Some(view);
+        if settled {
+            self.waiting = None;
+        }
+        self.send_failed = false;
+        true
+    }
+
+    fn receive_challenge(&mut self, view: &GitHubView, now: Instant) {
+        if matches!(view, GitHubView::Requesting)
+            && matches!(
+                self.view,
+                Some(GitHubView::SignedOut { .. } | GitHubView::NeedsSignIn { .. })
+            )
+        {
+            self.challenge_until = None;
+        }
         if let GitHubView::AwaitingUser {
             user_code,
             expires_in_s,
-        } = &view
+        } = view
         {
             let deadline = now + Duration::from_secs(u64::from(*expires_in_s));
             self.challenge_until = Some(
@@ -298,12 +329,6 @@ impl GitHubConnections {
         } else {
             self.challenge = None;
         }
-        self.view = Some(view);
-        if settled {
-            self.waiting = None;
-        }
-        self.send_failed = false;
-        true
     }
 
     pub fn receive_error(
@@ -314,6 +339,10 @@ impl GitHubConnections {
     ) -> bool {
         if !self.accept(current, generation) {
             return false;
+        }
+        // A superseded list/check may still report before the brain handles SignOut.
+        if self.disconnecting() && error.key() != ErrorKey::GitHubUnavailable {
+            return true;
         }
         self.error = Some(error);
         self.controls_origin = Arc::default();
@@ -328,7 +357,12 @@ impl GitHubConnections {
         if current.is_none() || current != self.generation {
             return false;
         }
-        if self.waiting.is_some() && !matches!(op, GitHubOp::CancelConnect) {
+        let interrupts_listing = *op == GitHubOp::SignOut
+            && matches!(
+                self.waiting,
+                Some(GitHubOp::RefreshRepos | GitHubOp::ListReposIfUnlisted)
+            );
+        if self.waiting.is_some() && !matches!(op, GitHubOp::CancelConnect) && !interrupts_listing {
             return false;
         }
         if self.waiting == Some(GitHubOp::CancelConnect) {
