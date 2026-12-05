@@ -570,7 +570,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0],
+                &[3, 0, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
