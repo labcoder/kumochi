@@ -13,6 +13,11 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 
+In NativeShell, open **Settings…** from the tray. Under **Appearance**, choose **Match system**,
+**Dusk**, or **Day**. You can also choose **Blurred** or **Solid** where the system supports blur.
+If blur isn't available, the dock uses Solid without changing your preference. Changes take
+effect without restarting.
+
 In Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous one, wrapping
 at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to reach its controls
 and Space to choose a focused radio.
@@ -85,6 +90,7 @@ or cancel it. The draft stays there. While Settings is open, the status panel is
 close Settings to reach Retry. Retry and Quit are also in the dock's native menu.
 
 If the dock says **Check settings**, open Settings for the full explanation. A successful retry
-of the field that failed clears that notice. If the settings file can't be read, repair or
-delete `config.toml` in `%APPDATA%\Kumochi` and restart the app. Debug builds use
+of the field that failed clears that notice. If the settings file can't be read, preserve it
+and restore a compatible copy before restarting. Do not delete `config.toml` from an
+existing profile. Debug builds use
 `%APPDATA%\Kumochi Dev`, separate from an installed copy.

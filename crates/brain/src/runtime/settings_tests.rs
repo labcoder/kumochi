@@ -526,6 +526,71 @@ async fn a_user_name_drained_after_a_disconnect_never_reaches_the_tap() {
 }
 
 #[tokio::test]
+async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices() {
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look};
+
+    let scratch = Scratch::new("settings-appearance");
+    let mut brain = test_support::brain(&scratch, "");
+    let mut tap = Tap::from_env();
+    let ((control, data), mut shell) = duplex();
+    let first = async {
+        assert_eq!(
+            shell.settled().await.appearance,
+            AppearanceSettings {
+                look: Look::MatchSystem,
+                backdrop: Backdrop::Blurred,
+            }
+        );
+        shell.scenes().await;
+        shell.send(&op(SettingsOp::SetLook(Look::Day))).await;
+        shell
+            .send(&op(SettingsOp::SetBackdrop(Backdrop::Solid)))
+            .await;
+        assert_eq!(
+            shell.answer().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Blurred,
+            }
+        );
+        assert_eq!(
+            shell.answer().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid,
+            }
+        );
+        drop(shell);
+    };
+    assert_eq!(
+        tokio::join!(brain.serve(control, data, &mut tap), first).0,
+        Ended::Lost
+    );
+    let ((control, data), mut shell) = duplex();
+    let second = async {
+        assert_eq!(
+            shell.settled().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid,
+            }
+        );
+        drop(shell);
+    };
+    assert_eq!(
+        tokio::join!(brain.serve(control, data, &mut tap), second).0,
+        Ended::Lost
+    );
+    brain.close().await;
+    let saved = std::fs::read_to_string(scratch.dir().join(CONFIG_FILE))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(saved["appearance"]["look"].as_str(), Some("day"));
+    assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
+}
+
+#[tokio::test]
 async fn a_later_connection_hears_the_settled_settings_and_never_an_old_answer() {
     let scratch = Scratch::new("settings-reconnect");
     let mut brain = test_support::brain(&scratch, "");

@@ -685,6 +685,10 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   `SettingsView` appends the stored value's Default, Custom or Invalid status. Existing op and
   greeting tags are unchanged; the positional settings view is for matched builds only, as
   enforced by the existing exact-build handshake. The shortcut status does not drive input yet.
+  `SettingsOp::SetLook` and `SetBackdrop` append tags 18 and 19, and the confirmed
+  `SettingsView.appearance` follows the shortcut in both settings snapshots. Neither carries
+  platform capability. These settings messages are redacted to names and lengths in the tap;
+  neither the recorded payload format nor the mixed-build control bootstrap changes.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
   an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain
   through the settings reply. This affects neither the control bootstrap nor any tap payload.

@@ -463,6 +463,59 @@ async fn assert_profile_free(scratch: &Scratch) {
 }
 
 #[test]
+fn an_unversioned_profile_keeps_its_settings_and_accepts_an_appearance_save() {
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look, SettingsOp};
+
+    let scratch = Scratch::trusted("startup-unversioned-appearance");
+    let path = scratch.dir().join(CONFIG_FILE);
+    let original = "assistant_name = 'Aster'\nonboarded = true\n";
+    let store_path = scratch.dir().join(STORE_FILE);
+    let original_thread = {
+        let (_profile, mut store) =
+            crate::open_profile(&store_path).expect("existing profile store");
+        store.recover().expect("prepare the existing store");
+        store.main_thread().expect("existing main thread")
+    };
+    std::fs::write(&path, original).expect("write the existing settings");
+    let open = || {
+        let lock = Arc::new(
+            SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK)).expect("profile lock"),
+        );
+        open_state_held(lock, None, Budget::default(), &mut false)
+            .expect("open the unversioned profile")
+    };
+    {
+        let mut opened = open();
+        assert_eq!(opened.main_thread, original_thread);
+        assert_eq!(
+            opened.config.view().appearance,
+            AppearanceSettings::default()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let pending = opened
+            .config
+            .stage(SettingsOp::SetLook(Look::Day))
+            .expect("stage Look");
+        pending.write().expect("save Look");
+        opened.config.commit(pending);
+    }
+
+    let reopened = open();
+    assert_eq!(reopened.main_thread, original_thread);
+    let view = reopened.config.view();
+    assert_eq!(view.assistant_name.as_str(), "Aster");
+    assert!(view.onboarded);
+    assert_eq!(
+        view.appearance,
+        AppearanceSettings {
+            look: Look::Day,
+            backdrop: Backdrop::Blurred,
+        }
+    );
+}
+
+#[test]
 fn an_owed_erase_keeps_the_profile_closed() {
     let scratch = Scratch::trusted("startup-erase-owed");
     let lock = Arc::new(

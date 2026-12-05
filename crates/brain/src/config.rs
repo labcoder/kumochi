@@ -13,9 +13,9 @@ use crate::platform::{SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AssistantName, DockPosition, ErrorKey, MaxFrameRate, OnboardingStep, RepoName,
-    RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
-    UserName,
+    AccountView, AppearanceSettings, AssistantName, DockPosition, ErrorKey, MaxFrameRate,
+    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
+    ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -40,6 +40,9 @@ const DEFAULT_REPO: &str = "default_repo";
 const DOCK_POSITION: &str = "dock_position";
 const SHOW_IN_TASKBAR: &str = "show_in_taskbar";
 const SHORTCUT: &str = "shortcut";
+const APPEARANCE: &str = "appearance";
+const LOOK: &str = "look";
+const BACKDROP: &str = "backdrop";
 const VOICE: &str = "voice";
 const TALK_BACK: &str = "talk_back";
 const STT_UNLOAD: &str = "stt_unload";
@@ -416,6 +419,18 @@ impl Config {
             SettingsOp::SetUserName(None) => {
                 table.remove(USER_NAME);
             }
+            SettingsOp::SetLook(look) => {
+                appearance_mut(&mut table).insert(
+                    LOOK.to_owned(),
+                    Value::try_from(look).expect("a look is a string"),
+                );
+            }
+            SettingsOp::SetBackdrop(backdrop) => {
+                appearance_mut(&mut table).insert(
+                    BACKDROP.to_owned(),
+                    Value::try_from(backdrop).expect("a backdrop is a string"),
+                );
+            }
             SettingsOp::FinishOnboarding => {
                 table.insert(ONBOARDED.to_owned(), Value::Boolean(true));
                 table.remove(ONBOARDING_FROM);
@@ -586,9 +601,12 @@ impl Config {
     }
 
     /// A write whose outcome isn't known: its change may be what the file now holds, so it's
-    /// taken, with the screen kept off, and nothing more is written until a restart.
+    /// taken, with the screen kept off and appearance unchanged, and nothing more is written
+    /// until a restart.
     pub(crate) fn unconfirmed(&mut self, pending: Pending) {
+        let confirmed = self.view.appearance;
         self.commit(pending);
+        self.view.appearance = confirmed;
         self.view.screen_holds = false;
         self.view.show_screen = false;
         self.view.shortcut = ShortcutView::Unverified;
@@ -610,6 +628,31 @@ impl Pending {
             SettingsWrite::Unconfirmed => ConfigError::Unconfirmed,
         })
     }
+}
+
+fn appearance_mut(table: &mut Table) -> &mut Table {
+    let value = table
+        .entry(APPEARANCE)
+        .or_insert_with(|| Value::Table(Table::new()));
+    if !value.is_table() {
+        *value = Value::Table(Table::new());
+    }
+    value.as_table_mut().expect("appearance holds a table")
+}
+
+fn appearance_of(table: &Table) -> AppearanceSettings {
+    let Some(section) = table.get(APPEARANCE).and_then(Value::as_table) else {
+        return AppearanceSettings::default();
+    };
+    let look = section
+        .get(LOOK)
+        .and_then(|value| value.clone().try_into().ok())
+        .unwrap_or_default();
+    let backdrop = section
+        .get(BACKDROP)
+        .and_then(|value| value.clone().try_into().ok())
+        .unwrap_or_default();
+    AppearanceSettings { look, backdrop }
 }
 
 /// Adds `part` to the voice table's `key` list once, starting a list where there's none.
@@ -741,6 +784,7 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         screen_holds,
         show_screen,
         shortcut: shortcut_of(table),
+        appearance: appearance_of(table),
     }
 }
 

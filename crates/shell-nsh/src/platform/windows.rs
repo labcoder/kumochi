@@ -142,9 +142,15 @@ impl Component for EmptyApp {
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
-        let requested = signal(preset.and_then(|p| p.backdrop).unwrap_or_default());
-        let drawable = signal(theme::Backdrop::Solid);
-        let backdrop = theme::backdrop(requested, drawable);
+        let appearance = theme::LiveAppearance::new();
+        let backdrop = theme::backdrop(
+            move || {
+                preset
+                    .and_then(|p| p.backdrop)
+                    .unwrap_or_else(|| appearance.saved.get().backdrop)
+            },
+            appearance.drawable,
+        );
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -155,7 +161,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), asker(&owner));
+        let show = app_shower(root, natives.clone(), appearance, asker(&owner));
         on_quit_request(asker(&owner));
         set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
@@ -199,7 +205,8 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
-                Next::Drawable(most) => drawable.set(most),
+                Next::Drawable(most) => appearance.drawable.set(most),
+                Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => announce::post(&speech, said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
@@ -260,6 +267,7 @@ type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 fn app_shower(
     root: Owner,
     natives: Sender<NativeEvent>,
+    appearance: theme::LiveAppearance,
     leave: impl Fn() + Clone + 'static,
 ) -> impl Fn(Screen) {
     let screen = signal(Screen::default());
@@ -269,12 +277,12 @@ fn app_shower(
         let (page, id) = (next.page, next.window);
         screen.set(next);
         show_app(
-            page,
-            id,
+            (page, id),
             root,
             (&app, &tried),
             screen,
             &natives,
+            appearance,
             leave.clone(),
         );
     }
@@ -284,12 +292,12 @@ fn app_shower(
 /// `Hidden` or an older id. Each id gets one window: one that isn't open by [`APP_SHOWN_BY`] is
 /// reported `Unshown` under its id and never opened again, so the pump can tell it apart.
 fn show_app(
-    page: Page,
-    id: u64,
+    (page, id): (Page, u64),
     root: Owner,
     (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
     screen: Signal<Screen>,
     natives: &Sender<NativeEvent>,
+    appearance: theme::LiveAppearance,
     leave: impl Fn() + Clone + 'static,
 ) {
     let shown = app.borrow_mut().take();
@@ -324,7 +332,15 @@ fn show_app(
         .attributes(app_window_attributes())
         .default_size(nsh_core::element::size(px(640.0), px(600.0)))
         .on_close_press(move |_| closed(Press::Close { window: id }))
-        .content(move || erase_view::content(screen, tell.clone(), leave.clone(), retry.clone()));
+        .content(move || {
+            erase_view::content(
+                screen,
+                appearance,
+                tell.clone(),
+                leave.clone(),
+                retry.clone(),
+            )
+        });
     let Some(window) = open_window(declared) else {
         unshown();
         return;
@@ -691,7 +707,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     })
     .app_id(constants::SHELL_APP_ID)
     .capabilities(app_capabilities())
-    .appearance(look.appearance());
+    .appearance(theme::appearance(look));
     // Read here, on the main thread, since this crate never logs on the engine thread.
     let root = if let Ok(tokens) = theme::tokens() {
         root.tokens(tokens)
