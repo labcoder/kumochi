@@ -334,42 +334,44 @@ fn a_charge_waits_for_the_last_draw_that_reads_it() {
 
 #[test]
 fn a_lost_device_refuses_every_later_call() {
-    let _one_at_a_time = shared();
-    let mut mesh = Mesh::new();
-    let mut gpu = software(RECORDS_BYTES + TARGET_8_BYTES + SQUARE_BYTES);
-    let one = upload(&mut gpu, &mut mesh, 6, 1, &[red_square([0.0, 0.0])]);
-    let target = gpu.target(8, 8).expect("a target");
-    let buf = frame(&[(one.geometry(), &[posed(0, 0, 1, [0.0, 0.0])])]);
-    gpu.draw(&target, &buf, None, &[&one], ORIGIN)
-        .expect("it draws");
-    gpu.destroy();
-    let lost = (0..300).any(|_| {
-        let lost = gpu.step();
-        if !lost {
-            thread::sleep(Duration::from_millis(10));
+    surface::in_child_at("tests::gpu::a_lost_device_refuses_every_later_call", || {
+        let _one_at_a_time = shared();
+        let mut mesh = Mesh::new();
+        let mut gpu = software(RECORDS_BYTES + TARGET_8_BYTES + SQUARE_BYTES);
+        let one = upload(&mut gpu, &mut mesh, 6, 1, &[red_square([0.0, 0.0])]);
+        let target = gpu.target(8, 8).expect("a target");
+        let buf = frame(&[(one.geometry(), &[posed(0, 0, 1, [0.0, 0.0])])]);
+        gpu.draw(&target, &buf, None, &[&one], ORIGIN)
+            .expect("it draws");
+        gpu.destroy();
+        let lost = (0..300).any(|_| {
+            let lost = gpu.step();
+            if !lost {
+                thread::sleep(Duration::from_millis(10));
+            }
+            lost
+        });
+        assert!(lost, "the loss arrives within three seconds");
+        for _ in 0..2 {
+            assert_eq!(
+                gpu.upload(&mesh, None).err(),
+                Some(GpuFailure::Lost),
+                "a lost device says so before its full budget is asked"
+            );
+            assert_eq!(
+                gpu.target(8, 8).err(),
+                Some(GpuFailure::Lost),
+                "nor a target"
+            );
+            assert_eq!(
+                gpu.draw(&target, &buf, None, &[&one], ORIGIN),
+                Err(GpuFailure::Lost)
+            );
         }
-        lost
+        gpu.release_target(target).expect("a release still works");
+        gpu.release_built(one).expect("a release still works");
+        assert_eq!(gpu.free_tables(), UPLOADED);
     });
-    assert!(lost, "the loss arrives within three seconds");
-    for _ in 0..2 {
-        assert_eq!(
-            gpu.upload(&mesh, None).err(),
-            Some(GpuFailure::Lost),
-            "a lost device says so before its full budget is asked"
-        );
-        assert_eq!(
-            gpu.target(8, 8).err(),
-            Some(GpuFailure::Lost),
-            "nor a target"
-        );
-        assert_eq!(
-            gpu.draw(&target, &buf, None, &[&one], ORIGIN),
-            Err(GpuFailure::Lost)
-        );
-    }
-    gpu.release_target(target).expect("a release still works");
-    gpu.release_built(one).expect("a release still works");
-    assert_eq!(gpu.free_tables(), UPLOADED);
 }
 
 #[test]
@@ -433,27 +435,32 @@ fn a_released_upload_comes_back_without_a_draw() {
 
 #[test]
 fn a_reservation_that_finds_a_loss_answers_lost_and_credits_nothing() {
-    let _one_at_a_time = shared();
-    let mut mesh = Mesh::new();
-    let exact = RECORDS_BYTES + PIXEL_BYTES + SQUARE_BYTES;
-    let mut gpu = software(exact);
-    let target = gpu.target(1, 1).expect("a target");
-    let one = upload(&mut gpu, &mut mesh, 26, 1, &[red_square([0.0, 0.0])]);
-    gpu.destroy();
-    gpu.draw(&target, &FrameBuf::new(), None, &[], ORIGIN)
-        .expect("a clear stages no write that could notice the loss");
-    gpu.release_built(one).expect("its own geometry");
-    assert_eq!(
-        gpu.target(1, 1).err(),
-        Some(GpuFailure::Lost),
-        "the reservation's poll finds the loss"
+    surface::in_child_at(
+        "tests::gpu::a_reservation_that_finds_a_loss_answers_lost_and_credits_nothing",
+        || {
+            let _one_at_a_time = shared();
+            let mut mesh = Mesh::new();
+            let exact = RECORDS_BYTES + PIXEL_BYTES + SQUARE_BYTES;
+            let mut gpu = software(exact);
+            let target = gpu.target(1, 1).expect("a target");
+            let one = upload(&mut gpu, &mut mesh, 26, 1, &[red_square([0.0, 0.0])]);
+            gpu.destroy();
+            gpu.draw(&target, &FrameBuf::new(), None, &[], ORIGIN)
+                .expect("a clear stages no write that could notice the loss");
+            gpu.release_built(one).expect("its own geometry");
+            assert_eq!(
+                gpu.target(1, 1).err(),
+                Some(GpuFailure::Lost),
+                "the reservation's poll finds the loss"
+            );
+            assert_eq!(
+                gpu.charged(),
+                exact,
+                "and the refused reservation credits nothing"
+            );
+            gpu.release_target(target).expect("its own target");
+        },
     );
-    assert_eq!(
-        gpu.charged(),
-        exact,
-        "and the refused reservation credits nothing"
-    );
-    gpu.release_target(target).expect("its own target");
 }
 
 #[test]

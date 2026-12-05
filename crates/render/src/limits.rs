@@ -60,6 +60,11 @@ pub const BARRIER_DEADLINE: Duration = Duration::from_millis(1500);
 /// [proposal]: the swap chain's two images, a present and the submit a short reservation makes.
 pub const MAX_IN_FLIGHT: u64 = 4;
 
+/// New devices the process may open after devices were retained [proposal]: a device lost with
+/// work in flight can't be torn down, so it is retained for the session, and each one keeps its
+/// memory. One covers a single loss; a second loss in flight keeps drawing off until restart.
+pub const ABANDONED: usize = 1;
+
 /// Objects in one batch: the global object cap holds across every listed picture.
 pub const INPUT_OBJECTS: usize = MAX_GLOBAL_LIVE_OBJECTS;
 /// The fewest fallback outline points the scene charges a rect, `(0 + 1) * 4 + 1`.

@@ -1,12 +1,15 @@
 //! Presenting a frame to a compositor surface: a swap chain of two buffers and the multisample
-//! image every draw resolves from. A failure that leaves an image or a submission in doubt
-//! poisons the process, and so does a device lost with a surface configured and work in flight,
-//! at the surface's release; drawing stays off until the app restarts. A device lost at rest
-//! gives its surface back (docs/development/render.md).
+//! image every draw resolves from. A failure that leaves an image or a submission in doubt pins
+//! the device, and so does a device lost with a surface configured and work in flight, at the
+//! surface's release; a pinned device is retained, never torn down, and the next open makes a
+//! new one. A device lost at rest gives its surface back (docs/development/render.md).
 
 use std::{
     fmt, mem,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -17,42 +20,57 @@ use crate::stage::{
     platform::{self, Visual},
 };
 
-/// Non-blocking polls a release makes, a millisecond apart, about 2 s, for the counted work to
-/// retire.
-const POLLS: u32 = 2_000;
+/// Reads a release or a drop makes, a millisecond apart, about 2 s, for rest to be proved and
+/// the counted work to retire.
+pub(super) const POLLS: u32 = 2_000;
 /// Frames queued ahead of the compositor, so Direct3D 12 keeps two buffers.
 const LATENCY: u32 = 1;
 /// Bytes a surface requests a pixel: four samples, then two buffers, of four bytes each.
 const PIXEL_BYTES: u64 = 4 * 4 + 2 * 4;
 const _: () = assert!(SAMPLES == 4, "the pixel charge counts four samples");
 
-/// Set once in the process and never cleared.
-static POISONED: AtomicBool = AtomicBool::new(false);
-
-/// Turns every GPU call off for the process and pins `device` and `queue`, so wgpu-core's
-/// destructors for them never run, whatever is dropped later.
-pub(super) fn poison(device: &wgpu::Device, queue: &wgpu::Queue) {
-    // shortcut: a poison keeps drawing off until restart; OSC-1344 would contain it to a process.
-    POISONED.store(true, Ordering::Release);
-    mem::forget(device.clone());
-    mem::forget(queue.clone());
+/// One device's pin, shared by the `Gpu` and whatever can leave its work in doubt. Set once and
+/// never cleared: every call on that device refuses from then on, and its device and queue are
+/// retained for the process, so wgpu-core's destructors for them never run, whatever is
+/// dropped later. Other devices are untouched.
+#[derive(Clone)]
+pub(super) struct Pin {
+    pinned: Arc<AtomicBool>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
 }
 
-pub(super) fn poisoned() -> bool {
-    POISONED.load(Ordering::Acquire)
+impl Pin {
+    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self {
+            pinned: Arc::new(AtomicBool::new(false)),
+            device: device.clone(),
+            queue: queue.clone(),
+        }
+    }
+
+    pub(super) fn pin(&self) {
+        if !self.pinned.swap(true, Ordering::AcqRel) {
+            mem::forget(self.device.clone());
+            mem::forget(self.queue.clone());
+        }
+    }
+
+    pub(super) fn pinned(&self) -> bool {
+        self.pinned.load(Ordering::Acquire)
+    }
 }
 
 /// A configured compositor surface and the multisample image its draws resolve from. Hand it
-/// back with [`Gpu::release_surface`]: one dropped instead forgets its swap chain and poisons,
-/// since a drop can't prove the GPU is done with it.
+/// back with [`Gpu::release_surface`]: one dropped instead forgets its swap chain and pins its
+/// device, since a drop can't prove the GPU is done with it.
 pub struct Surface {
     gpu: u64,
     raw: Option<wgpu::Surface<'static>>,
     samples: wgpu::TextureView,
     size: [u32; 2],
     bytes: u64,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pin: Pin,
 }
 
 impl Surface {
@@ -60,17 +78,13 @@ impl Surface {
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
-
-    fn poison(&self) {
-        poison(&self.device, &self.queue);
-    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
         if let Some(surface) = self.raw.take() {
             mem::forget(surface);
-            self.poison();
+            self.pin.pin();
         }
     }
 }
@@ -90,15 +104,16 @@ pub enum Released {
     /// Every counted submission had retired, on a device still there or one lost at rest: the
     /// surface and its image are dropped and their charge is back.
     Dropped,
-    /// Poisoned, the device lost with work in flight, or work still out after the last poll: the
-    /// surface is forgotten, its charge kept, and the process poisoned.
+    /// Pinned, the device lost with work in flight, or work still out after the last poll: the
+    /// surface is forgotten, its charge kept, and the device pinned.
     Forgotten,
 }
 
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
     /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose
-    /// configure failed: it is dropped here, never acquired, viewed or submitted to.
+    /// configure failed: it is dropped here, or forgotten with its device pinned when the device
+    /// is gone, never acquired, viewed or submitted to.
     ///
     /// # Errors
     /// [`GpuFailure::Poisoned`]; [`GpuFailure::Lost`]; [`GpuFailure::Size`] for a zero side
@@ -171,10 +186,18 @@ impl Gpu {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         });
-        let samples = self
-            .live()
-            .and(made)
-            .inspect_err(|_| self.budget.refund(bytes))?;
+        let samples = match self.live().and(made) {
+            Ok(samples) => samples,
+            Err(failure) => {
+                self.budget.refund(bytes);
+                // A configure that met a loss may have left a swap chain the GPU still holds.
+                if failure == GpuFailure::Lost || self.gone() {
+                    mem::forget(surface);
+                    self.pin.pin();
+                }
+                return Err(failure);
+            }
+        };
         self.surfaces += 1;
         Ok(Surface {
             gpu: self.id,
@@ -182,8 +205,7 @@ impl Gpu {
             samples,
             size,
             bytes,
-            device: self.device.clone(),
-            queue: self.queue.clone(),
+            pin: self.pin.clone(),
         })
     }
 }
@@ -193,8 +215,8 @@ impl Gpu {
     /// into it as [`Gpu::draw`] does and presents it. The image never leaves this call.
     ///
     /// # Errors
-    /// [`GpuFailure::Poisoned`] once poisoned, and for any failure that leaves the image or a
-    /// submission in doubt, which poisons; before work, [`GpuFailure::Lost`], and
+    /// [`GpuFailure::Poisoned`] once the device is pinned, and for any failure that leaves the
+    /// image or a submission in doubt, which pins it; before work, [`GpuFailure::Lost`], and
     /// [`GpuFailure::Mismatch`] for a surface of another device or as a draw answers it;
     /// `Lost` or [`GpuFailure::Refused`] from the records' write, with no image taken;
     /// [`GpuFailure::NoImage`] when the surface gave none with nothing seen; `Refused` for a
@@ -272,7 +294,7 @@ impl Gpu {
         if presented.is_err() {
             // No test reaches this while the Gpu and its Surface own the surface, image and queue:
             // a failing Direct3D 12 Present loses the device; core refused first, image unconsumed.
-            surface.poison();
+            surface.pin.pin();
             return Err(GpuFailure::Poisoned);
         }
         Ok(drawn)
@@ -282,9 +304,11 @@ impl Gpu {
     /// retired, reading the watch and polling without blocking up to 2,000 times a millisecond
     /// apart, about 2 s. A device still there owes the proof too: a removal just after a check
     /// that found it there would meet whatever its queue hadn't finished. A device lost at rest,
-    /// latched or as Direct3D reports it, is polled the same way, and its count retires at the
-    /// first poll. Otherwise, once poisoned, with the device lost and its rest not proved, or
-    /// with the polls run out, it forgets the surface, keeps its charge and poisons.
+    /// latched or as Direct3D reports it, drops the surface at the first read, with no poll and
+    /// its count left unretired: the marker read before the loss proved its work done, and a
+    /// removed device's callbacks never run. Otherwise, once pinned, with the device lost and its
+    /// rest not proved, or with the polls run out, it forgets the surface, keeps its charge and
+    /// pins the device.
     ///
     /// # Errors
     /// Hands `surface` back untouched when another device made it.
@@ -313,12 +337,17 @@ impl Gpu {
         for _ in 0..polls {
             // The read that proves rest, or finds the device gone before it could.
             let lost = self.observe().is_err() || self.gone();
-            if poisoned() || (lost && !self.rested()) {
+            if self.pin.pinned() || (lost && !self.rested()) {
                 break;
             }
+            if lost {
+                surface.raw = None;
+                self.budget.refund(surface.bytes);
+                return Ok(Released::Dropped);
+            }
             if self.rested() {
-                // A non-blocking poll can't reach wgpu's fatal handler here, on a lost device
-                // either. Until rest is proved nothing is polled: the marker arrives without it.
+                // A non-blocking poll can't reach wgpu's fatal handler here. Until rest is proved
+                // nothing is polled: the marker arrives without it.
                 drop(self.device.poll(wgpu::PollType::Poll));
                 if self.retired.load(Ordering::Acquire) >= self.submitted {
                     surface.raw = None;
@@ -328,10 +357,10 @@ impl Gpu {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        // shortcut: a loss with work in flight keeps drawing off until restart, since no order of
-        // teardown is safe under the software renderer's running frame; OSC-1344 would recover it.
+        // No order of teardown is safe under a frame the device may still run: the surface is
+        // forgotten and the device pinned, and its owner retains it when it drops.
         mem::forget(surface.raw.take());
-        surface.poison();
+        surface.pin.pin();
         Ok(Released::Forgotten)
     }
 
@@ -378,7 +407,8 @@ fn without_image(seen: Seen) -> GpuFailure {
 }
 
 /// The surface's image, held from before the take to a proved disposal. Dropped armed, on an
-/// early return or an unwind, it forgets the image and poisons: wgpu skips its discard in a panic.
+/// early return or an unwind, it forgets the image and pins the device: wgpu skips its discard in
+/// a panic.
 struct Image<'a> {
     surface: &'a Surface,
     texture: Option<wgpu::SurfaceTexture>,
@@ -420,7 +450,7 @@ impl Drop for Image<'_> {
     fn drop(&mut self) {
         if self.armed {
             mem::forget(self.texture.take());
-            self.surface.poison();
+            self.surface.pin.pin();
         }
     }
 }

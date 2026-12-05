@@ -484,14 +484,6 @@ impl Panel {
             }
         });
         let panel = Rc::clone(self);
-        let told = move |event: fn(u64) -> TypingEvent| {
-            if panel.window_life.get() == Some(life)
-                && let Some(opening) = panel.opening.get()
-            {
-                panel.tell(event(opening));
-            }
-        };
-        let panel = Rc::clone(self);
         window.on_focus_change(move |focused| {
             if !focused
                 && panel.window_life.get() == Some(life)
@@ -510,6 +502,7 @@ impl Panel {
         let changed = Rc::clone(self);
         let focused = Rc::clone(self);
         let admitted = Rc::clone(self);
+        let escaped = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()
@@ -546,7 +539,7 @@ impl Panel {
                             self.draft.borrow().clone(),
                             move |text| changed.edited(life, text),
                             move || focused.field_focused(life),
-                            move || told(TypingEvent::Dismissed),
+                            move || escaped.dismissed(life),
                         ),
                     )),
             )
@@ -556,6 +549,23 @@ impl Panel {
         // A composition completed by blur can report its committed text after hide.
         if self.window_life.get() == Some(life) {
             text.clone_into(&mut self.draft.borrow_mut());
+        }
+    }
+
+    /// Escape in the mounted field is reported for the current opening only once its panel was shown
+    /// and while it is not refused. The shell begins a reopen without a UI round trip, so an Escape
+    /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
+    /// no later than the turn after the frame answer, before it can poll the shape answer that shows
+    /// the panel.
+    fn dismissed(&self, life: u64) {
+        if self.window_life.get() == Some(life)
+            && matches!(
+                self.admission.get(),
+                Admission::Acquiring | Admission::Focusing | Admission::Confirming
+            )
+            && let Some(opening) = self.opening.get()
+        {
+            self.tell(TypingEvent::Dismissed(opening));
         }
     }
 

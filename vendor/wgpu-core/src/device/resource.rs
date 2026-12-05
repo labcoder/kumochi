@@ -1,3 +1,4 @@
+// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
 use alloc::{
     borrow::Cow,
     boxed::Box,
@@ -899,6 +900,14 @@ impl Device {
                 return (user_closures, Err(hal_error));
             }
         };
+
+        // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
+        // index is: that is a loss, never completion, so nothing is retired or released while
+        // the GPU (or the software renderer's threads) may still be running it.
+        if current_finished_submission == hal::FenceValue::MAX {
+            self.lose_deferred(&mut user_closures, "the device was removed");
+            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
+        }
 
         // Maintain all finished submissions on the queue, updating the relevant user closures and
         // collecting if the queue is empty.
@@ -5154,6 +5163,8 @@ impl Device {
                         // https://github.com/gfx-rs/wgpu/issues/7363
                     }
                     Err(e) => {
+                        // A loss hands back its callback; nothing is locked here.
+                        user_callbacks.fire();
                         break 'error e.into();
                     }
                 }
@@ -5204,6 +5215,19 @@ impl Device {
         };
 
         Some(error)
+    }
+
+    /// Loses the device, handing its loss callback to `closures` to run with nothing locked, as
+    /// destroy's is.
+    pub(crate) fn lose_deferred(&self, closures: &mut UserClosures, message: &str) {
+        self.valid.store(false, Ordering::Release);
+        if let Some(closure) = self.device_lost_closure.lock().take() {
+            closures.device_lost_invocations.push(DeviceLostInvocation {
+                closure,
+                reason: DeviceLostReason::Unknown,
+                message: String::from(message),
+            });
+        }
     }
 
     fn lose(&self, message: &str) {
