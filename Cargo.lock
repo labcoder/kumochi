@@ -5104,7 +5104,6 @@ dependencies = [
 [[package]]
 name = "nsh-engine"
 version = "0.8.0"
-source = "git+https://github.com/longbridge/nsh?rev=9a8afffa70042b74600217e0862ae7e364635e61#9a8afffa70042b74600217e0862ae7e364635e61"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
@@ -5152,7 +5151,6 @@ dependencies = [
 [[package]]
 name = "nsh-platform-windows"
 version = "0.8.0"
-source = "git+https://github.com/longbridge/nsh?rev=9a8afffa70042b74600217e0862ae7e364635e61#9a8afffa70042b74600217e0862ae7e364635e61"
 dependencies = [
  "crossbeam-channel",
  "image",

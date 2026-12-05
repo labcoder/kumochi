@@ -687,11 +687,19 @@ impl Buffer {
             .buffers
             .set_single(self, internal_use);
 
-        let submit_index = if let Some(queue) = device.get_queue() {
-            queue.lock_life().map(self).unwrap_or(0) // '0' means no wait is necessary
+        let submit_index = if let Some(index) =
+            device.schedule_readback(|life, defer_idle| life.map(self, defer_idle))
+        {
+            index
         } else {
-            // We can safely unwrap below since we just set the `map_state` to `BufferMapState::Waiting`.
-            let (mut operation, status) = self.map(&device.snatchable_lock.read()).unwrap();
+            let reply = if device.is_valid() {
+                self.map(&device.snatchable_lock.read())
+            } else {
+                self.cancel_pending_map()
+            };
+            let Some((mut operation, status)) = reply else {
+                return Ok(0);
+            };
             if let Some(callback) = operation.callback.take() {
                 callback(status);
             }
@@ -781,6 +789,18 @@ impl Buffer {
             BufferMapState::Idle | BufferMapState::Waiting(_) => Err(BufferAccessError::NotMapped),
         }
     }
+    pub(crate) fn cancel_pending_map(&self) -> Option<BufferMapPendingClosure> {
+        let mut state = self.map_state.lock();
+        if !matches!(*state, BufferMapState::Waiting(_)) {
+            return None;
+        }
+        let BufferMapState::Waiting(pending) = mem::replace(&mut *state, BufferMapState::Idle)
+        else {
+            unreachable!()
+        };
+        Some((pending.op, Err(DeviceError::Lost.into())))
+    }
+
     /// This function returns [`None`] only if [`Self::map_state`] is not [`BufferMapState::Waiting`].
     #[must_use]
     pub(crate) fn map(&self, snatch_guard: &SnatchGuard) -> Option<BufferMapPendingClosure> {
@@ -847,6 +867,7 @@ impl Buffer {
 
     fn unmap_inner(self: &Arc<Self>) -> Result<Option<BufferMapPendingClosure>, BufferAccessError> {
         let device = &self.device;
+        let queue;
         let snatch_guard = device.snatchable_lock.read();
         let raw_buf = self.try_raw(&snatch_guard)?;
         match mem::replace(&mut *self.map_state.lock(), BufferMapState::Idle) {
@@ -868,7 +889,8 @@ impl Buffer {
 
                 let staging_buffer = staging_buffer.flush();
 
-                if let Some(queue) = device.get_queue() {
+                queue = device.get_queue();
+                if let Some(queue) = &queue {
                     let region = wgt::BufferSize::new(self.size).map(|size| hal::BufferCopy {
                         src_offset: 0,
                         dst_offset: 0,
@@ -888,7 +910,7 @@ impl Buffer {
                             to: wgt::BufferUses::COPY_DST,
                         },
                     };
-                    let mut pending_writes = queue.pending_writes.lock();
+                    let mut pending_writes = queue.resources.pending_writes.lock();
                     let encoder = pending_writes
                         .activate()
                         .map_err(|e| device.handle_hal_error(e))?;
@@ -983,12 +1005,12 @@ impl Buffer {
             })
         };
 
-        if let Some(queue) = device.get_queue() {
-            let mut pending_writes = queue.pending_writes.lock();
+        if let Some(resources) = device.queue_resources() {
+            let mut pending_writes = resources.pending_writes.lock();
             if pending_writes.contains_buffer(self) {
                 pending_writes.consume_temp(temp);
             } else {
-                let mut life_lock = queue.lock_life();
+                let mut life_lock = resources.life_tracker.lock();
                 let last_submit_index = life_lock.get_buffer_latest_submission_index(self);
                 if let Some(last_submit_index) = last_submit_index {
                     life_lock.schedule_resource_destruction(temp, last_submit_index);
@@ -1480,12 +1502,12 @@ impl Texture {
             })
         };
 
-        if let Some(queue) = device.get_queue() {
-            let mut pending_writes = queue.pending_writes.lock();
+        if let Some(resources) = device.queue_resources() {
+            let mut pending_writes = resources.pending_writes.lock();
             if pending_writes.contains_texture(self) {
                 pending_writes.consume_temp(temp);
             } else {
-                let mut life_lock = queue.lock_life();
+                let mut life_lock = resources.life_tracker.lock();
                 let last_submit_index = life_lock.get_texture_latest_submission_index(self);
                 if let Some(last_submit_index) = last_submit_index {
                     life_lock.schedule_resource_destruction(temp, last_submit_index);
@@ -2316,12 +2338,21 @@ impl Blas {
                 _parent_blas: self.clone(),
             }),
         };
+        drop(state);
 
-        let submit_index = if let Some(queue) = device.get_queue() {
-            queue.lock_life().prepare_compact(self).unwrap_or(0) // '0' means no wait is necessary
+        let submit_index = if let Some(index) =
+            device.schedule_readback(|life, defer_idle| life.prepare_compact(self, defer_idle))
+        {
+            index
         } else {
-            // We can safely unwrap below since we just set the `compacted_state` to `BlasCompactState::Waiting`.
-            let (mut callback, status) = self.read_back_compact_size().unwrap();
+            let reply = if device.is_valid() {
+                self.read_back_compact_size()
+            } else {
+                self.cancel_pending_compaction()
+            };
+            let Some((mut callback, status)) = reply else {
+                return Ok(0);
+            };
             if let Some(callback) = callback.take() {
                 callback(status);
             }
@@ -2329,6 +2360,18 @@ impl Blas {
         };
 
         Ok(submit_index)
+    }
+
+    pub(crate) fn cancel_pending_compaction(&self) -> Option<BlasCompactReadyPendingClosure> {
+        let mut state = self.compacted_state.lock();
+        if !matches!(*state, BlasCompactState::Waiting(_)) {
+            return None;
+        }
+        let BlasCompactState::Waiting(pending) = mem::replace(&mut *state, BlasCompactState::Idle)
+        else {
+            unreachable!()
+        };
+        Some((pending.op, Err(DeviceError::Lost.into())))
     }
 
     /// This function returns [`None`] only if [`Self::compacted_state`] is not [`BlasCompactState::Waiting`].

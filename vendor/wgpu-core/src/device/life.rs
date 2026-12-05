@@ -1,3 +1,4 @@
+// Modified for Kumochi: recognize an unfenced Direct3D 12 submission (docs/development/render.md).
 use alloc::{sync::Arc, vec::Vec};
 
 use smallvec::SmallVec;
@@ -208,6 +209,36 @@ impl LifetimeTracker {
         self.active.is_empty()
     }
 
+    pub fn has_unfenced_submission(&self) -> bool {
+        self.active
+            .last()
+            .is_some_and(|s| s.index == hal::FenceValue::MAX)
+    }
+
+    pub fn cancel_waiters(
+        &mut self,
+        closures: &mut super::UserClosures,
+    ) -> SmallVec<[SubmittedWorkDoneClosure; 1]> {
+        let mut discarded = core::mem::take(&mut self.work_done_closures);
+        for submission in &mut self.active {
+            self.ready_to_map.append(&mut submission.mapped);
+            self.ready_to_compact
+                .append(&mut submission.compact_read_back);
+            discarded.append(&mut submission.work_done_closures);
+        }
+        closures.mappings.extend(
+            self.ready_to_map
+                .drain(..)
+                .filter_map(|b| b.cancel_pending_map()),
+        );
+        closures.blas_compact_ready.extend(
+            self.ready_to_compact
+                .drain(..)
+                .filter_map(|b| b.cancel_pending_compaction()),
+        );
+        discarded
+    }
+
     /// Start tracking resources associated with a new queue submission.
     pub fn track_submission(&mut self, index: SubmissionIndex, encoders: Vec<EncoderInFlight>) {
         self.active.push(ActiveSubmission {
@@ -219,7 +250,11 @@ impl LifetimeTracker {
         });
     }
 
-    pub(crate) fn map(&mut self, buffer: &Arc<Buffer>) -> Option<SubmissionIndex> {
+    pub(crate) fn map(
+        &mut self,
+        buffer: &Arc<Buffer>,
+        defer_idle: bool,
+    ) -> Option<SubmissionIndex> {
         // Determine which buffers are ready to map, and which must wait for the GPU.
         let submission = self
             .active
@@ -227,26 +262,34 @@ impl LifetimeTracker {
             .rev()
             .find(|a| a.contains_buffer(buffer));
 
-        let maybe_submission_index = submission.as_ref().map(|s| s.index);
-
-        submission
-            .map_or(&mut self.ready_to_map, |a| &mut a.mapped)
-            .push(buffer.clone());
-
-        maybe_submission_index
+        if let Some(submission) = submission {
+            submission.mapped.push(buffer.clone());
+            Some(submission.index)
+        } else {
+            if defer_idle {
+                self.ready_to_map.push(buffer.clone());
+            }
+            None
+        }
     }
 
-    pub(crate) fn prepare_compact(&mut self, blas: &Arc<Blas>) -> Option<SubmissionIndex> {
+    pub(crate) fn prepare_compact(
+        &mut self,
+        blas: &Arc<Blas>,
+        defer_idle: bool,
+    ) -> Option<SubmissionIndex> {
         // Determine which BLASes are ready to map, and which must wait for the GPU.
         let submission = self.active.iter_mut().rev().find(|a| a.contains_blas(blas));
 
-        let maybe_submission_index = submission.as_ref().map(|s| s.index);
-
-        submission
-            .map_or(&mut self.ready_to_compact, |a| &mut a.compact_read_back)
-            .push(blas.clone());
-
-        maybe_submission_index
+        if let Some(submission) = submission {
+            submission.compact_read_back.push(blas.clone());
+            Some(submission.index)
+        } else {
+            if defer_idle {
+                self.ready_to_compact.push(blas.clone());
+            }
+            None
+        }
     }
 
     /// Returns the submission index of the most recent submission that uses the

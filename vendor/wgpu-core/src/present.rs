@@ -1,3 +1,4 @@
+// Modified for Kumochi: release the queue outside the presentation lock (docs/development/render.md).
 /*! Presentation.
 
 ## Lifecycle
@@ -276,6 +277,7 @@ impl Surface {
     pub fn present(&self) -> Result<Status, SurfaceError> {
         profiling::scope!("Surface::present");
 
+        let queue;
         let mut presentation = self.presentation.lock();
         let present = match presentation.as_mut() {
             Some(present) => present,
@@ -285,7 +287,7 @@ impl Surface {
         let device = &present.device;
 
         device.check_is_valid()?;
-        let queue = device.get_queue().unwrap();
+        queue = device.get_queue().unwrap();
 
         let texture = present
             .acquired_texture
