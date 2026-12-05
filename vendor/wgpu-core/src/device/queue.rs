@@ -1455,13 +1455,16 @@ impl Queue {
                         &submit_surface_textures,
                         (fence.as_mut(), submit_index),
                     )
-                }
-                .map_err(|e| self.device.handle_hal_error(e))
-                {
+                } {
                     // Direct3D 12 executes the lists before it signals: a removal between the two
-                    // fails the submit with the work possibly running, so nothing it reads is freed.
-                    mem::forget(active_executions);
-                    break 'error Err(e.into());
+                    // fails the submit with the work possibly running, so nothing it reads is
+                    // freed, and the loss callback waits until nothing is locked.
+                    if e == hal::DeviceError::Lost && self.device.backend() == wgt::Backend::Dx12 {
+                        mem::forget(active_executions);
+                        self.device.lose_deferred(&mut lost_closures);
+                        break 'error Err(DeviceError::Lost.into());
+                    }
+                    break 'error Err(self.device.handle_hal_error(e).into());
                 }
 
                 drop(command_index_guard);

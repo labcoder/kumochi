@@ -258,11 +258,10 @@ that hangs without being removed. These must be closed before a shell hosts the 
 A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
-A pin can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
-and then fails to signal the fence, wgpu-core drops the submission's encoders and temporary
-resources on its way out, before this crate sees the error (`dx12/mod.rs` 1611 to 1617;
-wgpu-core's `device/queue.rs` 1204 to 1224 and 1451 to 1475). That path is `Gpu::draw`'s too,
-and it stays a known limit. A configure that fails after Direct3D 12 made the
+A pin can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists and then
+fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core forgets the
+submission's encoders and temporary resources instead of dropping them ("The carried
+wgpu-core"), since the GPU may be running them. A configure that fails after Direct3D 12 made the
 swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
 1504 to 1533).
 
@@ -482,15 +481,17 @@ flowchart TD
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
   resource the frame uses stays held by its submission. That is what makes dropping the other
-  handles of a pinned device safe.
+  handles of a pinned device safe. `Queue`'s own drop retires without that check, so the pin
+  keeps one clone of the queue and a retained device's queue never drops.
 - **The owner of teardown.** `Gpu`'s own drop. A device is torn down only at proved rest, read
   first if it isn't yet (up to 2,000 reads a millisecond apart), so a removal after the read
-  meets nothing in flight. One that is pinned, or whose rest can't be proved, is pinned and
-  retained with its watch, and counted. The stage drops a stranded device (pinned, or lost with
+  meets nothing in flight. One that is pinned, still holds a surface, or whose rest can't be
+  proved, is pinned and retained with its watch, and counted once. The stage drops a stranded device (pinned, or lost with
   its rest unproved) once it holds no surface of it, after a retire's release or as an `Open`
   is about to use it.
 - **The bound.** `limits::ABANDONED`, one: `Gpu::open` answers `NoDevice` while the process
-  retains more devices than that, for good. So the first loss in flight is recovered and a second
+  retains more devices than that, for good. So the first loss in flight is recovered, when the
+  factory opens a replacement, and a second
   keeps drawing off until restart; a singleton device retained counts past the bound at once. The
   count assumes one owner opening devices, as the stage is; each further device live at once could
   strand too.
@@ -1012,10 +1013,19 @@ is still in the copy and that the copy carries its record; it doesn't compare th
 copy with upstream. The copy keeps its published bytes on every checkout (`.gitattributes`),
 so the diff always applies.
 The copy also reads a removed device's fence (`u64::MAX`, which no submission index is) as a
-loss: `Device::maintain` runs the loss callback and returns the loss before it retires a
-submission or releases a resource, and `Global::device_poll` answers that loss as a poll with
-nothing done instead of an error wgpu treats as fatal. Upstream reads it as completion and frees
-the frame's resources while the device may still run it.
+loss: `Device::maintain` marks the device invalid and returns the loss before it retires a
+submission or releases a resource, handing the loss callback back to run once nothing is locked
+(a poll, a failed submission and a failed configure all run it). `Global::device_poll` answers
+that loss as a poll with nothing done, and a wait as a timeout, instead of an error wgpu treats
+as fatal. Upstream reads the fence as completion and frees the frame's resources while the
+device may still run them. On Direct3D 12, a submission that fails with the device lost (a
+removal between running its command lists and signalling the fence) forgets its executions
+instead of freeing them. Two gaps remain for other users of the copy, such as NativeShell's
+shader device: a `Queue` dropped on a removed device still waits, reads completion and retires
+everything it tracks, and a buffer map pending at the loss is never answered. Forgetting in that
+drop would keep a removed singleton device held, so its adapter would open no device again; a
+user needs a rest proof of its own, as the stage has. The stage never drops a retained device's
+queue (the pin holds a clone) and maps no buffer outside tests.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
 dropping the copy once upstream has them.
 

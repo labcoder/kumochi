@@ -112,7 +112,8 @@ pub enum Released {
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
     /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose
-    /// configure failed: it is dropped here, never acquired, viewed or submitted to.
+    /// configure failed: it is dropped here, or forgotten with its device pinned when the device
+    /// is gone, never acquired, viewed or submitted to.
     ///
     /// # Errors
     /// [`GpuFailure::Poisoned`]; [`GpuFailure::Lost`]; [`GpuFailure::Size`] for a zero side
@@ -190,7 +191,7 @@ impl Gpu {
             Err(failure) => {
                 self.budget.refund(bytes);
                 // A configure that met a loss may have left a swap chain the GPU still holds.
-                if failure == GpuFailure::Lost {
+                if failure == GpuFailure::Lost || self.gone() {
                     mem::forget(surface);
                     self.pin.pin();
                 }

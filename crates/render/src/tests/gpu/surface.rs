@@ -849,11 +849,17 @@ fn a_device_lost_mid_frame_is_retained_and_a_new_device_presents() {
             rest(&mut gpu);
             assert_eq!(release(&mut gpu, surface), Released::Dropped);
             gpu.release_built(built).expect("its own geometry");
+            let instance = gpu.instance();
             drop(gpu);
+            assert_eq!(Gpu::retained(), 1, "a device at rest is not retained");
+            let report = instance.generate_report().expect("a core instance");
             assert_eq!(
-                Gpu::retained(),
-                1,
-                "a device at rest is torn down as before"
+                [
+                    report.hub.devices.num_allocated,
+                    report.hub.queues.num_allocated
+                ],
+                [0, 0],
+                "and is torn down as before"
             );
         },
     );
