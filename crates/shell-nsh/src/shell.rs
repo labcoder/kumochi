@@ -253,8 +253,8 @@ pub(crate) enum TypingEvent {
     Refused(u64),
     /// It lost the foreground.
     Deactivated(u64, Front),
-    /// Escape in its field.
-    Dismissed(u64),
+    /// Escape in the panel, not consumed by a focused control.
+    Escape(u64),
     /// The retiring window no longer owns pixels, including during its closing fade.
     Hidden(u64),
 }

@@ -12,9 +12,8 @@ use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Focus, Navigation};
-use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::presence::wanted::Front;
-use nsh_core::{JsonValue, KeyEvent};
+use kumochi_shell_core::presence::wanted::Tab;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
 };
@@ -23,6 +22,7 @@ use nsh_core::element::{
     ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, StyleRefinement, Styled,
     effect, element_ref, native, on_key, point, px, signal, size, stored, view,
 };
+use nsh_core::{JsonValue, KeyEvent};
 
 use super::{binding, dock, typing_view};
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
@@ -296,6 +296,9 @@ impl Panel {
             return None;
         }
         self.opening.set(None);
+        if let Some(header) = self.header.get() {
+            header.admitted.set(false);
+        }
         if self.stop_arrival() {
             self.refuse_arrival(opening);
         }
@@ -613,7 +616,7 @@ impl Panel {
                         self.draft.borrow().clone(),
                         move |text| changed.edited(life, text),
                         move || focused.field_focused(life),
-                        move || escaped.dismissed(life),
+                        move || escaped.escape(life),
                     )),
             )
             .child(
@@ -627,7 +630,7 @@ impl Panel {
                 view()
                     .on_key_down(move |key: &KeyEvent| {
                         if &*key.key == "Escape" {
-                            header_escaped.dismissed(life);
+                            header_escaped.escape(life);
                         }
                     })
                     .child(typing_view::header(navigation, confirmed, word, choose)),
@@ -662,12 +665,12 @@ impl Panel {
         }
     }
 
-    /// Escape in the mounted field is reported for the current opening only once its panel was shown
+    /// Escape in the mounted panel is reported for the current opening only once it was shown
     /// and while it is not refused. The shell begins a reopen without a UI round trip, so an Escape
     /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
     /// no later than the turn after the frame answer, before it can poll the shape answer that shows
     /// the panel.
-    fn dismissed(&self, life: u64) {
+    fn escape(&self, life: u64) {
         if self.window_life.get() == Some(life)
             && matches!(
                 self.admission.get(),
@@ -675,7 +678,7 @@ impl Panel {
             )
             && let Some(opening) = self.opening.get()
         {
-            self.tell(TypingEvent::Dismissed(opening));
+            self.tell(TypingEvent::Escape(opening));
         }
     }
 

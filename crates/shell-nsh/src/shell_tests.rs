@@ -1492,7 +1492,7 @@ fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
         "menu Open is not the icon toggle"
     );
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        typed(&mut shell, [TypingEvent::Escape(1)]),
         ["Hide { opening: 1, restore: false }"]
     );
 }
@@ -1521,7 +1521,7 @@ fn only_a_dismissal_gives_the_foreground_back() {
     assert_eq!(open(&mut shell).len(), 1);
     active(&mut shell, 2);
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Dismissed(2)]),
+        typed(&mut shell, [TypingEvent::Escape(2)]),
         ["Hide { opening: 2, restore: true }"]
     );
 }
@@ -1588,7 +1588,7 @@ fn nothing_hides_the_panel_before_it_shows() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
     let early = [
-        TypingEvent::Dismissed(1),
+        TypingEvent::Escape(1),
         TypingEvent::Activated(1),
         TypingEvent::Deactivated(1, Front::Other),
     ];
@@ -1612,7 +1612,7 @@ fn an_older_openings_report_changes_nothing() {
     let stale = [
         TypingEvent::Shown(1),
         TypingEvent::Activated(1),
-        TypingEvent::Dismissed(1),
+        TypingEvent::Escape(1),
         TypingEvent::Refused(1),
     ];
     assert_eq!(typed(&mut shell, stale).len(), 0);
@@ -1633,7 +1633,7 @@ fn an_older_openings_report_cannot_move_its_successor() {
         ["Hide { opening: 1, restore: false }"]
     );
     assert_eq!(open(&mut shell).len(), 1);
-    let asked = [TypingEvent::Shown(1), TypingEvent::Dismissed(2)];
+    let asked = [TypingEvent::Shown(1), TypingEvent::Escape(2)];
     assert!(typed(&mut shell, asked).is_empty(), "still asked");
     let shown = [
         TypingEvent::Shown(2),
@@ -1644,11 +1644,11 @@ fn an_older_openings_report_cannot_move_its_successor() {
     let active = [
         TypingEvent::Activated(2),
         TypingEvent::Deactivated(1, Front::Other),
-        TypingEvent::Dismissed(1),
+        TypingEvent::Escape(1),
     ];
     assert!(typed(&mut shell, active).is_empty(), "still active");
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Dismissed(2)]),
+        typed(&mut shell, [TypingEvent::Escape(2)]),
         ["Hide { opening: 2, restore: true }"],
         "opening 2 stands"
     );
@@ -1675,7 +1675,7 @@ fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
     assert!(shown.native(NativeEvent::Quitting(told), now).is_some());
     assert_eq!(owed(&mut shown), ["Hide { opening: 1, restore: false }"]);
     assert!(
-        typed(&mut shown, [TypingEvent::Dismissed(1)]).is_empty(),
+        typed(&mut shown, [TypingEvent::Escape(1)]).is_empty(),
         "final"
     );
 }
@@ -1816,7 +1816,7 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
         ["panel 1 mask None"]
     );
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        typed(&mut shell, [TypingEvent::Escape(1)]),
         ["peek Some(Rest)", "Hide { opening: 1, restore: true }"]
     );
 }
@@ -1927,7 +1927,7 @@ fn a_double_tap_opens_the_panel_again_once_it_was_dismissed() {
     keyed(&mut shell, 1, KeyEffect::OpenInput);
     assert!(owed(&mut shell).is_empty(), "once until it closes");
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        typed(&mut shell, [TypingEvent::Escape(1)]),
         ["Hide { opening: 1, restore: true }"]
     );
     keyed(&mut shell, 1, KeyEffect::OpenInput);

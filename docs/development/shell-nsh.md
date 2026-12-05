@@ -742,8 +742,9 @@ every opening starts on Chat with the cursor in the field. The tabs take no inpu
 does nothing, until the opening is activated, so nothing takes the keyboard from the field while
 it is being confirmed. Arrowing onto a tab selects it and keeps the focus on the tabs; a click,
 or Enter or Space on the selected tab, moves the focus into it (the field for Chat). Ctrl+,
-selects Settings from any tab, and Escape in the header closes the panel as Escape in the field
-does. Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
+selects Settings from any tab. Escape in the header and Escape in the field both go through the
+shell-core Escape decision. Only `Dismiss` reaches presence to close the panel.
+Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
 the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
 panel. There is no task count or connection dot: neither has a source on this shell yet.
 
