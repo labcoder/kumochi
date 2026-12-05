@@ -8,7 +8,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
-    Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
+    Accessible, Element, ElementRef, FontWeight, Interactive, IntoElement,
     ParentElement, Signal, Styled, color, computed, input, px, text, view,
 };
 use nsh_core::{LiveRegion, PressEvent};
@@ -136,7 +136,7 @@ pub(crate) fn header(
         .child(view().w(px(40.0)))
         .child(switch)
         .child(
-            text(move || word().map(|w| strings.get(w)).unwrap_or_default())
+            text(move || word().map_or_default(|w| strings.get(w)))
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_size(px(12.0))
                 .line_height(px(16.0))

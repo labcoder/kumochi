@@ -522,44 +522,13 @@ impl Panel {
             }
         });
         let field = element_ref();
-        let (navigation, admitted) = (signal(Navigation::default()), signal(false));
         if self.window_life.get() == Some(life) {
             self.field.set(Some(field));
-            self.header.set(Some(Header {
-                navigation,
-                admitted,
-            }));
         }
-        let shortcut = Rc::clone(self);
-        on_key("mod+,", move |_| {
-            shortcut.navigate(life, |n| n.settings(None));
-        });
-        let chose = Rc::clone(self);
-        let choose = move |tab, intent| chose.navigate(life, |n| n.choose(tab, intent));
-        let mood = self.mood;
-        // The header names no state while Kumo is ready.
-        let word = move || {
-            mood.map(|m| m.get())
-                .filter(|&m| m != Mood::Ready)
-                .map(Mood::word)
-        };
-        let shown_on = move |tab: Tab| {
-            move |s: StyleRefinement| {
-                if navigation.get().tab() == tab {
-                    s
-                } else {
-                    s.hidden()
-                }
-            }
-        };
         // The pin makes the marker under the dock and moves it under the panel on the panel's first
         // frame, which it paints before it reports the first state.
         let adopted = move || JsonValue::Bool(window.state().is_some());
-        let changed = Rc::clone(self);
-        let focused = Rc::clone(self);
         let admitted = Rc::clone(self);
-        let escaped = Rc::clone(self);
-        let header_escaped = Rc::clone(self);
         let presentation = self.presentation;
         view()
             .size_full()
@@ -591,40 +560,77 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        view()
-                            .size_full()
-                            // The inactive bodies are out of layout, so Tab, hit testing and a
-                            // reader find only the shown one; the hidden field keeps its draft.
-                            .child(
-                                view()
-                                    .absolute()
-                                    .size_full()
-                                    .style_with(shown_on(Tab::Chat))
-                                    .child(typing_view::field(
-                                        field,
-                                        self.draft.borrow().clone(),
-                                        move |text| changed.edited(life, text),
-                                        move || focused.field_focused(life),
-                                        move || escaped.dismissed(life),
-                                    )),
-                            )
-                            .child(
-                                view()
-                                    .absolute()
-                                    .size_full()
-                                    .style_with(shown_on(Tab::Tasks))
-                                    .child(typing_view::tasks()),
-                            )
-                            .child(
-                                view()
-                                    .on_key_down(move |key: &KeyEvent| {
-                                        if &*key.key == "Escape" {
-                                            header_escaped.dismissed(life);
-                                        }
-                                    })
-                                    .child(typing_view::header(navigation, admitted, word, choose)),
-                            ),
+                        self.bodies(life, field),
                     )),
+            )
+    }
+
+    /// The header over Chat, Tasks and Settings, reset by every opening; only the selected body is
+    /// laid out, so Tab, hit testing and a reader find that one, and the hidden field keeps its draft.
+    fn bodies(self: &Rc<Self>, life: u64, field: ElementRef) -> impl IntoElement + use<> {
+        let (navigation, confirmed) = (signal(Navigation::default()), signal(false));
+        if self.window_life.get() == Some(life) {
+            self.header.set(Some(Header {
+                navigation,
+                admitted: confirmed,
+            }));
+        }
+        let shortcut = Rc::clone(self);
+        on_key("mod+,", move |_| {
+            shortcut.navigate(life, |n| n.settings(None));
+        });
+        let navigator = Rc::clone(self);
+        let choose = move |tab, intent| navigator.navigate(life, |n| n.choose(tab, intent));
+        let mood = self.mood;
+        // The header names no state while Kumo is ready.
+        let word = move || {
+            mood.map(|m| m.get())
+                .filter(|&m| m != Mood::Ready)
+                .map(Mood::word)
+        };
+        let shown_on = move |tab: Tab| {
+            move |s: StyleRefinement| {
+                if navigation.get().tab() == tab {
+                    s
+                } else {
+                    s.hidden()
+                }
+            }
+        };
+        let changed = Rc::clone(self);
+        let focused = Rc::clone(self);
+        let escaped = Rc::clone(self);
+        let header_escaped = Rc::clone(self);
+        view()
+            .size_full()
+            .child(
+                view()
+                    .absolute()
+                    .size_full()
+                    .style_with(shown_on(Tab::Chat))
+                    .child(typing_view::field(
+                        field,
+                        self.draft.borrow().clone(),
+                        move |text| changed.edited(life, text),
+                        move || focused.field_focused(life),
+                        move || escaped.dismissed(life),
+                    )),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .size_full()
+                    .style_with(shown_on(Tab::Tasks))
+                    .child(typing_view::tasks()),
+            )
+            .child(
+                view()
+                    .on_key_down(move |key: &KeyEvent| {
+                        if &*key.key == "Escape" {
+                            header_escaped.dismissed(life);
+                        }
+                    })
+                    .child(typing_view::header(navigation, confirmed, word, choose)),
             )
     }
 
