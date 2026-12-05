@@ -11,13 +11,13 @@ use std::time::Instant;
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
     AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus,
-    MAX_TRANSCRIPT_BYTES, NoticeRevision, Phase, RunId, RunOrigin, ThreadId,
+    MAX_TRANSCRIPT_BYTES, NoticeRevision, Phase, RunId, ThreadId,
 };
 
 use crate::link::output::Denied;
 use crate::link::{InputCancel, Session};
 use crate::platform::microphone::{Finalization, Generation, MicError, Mode};
-use crate::runs::{Applied, Refused as RunRefused, RunTail};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
 /// The target, connection and choice a hold's key-down was seen under.
@@ -183,7 +183,7 @@ impl std::fmt::Debug for Recovery {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunStep {
     None,
-    /// The brain refused the hold's input: it fails after the cancel its session deferred.
+    /// The run tracker refused the hold: it fails after any cancel its session deferred.
     Refused {
         gesture: GestureId,
         session: u64,
@@ -518,25 +518,23 @@ impl State {
         &mut self,
         run: RunId,
         thread: ThreadId,
-        origin: Option<RunOrigin>,
         phase: Phase,
         applied: &Applied,
     ) -> RunStep {
-        let ours = |gesture: GestureId, named: Option<RunId>| match origin {
-            Some(RunOrigin::Hold { gesture: owner }) => owner == gesture,
-            Some(_) => false,
-            None => named == Some(run),
+        let adopted = match applied.hold {
+            Some(HoldState::Adopted(gesture) | HoldState::Ended(gesture)) => Some(gesture),
+            _ => None,
         };
         for (gesture, receipt) in self.receipts() {
-            if ours(gesture, receipt.map(|tail| tail.run))
-                && receipt.is_none_or(|tail| tail.run == run)
-            {
-                let tail = receipt.get_or_insert(RunTail {
+            if adopted == Some(gesture) {
+                receipt.get_or_insert(RunTail {
                     run,
                     thread,
                     control_closed: false,
                     data_ended: false,
                 });
+            }
+            if let Some(tail) = receipt.as_mut().filter(|tail| tail.run == run) {
                 tail.control_closed |=
                     matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted);
                 tail.data_ended |= applied.input_ended;
@@ -544,7 +542,7 @@ impl State {
         }
         // A held run that failed or stopped mustn't give its words back at a later loss.
         if let Some(slot) = self.recovery.as_mut()
-            && ours(slot.gesture, slot.run)
+            && (adopted == Some(slot.gesture) || slot.run == Some(run))
         {
             if matches!(phase, Phase::Failed | Phase::Interrupted) {
                 self.recovery = None;
@@ -552,7 +550,7 @@ impl State {
                 slot.run = Some(run);
             }
         }
-        if let Some(gesture) = applied.refused_hold
+        if let Some(HoldState::Refused(gesture)) = applied.hold
             && let Some(hold) = self
                 .pending
                 .as_ref()
@@ -563,22 +561,20 @@ impl State {
                 session: hold.stamp.session,
             };
         }
-        if !applied.visible {
-            return RunStep::None;
-        }
-        let Some(hold) = self.pending.as_ref().filter(|hold| {
-            hold.terminal.is_none() && ours(hold.token.gesture(), hold.run.map(|tail| tail.run))
-        }) else {
+        let Some(hold) = self
+            .pending
+            .as_ref()
+            .filter(|hold| hold.terminal.is_none() && adopted == Some(hold.token.gesture()))
+        else {
             return RunStep::None;
         };
         if !matches!(hold.source, Source::Sent) {
             return RunStep::BeforeStop;
         }
-        match phase {
-            Phase::Thinking => RunStep::Thinking,
+        match applied.hold {
+            Some(HoldState::Adopted(_)) if phase == Phase::Thinking => RunStep::Thinking,
             // Speech input finished once the run exists; its own error or stop speaks for it.
-            Phase::Answering | Phase::Done | Phase::Failed | Phase::Interrupted => {
-                let gesture = hold.token.gesture();
+            Some(HoldState::Ended(gesture)) => {
                 self.ended = Some((gesture, hold.run));
                 self.pending = None;
                 self.status = None;

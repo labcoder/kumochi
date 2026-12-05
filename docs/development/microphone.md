@@ -115,8 +115,13 @@ never driver strings, paths or audio. No audio is persisted or logged.
 adapter shares once it has tried to open its stream. The adapter supplies the
 open result, the stream's `format`, `stop` and `check` (the device is still
 present with the format it opened with) and its own pump, which collects until
-release or failure. The per-packet work (on Windows, WASAPI's borrow, copy and
-release) stays in the adapter. In order:
+release or failure. An adapter that borrows packets supplies the native buffer,
+timing metadata and release operation. Shared `copy_packet` checks the capture
+edge, stages a bounded copy, and releases the buffer even for rejected packets.
+A failed release takes precedence over the packet's own verdict. Only a copied,
+successfully released packet counts toward loss accounting or goes to the
+packetizer. On Windows only the calls to WASAPI, flag mapping and polling stay
+in the adapter. Finalization proceeds in order:
 
 1. A stream that failed to open because release revoked it is an empty release.
    Any other open failure discards.

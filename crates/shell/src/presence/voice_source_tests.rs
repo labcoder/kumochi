@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext};
-use kumochi_protocol::message::{MicPcm, RunId};
+use kumochi_protocol::message::{MicPcm, RunId, RunOrigin};
 
 use super::super::voice_wiring_tests::{hold, ready, status};
 use super::*;
@@ -3156,6 +3156,51 @@ fn a_fenced_first_state_ends_transcribing_and_releases_escape(cx: &mut TestAppCo
         take_stops_and_cancels(),
         [ControlToBrain::GestureCancel {
             gesture: GestureId(1),
+        }]
+    );
+}
+
+#[gpui::test]
+fn a_hold_run_stopped_before_naming_releases_escape(cx: &mut TestAppContext) {
+    super::super::test_fixture::without_desktop(cx);
+    let (owner, _data, controls) = ready(cx);
+    hold(&owner, 1, cx);
+    owner.update(cx, |owner, _| {
+        owner.runs.apply_scenes(&[]).unwrap();
+        let hold = owner.voice.state.pending.as_mut().unwrap();
+        hold.set_source(Source::Joined(1));
+        hold.set_released(1);
+        owner.finish_voice();
+        assert_eq!(
+            owner.runs.fence_run(RunId(1)),
+            Some(ControlToBrain::Stop {
+                run: RunId(1),
+                revealed: Vec::new(),
+            })
+        );
+    });
+    status(&owner, 1, 1, HoldStatus::Transcribing, cx);
+    assert!(esc_held(&owner, cx));
+
+    let origin = Some(RunOrigin::Hold {
+        gesture: GestureId(1),
+    });
+    run_state(&owner, 1, Phase::Thinking, origin, cx);
+    run_state(&owner, 1, Phase::Interrupted, None, cx);
+    owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.voice_escape_owner(), None);
+        assert_eq!(owner.voice.state.status, Some(Text::HoldFailed));
+    });
+    assert!(!esc_held(&owner, cx));
+    assert_eq!(
+        std::iter::from_fn(|| controls.try_recv().ok())
+            .filter(|control| matches!(
+                control,
+                ControlToBrain::Stop { .. } | ControlToBrain::GestureCancel { .. }
+            ))
+            .collect::<Vec<_>>(),
+        [ControlToBrain::GestureCancel {
+            gesture: GestureId(1)
         }]
     );
 }
