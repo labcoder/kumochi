@@ -1,5 +1,5 @@
 use gpui_kit::{Entity, TestAppContext};
-use kumochi_protocol::message::{DataToShell, Incarnation, RunId};
+use kumochi_protocol::message::{DataToShell, Incarnation, RunId, RunOrigin};
 
 use super::super::PresenceEvent;
 use super::super::voice_wiring_tests::{hold, ready, status};
