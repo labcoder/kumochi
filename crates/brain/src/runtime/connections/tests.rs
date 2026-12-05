@@ -557,6 +557,18 @@ async fn a_failed_removal_stays_pending_until_a_retry_commits_it() {
         "Check retries the pending removal without reading a key"
     );
     authority_sql(&lock, "DROP TRIGGER refuse_heads;");
+    accounts.connections.stage_session(Some(2));
+    assert_eq!(
+        accounts.connection_event(ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey {
+            request: 3,
+        })),
+        [ControlToShell::AnthropicKeyReconciled {
+            request: 3,
+            read: None,
+        }],
+        "a check from the replacement link must not retry the removal"
+    );
+    assert!(!accounts.connections.loading);
     accounts.connection_event(ConnectionEvent::Op(ConnectionOp::RemoveAnthropicKey {
         revision: 1,
         request: 2,

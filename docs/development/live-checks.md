@@ -114,11 +114,10 @@ drops a Connect.
   cleanup pending) is printed and refused at once, with no op sent. A main that ships
   `SIGN_IN = Undecided` ends discovery at `unsupported: sign-in store`, so it stops there.
 - **`--disconnect`** sends `DisconnectClaudeCode` after discovery, so the logout has an install to
-  run. Only `CleanupPending` answers it, within 10 s: a discovery view that lands late is skipped.
-  Found already `CleanupPending` (a cleanup that failed, which the op retries), that's the answer.
-  It then waits for the view to leave `CleanupPending`. It succeeds on signed out or not found. A
-  deletion that fails also stays `CleanupPending`, so it shows as the deadline, and the brain
-  retries it as it next starts.
+  run. When cleanup already failed, it sends the explicit cleanup retry instead (`FindClaudeCode`
+  from `CleanupPending`). Only `Disconnecting` acknowledges either request, within 10 s.
+  It then waits through cleanup and any follow-up discovery. It succeeds on signed out, not
+  found or turned off. `CleanupPending` after admission is failure, not another ongoing wait.
 
 It never sends `CancelClaudeSignIn`: at the deadline it sends `Quitting`, and the brain's quit ends
 its lane, and the login with it. Every path sends `Quitting`.
@@ -739,7 +738,7 @@ Every exit through the check's own code, including a stop or an error, runs the 
 | The sign-in settling | 330 s from the answer, one deadline however many views arrive: the brain ends its attempt at 5 min | sends `CancelSignIn`, waits 10 s for its answer, fails |
 | Claude Code's discovery | 30 s from the first view [guess]: one deadline while waiting through `NotFound` and `Finding`, for `--version` and the status call; not derived from the lane's 10 s root-run bound, since teardown and folder checks come on top | reports `NotFound` if discovery has not settled |
 | Claude Code's sign-in settling | 330 s from the answer, one deadline: the lane ends the login at 5 min, then reads the status | sends `Quitting`, which ends the login, and fails |
-| Claude Code's op answers | 10 s from the op, one deadline: Connect's answer is the first view unlike the one before it, so stale snapshots such as the Anthropic key's are skipped; Disconnect's is `CleanupPending`, which a pending cleanup already is | fails, naming the last view |
+| Claude Code's op answers | 10 s from the op, one deadline: Connect's answer is the first view unlike the one before it; Disconnect and its retry require `Disconnecting` | fails, naming the last view |
 | Disconnect's cleanup | 45 s from the answer [guess]: the harness's budget for the logout, the deletion and discovery again; the lane bounds root runs, not teardown or deletion | fails; the brain retries the deletion as it starts |
 | `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 3 questions |
 | `claude-question`'s questions | 150 s each [guess]: from the turn to the run's end, from the question's `Done` to the title, and from the turn to the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
