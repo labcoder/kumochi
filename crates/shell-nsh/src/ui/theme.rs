@@ -4,8 +4,8 @@
 
 use kumochi_protocol::message::AppearanceSettings;
 pub(crate) use kumochi_protocol::message::{Backdrop, Look};
-use nsh_base::{Theme, ThemeError};
-use nsh_core::element::{Memo, Signal, Tokens, computed, set_color_scheme, signal};
+use nsh_base::{Input, Theme, ThemeError, input, theme};
+use nsh_core::element::{Memo, Signal, Styled, Tokens, color, computed, set_color_scheme, signal};
 use nsh_core::platform::Appearance;
 
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
@@ -41,6 +41,12 @@ impl LiveAppearance {
 pub(crate) fn tokens() -> Result<Tokens, ThemeError> {
     // What it reports leaving out is empty: the file is compiled in and a test checks that.
     Theme::from_json_lenient(THEME).map(|(theme, _left_out)| theme.into_tokens())
+}
+
+pub(crate) fn text_input() -> Input {
+    input()
+        .text_color(|| theme().foreground)
+        .caret_color(|| color(theme().foreground))
 }
 
 /// Declares `$name`, one variant per token, with `ALL` and each one's name in the theme file.

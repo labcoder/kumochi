@@ -11,6 +11,7 @@ use kumochi_shell_core::presence::wanted::{
 };
 
 use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent};
+use crate::platform::erase::Page;
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -175,6 +176,13 @@ impl Shell {
         self.peek.as_ref()?.surfaces.panel()
     }
 
+    pub(super) fn withdraw_profile_surfaces(&mut self, now: Instant) {
+        if let Some(panel) = self.panel() {
+            self.surface(Event::Panel(panel.opening, PanelReport::Refused), now);
+        }
+        self.surface(Event::Peek(PeekEvent::HoverLeft), now);
+    }
+
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
@@ -198,9 +206,14 @@ impl Shell {
             && !self.dock.settled()
             && let Some(mask) = &mut peek.mask
         {
+            let visibility = peek.surfaces.wanted().peek;
             let want = Presentation {
                 panel: peek.surfaces.panel().map(|p| p.opening.id()),
-                peek: peek.surfaces.wanted().peek,
+                peek: if matches!(self.page, Page::Welcome(_)) {
+                    visibility.map(|_| Visibility::Rest)
+                } else {
+                    visibility
+                },
             };
             if mask.requested != want {
                 mask.requested = want;

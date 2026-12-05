@@ -6,6 +6,8 @@ use std::fmt;
 
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
+use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceChange;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -20,8 +22,8 @@ use nsh_core::element::{
 use super::settings_view::{
     self, Kind, Settings, action, body, focus_ring, heading, length, muted,
 };
+use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::ui::theme::Size;
-use kumochi_shell_core::presence::navigation::Section;
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
+    Welcome(Welcome),
 }
 
 /// Everything the app window shows, as the pump last decided it.
@@ -50,6 +53,7 @@ pub(crate) struct Screen {
     pub(crate) window: u64,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
+    pub(crate) welcome: Detail,
     pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_error: bool,
 }
@@ -65,6 +69,7 @@ impl Default for Screen {
             opening: None,
             window: 0,
             assistant: String::new(),
+            welcome: Detail::default(),
             appearance_generation: None,
             appearance_error: false,
         }
@@ -83,9 +88,10 @@ impl fmt::Debug for Screen {
             .field("opening", &self.opening)
             .field("window", &self.window)
             .field("assistant_len", &self.assistant.len())
+            .field("welcome_generation", &self.welcome.generation)
             .field("appearance_generation", &self.appearance_generation)
             .field("appearance_error", &self.appearance_error)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -262,14 +268,24 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
 
 /// The app window's content: the page `screen` names, every press told to `tell`.
 pub(crate) fn content(
+    window: u64,
     settings: Settings,
     section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
+    onboard: impl Fn(u64, u64, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
     let screen = settings.screen;
-    let page = computed(move || screen.with(|screen| screen.page));
+    let page = computed(move || {
+        screen.with(|screen| {
+            if screen.window == window {
+                screen.page
+            } else {
+                Page::Hidden
+            }
+        })
+    });
     let pad = || px(length(Size::PadWindow, 28.0));
     // The opening the shown confirmation was made under; a new one from the pump closes it.
     let consent = signal(None::<u64>);
@@ -289,8 +305,12 @@ pub(crate) fn content(
                         retry.clone(),
                     )))
                     .into_element(),
-                Page::Settings | Page::Hidden => {
-                    let window = screen.with_untracked(|s| s.window);
+                Page::Welcome(step) => scroll()
+                    .size_full()
+                    .child(view().p(pad).child(welcome(step, window, screen, tell, onboard.clone())))
+                    .into_element(),
+                Page::Hidden => view().into_element(),
+                Page::Settings => {
                     let refs = settings_view::section_refs();
                     let save = move |generation, change| {
                         let opening = screen.with_untracked(|s| {

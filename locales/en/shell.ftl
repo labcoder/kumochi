@@ -435,6 +435,11 @@ erase-others-left = { $count ->
 # Onboarding
 
 onboarding-title = Welcome to { $app }
+onboarding-language = Language
+onboarding-english = English
+onboarding-back = Back
+onboarding-greeting = Hi, I’m { $assistant }
+onboarding-greeting-help = You can give me a different name if you like.
 onboarding-close = Finish later
 onboarding-continue = Continue
 # { $name } marks where the name input sits; text may come before or after it.

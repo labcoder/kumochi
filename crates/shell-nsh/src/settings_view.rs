@@ -168,6 +168,7 @@ pub(super) fn heading(content: String, size: Size, leading: Size) -> impl IntoEl
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
     Plain,
+    Primary,
     Danger,
     Destructive,
 }
@@ -189,12 +190,13 @@ pub(super) fn action(
         .focus_visible(focus_ring)
         .bg(move || match kind {
             _ if dim_bg() => theme().muted,
+            Kind::Primary => theme().primary,
             Kind::Destructive => theme().destructive,
             Kind::Plain | Kind::Danger => theme().secondary,
         })
         .child(text(label).text_color(move || match kind {
             _ if dim_text() => theme().muted_foreground,
-            Kind::Destructive => theme().primary_foreground,
+            Kind::Primary | Kind::Destructive => theme().primary_foreground,
             Kind::Danger => theme().destructive,
             Kind::Plain => theme().foreground,
         }))

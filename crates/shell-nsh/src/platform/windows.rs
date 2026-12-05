@@ -347,22 +347,44 @@ fn show_app(
         let natives = natives.clone();
         move |offer: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(offer))))
     };
+    let onboard = {
+        let natives = natives.clone();
+        move |window, generation, input| {
+            drop(natives.try_send(NativeEvent::Welcome {
+                window,
+                generation,
+                input,
+            }));
+        }
+    };
     let closed = tell.clone();
     let unshown = {
         let tell = tell.clone();
         move || tell(Press::Unshown { window: id })
     };
+    let welcome = matches!(page, Page::Welcome(_));
+    let mut attributes = app_window_attributes();
+    if welcome {
+        attributes.min_size = Some(Some(nsh_core::element::size(px(360.0), px(320.0))));
+    }
+    let (width, height) = if welcome {
+        (440.0, 500.0)
+    } else {
+        (640.0, 600.0)
+    };
     let declared = window()
-        .id("app")
+        .id(if welcome { "welcome" } else { "app" })
         .kind(WindowKind::Normal)
-        .attributes(app_window_attributes())
-        .default_size(nsh_core::element::size(px(640.0), px(600.0)))
+        .attributes(attributes)
+        .default_size(nsh_core::element::size(px(width), px(height)))
         .on_close_press(move |_| closed(Press::Close { window: id }))
         .content(move || {
             erase_view::content(
+                id,
                 settings,
                 section,
                 tell.clone(),
+                onboard.clone(),
                 leave.clone(),
                 retry.clone(),
             )
@@ -766,6 +788,58 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    struct Greeting;
+
+    impl Component for Greeting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            use kumochi_shell_core::onboarding::Welcome;
+
+            let screen = signal(Screen {
+                assistant: "Kumo".to_owned(),
+                ..Screen::default()
+            });
+            super::super::welcome_view::welcome(Welcome::Greeting, 0, screen, |_| {}, |_, _, _| {})
+        }
+    }
+
+    #[test]
+    fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
+        use nsh_core::{Core, MountItem, Points, Size};
+        use nsh_platform_windows::DWriteTextEngine;
+
+        for (look, color) in [
+            (theme::Look::Day, 0x1B1A_2BFF),
+            (theme::Look::Dusk, 0xF5F3_FFFF),
+        ] {
+            let mut core = Core::new(
+                DWriteTextEngine::default(),
+                Size::new(Points(440.0), Points(500.0)),
+            );
+            core.set_tokens(theme::tokens().expect("the product theme"));
+            core.set_appearance(theme::appearance(look));
+            core.mount_root(&Root::new::<Greeting>(|| ()));
+            let mounted = core.commit().expect("the greeting mounted");
+            let config = mounted
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::Input { config, .. } => Some(config),
+                    _ => None,
+                })
+                .expect("the greeting editor");
+            assert_eq!(config.style.color.0, color, "{look:?} text");
+            assert_eq!(
+                config.caret_color.map(|color| color.0),
+                Some(color),
+                "{look:?} caret"
+            );
+        }
+    }
 
     #[test]
     fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {

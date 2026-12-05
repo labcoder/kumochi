@@ -1006,12 +1006,12 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 
 ## Delete everything
 
-The app window (`erase.rs`, id `app`) is a normal, resizable window with a taskbar entry and a
-520 by 480 minimum. The app window hosts Appearance and Settings → Privacy's "Your data"
-group, as well as the maintenance page. The tray's **Settings…** opens
-it. The panel has no Settings tab yet, and there is no Welcome: NativeShell has no onboarding, so
-the one-time Complete notice that shell-core keeps (`Runs::erase_notice`) has nowhere to show
-until it does. Activation waits on that too.
+The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
+maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
+opens Appearance and Settings → Privacy's "Your data" group; the panel has no Settings tab yet.
+The same host opens the narrower [Welcome window](onboarding.md#nativeshell-language-and-greeting)
+with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
+onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
@@ -1019,7 +1019,11 @@ stateDiagram-v2
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
-    Maintenance --> Hidden: ordinary settings snapshot
+    Maintenance --> Hidden: ordinary onboarded profile
+    Maintenance --> Welcome: ordinary profile owes onboarding
+    Hidden --> Welcome: ordinary profile owes onboarding
+    Settings --> Welcome: first ordinary snapshot owes onboarding
+    Welcome --> Hidden: Finish later, Close or authoritative completion
 ```
 
 **Who owns what.**

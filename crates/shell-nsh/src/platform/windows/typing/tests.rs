@@ -202,10 +202,12 @@ impl Component for AppSettings {
         let screen = signal(Screen {
             page: Page::Settings,
             opening: Some(1),
+            window: 1,
             appearance_generation: Some(1),
             ..Screen::default()
         });
         erase::content(
+            1,
             Settings {
                 screen,
                 appearance: crate::ui::theme::LiveAppearance::new(),
@@ -216,6 +218,7 @@ impl Component for AppSettings {
                     screen.update(|s| s.appearance_error = true);
                 }
             },
+            |_, _, _| {},
             || {},
             |_| {},
         )

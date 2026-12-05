@@ -41,6 +41,12 @@ pub(crate) mod settings_view;
 )]
 #[path = "../shell.rs"]
 pub(crate) mod shell;
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows app opens the app window")
+)]
+#[path = "../welcome_view.rs"]
+pub(crate) mod welcome_view;
 #[cfg(windows)]
 mod windows;
 
