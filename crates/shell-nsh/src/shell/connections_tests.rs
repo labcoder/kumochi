@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
@@ -16,6 +16,7 @@ use nsh_core::element::{
     spawn, view,
 };
 use nsh_core::platform::Os;
+use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points,
     PressEvent, Size,
@@ -66,6 +67,17 @@ impl Component for App {
         let shell = Rc::new(RefCell::new(shell));
         let feed = Rc::clone(&shell);
         let clock = Rc::clone(&now);
+        let (timers, ticks) = async_channel::unbounded();
+        clipboard::watch_expiry(settings, timers);
+        let due = Rc::clone(&shell);
+        let due_at = Rc::clone(&now);
+        spawn(async move {
+            while let Ok(event) = ticks.recv().await {
+                let mut shell = due.borrow_mut();
+                shell.native(event, due_at.get());
+                publish(&mut shell, settings, due_at.get());
+            }
+        });
         spawn(async move {
             while let Ok(event) = links.recv().await {
                 let mut shell = feed.borrow_mut();
@@ -101,6 +113,8 @@ impl Component for App {
 
 struct Mounted {
     core: Core<DWriteTextEngine>,
+    clock: Clock,
+    _time: ClockGuard,
     links: Sender<LinkEvent>,
     controls: Receiver<ControlToBrain>,
     clipboard: Arc<MemoryClipboard>,
@@ -122,6 +136,8 @@ impl Mounted {
             now: Rc::clone(&now),
         }));
         let clipboard = Arc::new(MemoryClipboard::new(Some("keep this".into())));
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let time = clock.enter();
         let mut core = Core::new(
             DWriteTextEngine::default(),
             Size::new(Points(640.0), Points(700.0)),
@@ -139,6 +155,8 @@ impl Mounted {
         core.mount_root(&Root::new::<App>(|| ()));
         let mut mounted = Self {
             core,
+            clock,
+            _time: time,
             links,
             controls,
             clipboard,
@@ -201,6 +219,7 @@ fn github(view: GitHubView) -> LinkEvent {
     LinkEvent::GitHub {
         generation: 1,
         view,
+        received_at: Instant::now(),
     }
 }
 
@@ -320,6 +339,38 @@ fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() 
     assert!(!app.core.listens(copy, EventKind::Press));
     assert!(words(&expired).contains(&"Failed"));
     assert!(app.controls.is_empty(), "Copy sends no IPC");
+}
+
+#[test]
+fn connections_mount_reports_denied_copy_and_hides_an_expired_code_while_idle() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let shown = app.event(github(GitHubView::AwaitingUser {
+        user_code: UserCode::new("ABCD-1234").expect("fixture device code"),
+        expires_in_s: 60,
+    }));
+    let copy = named(&shown, AccessibilityRole::Button, "GitHub, Copy code");
+    let mut declared = app_capabilities();
+    declared.clipboard = false;
+    app.core.set_access(Arc::new(nsh_core::access::Access {
+        declared,
+        granted: None,
+    }));
+    let mut refused = app.press(copy);
+    refused.extend(app.flush());
+    assert!(words(&refused).contains(&"Couldn't copy the code. Try again."));
+    assert_eq!(app.clipboard.text().as_deref(), Some("keep this"));
+
+    let expired = app.now.get() + Duration::from_secs(61);
+    app.now.set(expired);
+    app.clock.advance_to(expired);
+    let mut removed = app.flush();
+    removed.extend(app.flush());
+    assert!(
+        !app.core.listens(copy, EventKind::Press),
+        "timer retires Copy"
+    );
+    assert!(words(&removed).contains(&"Failed"));
 }
 
 #[test]

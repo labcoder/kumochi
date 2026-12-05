@@ -1355,7 +1355,7 @@ impl Shell {
             self.excluding(Instant::now());
             return None;
         }
-        self.connections_heard(&event, Instant::now());
+        self.connections_heard(&event);
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         let stopped_link = matches!(

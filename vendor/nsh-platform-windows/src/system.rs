@@ -2302,38 +2302,39 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
 /// Puts `text` on the clipboard (Unicode text).
 pub(crate) fn set_clipboard_text(owner: HWND, text: &str) -> bool {
     use windows::Win32::{
-        Foundation::{GlobalFree, HANDLE, HGLOBAL},
+        Foundation::HANDLE,
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_UNICODETEXT,
         },
     };
+    use windows::core::Owned;
     if owner.is_invalid() {
         return false;
     }
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: the clipboard is opened and closed here; the global memory
-    // holds `units` and is owned by the clipboard once `SetClipboardData`
-    // succeeds (freed here otherwise).
+    // SAFETY: the locked allocation fits `units`. `Owned` frees it unless
+    // SetClipboardData succeeds, and a successful open is always closed.
     unsafe {
+        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) else {
+            return false;
+        };
+        let memory = Owned::new(memory);
+        let ptr = GlobalLock(*memory) as *mut u16;
+        if ptr.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+        let _ = GlobalUnlock(*memory);
         // EmptyClipboard needs a window to become the owner before SetClipboardData.
         if OpenClipboard(Some(owner)).is_err() {
             return false;
         }
-        let mut ok = false;
-        if EmptyClipboard().is_ok()
-            && let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2)
-        {
-            let ptr = GlobalLock(memory) as *mut u16;
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
-                let _ = GlobalUnlock(memory);
-                ok = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
-            }
-            if !ok {
-                let _ = GlobalFree(Some(HGLOBAL(memory.0)));
-            }
+        let ok = EmptyClipboard().is_ok()
+            && SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
+        if ok {
+            std::mem::forget(memory);
         }
         let _ = CloseClipboard();
         ok

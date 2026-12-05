@@ -104,7 +104,7 @@ impl Shell {
             }
     }
 
-    pub(super) fn connections_heard(&mut self, event: &LinkEvent, now: Instant) {
+    pub(super) fn connections_heard(&mut self, event: &LinkEvent) {
         let session = match event {
             LinkEvent::Connected(session) => Some(session),
             LinkEvent::State(_) => None,
@@ -122,7 +122,7 @@ impl Shell {
                 | LinkEvent::GitHub { .. }
                 | LinkEvent::GitHubError { .. }
         ) {
-            mounted.model.receive(event, now, |message| {
+            mounted.model.receive(event, |message| {
                 session.is_some_and(|s| self.link.send_control(s, message))
             });
             mounted.dirty = true;

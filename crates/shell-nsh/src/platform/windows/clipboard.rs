@@ -9,7 +9,7 @@ use crate::platform::settings_view::Settings;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::connections::Challenge;
 
-pub(super) fn watch_expiry(settings: Settings, events: Sender<NativeEvent>) {
+pub(in crate::platform) fn watch_expiry(settings: Settings, events: Sender<NativeEvent>) {
     let expiry = computed(move || {
         settings
             .connections

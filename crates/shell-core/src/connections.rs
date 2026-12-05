@@ -183,12 +183,7 @@ impl Connections {
     }
 
     /// Accept ordered link events, ignoring answers from a replaced session.
-    pub fn receive(
-        &mut self,
-        event: &LinkEvent,
-        now: Instant,
-        send: impl FnOnce(ControlToBrain) -> bool,
-    ) {
+    pub fn receive(&mut self, event: &LinkEvent, send: impl FnOnce(ControlToBrain) -> bool) {
         match event {
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
@@ -222,9 +217,13 @@ impl Connections {
                 }
                 self.invalidate(Provider::ClaudeKey);
             }
-            LinkEvent::GitHub { generation, view } if self.session == Some(*generation) => {
+            LinkEvent::GitHub {
+                generation,
+                view,
+                received_at,
+            } if self.session == Some(*generation) => {
                 self.github
-                    .receive(self.session, *generation, view.clone(), now);
+                    .receive(self.session, *generation, view.clone(), *received_at);
                 self.invalidate(Provider::GitHub);
                 self.list_repositories(send);
             }

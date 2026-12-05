@@ -3629,7 +3629,6 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
     use crate::chrome::LocalItem;
     let selected = selected_text(view).is_some_and(|t| !t.is_empty());
     let (copy, all) = (view.clone(), view.clone());
-    let owner = Rc::downgrade(surface);
     crate::chrome::popup_actions(
         surface,
         vec![
@@ -3637,9 +3636,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                 role: Some(MenuRole::Copy),
                 label: String::new(),
                 enabled: selected,
-                action: Rc::new(move |_| {
-                    if let Some((owner, text)) = owner.upgrade().zip(selected_text(&copy)) {
-                        crate::system::set_clipboard_text(owner.hwnd(), &text);
+                action: Rc::new(move |surface| {
+                    if let Some(text) = selected_text(&copy) {
+                        crate::system::set_clipboard_text(surface.hwnd(), &text);
                     }
                 }),
             },

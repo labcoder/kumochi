@@ -48,6 +48,7 @@ fn receive(owner: &Entity<Presence>, view: GitHubView, cx: &mut TestAppContext) 
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view,
                 }]),

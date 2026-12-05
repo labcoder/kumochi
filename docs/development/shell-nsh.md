@@ -775,11 +775,14 @@ There are no sign-in controls here, and Claude Code has no standalone Check.
 Each press belongs to its window and section visit and carries the displayed row's action.
 Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
-Copy resolves the current GitHub code at press time, checks its expiry, and only then asks the
-Windows clipboard to write the code. Connections never reads the clipboard or copies automatically.
-The expiry also removes the code and its Copy button from the view.
+Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
+asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
+the remaining lifetime, so a delay in the Settings event queue does not extend it. The deadline
+also removes the code and its Copy button from the view. Connections never reads the clipboard or
+copies automatically.
 The vendored Windows text writer supplies its own window to Win32's clipboard API: opening with
-no window leaves `EmptyClipboard` with no owner to accept `SetClipboardData`.
+no window leaves `EmptyClipboard` with no owner to accept `SetClipboardData`. It also prepares the
+replacement text before clearing the clipboard.
 
 A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
 can take foreground before it requests the context menu, so the adapter distinguishes that press
