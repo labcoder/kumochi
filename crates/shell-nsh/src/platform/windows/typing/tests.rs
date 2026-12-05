@@ -355,7 +355,7 @@ fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
 }
 
 #[test]
-fn a_reused_fields_late_callbacks_cannot_close_or_confirm_the_next_opening() {
+fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
@@ -405,6 +405,35 @@ fn a_reused_fields_late_callbacks_cannot_close_or_confirm_the_next_opening() {
         ),
         "the shown panel's own Escape closes it"
     );
+    for stage in [Admission::Focusing, Admission::Confirming] {
+        panel.admission.set(stage);
+        panel.dismissed(1);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Dismissed(2)))
+        ));
+    }
+    panel.admission.set(Admission::Acquiring);
+    panel.field_focused(1);
+    assert!(
+        reports.is_empty() && panel.admission.get() == Admission::Acquiring,
+        "a focus before the foreground is taken confirms nothing"
+    );
+
+    panel.finish(2, TypingEvent::Refused(2), now);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
+    ));
+    panel.dismissed(1);
+    panel.field_focused(1);
+    assert!(reports.is_empty(), "a refused opening reports nothing more");
+
+    let (_third, _stopped) = panel.begin(3, now);
+    panel.admission.set(Admission::Acquiring);
+    panel.window_life.set(Some(3));
+    panel.dismissed(1);
+    assert!(reports.is_empty(), "a discarded field's Escape reports nothing");
 }
 
 #[test]
