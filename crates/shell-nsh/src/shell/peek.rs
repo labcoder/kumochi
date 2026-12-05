@@ -289,7 +289,7 @@ impl Shell {
                 {
                     match press {
                         SettingsPress::Appearance { generation, change } => {
-                            self.appearance_pressed(generation, change)
+                            self.appearance_pressed(generation, change);
                         }
                         SettingsPress::OpenPrivacy => {
                             self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));

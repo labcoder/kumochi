@@ -7,7 +7,6 @@ use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
-use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
 
