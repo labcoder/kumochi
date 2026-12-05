@@ -151,6 +151,7 @@ impl Component for EmptyApp {
         let settings = Settings {
             screen: signal(Screen::default()),
             appearance,
+            shortcut: super::shortcut_section,
         };
         let backdrop = theme::backdrop(
             move || {

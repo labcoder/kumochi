@@ -176,6 +176,7 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
         let settings = Settings {
             screen: signal(crate::platform::erase::Screen::default()),
             appearance: crate::ui::theme::LiveAppearance::new(),
+            shortcut: crate::platform::shortcut_section,
         };
         let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
         panel.window_life.set(Some(1));
@@ -242,6 +243,7 @@ impl Component for AppSettings {
             Settings {
                 screen,
                 appearance: crate::ui::theme::LiveAppearance::new(),
+                shortcut: crate::platform::shortcut_section,
             },
             signal(Section::Appearance),
             move |press| {
@@ -335,6 +337,52 @@ fn activate_tab(core: &mut Core<DWriteTextEngine>, id: NodeId) {
         EventKind::Press,
         &EventPayload::Press(PressEvent::default())
     ));
+}
+
+#[test]
+fn both_settings_hosts_offer_the_shortcut_controls() {
+    let (mut panel, mut panel_items) = mount_panel::<true>();
+    activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
+    panel_items.extend(panel.commit().expect("panel Settings opened").items);
+    for (mut core, items) in [(panel, panel_items), mount::<AppSettings>()] {
+        activate_tab(&mut core, tab_node(&items, "Shortcut"));
+        let section = core.commit().expect("Shortcut section opened");
+        assert!(shortcut_try_label(&section.items).is_some());
+    }
+}
+
+fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if text.text == "Try it here" => Some(*id),
+        _ => None,
+    })
+}
+
+#[test]
+fn leaving_panel_settings_unmounts_the_shortcut_editor() {
+    let (mut core, mut items) = mount_panel::<true>();
+    let settings = tab_node(&items, "Settings");
+    let chat = tab_node(&items, "Chat");
+    activate_tab(&mut core, settings);
+    items.extend(core.commit().expect("panel Settings opened").items);
+    activate_tab(&mut core, tab_node(&items, "Shortcut"));
+    let section = core.commit().expect("Shortcut section opened");
+    let first = shortcut_try_label(&section.items).expect("shortcut practice control mounted");
+    let path = path_from_root(&section.items, first);
+
+    activate_tab(&mut core, chat);
+    let left = core.commit().expect("Chat selected");
+    assert!(
+        left.items
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if path.contains(id)))
+    );
+    assert_eq!(shortcut_try_label(&left.items), None);
+
+    activate_tab(&mut core, settings);
+    let returned = core.commit().expect("panel Settings reopened");
+    let next = shortcut_try_label(&returned.items).expect("shortcut practice control remounted");
+    assert_ne!(next, first);
 }
 
 fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {

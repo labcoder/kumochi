@@ -341,6 +341,7 @@ pub(crate) fn content(
                             settings,
                             move || section.get(),
                             (160.0, refs),
+                            || true,
                             move |target| {
                                 section.set(target);
                                 settings_view::focus_section(refs, target);

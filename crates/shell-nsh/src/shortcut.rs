@@ -198,6 +198,7 @@ pub(crate) fn section(
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .gap(px(8.0))
                 .children(invokers)
                 .children(writes),

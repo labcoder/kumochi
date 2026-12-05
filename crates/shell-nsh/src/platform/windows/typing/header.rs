@@ -28,7 +28,7 @@ pub(super) struct Header {
 #[derive(Clone, Copy)]
 pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
-    sections: [ElementRef; 3],
+    sections: settings_view::SectionRefs,
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -86,6 +86,7 @@ impl Panel {
                     settings,
                     move || navigation.get().section(),
                     (136.0, targets.sections),
+                    move || confirmed.get() && !inactive(Tab::Settings),
                     move |section| {
                         select
                             .navigate(life, |n| n.settings(Some(SettingsTarget::Section(section))));
