@@ -38,7 +38,9 @@ pub(in crate::platform) fn copy(challenge: Challenge, settings: Settings) {
             .connections
             .with_untracked(|p| p.challenge.as_ref() == Some(&challenge))
         {
-            settings.copy_failed.set(failed.then_some(challenge.expires));
+            settings
+                .copy_failed
+                .set(failed.then_some(challenge.expires));
         }
     });
 }
