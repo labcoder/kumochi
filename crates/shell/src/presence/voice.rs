@@ -5,7 +5,7 @@ use std::time::Instant;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, PointerPath};
 use kumochi_protocol::message::{
     CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, ModelName, Phase, RunId,
-    RunOrigin, ThreadId,
+    ThreadId,
 };
 
 use gpui_kit::Window;
@@ -138,16 +138,11 @@ impl Presence {
         &mut self,
         run: RunId,
         thread: ThreadId,
-        origin: Option<RunOrigin>,
         phase: Phase,
         applied: &crate::runs::Applied,
         cx: &mut Context<'_, Self>,
     ) {
-        match self
-            .voice
-            .state
-            .run_state(run, thread, origin, phase, applied)
-        {
+        match self.voice.state.run_state(run, thread, phase, applied) {
             RunStep::None => {}
             RunStep::Refused { gesture, session } => {
                 let deferred = self.link.deferred_input_cancel(gesture, session);

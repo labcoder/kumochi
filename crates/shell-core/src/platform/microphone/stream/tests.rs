@@ -5,10 +5,89 @@ use async_channel::Sender;
 use kumochi_protocol::message::{GestureId, MicPcm};
 
 use super::super::pcm::{Format, Packetizer, Sample};
-use super::super::{CollectionGate, Finalization, MicError, Mode, PacketBoundary, PacketStatus};
-use super::{Stream, run};
+use super::super::{
+    ARMED, COLLECTING, CollectionGate, Finalization, MicError, Mode, OPENING, PacketBoundary,
+    PacketStatus, RUNNING,
+};
+use super::{Packet, Stream, copy_packet, run};
 
 const GESTURE: GestureId = GestureId(1);
+
+struct Borrowed<'a> {
+    status: PacketStatus,
+    gate: &'a CollectionGate,
+    bytes: &'a [u8],
+    returned: Result<(), MicError>,
+}
+
+impl Packet for Borrowed<'_> {
+    fn status(&self) -> PacketStatus {
+        self.status
+    }
+
+    fn samples(&self) -> Result<Option<&[u8]>, MicError> {
+        Ok(Some(self.bytes))
+    }
+
+    fn release(self) -> Result<(), MicError> {
+        self.gate.release(GESTURE);
+        self.returned
+    }
+}
+
+#[test]
+fn only_a_staged_and_returned_packet_counts_as_collected() {
+    let bytes: &[u8] = &[17, 29];
+    let unknown = MicError::Unconfirmed;
+    for (captured_at, frames, samples, returned, expected, kept) in [
+        (9, 1, bytes, Ok(()), Ok([].as_slice()), 0),
+        (10, 1, bytes, Ok(()), Ok([17, 29].as_slice()), 1),
+        (0, 1, bytes, Ok(()), Err(MicError::Timestamp), 0),
+        (0, 1, bytes, Err(unknown), Err(unknown), 0),
+        (10, 1, bytes, Err(unknown), Err(unknown), 0),
+        (10, 2, &[17, 29, 7, 8], Ok(()), Err(MicError::Overflow), 0),
+        (10, 1, &[17], Ok(()), Err(MicError::Overflow), 0),
+    ] {
+        let gate = CollectionGate::default();
+        let token = gate.arm(GESTURE).unwrap();
+        token.advance(ARMED, OPENING).unwrap();
+        token.running().unwrap();
+        token.accept_edge(|| Ok(10)).unwrap();
+        token.advance(RUNNING, COLLECTING).unwrap();
+        let session = AtomicBool::new(true);
+        let mut boundary = PacketBoundary::default();
+        let mut scratch = [0, 0];
+        let packet = Borrowed {
+            status: PacketStatus {
+                frames,
+                position: 0,
+                captured_at,
+                discontinuity: false,
+                timestamp_error: false,
+            },
+            gate: &gate,
+            bytes: samples,
+            returned,
+        };
+        let result = copy_packet(
+            &token,
+            &session,
+            &mut boundary,
+            CLEAN.format(),
+            packet,
+            &mut scratch,
+            Instant::now(),
+        );
+        assert_eq!(
+            result.map(|copied| &scratch[..copied]),
+            expected,
+            "capture timestamp {captured_at}, {frames} frames, {} bytes",
+            samples.len(),
+        );
+        assert_eq!(token.mode(&session, Instant::now()), Ok(Mode::Release));
+        assert_eq!(boundary.kept_frames, kept);
+    }
+}
 
 struct Fake {
     stopped: Result<(), MicError>,
