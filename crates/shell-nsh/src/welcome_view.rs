@@ -56,6 +56,7 @@ pub(super) fn welcome(
     };
     let finish_later = move || tell(Press::Close { window });
     let escape = finish_later.clone();
+    let field_escape = escape.clone();
     let offline = move || screen.with(|screen| screen.welcome.generation.is_none());
     let dropdown_open = signal(false);
     let notice = screen.with(|screen| screen.welcome.notice);
@@ -106,7 +107,9 @@ pub(super) fn welcome(
         .child(heading(title, Size::TextDisplay, Size::LeadingDisplay))
         .child(match step {
             Welcome::Language => language(&strings, notice, dropdown_open).into_element(),
-            Welcome::Greeting => greeting(&strings, screen, send.clone()).into_element(),
+            Welcome::Greeting => {
+                greeting(&strings, screen, send.clone(), field_escape).into_element()
+            }
         })
         .child(match step {
             Welcome::Language => {
@@ -200,6 +203,7 @@ fn greeting(
     strings: &Strings,
     screen: Signal<Screen>,
     send: impl Fn(WelcomeInput) + Clone + 'static,
+    dismiss: impl Fn() + 'static,
 ) -> impl IntoElement {
     let online = move || screen.with(|screen| screen.welcome.generation.is_some());
     let name = computed(move || screen.with(|screen| screen.assistant.clone()));
@@ -228,6 +232,11 @@ fn greeting(
                 .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
                 .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
                 .on_blur(move || send(WelcomeInput::SaveName))
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        dismiss();
+                    }
+                })
                 .min_h(px(40.0))
                 .px(px(12.0))
                 .rounded_md()
