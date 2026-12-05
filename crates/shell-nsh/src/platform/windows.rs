@@ -796,7 +796,7 @@ mod tests {
                 Size::new(Points(440.0), Points(500.0)),
             );
             core.set_tokens(theme::tokens().expect("the product theme"));
-            core.set_appearance(look.appearance());
+            core.set_appearance(theme::appearance(look));
             core.mount_root(&Root::new::<Greeting>(|| ()));
             let mounted = core.commit().expect("the greeting mounted");
             let config = mounted
