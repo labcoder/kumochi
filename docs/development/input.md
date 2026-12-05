@@ -90,6 +90,13 @@ fresh neutral are separate from the preference. A readable profile with a missin
 override keeps the default without a migration. An unreadable profile or indeterminate write is
 unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
 
+The Windows dispatcher can lend the existing Raw Input registration and device bank to an owned
+foreground window. For each eligible record it checks the current foreground layout and exact
+down set against the desktop's current key state. Presses before neutral do not count. A layout,
+foreground or device change, unreadable input, overrun, or a record too old to trust ends the
+attempt without inferring a release. The observer delivers only normalized edges or uncertainty
+inside the scope; it doesn't register a global chord, claim Escape or create a second timer.
+
 ## From key to Listening
 
 ```mermaid
