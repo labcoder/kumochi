@@ -2191,10 +2191,21 @@ mod tests {
 
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
     #[test]
-    #[ignore = "requires an isolated WARP process and the system independent-device runtime; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
+    #[ignore = "requires a factory that can open WARP after its default singleton is removed; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
     fn removed_warp_view_renders_on_a_proved_replacement() {
         if isolated_removal("shader::tests::removed_warp_view_renders_on_a_proved_replacement") {
-            exercise_removed_view(true);
+            exercise_removed_view(RemovedView::RecoverWarp);
+        }
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    #[test]
+    #[ignore = "requires a hardware alternative and a factory that refuses removed WARP; run a_refused_warp_replacement_stays_plain_without_switching_adapters --ignored"]
+    fn a_refused_warp_replacement_stays_plain_without_switching_adapters() {
+        if isolated_removal(
+            "shader::tests::a_refused_warp_replacement_stays_plain_without_switching_adapters",
+        ) {
+            exercise_removed_view(RemovedView::RefuseWarp);
         }
     }
 
@@ -2219,12 +2230,19 @@ mod tests {
     fn removed_hardware_view_renders_on_a_proved_replacement() {
         if isolated_removal("shader::tests::removed_hardware_view_renders_on_a_proved_replacement")
         {
-            exercise_removed_view(false);
+            exercise_removed_view(RemovedView::RecoverHardware);
         }
     }
 
     #[cfg(all(windows, feature = "dx12-shader-recovery"))]
-    fn exercise_removed_view(warp: bool) {
+    enum RemovedView {
+        RecoverWarp,
+        RefuseWarp,
+        RecoverHardware,
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    fn exercise_removed_view(case: RemovedView) {
         use windows::{
             Win32::{
                 Foundation::{GetHandleInformation, HANDLE},
@@ -2236,12 +2254,23 @@ mod tests {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::DX12;
         desc.flags = wgpu::InstanceFlags::empty();
-        let adapter = pollster::block_on(wgpu::Instance::new(desc).request_adapter(
-            &wgpu::RequestAdapterOptions {
-                force_fallback_adapter: warp,
-                ..Default::default()
-            },
-        ))
+        let instance = wgpu::Instance::new(desc);
+        let warp = !matches!(case, RemovedView::RecoverHardware);
+        if matches!(case, RemovedView::RefuseWarp) {
+            assert!(
+                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+                    .iter()
+                    .any(|a| matches!(
+                        a.get_info().device_type,
+                        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+                    )),
+                "the refusal case requires a hardware alternative"
+            );
+        }
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: warp,
+            ..Default::default()
+        }))
         .expect("DX12 adapter");
         assert_eq!(
             adapter.get_info().device_type == wgpu::DeviceType::Cpu,
@@ -2249,6 +2278,7 @@ mod tests {
         );
         let (device, queue) = Renderer::request_device(&adapter).expect("device");
         drop(adapter);
+        drop(instance);
         let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue);
         let old = if warp {
             singleton
@@ -2313,10 +2343,20 @@ mod tests {
         assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
         assert!(!old.replace_dx12(|_| panic!("duplicate admission")));
         drop(old);
-        let new = rx
+        let reply = rx
             .recv_timeout(Duration::from_secs(15))
-            .unwrap()
-            .expect("proved replacement");
+            .expect("the worker returned its verdict");
+        if matches!(case, RemovedView::RefuseWarp) {
+            assert!(reply.is_none(), "another adapter cannot replace WARP");
+            assert!(!Renderer::can_open_initial());
+            assert!(
+                Renderer::new(PixelFormat::Bgra).is_none(),
+                "a fresh view cannot reopen shaders"
+            );
+            assert!(view.surface().is_none() && !view.pending());
+            return;
+        }
+        let new = reply.expect("proved replacement");
         view.show_on_surfaces(true);
         assert_eq!(texture_frame(&mut view, &new), vec![vec![[0, 255, 0, 255]]]);
         assert_ne!(view.surface().expect("replacement texture").set, shared.set);

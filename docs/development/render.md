@@ -1045,6 +1045,12 @@ without confirmed native removal, a refused replacement, or a replacement itself
 proof cannot count as recovery. When shaders are unavailable, Kumo's plain pose is four
 opaque body pieces and two eyes; it does not depend on a GPU readback.
 
+On the tested Windows 11 runtime, the independent factory could create a distinct WARP
+device while its default singleton was healthy, but returned `DXGI_ERROR_DEVICE_REMOVED`
+for that same adapter after removal. The discrete GPU was still available. The shader
+owner refused it: Kumo stays plain, and opening another window cannot retry. This is
+not the default-singleton reopen at proved rest, where **all** references have been dropped.
+
 The bound is on **recovery admissions**, not on driver bytes. One drawing device and one
 shader device live at loss can each become one retained device plus one live replacement.
 If both replacements are lost with work unproved, that is up to two retained per owner and
@@ -1052,6 +1058,24 @@ no further recovery until restart. Already-live shader renderers for other windo
 strand; they share the shader owner's one replacement, not one replacement per window.
 Memory depends on the live work and view sizes. Three BGRA textures alone can occupy
 `3 × width × height × 4` bytes per shared frame set, before the fence, heaps and driver state.
+
+On Windows 11 with an RTX 3090, three fresh processes each rendered a 256 × 256 shader,
+left one shared texture unacknowledged, lost the device, rendered again on the proved
+replacement, then lost that device too. These are MiB above each process's pre-device
+baseline; the GPU columns are the local and nonlocal DXGI charges, not extra private RAM.
+
+| Shader state | Process private | GPU local | GPU nonlocal |
+| --- | ---: | ---: | ---: |
+| Original rendering | 172.3–174.3 | 23.8 | 34.2 |
+| Original retained, before replacement | 172.5–173.7 | 23.8 | 34.2 |
+| Original retained, replacement rendering | 193.6–205.9 | 47.7 | 68.3 |
+| Both retained, no further shader open | 193.4–205.8 | 47.7 | 68.3 |
+
+A private finite marker confirmed the GPU had finished before each synthetic removal,
+without retiring the final small copy in wgpu. No D3D11 consumer imported the texture.
+The separate 2,048 × 2,048 drawing measurement retained about 170 MiB private and
+118 MiB local GPU memory after one loss. Neither fixture measures a full desktop reset,
+additional windows, or the two owners losing devices together.
 
 ## The label sheet
 

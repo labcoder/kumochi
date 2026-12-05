@@ -2146,6 +2146,7 @@ mod tests {
         nsh_core::prelude::view()
     }
 
+    #[cfg(feature = "dx12-shader-recovery")]
     #[nsh_core::prelude::component]
     fn ShaderBranch() -> impl nsh_core::prelude::IntoElement {
         use nsh_core::prelude::*;
@@ -2154,6 +2155,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "dx12-shader-recovery")]
     #[test]
     fn plain_branch_mounts_during_recovery_and_ink_returns_only_after_the_reply() {
         fn has(view: &NshView, name: &str) -> bool {
@@ -2164,9 +2166,10 @@ mod tests {
             shaders: true,
             ..Default::default()
         });
-        if !surface.wait_for_shader() {
-            return;
-        }
+        assert!(
+            surface.wait_for_shader(),
+            "this test needs a live shader renderer"
+        );
         surface.start(EngineConfig::new(nsh_engine::App::Rust(
             nsh_core::element::Root::new::<ShaderBranch>(|| ()),
         )));
