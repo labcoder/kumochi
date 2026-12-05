@@ -89,24 +89,6 @@ pub(super) fn welcome(
         || false,
         finish_later,
     );
-    let dots = view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .children((0..7).map(|i| {
-            let current = i == u8::from(step == Welcome::Greeting);
-            view()
-                .w(px(if current { 16.0 } else { 6.0 }))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(move || {
-                    if current {
-                        theme().primary
-                    } else {
-                        theme().border
-                    }
-                })
-        }));
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
         .on_key_down(move |event: &KeyEvent| {
@@ -114,7 +96,7 @@ pub(super) fn welcome(
                 escape();
             }
         })
-        .child(dots)
+        .child(progress_dots(step))
         .children((step == Welcome::Greeting).then(crate::ui::kumo::view::welcome_face))
         .child(title)
         .child(match step {
@@ -159,6 +141,27 @@ pub(super) fn welcome(
                 ))
                 .child(later),
         })
+}
+
+fn progress_dots(step: Welcome) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .children((0..7).map(|i| {
+            let current = i == u8::from(step == Welcome::Greeting);
+            view()
+                .w(px(if current { 16.0 } else { 6.0 }))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(move || {
+                    if current {
+                        theme().primary
+                    } else {
+                        theme().border
+                    }
+                })
+        }))
 }
 
 fn receipt_text(notice: Notice) -> Text {
