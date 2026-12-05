@@ -475,6 +475,7 @@ impl Settings {
             .find_map(|pending| match pending.slot {
                 Slot::FrameRate(rate) => Some(rate),
                 Slot::Name(_)
+                | Slot::Appearance(_)
                 | Slot::Dock(_)
                 | Slot::Taskbar(_)
                 | Slot::SttUnload(_)

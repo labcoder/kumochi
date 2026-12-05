@@ -38,26 +38,24 @@ pub(crate) fn admit(
 ) -> Result<Config, BrainError> {
     let dir = dir.ok_or(BrainError::SettingsFormat)?;
     let path = dir.join(CONFIG_FILE);
-    let table = match platform::read_settings(dir).map_err(|error| {
+    let text = platform::read_settings(dir).map_err(|error| {
         if let SettingsRead::Read(kind) = error {
             tracing::warn!(?kind, "can't read the settings format");
         }
         BrainError::SettingsFormat
-    })? {
-        Some(text) => text
-            .parse::<Table>()
+    })?;
+    let table = if let Some(text) = text {
+        text.parse::<Table>()
             .ok()
             .filter(current)
-            .ok_or(BrainError::SettingsFormat)?,
-        None => {
-            if !untouched(store, authority, &path) {
-                return Err(BrainError::SettingsFormat);
-            }
-            let text = header();
-            platform::write_settings(&path, text.as_bytes())
-                .map_err(|_| BrainError::SettingsFormat)?;
-            text.parse().expect("the settings format header is TOML")
+            .ok_or(BrainError::SettingsFormat)?
+    } else {
+        if !untouched(store, authority, &path) {
+            return Err(BrainError::SettingsFormat);
         }
+        let text = header();
+        platform::write_settings(&path, text.as_bytes()).map_err(|_| BrainError::SettingsFormat)?;
+        text.parse().expect("the settings format header is TOML")
     };
     Ok(Config::read(Some(path), table, ThreadId(0)))
 }
