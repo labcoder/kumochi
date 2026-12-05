@@ -221,7 +221,6 @@ impl Shell {
                     Welcome::Greeting => {
                         let name = self.prefs.field(Field::Assistant);
                         detail.saving = name.saving;
-                        detail.editing = self.prefs.editing(Field::Assistant);
                         detail.error.clone_from(&name.error);
                     }
                 }

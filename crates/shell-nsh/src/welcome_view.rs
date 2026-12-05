@@ -4,15 +4,15 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, SelectEntry, SelectEvent, SelectItem, button, input, select, theme};
+use nsh_base::{SelectEvent, SelectItem, input, select, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, Interactive, IntoElement, KeyEvent, ParentElement,
-    Signal, Styled, computed, dynamic, element_ref, px, signal, text, view,
+    Signal, Styled, computed, dynamic, element_ref, px, signal, view,
 };
 use nsh_core::geometry::{Bounds, Points};
 
-use super::erase::{Press, Screen, body, focus_ring, heading, length, muted};
+use super::erase::{Kind, Press, Screen, action, body, focus_ring, heading, length, muted};
 use crate::ui::theme::Size;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -20,7 +20,6 @@ pub(crate) struct Detail {
     pub(crate) generation: Option<u64>,
     pub(crate) notice: Option<Notice>,
     pub(crate) saving: bool,
-    pub(crate) editing: bool,
     pub(crate) error: Option<Error>,
 }
 
@@ -40,39 +39,6 @@ impl fmt::Debug for WelcomeInput {
             Self::SaveName => "SaveName",
         })
     }
-}
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Primary,
-    Secondary,
-}
-
-fn action(
-    label: String,
-    kind: Kind,
-    disabled: impl Fn() -> bool + 'static,
-    pressed: impl Fn() + 'static,
-) -> ButtonElement {
-    button()
-        .disabled(disabled)
-        .on_press(pressed)
-        .min_h(px(36.0))
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .bg(move || match kind {
-            Kind::Primary => theme().primary,
-            Kind::Secondary => theme().secondary,
-        })
-        .hover(|s| s.opacity(0.90))
-        .active(|s| s.opacity(0.80))
-        .disabled_style(|s| s.opacity(0.56))
-        .focus_visible(focus_ring)
-        .child(text(label).text_color(move || match kind {
-            Kind::Primary => theme().primary_foreground,
-            Kind::Secondary => theme().secondary_foreground,
-        }))
 }
 
 pub(super) fn welcome(
@@ -106,7 +72,7 @@ pub(super) fn welcome(
         .gap(px(8.0));
     let later = action(
         strings.get(Text::OnboardingClose),
-        Kind::Secondary,
+        Kind::Plain,
         || false,
         finish_later,
     );
@@ -168,7 +134,7 @@ pub(super) fn welcome(
             Welcome::Greeting => nav
                 .child(action(
                     strings.get(Text::OnboardingBack),
-                    Kind::Secondary,
+                    Kind::Plain,
                     offline,
                     move || {
                         send(WelcomeInput::Back);
@@ -211,18 +177,8 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> im
                     }
                 })
                 .offset(px(4.0))
-                .popup_style(|s| {
-                    s.p_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().popover)
-                        .shadow_md()
-                })
-                .item_class("rounded-md focus:bg-accent selected:font-medium")
-                .render_item(|item: &SelectEntry| {
-                    view().px_2().py_1p5().child(body(item.title.to_string()))
-                })
+                .popup_class("p-1 rounded-md border border-border bg-popover shadow-md")
+                .item_class("px-2 py-1.5 rounded-md focus:bg-accent selected:font-medium")
                 .trigger(
                     view()
                         .min_h(px(40.0))
@@ -260,19 +216,18 @@ fn greeting(
         })
     });
     let label = strings.get(Text::AssistantName);
-    let help = element_ref();
     view()
         .gap(px(8.0))
         .child(body(label.clone()))
         .child(
             input()
                 .label(label)
-                .accessibility_described_by(move || Some(help))
                 .auto_focus(true)
                 .readonly(move || !online())
                 .value(move || name.get())
                 .on_change(move |value: &str| change(WelcomeInput::Name(value.to_owned())))
                 .on_submit(move |_: &str| submit(WelcomeInput::SaveName))
+                .on_blur(move || send(WelcomeInput::SaveName))
                 .min_h(px(40.0))
                 .px(px(12.0))
                 .rounded_md()
@@ -280,11 +235,7 @@ fn greeting(
                 .border_color(|| theme().input)
                 .focus_visible(focus_ring),
         )
-        .child(
-            view()
-                .element_ref(&help)
-                .child(muted(strings.get(Text::OnboardingGreetingHelp))),
-        )
+        .child(muted(strings.get(Text::OnboardingGreetingHelp)))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
@@ -301,12 +252,4 @@ fn greeting(
                     view().children(line.map(muted))
                 })),
         )
-        .child(view().flex_row().child(action(
-            strings.get(Text::SaveRename),
-            Kind::Primary,
-            move || {
-                screen.with(|screen| !online() || !screen.welcome.editing || screen.welcome.saving)
-            },
-            move || send(WelcomeInput::SaveName),
-        )))
 }

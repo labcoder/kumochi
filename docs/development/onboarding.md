@@ -8,9 +8,9 @@ currently mounts only the start of that flow.
 ## NativeShell: Language and greeting
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
-on Language. English is the only choice. Continue opens the greeting, where the assistant's
-name uses the same validated settings save. Back returns to Language. There is no Continue to
-an unbuilt page and neither page records completion. Finish later, Escape and window Close
+on Language. English is the only choice. Continue opens the greeting, where Enter or leaving
+the assistant-name field uses the same validated settings save. Back returns to Language.
+There is no Continue to an unbuilt page and neither page records completion. Finish later, Escape and window Close
 put onboarding off for this shell process; a new launch returns to Language. Existing
 recorded GPUI progress is left intact.
 
