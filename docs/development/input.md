@@ -98,10 +98,12 @@ without a success or an inferred release. The section reports only the normalize
 local outcome, never raw key text or physical identities. It doesn't need a global hook or a
 second timer. Its positive practice result arrives only after release.
 
-A plain Esc on the focused practice control belongs to the UI: its Raw Input copy suspends the
-attempt before another key can advance it, and the focused Escape notification retires the
-attempt and restores the invoking button. A modified Escape cancels without claiming a key or
-restoring focus. Unmount and loss of focus always revoke the attempt.
+A plain Esc on the focused capture or practice control belongs to the UI. A fresh Raw Input press
+after neutral suspends the attempt before another key can advance it; the focused Escape
+notification retires the attempt and restores the invoking button. Releasing Esc held on entry
+can establish neutral, but doesn't wait for a UI press that never arrived. A modified Escape
+cancels without claiming a key or restoring focus. Unmount and loss of focus always revoke the
+attempt.
 
 Suspending the default also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving
