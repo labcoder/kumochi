@@ -1077,6 +1077,13 @@ The separate 2,048 × 2,048 drawing measurement retained about 170 MiB private a
 118 MiB local GPU memory after one loss. Neither fixture measures a full desktop reset,
 additional windows, or the two owners losing devices together.
 
+Checking for a finished frame on a healthy, unchanged 256 × 256 view cost about **0.49 µs
+more per call** on the same GPU. In four interleaved before/after pairs at 96 DPI, median
+time went from 1.563–1.567 µs to 2.052–2.059 µs; p95 went from 1.589–1.628 µs to
+2.083–2.168 µs. Each arm checked the rendered pixels, warmed the collector, then timed
+3,276,800 calls in batches in a debug test build. This includes polling and the healthy
+device check, not a new render, a presentation, or whole-frame latency.
+
 ## The label sheet
 
 `stage/label.rs` places one geometry's labels on the label page, `limits::PAGE`, 2,048 by 320
