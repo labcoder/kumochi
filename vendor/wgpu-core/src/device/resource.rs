@@ -903,7 +903,7 @@ impl Device {
         };
 
         // Wait for the submission index if requested.
-        if let Some(target_submission_index) = wait_submission_index {
+        let waited = if let Some(target_submission_index) = wait_submission_index {
             log::trace!("Device::maintain: waiting for submission index {target_submission_index}");
 
             let wait_timeout = match poll_type {
@@ -913,36 +913,25 @@ impl Device {
                 ),
             };
 
-            let wait_result = unsafe {
+            unsafe {
                 self.raw()
                     .wait(fence.as_ref(), target_submission_index, wait_timeout)
-            };
-
-            // This error match is only about `DeviceErrors`. At this stage we do not care if
-            // the wait succeeded or not, and the `Ok(bool)`` variant is ignored.
-            if let Err(e) = wait_result {
-                if e == hal::DeviceError::Lost {
-                    self.lose_deferred(&mut user_closures, "the device was removed");
-                    return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
-                }
-                let hal_error: WaitIdleError = self.handle_hal_error(e).into();
-                return (user_closures, Err(hal_error));
             }
-        }
+            .map(|_| ())
+        } else {
+            Ok(())
+        };
 
         // Get the currently finished submission index. This may be higher than the requested
         // wait, or it may be less than the requested wait if the wait failed.
-        let current_finished_submission = match self.completed_submission(fence.as_ref()) {
-            Ok(fence_value) => fence_value,
-            Err(hal::DeviceError::Lost) => {
-                self.lose_deferred(&mut user_closures, "the device was removed");
-                return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
-            }
-            Err(e) => {
-                let hal_error: WaitIdleError = self.handle_hal_error(e).into();
-                return (user_closures, Err(hal_error));
-            }
-        };
+        let current_finished_submission =
+            match waited.and_then(|()| self.completed_submission(fence.as_ref())) {
+                Ok(fence_value) => fence_value,
+                Err(e) => {
+                    self.lose_deferred(&mut user_closures, &e.to_string());
+                    return (user_closures, Err(DeviceError::from_hal(e).into()));
+                }
+            };
 
         // Maintain all finished submissions on the queue, updating the relevant user closures and
         // collecting if the queue is empty.
@@ -1219,9 +1208,12 @@ impl Device {
         device.check_is_valid()?;
         buffer.check_usage(wgt::BufferUsages::MAP_WRITE)?;
 
-        let last_submission = device
-            .get_queue()
-            .and_then(|queue| queue.lock_life().get_buffer_latest_submission_index(buffer));
+        let last_submission = device.queue_resources().and_then(|resources| {
+            resources
+                .life_tracker
+                .lock()
+                .get_buffer_latest_submission_index(buffer)
+        });
 
         if let Some(last_submission) = last_submission {
             device.wait_for_submit(last_submission)?;
@@ -4901,22 +4893,25 @@ impl Device {
         submission_index: crate::SubmissionIndex,
     ) -> Result<(), DeviceError> {
         let fence = self.fence.read();
-        let last_done_index = self
+        let progress = self
             .completed_submission(fence.as_ref())
-            .map_err(DeviceError::from_hal)?;
-        if last_done_index < submission_index {
-            unsafe { self.raw().wait(fence.as_ref(), submission_index, None) }
-                .map_err(|e| self.handle_hal_error(e))?;
-            if self
-                .completed_submission(fence.as_ref())
-                .map_err(DeviceError::from_hal)?
-                < submission_index
-            {
-                return Err(DeviceError::Lost);
-            }
-            drop(fence);
-            if let Some(queue) = self.get_queue() {
-                let closures = queue.lock_life().triage_submissions(submission_index);
+            .and_then(|completed| {
+                if completed >= submission_index {
+                    return Ok(false);
+                }
+                unsafe { self.raw().wait(fence.as_ref(), submission_index, None) }?;
+                if self.completed_submission(fence.as_ref())? < submission_index {
+                    return Err(hal::DeviceError::Lost);
+                }
+                Ok(true)
+            });
+        drop(fence);
+        if progress.map_err(|error| self.handle_hal_error(error))? {
+            if let Some(resources) = self.queue_resources() {
+                let closures = resources
+                    .life_tracker
+                    .lock()
+                    .triage_submissions(submission_index);
                 assert!(
                     closures.is_empty(),
                     "wait_for_submit is not expected to work with closures"

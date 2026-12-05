@@ -55,6 +55,10 @@ fn a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy() {
             let gate = watch.hold(&device);
             queue.write_buffer(&buffer, 0, &[9, 5, 2, 7]);
             queue.submit([]);
+            let (done, completion) = std::sync::mpsc::channel();
+            queue.on_submitted_work_done(move || {
+                done.send(()).expect("the test still receives");
+            });
             assert!(watch.mark());
             assert_eq!(watch.reached(), Some(false));
             gate.open();
@@ -68,6 +72,10 @@ fn a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy() {
             assert!(with_copy > before, "the copy owns GPU allocations");
             crate::stage::remove(&device);
             drop(queue);
+            assert_eq!(
+                completion.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
             assert_eq!(allocated(), with_copy, "loss is not retirement");
             buffer.destroy();
             assert_eq!(
