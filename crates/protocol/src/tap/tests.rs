@@ -168,6 +168,7 @@ fn view() -> ControlToShell {
             screen_holds: crate::message::DEFAULT_SCREEN_HOLDS,
             show_screen: crate::message::DEFAULT_SHOW_SCREEN,
             shortcut: crate::message::ShortcutView::Default,
+            appearance: crate::message::AppearanceSettings::default(),
         },
         answer: true,
     }
