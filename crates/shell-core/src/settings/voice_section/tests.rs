@@ -37,14 +37,16 @@ fn model<'a>(state: &'a Settings, part: VoicePart, host: VoiceHost<'a>) -> Voice
 
 fn send(state: &mut Settings, intent: VoiceIntent, action: VoiceAction, op: SettingsOp) {
     assert_eq!(intent.action, action);
+    let mut delivered = None;
     assert!(state.send_voice_setup(intent, Some(7), |sent| {
-        assert_eq!(sent, op);
+        delivered = Some(sent);
         true
     }));
+    assert_eq!(delivered, Some(op));
 }
 
 #[test]
-fn both_models_install_cancel_resume_and_remove_without_losing_offline_actions() {
+fn both_models_offer_install_and_keep_progress_and_cancel_offline() {
     for (part, bytes) in [(SpeechInput, 670_478_772), (SpokenReplies, 65_051_089)] {
         let mut state = connected();
         let online = VoiceHost::default();
@@ -87,14 +89,22 @@ fn both_models_install_cancel_resume_and_remove_without_losing_offline_actions()
         receive(&mut state, part, PartState::NotInstalled);
         assert!(!state.send_voice_setup(cancel, Some(7), |_| panic!("stale cancel")));
 
-        let restart = model(&state, part, online).setup.expect("start again");
-        send(
-            &mut state,
-            restart,
-            VoiceAction::Install,
-            SettingsOp::InstallVoice(part),
+        state.disconnected();
+        assert_eq!(
+            state.voice_section(online).link_notice,
+            Some(Text::SettingsOffline)
         );
-        state.set_view(saved(SttUnload::Kept), Update::Answer);
+        assert_eq!(model(&state, part, online).state, None);
+        assert_eq!(model(&state, part, online).setup, None);
+        assert!(!state.send_voice_setup(install, None, |_| panic!("no link")));
+    }
+}
+
+#[test]
+fn both_models_retry_resumable_downloads_and_remove_without_internet() {
+    for (part, bytes) in [(SpeechInput, 670_478_772), (SpokenReplies, 65_051_089)] {
+        let mut state = connected();
+        let online = VoiceHost::default();
         receive(
             &mut state,
             part,
@@ -143,15 +153,6 @@ fn both_models_install_cancel_resume_and_remove_without_losing_offline_actions()
         state.set_view(saved(SttUnload::Kept), Update::Answer);
         receive(&mut state, part, PartState::NotInstalled);
         assert!(!state.send_voice_setup(remove, Some(7), |_| panic!("already removed")));
-
-        state.disconnected();
-        assert_eq!(
-            state.voice_section(online).link_notice,
-            Some(Text::SettingsOffline)
-        );
-        assert_eq!(model(&state, part, online).state, None);
-        assert_eq!(model(&state, part, online).setup, None);
-        assert!(!state.send_voice_setup(install, None, |_| panic!("no link")));
     }
 }
 

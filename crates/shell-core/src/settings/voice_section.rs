@@ -115,12 +115,8 @@ impl VoiceSection<'_> {
 
 impl Settings {
     pub fn voice_section<'a>(&'a self, host: VoiceHost<'a>) -> VoiceSection<'a> {
-        let hearing_you = self.voice_model(SpeechInput, host.downloads_offline, false);
-        let input_can_cancel = self
-            .voice_setup_intent(SpeechInput)
-            .is_some_and(|intent| intent.action == VoiceAction::Cancel);
-        let talking_back =
-            self.voice_model(SpokenReplies, host.downloads_offline, input_can_cancel);
+        let hearing_you = self.voice_model(SpeechInput, host);
+        let talking_back = self.voice_model(SpokenReplies, host);
         let connected = self.view().is_some();
         let can_play = host.sample_available
             && connected
@@ -156,18 +152,17 @@ impl Settings {
         }
     }
 
-    fn voice_model(
-        &self,
-        part: VoicePart,
-        downloads_offline: bool,
-        cancel_on_input: bool,
-    ) -> VoiceModel<'_> {
+    fn voice_model(&self, part: VoicePart, host: VoiceHost<'_>) -> VoiceModel<'_> {
         let setup = self.voice_setup_intent(part);
         let pending = self.voice_setup_pending(part);
-        let offline = downloads_offline
+        let offline = host.downloads_offline
             && setup.is_some_and(|intent| {
                 matches!(intent.action, VoiceAction::Install | VoiceAction::Retry)
             });
+        let cancel_on_input = part == SpokenReplies
+            && self
+                .voice_setup_intent(SpeechInput)
+                .is_some_and(|intent| intent.action == VoiceAction::Cancel);
         VoiceModel {
             installed_bytes: part.files().map(|file| file.bytes).sum(),
             state: self.voice_part_state(part),
