@@ -1,13 +1,16 @@
 //! The transparent Chat content above the dock's glass. Its composer reports committed edits
 //! only; the owner keeps the draft across window lifetimes. Enter never submits it.
 
-use crate::ui::{motion::ComposerFrame, theme::Size};
+use crate::ui::{
+    motion::ComposerFrame,
+    theme::{Size, text_input},
+};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color,
-    computed, input, px, view,
+    computed, px, view,
 };
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
@@ -69,7 +72,7 @@ pub(crate) fn field(
     let inset = || px(theme().number(Size::PadPanel.token()).unwrap_or(16.0));
     let hint = Strings::english().get(Text::ChatEmpty);
     view().size_full().child(
-        input()
+        text_input()
             .element_ref(&field)
             // The name a screen reader says as Chat opens and focuses it.
             .label(hint.clone())
@@ -94,7 +97,6 @@ pub(crate) fn field(
             .placeholder_color(|| color(theme().foreground.opacity(0.75)))
             .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
             .bg(|| theme().muted)
-            .text_color(|| theme().foreground)
             .focus(|s| {
                 s.outline(px(2.0))
                     .outline_offset(px(2.0))

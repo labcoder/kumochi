@@ -1537,6 +1537,54 @@ fn the_start_answer_outlives_other_writes_and_finishing_onboarding_is_saved() {
 }
 
 #[test]
+fn an_unfinished_fresh_profile_still_owes_onboarding_after_use_and_relaunch() {
+    let scratch = Scratch::new("config-onboarding-owed-after-use");
+    let path = dir(&scratch);
+    let signed_out = AccountView::SignedOut {
+        revocation_unconfirmed: false,
+    };
+    let mut first = Config::load(Some(path.clone()), ThreadId(1));
+    first.count_in_use(&signed_out, RunId(0));
+    assert!(!first.view().onboarded);
+    assert_eq!(
+        saved(&path.join(CONFIG_FILE))
+            .get("onboarded")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+    drop(first);
+
+    let mut reopened = Config::load(Some(path), ThreadId(1));
+    reopened.count_in_use(&signed_out, RunId(1));
+    assert!(!reopened.view().onboarded);
+}
+
+#[test]
+fn a_refused_onboarding_marker_is_carried_into_the_next_successful_write() {
+    let scratch = Scratch::new("config-onboarding-marker-refused");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let temp = dir.join(format!("{CONFIG_FILE}.tmp"));
+    std::fs::write(&path, "future_key = 7\n").expect("seeded");
+    std::fs::create_dir(&temp).expect("blocker");
+    let signed_out = AccountView::SignedOut {
+        revocation_unconfirmed: false,
+    };
+    let mut config = Config::load(Some(dir.clone()), ThreadId(1));
+    config.count_in_use(&signed_out, RunId(0));
+    assert!(!config.view().onboarded);
+    assert_eq!(saved(&path).get("onboarded"), None);
+
+    std::fs::remove_dir(&temp).expect("unblocked");
+    apply(&mut config, SettingsOp::SetAssistantName(name("Nimbus")));
+    assert_eq!(saved(&path)["future_key"].as_integer(), Some(7));
+    let mut reopened = Config::load(Some(dir), ThreadId(1));
+    reopened.count_in_use(&signed_out, RunId(1));
+    assert_eq!(reopened.view().assistant_name.as_str(), "Nimbus");
+    assert!(!reopened.view().onboarded);
+}
+
+#[test]
 fn completed_onboarding_steps_only_move_forward_and_the_finish_clears_them() {
     let scratch = Scratch::new("config-onboarding-from");
     let fresh = dir(&scratch);

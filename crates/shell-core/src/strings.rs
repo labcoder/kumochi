@@ -414,6 +414,12 @@ texts! {
     ClearChatOpen => "clear-chat-open",
 
     // Onboarding
+    OnboardingTitle => "onboarding-title",
+    OnboardingLanguage => "onboarding-language",
+    OnboardingEnglish => "onboarding-english",
+    OnboardingBack => "onboarding-back",
+    OnboardingGreeting => "onboarding-greeting",
+    OnboardingGreetingHelp => "onboarding-greeting-help",
     OnboardingClose => "onboarding-close",
     OnboardingContinue => "onboarding-continue",
     OnboardingFinish => "onboarding-finish",

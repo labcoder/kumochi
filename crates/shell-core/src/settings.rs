@@ -57,6 +57,18 @@ pub enum Error {
     Offline,
 }
 
+impl Error {
+    pub fn field_text(&self, strings: &Strings) -> String {
+        match self {
+            Self::Validation(NameError::Empty) => strings.get(Text::RenameEmpty),
+            Self::Validation(NameError::TooLong) => strings.get(Text::RenameNameTooLong),
+            Self::Validation(NameError::NotOneLine) => strings.get(Text::RenameOneLine),
+            Self::Brain(error) => strings.error(error),
+            Self::Offline => strings.get(Text::SettingsUnavailable),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FieldState {
     pub saving: bool,
@@ -383,16 +395,12 @@ impl Settings {
         strings: &Strings,
     ) -> (Option<String>, Option<String>) {
         let state = self.field(field);
-        let error = state.error.as_ref().map(|error| match error {
-            Error::Validation(NameError::Empty) => strings.get(Text::RenameEmpty),
-            Error::Validation(NameError::TooLong) => strings.get(Text::RenameNameTooLong),
-            Error::Validation(NameError::NotOneLine) => strings.get(Text::RenameOneLine),
-            Error::Brain(error) => strings.error(error),
-            Error::Offline => strings.get(if self.view().is_none() {
-                Text::SettingsOffline
+        let error = state.error.as_ref().map(|error| {
+            if *error == Error::Offline && self.view().is_none() {
+                strings.get(Text::SettingsOffline)
             } else {
-                Text::SettingsUnavailable
-            }),
+                error.field_text(strings)
+            }
         });
         (
             state.saving.then(|| strings.get(Text::SettingsSaving)),
