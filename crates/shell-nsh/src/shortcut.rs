@@ -10,14 +10,14 @@ use kumochi_shell_core::input::shortcut::{
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{button, theme};
+use nsh_base::{ButtonElement, button, theme};
 use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
     element::{
         AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive,
-        IntoElement, ParentElement, Signal, StyleRefinement, Styled, cleanup, element_ref, px,
-        signal, text, view,
+        IntoElement, ParentElement, Signal, StyleRefinement, Styled, cleanup, dynamic, element_ref,
+        px, signal, text, view,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
@@ -115,16 +115,14 @@ pub(crate) fn section(
     let capture = element_ref();
     let practice = element_ref();
     let invoker = signal(None);
-    let buttons = [
-        (Text::ShortcutCapture, Action::Capture),
-        (Text::ShortcutTry, Action::Try),
-        (Text::ShortcutSave, Action::Save),
-        (Text::ShortcutRestore, Action::Restore),
+    let invokers = [
+        (Text::ShortcutCapture, Action::Capture, capture),
+        (Text::ShortcutTry, Action::Try, practice),
     ]
-    .map(|(label, action)| {
+    .map(|(label, action, trigger)| {
         let press = press.clone();
-        let button = button()
-            .disabled(move || !model.get().can_press(action))
+        action_button(strings.get(label), move || !model.get().can_press(action))
+            .element_ref(&trigger)
             .on_press(move || {
                 if matches!(
                     model.get().route.target,
@@ -132,26 +130,25 @@ pub(crate) fn section(
                 ) {
                     return;
                 }
-                if let Some(trigger) = match action {
-                    Action::Capture => Some(capture),
-                    Action::Try => Some(practice),
-                    _ => None,
-                } {
-                    invoker.set(Some(trigger));
-                    pad.focus();
-                }
+                invoker.set(Some(trigger));
+                pad.focus();
                 press(model.get().route.serial, action);
             })
-            .px(px(12.0))
-            .py(px(6.0))
-            .bg(|| theme().secondary)
-            .focus_visible(focus_ring)
-            .child(text(strings.get(label)).text_color(|| theme().foreground));
-        match action {
-            Action::Capture => button.element_ref(&capture),
-            Action::Try => button.element_ref(&practice),
-            _ => button,
-        }
+    });
+    let writes = [
+        (Text::ShortcutSave, Action::Save),
+        (Text::ShortcutRestore, Action::Restore),
+    ]
+    .map(|(label, action)| {
+        let label = strings.get(label);
+        let press = press.clone();
+        dynamic(move || {
+            let serial = model.get().route.serial;
+            let press = press.clone();
+            action_button(label.clone(), move || !model.get().can_press(action))
+                .key(serial.to_string())
+                .on_press(move || press(serial, action))
+        })
     });
     let leave = press.clone();
     area.on_focus_out(move || {
@@ -185,7 +182,8 @@ pub(crate) fn section(
                     Feedback::Refused
                         | Feedback::ListenerUnavailable
                         | Feedback::SaveFailed
-                        | Feedback::Practiced(Practiced::Held | Practiced::DoubleTap)
+                        | Feedback::Cancelled
+                        | Feedback::Practiced(_)
                 )
             )
         {
@@ -197,8 +195,24 @@ pub(crate) fn section(
         .gap(px(8.0))
         .child(text(strings.get(Text::ShortcutSection)).role(AccessibilityRole::Header))
         .child(pad_view(model, pad, invoker, escape))
-        .child(view().flex_row().gap(px(8.0)).children(buttons))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .children(invokers)
+                .children(writes),
+        )
         .child(text(strings.get(Text::ShortcutPassThrough)).text_color(|| theme().muted_foreground))
+}
+
+fn action_button(label: String, disabled: impl Fn() -> bool + 'static) -> ButtonElement {
+    button()
+        .disabled(disabled)
+        .px(px(12.0))
+        .py(px(6.0))
+        .bg(|| theme().secondary)
+        .focus_visible(focus_ring)
+        .child(text(label).text_color(|| theme().foreground))
 }
 
 fn pad_view(
@@ -224,6 +238,8 @@ fn pad_view(
         .on_key_down(move |event: &nsh_core::keyboard::KeyEvent| {
             if event.key.as_ref() == "Escape"
                 && !event.repeat
+                && event.default_prevented
+                && event.modifiers == Modifiers::default()
                 && let Some(trigger) = invoker.get()
             {
                 invoker.set(None);
@@ -256,10 +272,13 @@ impl Section {
                     && (action != Action::Try || self.candidate.is_none())
             }
             Action::Save => self.candidate.is_some(),
-            Action::Restore => matches!(
-                self.saved,
-                Some(ShortcutView::Custom(_) | ShortcutView::Invalid)
-            ),
+            Action::Restore => {
+                !matches!(self.route.target, Target::Capture(_) | Target::Practice(..))
+                    && matches!(
+                        self.saved,
+                        Some(ShortcutView::Custom(_) | ShortcutView::Invalid)
+                    )
+            }
             Action::Leave => true,
         }
     }

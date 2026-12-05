@@ -1182,3 +1182,5 @@ context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
 editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
+An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
+focused pad claims plain Escape but NativeShell still bubbles the notification to Rust handlers.

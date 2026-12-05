@@ -3,7 +3,10 @@
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use async_channel::Sender;
@@ -34,7 +37,27 @@ struct Wired {
     tell: Sender<NativeEvent>,
     route: Route,
     listener: Option<(Weak<Keys>, HWND)>,
-    editor: Option<(u64, NodeId, HWND)>,
+    editor: Option<Editor>,
+}
+
+#[derive(Clone)]
+struct Editor {
+    opening: u64,
+    window: HWND,
+    live: Arc<AtomicBool>,
+}
+
+impl Editor {
+    fn event(
+        &self,
+        event: kumochi_shell_core::input::shortcut::Event,
+    ) -> kumochi_shell_core::input::shortcut::Event {
+        if self.live.load(Ordering::Acquire) {
+            event
+        } else {
+            kumochi_shell_core::input::shortcut::Event::Uncertain
+        }
+    }
 }
 
 thread_local! {
@@ -55,18 +78,41 @@ pub(crate) fn section(opening: u64) -> impl IntoElement {
     let model = global::<Section>();
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();
+    let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
     shortcut::section(model, area, move |serial, action| {
         if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
             return;
         }
+        let live = match action {
+            Action::Capture | Action::Try | Action::Restore => {
+                let next = Arc::new(AtomicBool::new(true));
+                if let Some(old) = current.replace(Some(Arc::clone(&next))) {
+                    old.store(false, Ordering::Release);
+                }
+                Some(next)
+            }
+            Action::Save => current.borrow().clone(),
+            Action::Leave => {
+                if let Some(old) = current.take() {
+                    old.store(false, Ordering::Release);
+                }
+                None
+            }
+        };
         let node = (action != Action::Leave).then(|| area.node()).flatten();
         drop(run_on_main_thread(move || {
-            press(opening, node, serial, action);
+            press(opening, node, serial, action, live);
         }));
     })
 }
 
-fn press(opening: u64, node: Option<NodeId>, serial: u64, action: Action) {
+fn press(
+    opening: u64,
+    node: Option<NodeId>,
+    serial: u64,
+    action: Action,
+    live: Option<Arc<AtomicBool>>,
+) {
     WIRED.with_borrow_mut(|wired| {
         let Some(wired) = wired else {
             return;
@@ -87,14 +133,29 @@ fn press(opening: u64, node: Option<NodeId>, serial: u64, action: Action) {
                 if window != focus::foreground() {
                     return;
                 }
+                let Some(live) = live.filter(|live| live.load(Ordering::Acquire)) else {
+                    return;
+                };
                 Lease::retire(serial);
-                wired.editor = Some((opening, node, window));
+                wired.editor = Some(Editor {
+                    opening,
+                    window,
+                    live,
+                });
             }
-            Action::Leave if wired.editor.is_some_and(|(owner, _, _)| owner == opening) => {
+            Action::Leave
+                if wired
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.opening == opening) =>
+            {
                 wired.editor = None;
             }
             Action::Leave | Action::Save
-                if wired.editor.is_none_or(|(owner, _, _)| owner != opening) =>
+                if wired
+                    .editor
+                    .as_ref()
+                    .is_none_or(|editor| editor.opening != opening) =>
             {
                 return;
             }
@@ -132,7 +193,7 @@ fn install(route: Route) {
                 .listener
                 .as_ref()
                 .and_then(|(keys, proxy)| Some((keys.upgrade()?, *proxy))),
-            wired.editor,
+            wired.editor.clone(),
         ))
     }) else {
         return;
@@ -150,18 +211,18 @@ fn install(route: Route) {
         return;
     }
     let available = listener.is_some_and(|(keys, _)| {
-        let Some((opening, node, window)) = editor else {
+        let Some(editor) = editor.filter(|e| e.live.load(Ordering::Acquire)) else {
             return false;
         };
-        if element_bounds(node).is_none_or(|bounds| bounds.window != window) {
-            return false;
-        }
+        let Editor {
+            opening, window, ..
+        } = editor;
         match route.target {
             Target::Capture(owner) if opening == owner => {
                 let capture = RefCell::new(Capture::default());
                 let output = tell_route.clone();
                 keys.focus_shortcut(window, move |event, _| {
-                    let event = editor_event(node, window, event);
+                    let event = editor.event(event);
                     if let Some(outcome) = capture.borrow_mut().observe(event) {
                         tell(&output, Event::Captured(route.serial, outcome));
                     }
@@ -171,7 +232,7 @@ fn install(route: Route) {
                 let practice = RefCell::new(Practice::new(chord));
                 let output = tell_route.clone();
                 keys.focus_shortcut(window, move |event, at| {
-                    let event = editor_event(node, window, event);
+                    let event = editor.event(event);
                     if let Some(outcome) = practice.borrow_mut().observe(event, at) {
                         tell(&output, Event::Practiced(route.serial, outcome));
                     }
@@ -188,18 +249,6 @@ fn install(route: Route) {
         Listener::Unavailable
     };
     tell(&tell_route, Event::Checked(route.serial, listener));
-}
-
-fn editor_event(
-    node: NodeId,
-    window: HWND,
-    event: kumochi_shell_core::input::shortcut::Event,
-) -> kumochi_shell_core::input::shortcut::Event {
-    if element_bounds(node).is_none_or(|bounds| bounds.window != window) {
-        kumochi_shell_core::input::shortcut::Event::Uncertain
-    } else {
-        event
-    }
 }
 
 pub(super) fn armed(keys: &Rc<Keys>, proxy: HWND) {
@@ -273,4 +322,21 @@ fn tell(route: &Sender<NativeEvent>, event: Event) {
     if route.try_send(NativeEvent::Shortcut(event)).is_err() {
         invalidate();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_mounted_editor_permit_works_without_an_nsh_task_and_revokes_on_blur() {
+    use kumochi_shell_core::input::shortcut::Event;
+
+    let live = Arc::new(AtomicBool::new(true));
+    let editor = Editor {
+        opening: 1,
+        window: HWND::default(),
+        live: Arc::clone(&live),
+    };
+    let before_blur = editor.event(Event::Neutral);
+    live.store(false, Ordering::Release);
+    assert_eq!(before_blur, Event::Neutral);
+    assert_eq!(editor.event(Event::Neutral), Event::Uncertain);
 }
