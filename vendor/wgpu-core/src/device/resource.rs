@@ -1,3 +1,4 @@
+// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
 use alloc::{
     borrow::Cow,
     boxed::Box,
@@ -899,6 +900,14 @@ impl Device {
                 return (user_closures, Err(hal_error));
             }
         };
+
+        // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
+        // index is: that is a loss, never completion, so nothing is retired or released while
+        // the GPU (or the software renderer's threads) may still be running it.
+        if current_finished_submission == hal::FenceValue::MAX {
+            self.lose("the device was removed");
+            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
+        }
 
         // Maintain all finished submissions on the queue, updating the relevant user closures and
         // collecting if the queue is empty.

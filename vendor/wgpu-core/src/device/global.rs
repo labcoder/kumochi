@@ -1,3 +1,4 @@
+// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
 use alloc::{borrow::Cow, boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{ptr::NonNull, sync::atomic::Ordering};
 
@@ -1870,7 +1871,12 @@ impl Global {
 
         closures.fire();
 
-        result
+        // A lost device has run its loss callback; its poll reports nothing done rather than an
+        // error wgpu treats as fatal.
+        match result {
+            Err(WaitIdleError::Device(DeviceError::Lost)) => Ok(wgt::PollStatus::Poll),
+            result => result,
+        }
     }
 
     /// Poll all devices belonging to the specified backend.

@@ -1,3 +1,26 @@
+diff --git a/src/device/global.rs b/src/device/global.rs
+index 4c76fa6..e7b5238 100644
+--- a/src/device/global.rs
++++ b/src/device/global.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
+ use alloc::{borrow::Cow, boxed::Box, string::String, sync::Arc, vec::Vec};
+ use core::{ptr::NonNull, sync::atomic::Ordering};
+ 
+@@ -1870,7 +1871,12 @@ impl Global {
+ 
+         closures.fire();
+ 
+-        result
++        // A lost device has run its loss callback; its poll reports nothing done rather than an
++        // error wgpu treats as fatal.
++        match result {
++            Err(WaitIdleError::Device(DeviceError::Lost)) => Ok(wgt::PollStatus::Poll),
++            result => result,
++        }
+     }
+ 
+     /// Poll all devices belonging to the specified backend.
 diff --git a/src/device/queue.rs b/src/device/queue.rs
 index 3000835..d116ff2 100644
 --- a/src/device/queue.rs
@@ -83,6 +106,30 @@ index 3000835..d116ff2 100644
  
          let raw = unsafe {
              device
+diff --git a/src/device/resource.rs b/src/device/resource.rs
+index 73043f2..a3946f5 100644
+--- a/src/device/resource.rs
++++ b/src/device/resource.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: a removed device's fence is a loss, never completion (docs/development/render.md).
+ use alloc::{
+     borrow::Cow,
+     boxed::Box,
+@@ -900,6 +901,14 @@ impl Device {
+             }
+         };
+ 
++        // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
++        // index is: that is a loss, never completion, so nothing is retired or released while
++        // the GPU (or the software renderer's threads) may still be running it.
++        if current_finished_submission == hal::FenceValue::MAX {
++            self.lose("the device was removed");
++            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
++        }
++
+         // Maintain all finished submissions on the queue, updating the relevant user closures and
+         // collecting if the queue is empty.
+         //
 diff --git a/src/resource.rs b/src/resource.rs
 index e609b96..e82bcf4 100644
 --- a/src/resource.rs

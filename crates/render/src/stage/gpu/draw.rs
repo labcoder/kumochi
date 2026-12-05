@@ -62,7 +62,7 @@ impl Gpu {
     /// write or the submission; [`GpuFailure::Lost`] when the device is lost, before work, when
     /// the records' write is refused with no error to say why, or once it is submitted. Only a
     /// submission that passes is counted to retire what it reads. [`GpuFailure::Poisoned`] once
-    /// the process is poisoned, and for a submission refused while a surface is configured.
+    /// the device is pinned, and for a submission refused while a surface is configured.
     pub fn draw(
         &mut self,
         target: &Target,

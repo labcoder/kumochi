@@ -20,12 +20,12 @@ mod surface;
 
 use std::{
     cell::Cell,
-    fmt,
+    fmt, mem,
     ops::Range,
     pin::pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
 };
@@ -39,9 +39,9 @@ pub use surface::{Released, Surface};
 use super::{
     GeometryId, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
-    platform::Watch,
+    platform::{self, Watch},
 };
-use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, MAX_LABELS, STAGE_RECORDS, UPLOADED};
+use crate::limits::{ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, MAX_LABELS, STAGE_RECORDS, UPLOADED};
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -49,6 +49,10 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const SAMPLES: u32 = 4;
 /// Released charges a budget tracks one by one; past them it merges into its newest.
 const WAITING: usize = 8;
+
+/// Devices retained in the process, never torn down: one each time a `Gpu` drops without proved
+/// rest, and past [`ABANDONED`] at once for a device not made independent of the others.
+static RETAINED: AtomicUsize = AtomicUsize::new(0);
 
 /// Why the GPU side can't do what it was asked: a fixed kind with no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -77,23 +81,29 @@ pub enum GpuFailure {
     Mismatch,
     /// The device is lost: every later upload, target and draw answers this. Releases of geometry
     /// and targets still take back their slots; a surface's release drops it when the device was
-    /// at rest, and otherwise forgets it and poisons.
+    /// at rest, and otherwise forgets it and pins the device.
     #[error("the GPU device was lost")]
     Lost,
     /// The surface gave no image, with no loss and no error seen: nothing is held.
     #[error("the surface gave no image")]
     NoImage,
-    /// A failure left an image or a submission in doubt: every GPU call refuses until the app
-    /// restarts.
-    #[error("the GPU side is poisoned until the app restarts")]
+    /// A failure left an image or a submission in doubt, so the device is pinned: every call on it
+    /// refuses, and it is retained when dropped.
+    #[error("the GPU device is pinned after a failure it can't be torn down from")]
     Poisoned,
 }
 
 /// One Direct3D 12 device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
-    /// The device's marker fence and its wake. It drops before the device it holds.
-    watch: Watch,
+    /// The device's marker fence and its wake, taken only by the drop. It drops before the device
+    /// it holds, or is retained with it.
+    watch: Option<Watch>,
+    /// Set once something leaves this device's work in doubt; never cleared.
+    pin: surface::Pin,
+    /// Whether the device came from Direct3D 12's independent-device factory, so a new one can
+    /// open while this one is retained.
+    independent: bool,
     /// Whether the queue is proved done with the work it was handed.
     rest: rest::Rest,
     instance: wgpu::Instance,
@@ -133,7 +143,8 @@ impl Gpu {
     /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
     /// shading or vertex-stage storage buffers, or when the device is lost, can't be watched or
-    /// refuses its pipeline while opening, or once the process is poisoned;
+    /// refuses its pipeline while opening, or once the process retains more devices than
+    /// [`ABANDONED`] allows;
     /// [`GpuFailure::Budget`] when the record buffer doesn't fit.
     pub fn open(budget: u64) -> Result<Self, GpuFailure> {
         Self::open_with(&wgpu::RequestAdapterOptions::default(), budget)
@@ -144,7 +155,7 @@ impl Gpu {
         budget: u64,
     ) -> Result<Self, GpuFailure> {
         static DEVICES: AtomicU64 = AtomicU64::new(0);
-        if surface::poisoned() {
+        if RETAINED.load(Ordering::Acquire) > ABANDONED {
             return Err(GpuFailure::NoDevice);
         }
         if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::DX12) {
@@ -153,14 +164,7 @@ impl Gpu {
         let mut budget = Budget::new(budget);
         let records_bytes = bytes(STAGE_RECORDS, draw::RECORD_BYTES)?;
         budget.reserve(records_bytes)?;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            flags: wgpu::InstanceFlags::empty(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = ready(instance.request_adapter(options))
-            .ok_or(GpuFailure::NoDevice)?
-            .map_err(|_| GpuFailure::NoAdapter)?;
+        let (instance, adapter, independent) = adapter(options)?;
         let format = adapter.get_texture_format_features(FORMAT);
         let needs =
             wgpu::DownlevelFlags::MULTISAMPLED_SHADING | wgpu::DownlevelFlags::VERTEX_STORAGE;
@@ -215,7 +219,9 @@ impl Gpu {
             on_cpu: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             #[cfg(all(test, windows))]
             refuse_second: false,
-            watch,
+            pin: surface::Pin::new(&device, &queue),
+            watch: Some(watch),
+            independent,
             rest: rest::Rest::Proved,
             instance,
             adapter,
@@ -509,15 +515,14 @@ impl Gpu {
     }
 
     /// [`Gpu::submit`] for commands `finish` makes inside the submission's scopes. While a
-    /// surface is configured an attempt that isn't counted poisons, an unwind included.
+    /// surface is configured an attempt that isn't counted pins the device, an unwind included.
     fn submit_with(
         &mut self,
         finish: impl FnOnce() -> Option<wgpu::CommandBuffer>,
     ) -> Result<(), GpuFailure> {
         self.usable()?;
         self.hand();
-        let mut uncounted =
-            Uncounted((self.surfaces > 0).then(|| (self.device.clone(), self.queue.clone())));
+        let mut uncounted = Uncounted((self.surfaces > 0).then(|| self.pin.clone()));
         let submitted = scoped(&self.device, || {
             self.queue.submit(finish());
         });
@@ -540,9 +545,9 @@ impl Gpu {
         Ok(())
     }
 
-    /// Refuses once the process is poisoned, then as [`Gpu::live`] does.
+    /// Refuses once the device is pinned, then as [`Gpu::live`] does.
     fn usable(&self) -> Result<(), GpuFailure> {
-        if surface::poisoned() {
+        if self.pin.pinned() {
             return Err(GpuFailure::Poisoned);
         }
         self.live()
@@ -566,7 +571,7 @@ impl Gpu {
     /// One non-blocking poll, which retires finished work, then the loss check.
     ///
     /// # Errors
-    /// [`GpuFailure::Poisoned`] once poisoned; [`GpuFailure::Lost`] when the device is lost, or
+    /// [`GpuFailure::Poisoned`] once pinned; [`GpuFailure::Lost`] when the device is lost, or
     /// for a poll that fails, which Direct3D 12's can't.
     pub(crate) fn poll(&mut self) -> Result<(), GpuFailure> {
         self.usable()?;
@@ -577,14 +582,28 @@ impl Gpu {
 }
 
 /// A submission attempted while a surface is configured and not yet counted. Dropped armed, on
-/// a refusal or an unwind out of `Queue::submit`, it poisons: a surface's release trusts the
-/// count.
-struct Uncounted(Option<(wgpu::Device, wgpu::Queue)>);
+/// a refusal or an unwind out of `Queue::submit`, it pins the device: a surface's release
+/// trusts the count.
+struct Uncounted(Option<surface::Pin>);
 
 impl Drop for Uncounted {
     fn drop(&mut self) {
-        if let Some((device, queue)) = &self.0 {
-            surface::poison(device, queue);
+        if let Some(pin) = &self.0 {
+            pin.pin();
+        }
+    }
+}
+
+/// A device is torn down only at proved rest, read first if it isn't yet: a removal after that
+/// read meets nothing in flight. One pinned, or whose rest can't be proved, is retained for the
+/// process with its watch, so nothing frees what its queue may still be running, and counted.
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if self.pin.pinned() || !self.prove_rest(surface::POLLS) {
+            self.pin.pin();
+            mem::forget(self.watch.take());
+            let count = if self.independent { 1 } else { ABANDONED + 1 };
+            RETAINED.fetch_add(count, Ordering::AcqRel);
         }
     }
 }
@@ -887,6 +906,53 @@ fn stage<const N: usize>(
 /// # Errors
 /// [`GpuFailure::Refused`] when either caught an error, [`GpuFailure::NoDevice`] when wgpu
 /// didn't answer at once.
+/// The instance and adapter a device opens on, and whether its devices are independent of every
+/// other device in the process, so a new one opens while a removed one is retained. The system
+/// runtime's independent-device factory comes first. The singleton path is the fallback only
+/// while nothing is retained (once one is, it could hand back the very device retained), when
+/// the factory gives no adapter, or gives the software adapter while the singleton path gives
+/// another.
+fn adapter(
+    options: &wgpu::RequestAdapterOptions<'_, '_>,
+) -> Result<(wgpu::Instance, wgpu::Adapter, bool), GpuFailure> {
+    let descriptor = || wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        flags: wgpu::InstanceFlags::empty(),
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    };
+    let software = |adapter: &wgpu::Adapter| {
+        !options.force_fallback_adapter && adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    };
+    let factory = platform::system_runtime().and_then(|(sdk_path, sdk_version)| {
+        let mut descriptor = descriptor();
+        descriptor.backend_options.dx12.agility_sdk = Some(wgpu_types::Dx12AgilitySDK {
+            sdk_version,
+            sdk_path,
+            on_load_failure: wgpu_types::Dx12AgilitySDKLoadFailure::Error,
+        });
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = ready(instance.request_adapter(options))?.ok()?;
+        Some((instance, adapter))
+    });
+    let hardware = factory
+        .as_ref()
+        .is_some_and(|(_, adapter)| !software(adapter));
+    if hardware || RETAINED.load(Ordering::Acquire) > 0 {
+        let (instance, adapter) = factory.ok_or(GpuFailure::NoDevice)?;
+        return Ok((instance, adapter, true));
+    }
+    let instance = wgpu::Instance::new(descriptor());
+    match (factory, ready(instance.request_adapter(options))) {
+        (Some((instance, adapter)), Some(Ok(other))) if software(&other) => {
+            Ok((instance, adapter, true))
+        }
+        (_, Some(Ok(adapter))) => Ok((instance, adapter, false)),
+        (Some((instance, adapter)), _) => Ok((instance, adapter, true)),
+        (None, Some(Err(_))) => Err(GpuFailure::NoAdapter),
+        (None, None) => Err(GpuFailure::NoDevice),
+    }
+}
+
 fn scoped<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, GpuFailure> {
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let valid = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -959,11 +1025,16 @@ impl Gpu {
         self.device.limits().max_texture_dimension_2d
     }
 
-    pub(crate) fn poisoned() -> bool {
-        surface::poisoned()
+    pub(crate) fn pinned(&self) -> bool {
+        self.pin.pinned()
     }
 
-    /// The instance, whose report still counts what a poison pinned once the `Gpu` is gone.
+    /// Devices retained in this process.
+    pub(crate) fn retained() -> usize {
+        RETAINED.load(Ordering::Acquire)
+    }
+
+    /// The instance, whose report still counts what a pin retained once the `Gpu` is gone.
     pub(crate) fn instance(&self) -> wgpu::Instance {
         self.instance.clone()
     }
@@ -975,7 +1046,7 @@ impl Gpu {
 
     /// Holds the queue, ahead of what it is handed from now on, until the gate is opened.
     pub(crate) fn hold(&self) -> crate::stage::platform::Gate {
-        self.watch.hold(&self.device)
+        self.watch().hold(&self.device)
     }
 
     #[expect(

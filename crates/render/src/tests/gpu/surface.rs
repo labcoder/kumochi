@@ -1,5 +1,5 @@
-//! Presenting to a compositor surface on the software adapter. A poison and a removal belong to
-//! the process, so a case that makes either runs alone in a copy of this test binary.
+//! Presenting to a compositor surface on the software adapter. A retained device and a removal
+//! belong to the process, so a case that makes either runs alone in a copy of this test binary.
 
 use std::{
     cell::Cell,
@@ -13,6 +13,7 @@ use super::{BUDGET, ORIGIN, RECORDS_BYTES, SQUARE_BYTES, frame, posed, red_squar
 use super::{software, upload};
 use crate::{
     Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface,
+    limits::GPU_BUDGET,
     stage::{Signal, Timer, Visual, Woke, dispatch, wait},
 };
 
@@ -189,7 +190,7 @@ fn a_device_removed_at_rest_gives_its_surface_back_and_a_new_device_presents() {
             assert!(!gpu.spent(), "its surface is still configured");
             assert_eq!(release(&mut gpu, surface), Released::Dropped);
             assert_eq!(
-                (gpu.charged(), Gpu::poisoned(), gpu.spent()),
+                (gpu.charged(), gpu.pinned(), gpu.spent()),
                 (RECORDS_BYTES + SQUARE_BYTES, false, true),
                 "the charge is back and the device is ready to drop"
             );
@@ -251,7 +252,7 @@ fn work_handed_after_a_rest_is_unproved_and_a_removal_then_forgets_the_surface()
             assert!(!gpu.rested(), "a removal proves nothing");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
             assert_eq!(
-                (Gpu::poisoned(), gpu.spent()),
+                (gpu.pinned(), gpu.spent()),
                 (true, false),
                 "work in flight at a loss poisons, as before, and the device is kept"
             );
@@ -287,7 +288,7 @@ fn a_marker_reached_but_not_read_before_a_removal_proves_nothing() {
             );
             assert!(!gpu.rested(), "nothing read the marker as reached in time");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(Gpu::poisoned(), "and the release poisons");
+            assert!(gpu.pinned(), "and the release poisons");
             gpu.release_built(built).expect("its own geometry");
         },
     );
@@ -318,7 +319,7 @@ fn a_release_before_the_queue_is_done_forgets_the_surface_of_a_device_still_ther
             let gate = gpu.hold();
             let charged = gpu.charged();
             let released = gpu.release_polling(surface, 20).ok();
-            let left = (gpu.charged(), Gpu::poisoned());
+            let left = (gpu.charged(), gpu.pinned());
             gate.open();
             assert_eq!(
                 released,
@@ -442,10 +443,7 @@ fn a_draw_refused_after_the_take_discards_the_image_and_the_next_present_shows()
     );
     assert_eq!(surface.swap_chain()[0], presents, "nothing was presented");
     assert_eq!(gpu.submitted(), submitted, "nothing was submitted");
-    assert!(
-        !Gpu::poisoned(),
-        "a refusal on a valid device poisons nothing"
-    );
+    assert!(!gpu.pinned(), "a refusal on a valid device poisons nothing");
     assert_eq!(
         gpu.present(&surface, &buf, &[&built], ORIGIN),
         Ok(ONE_DRAWN)
@@ -472,9 +470,9 @@ fn a_surface_of_another_device_is_refused_and_handed_back() {
 }
 
 #[test]
-fn a_removal_after_the_take_poisons_and_keeps_every_later_open_off() {
+fn a_removal_after_the_take_pins_the_device_and_a_new_one_opens() {
     in_child(
-        "a_removal_after_the_take_poisons_and_keeps_every_later_open_off",
+        "a_removal_after_the_take_pins_the_device_and_a_new_one_opens",
         || {
             let mut gpu = software(BUDGET);
             let visual = visual();
@@ -488,17 +486,18 @@ fn a_removal_after_the_take_poisons_and_keeps_every_later_open_off() {
             assert!(taken.get(), "the hook ran, so an image was taken");
             assert!(gpu.invalid(), "the device's own loss callback ran");
             assert_eq!(answer, Err(GpuFailure::Poisoned));
-            assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
             drop(surface);
             drop(gpu);
+            assert_eq!(Gpu::retained(), 1, "the pinned device is retained");
+            assert!(Gpu::software(BUDGET).is_ok(), "and a new device opens");
         },
     );
 }
 
 #[test]
-fn a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_keeps_every_open_off() {
+fn a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_a_new_device_opens() {
     in_child(
-        "a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_keeps_every_open_off",
+        "a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_a_new_device_opens",
         || {
             let mut gpu = software(BUDGET);
             let visual = visual();
@@ -514,12 +513,13 @@ fn a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_keeps_ever
                 Err(GpuFailure::Lost),
                 "the records' write sees the loss"
             );
-            assert!(!Gpu::poisoned(), "the loss alone poisons nothing");
+            assert!(!gpu.pinned(), "the loss alone pins nothing");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(Gpu::poisoned(), "the release decides, and poisons");
+            assert!(gpu.pinned(), "the release decides, and pins");
             gpu.release_built(built).expect("its own geometry");
             drop(gpu);
-            assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
+            assert_eq!(Gpu::retained(), 1, "the pinned device is retained");
+            assert!(Gpu::software(BUDGET).is_ok(), "and a new device opens");
         },
     );
 }
@@ -540,7 +540,7 @@ fn a_removal_nothing_has_seen_still_forgets_the_surface_at_release() {
             gpu.remove();
             assert!(!gpu.flagged(), "no call has seen the removal");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(Gpu::poisoned(), "Direct3D's own answer poisons");
+            assert!(gpu.pinned(), "Direct3D's own answer poisons");
             gpu.release_built(built).expect("its own geometry");
         },
     );
@@ -569,7 +569,7 @@ fn a_destroyed_device_with_a_surface_configured_forgets_it_at_release() {
                 "the latch holds a loss Direct3D doesn't report"
             );
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(Gpu::poisoned(), "the latch alone poisons");
+            assert!(gpu.pinned(), "the latch alone poisons");
             gpu.release_built(built).expect("its own geometry");
         },
     );
@@ -589,8 +589,11 @@ fn a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue() {
                 gpu.present_with(&surface, &buf, &[&built], ORIGIN, |_| panic!("the hook"))
             }));
             assert!(unwound.is_err(), "the hook's panic unwound through present");
-            assert!(Gpu::poisoned(), "the unwind poisoned");
-            assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
+            assert!(gpu.pinned(), "the unwind pinned the device");
+            assert!(
+                Gpu::software(BUDGET).is_ok(),
+                "another device opens beside the pinned one"
+            );
             assert_eq!(
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Err(GpuFailure::Poisoned)
@@ -627,7 +630,7 @@ fn a_submission_refused_with_a_surface_configured_poisons_and_the_release_forget
                 gpu.draw(&doomed, &FrameBuf::new(), None, &[], ORIGIN),
                 Err(GpuFailure::Poisoned)
             );
-            assert!(Gpu::poisoned(), "an uncounted submission poisons");
+            assert!(gpu.pinned(), "an uncounted submission poisons");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
             gpu.release_target(doomed).expect("its own target");
         },
@@ -653,7 +656,7 @@ fn a_submission_refused_before_any_surface_leaves_a_later_release_clean() {
     );
     assert_eq!(release(&mut gpu, surface), Released::Dropped);
     assert!(
-        !Gpu::poisoned(),
+        !gpu.pinned(),
         "with no surface up, a refusal poisons nothing"
     );
     gpu.release_built(built).expect("its own geometry");
@@ -671,10 +674,13 @@ fn a_surface_dropped_without_release_poisons_and_every_entry_refuses() {
             let mut mesh = Mesh::new();
             let (built, buf) = square(&mut gpu, &mut mesh);
             let target = gpu.target(1, 1).expect("a target");
-            assert!(!Gpu::poisoned());
+            assert!(!gpu.pinned());
             drop(surface);
-            assert!(Gpu::poisoned(), "a plain drop poisons");
-            assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
+            assert!(gpu.pinned(), "a plain drop pins the device");
+            assert!(
+                Gpu::software(BUDGET).is_ok(),
+                "another device opens beside the pinned one"
+            );
             assert_eq!(gpu.upload(&mesh, None).err(), Some(GpuFailure::Poisoned));
             assert_eq!(gpu.target(1, 1).err(), Some(GpuFailure::Poisoned));
             assert_eq!(
@@ -714,7 +720,118 @@ fn a_release_whose_work_has_not_retired_forgets_the_surface_and_keeps_its_charge
                 charged,
                 "a forgotten surface keeps its charge"
             );
-            assert!(Gpu::poisoned(), "and poisons");
+            assert!(gpu.pinned(), "and poisons");
+        },
+    );
+}
+
+#[test]
+fn a_removed_device_s_fence_retires_nothing_and_its_poll_answers_lost() {
+    in_child(
+        "a_removed_device_s_fence_retires_nothing_and_its_poll_answers_lost",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            let gate = gpu.hold();
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            gpu.remove();
+            assert_eq!(gpu.poll(), Err(GpuFailure::Lost), "a poll, not an abort");
+            assert_eq!(
+                (gpu.in_flight(), gpu.invalid()),
+                (1, true),
+                "the removed fence retired nothing, and the loss callback ran"
+            );
+            drop(gate);
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
+}
+
+#[test]
+fn a_removal_before_a_configure_is_refused_with_nothing_charged() {
+    in_child(
+        "a_removal_before_a_configure_is_refused_with_nothing_charged",
+        || {
+            let mut gpu = software(BUDGET);
+            let charged = gpu.charged();
+            gpu.remove();
+            let visual = visual();
+            assert_eq!(gpu.surface(&visual, [8, 8]).err(), Some(GpuFailure::Lost));
+            assert_eq!(gpu.charged(), charged);
+        },
+    );
+}
+
+/// Opens a device with a 2048 by 2048 surface, presents one frame and removes the device at once,
+/// while the software renderer is still running the frame, then gives everything back and drops
+/// the device. Whether a device opened.
+fn strand_mid_frame() -> bool {
+    let Ok(mut gpu) = Gpu::software(GPU_BUDGET) else {
+        return false;
+    };
+    let visual = visual();
+    let surface = gpu.surface(&visual, [2048, 2048]).expect("a surface");
+    let (built, buf) = square(&mut gpu, &mut Mesh::new());
+    assert_eq!(
+        gpu.present(&surface, &buf, &[&built], ORIGIN),
+        Ok(ONE_DRAWN)
+    );
+    gpu.remove();
+    assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+    gpu.release_built(built).expect("its own geometry");
+    assert!(gpu.stranded(), "lost with its rest unproved");
+    true
+}
+
+#[test]
+fn a_device_lost_mid_frame_is_retained_and_a_new_device_presents() {
+    in_child(
+        "a_device_lost_mid_frame_is_retained_and_a_new_device_presents",
+        || {
+            assert!(strand_mid_frame());
+            assert_eq!(Gpu::retained(), 1, "dropped without proved rest");
+            let mut gpu = software(GPU_BUDGET);
+            let visual = visual();
+            let surface = gpu.surface(&visual, [2048, 2048]).expect("a surface");
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            assert_eq!(surface.swap_chain()[0], 1, "the new swap chain presented");
+            rest(&mut gpu);
+            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            gpu.release_built(built).expect("its own geometry");
+            drop(gpu);
+            assert_eq!(
+                Gpu::retained(),
+                1,
+                "a device at rest is torn down as before"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_second_device_lost_mid_frame_keeps_every_later_open_off() {
+    in_child(
+        "a_second_device_lost_mid_frame_keeps_every_later_open_off",
+        || {
+            assert!(strand_mid_frame(), "the first loss is recovered");
+            assert!(strand_mid_frame(), "a second device opens");
+            assert_eq!(Gpu::retained(), 2);
+            assert_eq!(Gpu::software(GPU_BUDGET).err(), Some(GpuFailure::NoDevice));
+            assert_eq!(
+                Gpu::software(GPU_BUDGET).err(),
+                Some(GpuFailure::NoDevice),
+                "and every later open"
+            );
         },
     );
 }
