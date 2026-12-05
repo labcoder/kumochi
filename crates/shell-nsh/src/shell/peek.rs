@@ -128,6 +128,7 @@ pub(super) struct Peek {
     surfaces: Surfaces,
     mask: Option<Mask>,
     hiding: Option<u64>,
+    shortcut: Option<(u64, super::ShortcutLease)>,
 }
 
 #[derive(Debug)]
@@ -142,6 +143,7 @@ impl Default for Peek {
             surfaces: Surfaces::unplaced(),
             mask: None,
             hiding: None,
+            shortcut: None,
         }
     }
 }
@@ -182,6 +184,15 @@ impl Shell {
     }
 
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
+        self.surface_from_shortcut(event, now, None);
+    }
+
+    pub(super) fn surface_from_shortcut(
+        &mut self,
+        event: Event,
+        now: Instant,
+        lease: Option<super::ShortcutLease>,
+    ) {
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         let pixels = peek.mask.as_ref().and_then(|mask| mask.confirmed);
@@ -199,7 +210,12 @@ impl Shell {
         {
             return;
         }
+        let before = peek.surfaces.panel().map(|p| p.opening.id());
         let [native, waited, wake] = peek.surfaces.step(now, event);
+        let after = peek.surfaces.panel().map(|p| p.opening.id());
+        if before != after {
+            peek.shortcut = after.zip(lease);
+        }
         if !self.quit
             && !self.dock.settled()
             && let Some(mask) = &mut peek.mask
@@ -227,9 +243,18 @@ impl Shell {
                     debug_assert_eq!(ask.tab, Tab::Chat, "the existing field serves Chat only");
                     self.capture.revoke();
                     peek.hiding = None;
-                    TypingAsk::Open {
-                        opening: opening.id(),
-                        position,
+                    let opening = opening.id();
+                    if let Some((_, shortcut)) = peek.shortcut.filter(|(id, _)| *id == opening) {
+                        let Some(pair) = self.session.clone() else {
+                            continue;
+                        };
+                        TypingAsk::OpenShortcut {
+                            opening,
+                            position,
+                            shortcut: super::PairedLease(shortcut, pair),
+                        }
+                    } else {
+                        TypingAsk::Open { opening, position }
                     }
                 }
                 Effect::HidePanel { opening, restore } => {

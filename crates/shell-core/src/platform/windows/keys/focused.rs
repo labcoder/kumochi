@@ -32,12 +32,48 @@ use crate::input::{
 };
 use crate::platform::delivery::EventTime;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EscapeRoute {
+    Read,
+    WaitForControl,
+    Cancel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    AwaitingNeutral,
+    Reading,
+    WaitingForEscape,
+    Lost,
+}
+
+fn escape_route(
+    state: State,
+    slot: u16,
+    edge: Edge,
+    can_delegate: impl FnOnce() -> bool,
+) -> EscapeRoute {
+    match (state, slot, edge) {
+        (State::WaitingForEscape, 0x1, _) => EscapeRoute::WaitForControl,
+        (State::AwaitingNeutral, 0x1, Edge::Down) => {
+            if can_delegate() {
+                EscapeRoute::Read
+            } else {
+                EscapeRoute::Cancel
+            }
+        }
+        (State::Reading, 0x1, Edge::Down) if can_delegate() => EscapeRoute::WaitForControl,
+        (State::Reading, slot, _) if slot != 0x1 => EscapeRoute::Read,
+        (State::AwaitingNeutral, _, _) => EscapeRoute::Read,
+        _ => EscapeRoute::Cancel,
+    }
+}
+
 pub(super) struct Focused {
     owner: HWND,
     layout: HKL,
     origin: Cell<(u64, Instant)>,
-    active: Cell<bool>,
-    neutral: Cell<bool>,
+    state: Cell<State>,
     tell: Box<dyn Fn(Event, Instant)>,
 }
 
@@ -54,16 +90,20 @@ impl Keys {
         let Some(layout) = self.focused_layout(owner) else {
             return false;
         };
+        let state = if self.shortcut_neutral() {
+            State::Reading
+        } else {
+            State::AwaitingNeutral
+        };
         let focused = Rc::new(Focused {
             owner,
             layout,
             origin: Cell::new((crate::platform::keyboard_ticks(), Instant::now())),
-            active: Cell::new(true),
-            neutral: Cell::new(self.shortcut_neutral()),
+            state: Cell::new(state),
             tell: Box::new(tell),
         });
         self.focused.replace(Some(Rc::clone(&focused)));
-        if focused.neutral.get() {
+        if state == State::Reading {
             (focused.tell)(Event::Neutral, focused.origin.get().1);
         }
         true
@@ -131,7 +171,8 @@ impl Focused {
         physical: &RefCell<Physical>,
         now: Instant,
     ) {
-        if !self.active.get() || matches!(raw, Ok(None)) {
+        let state = self.state.get();
+        if state == State::Lost || matches!(raw, Ok(None)) {
             return;
         }
         let event = (|| {
@@ -143,19 +184,38 @@ impl Focused {
                 return None;
             }
             let slot = raw.MakeCode | (u16::from(u32::from(raw.Flags) & RI_KEY_E0 != 0) << 8);
-            if matches!(slot, 0x1 | 0x138) {
+            match escape_route(state, slot, edge, || {
+                (state == State::AwaitingNeutral
+                    || occurrence(
+                        self.origin.get(),
+                        queued_keyboard_tick(),
+                        crate::platform::keyboard_ticks(),
+                    )
+                    .is_some())
+                    && delegate_escape(&physical.borrow(), self.layout)
+            }) {
+                EscapeRoute::WaitForControl => {
+                    // The focused control owns plain Escape and returns focus; the raw copy
+                    // suspends this attempt without racing that notification.
+                    self.state.set(State::WaitingForEscape);
+                    return Some(None);
+                }
+                EscapeRoute::Cancel => return None,
+                EscapeRoute::Read => {}
+            }
+            if slot == 0x138 {
                 return None;
             }
             let vk = virtual_key(slot, self.layout)?;
-            if vk == VK_RMENU.0 || vk == 0x1B {
+            if vk == VK_RMENU.0 || (vk == 0x1B && slot != 0x1) {
                 return None;
             }
-            if !self.neutral.get() {
+            if state == State::AwaitingNeutral {
                 if physical.borrow().shortcut_held() == Some([None; 4])
                     && exact_async(&[])
                     && self.foreground_current()
                 {
-                    self.neutral.set(true);
+                    self.state.set(State::Reading);
                     self.origin.set((crate::platform::keyboard_ticks(), now));
                     (self.tell)(Event::Neutral, now);
                 }
@@ -204,7 +264,7 @@ impl Focused {
     }
 
     fn lost(&self, now: Instant) {
-        if self.active.replace(false) {
+        if self.state.replace(State::Lost) != State::Lost {
             (self.tell)(Event::Uncertain, now);
         }
     }
@@ -220,6 +280,60 @@ fn occurrence((after, origin): (u64, Instant), queued: u64, tick: u64) -> Option
         return None;
     }
     origin.checked_add(Duration::from_millis(queued - after))
+}
+
+fn delegate_escape(physical: &Physical, layout: HKL) -> bool {
+    physical.shortcut_held().is_some_and(|held| {
+        held.iter().flatten().all(|&(_, scan)| scan == 0x1)
+            && foreground_layout() == Some(layout)
+            && (exact_async(&[0x1B]) || exact_async(&[]))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn plain_escape_suspends_without_racing_the_control_and_modified_escape_cancels() {
+    assert_eq!(
+        escape_route(State::Reading, 0x1, Edge::Down, || true),
+        EscapeRoute::WaitForControl
+    );
+    assert_eq!(
+        escape_route(State::WaitingForEscape, 0x1, Edge::Up, || false),
+        EscapeRoute::WaitForControl
+    );
+    assert_eq!(
+        escape_route(State::WaitingForEscape, 0x1D, Edge::Down, || false),
+        EscapeRoute::Cancel
+    );
+    assert_eq!(
+        escape_route(State::Reading, 0x1, Edge::Down, || false),
+        EscapeRoute::Cancel
+    );
+    assert_eq!(
+        escape_route(State::Reading, 0x1D, Edge::Down, || false),
+        EscapeRoute::Read
+    );
+    assert_eq!(
+        escape_route(State::Lost, 0x1, Edge::Down, || true),
+        EscapeRoute::Cancel
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn escape_held_before_entry_does_not_wait_for_a_key_down_the_control_never_saw() {
+    assert_eq!(
+        escape_route(State::AwaitingNeutral, 0x1, Edge::Up, || true),
+        EscapeRoute::Read
+    );
+    assert_eq!(
+        escape_route(State::AwaitingNeutral, 0x1, Edge::Down, || true),
+        EscapeRoute::Read
+    );
+    assert_eq!(
+        escape_route(State::Reading, 0x1, Edge::Up, || true),
+        EscapeRoute::Cancel
+    );
 }
 
 #[cfg(test)]

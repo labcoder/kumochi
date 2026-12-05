@@ -19,7 +19,7 @@ use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys};
 use kumochi_shell_core::platform::presence::focus;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
-use super::binding;
+use super::{binding, shortcut};
 use crate::platform::shell::{KeyEffect, NativeEvent};
 
 /// The hold the dock's keys feed, one per UI thread for the process's life, so a rebuilt dock's
@@ -71,6 +71,11 @@ impl Hold {
         if self.lost.get() {
             return None;
         }
+        let permit = match shortcut::legacy() {
+            shortcut::Legacy::Active(permit) => Some(permit),
+            shortcut::Legacy::Suspended if event != Event::Reset => return None,
+            shortcut::Legacy::Unwired | shortcut::Legacy::Suspended => None,
+        };
         let mut presses = self.presses.get();
         presses.record(event, &at);
         let mut state = self.gesture.get();
@@ -107,7 +112,9 @@ impl Hold {
                     if generation.discard_unstarted().is_err() || !taken {
                         continue;
                     }
-                    KeyEffect::Recognized(gesture)
+                    permit.map_or(KeyEffect::Recognized(gesture), |serial| {
+                        KeyEffect::CheckedHold(serial, gesture)
+                    })
                 }
                 Intent::End { gesture, .. } => {
                     self.talk.borrow_mut().release();
@@ -118,7 +125,7 @@ impl Hold {
             self.send(NativeEvent::Keys { stamp, effect });
         }
         if delivery.effects.contains(&Some(Effect::OpenInput)) {
-            let effect = KeyEffect::OpenInput;
+            let effect = permit.map_or(KeyEffect::OpenInput, KeyEffect::CheckedOpen);
             self.send(NativeEvent::Keys { stamp, effect });
         }
         state.deadline()
@@ -175,7 +182,13 @@ impl KeysUi {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> bool {
-        self.keys.on_message(hwnd, message, wparam, lparam)
+        let before = self.keys.shortcut_epoch();
+        let handled = self.keys.on_message(hwnd, message, wparam, lparam);
+        if self.keys.shortcut_epoch() != before {
+            shortcut::invalidate();
+        }
+        shortcut::observe_neutral(&self.keys);
+        handled
     }
 
     /// Arms Raw Input on `proxy`, the dock's live proxy; a refusal fails the role for good.
@@ -185,6 +198,7 @@ impl KeysUi {
             move |event: Event, at: EventTime| hold.deliver(stamp, proxy, &keys, event, at);
         if dispatch::arm(proxy, &self.keys, Box::new(deliver)).is_ok() {
             self.armed.set(true);
+            shortcut::armed(&self.keys, proxy);
         } else {
             self.hold.send(NativeEvent::KeysLost);
             self.hold.lose();
@@ -198,6 +212,7 @@ impl KeysUi {
         self.hold
             .deliver(self.stamp, proxy, &keys, Event::Reset, reset);
         if self.armed.get() {
+            shortcut::disarm();
             dispatch::disarm(proxy, &self.keys);
         }
     }

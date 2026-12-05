@@ -42,6 +42,7 @@ mod dock_view;
 )]
 mod fullscreen;
 mod keys;
+pub(super) mod shortcut;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
@@ -81,7 +82,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    effect, element_ref, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
+    effect, element_ref, global, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -90,6 +91,7 @@ use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
+use super::shortcut::Section as ShortcutSection;
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::ui::kumo::Preset;
@@ -139,6 +141,7 @@ impl Component for EmptyApp {
         let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
         let cleanups = watch_platform(link.clone(), natives.clone());
+        let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
@@ -205,6 +208,10 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
+                Next::Shortcut(next) => {
+                    shortcut::request(next.route);
+                    shortcut.set(next);
+                }
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => announce::post(&speech, said),
@@ -401,6 +408,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
     // Queued before the pump's first bind or placement makes the dock and its keys.
     let started = run_on_main_thread(move || {
         binding::watch(route.clone());
+        shortcut::wire(route.clone());
         dock::watch_cleanup(reports);
         let backdrop = backdrop::start(route.clone());
         fullscreen::start();
