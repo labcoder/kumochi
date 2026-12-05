@@ -6,6 +6,7 @@ use std::time::Instant;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
 
@@ -100,11 +101,39 @@ impl Shell {
         true
     }
 
-    /// Tray Settings… opens Settings, unless an erase holds the window.
-    pub(super) fn open_settings(&mut self) {
-        if !self.quit && self.page == Page::Hidden && !self.inert() {
-            self.show(Page::Settings);
-            self.issue_opening();
+    pub(super) fn open_settings(&mut self, mut target: Option<SettingsTarget>) {
+        if self.quit {
+            return;
+        }
+        match self.page {
+            Page::Hidden if self.inert() => return,
+            Page::Welcome(_) => return,
+            Page::Hidden => {
+                self.show(Page::Settings);
+                self.issue_opening();
+                target.get_or_insert(SettingsTarget::Section(Section::default()));
+            }
+            Page::Maintenance => target = None,
+            Page::Settings => {}
+        }
+        self.owed.push(Owed::Next(Next::RaiseApp {
+            window: self.window,
+            target,
+        }));
+    }
+
+    pub(super) fn appearance_pressed(&mut self, generation: u64, change: AppearanceChange) {
+        if self.prefs.view_generation() == Some(generation)
+            && !self.inert()
+            && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
+                || self.drawable == Backdrop::Blurred)
+            && let Some(session) = self
+                .session
+                .as_ref()
+                .filter(|s| s.open() && s.generation() == generation)
+        {
+            self.prefs
+                .apply_save(Save::Appearance(change), Some((&self.link, session)));
         }
     }
 
@@ -139,12 +168,9 @@ impl Shell {
             Press::Appearance { opening, change } => {
                 if self.page == Page::Settings
                     && self.opening == Some(opening)
-                    && !self.inert()
-                    && (change != AppearanceChange::Backdrop(Backdrop::Blurred)
-                        || self.drawable == Backdrop::Blurred)
+                    && let Some(generation) = self.prefs.view_generation()
                 {
-                    let pair = self.session.as_ref().map(|session| (&self.link, session));
-                    self.prefs.apply_save(Save::Appearance(change), pair);
+                    self.appearance_pressed(generation, change);
                 }
             }
             Press::Close { window } if window == self.window => match self.page {
@@ -206,8 +232,7 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         });
-        // A closed window needs nothing until it opens.
-        if self.page == Page::Hidden && self.screen.page == Page::Hidden {
+        if self.page == Page::Hidden && self.screen.page == Page::Hidden && self.panel().is_none() {
             return;
         }
         let retry = match self.offer {
@@ -233,7 +258,7 @@ impl Shell {
             }
             _ => Detail::default(),
         };
-        let appearance_ready = self.prefs.view_generation().is_some() && !self.inert();
+        let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
@@ -244,7 +269,7 @@ impl Shell {
             && old.window == self.window
             && old.assistant == assistant
             && old.welcome == welcome
-            && old.appearance_ready == appearance_ready
+            && old.appearance_generation == appearance_generation
             && old.appearance_error == appearance_error
         {
             return;
@@ -259,7 +284,7 @@ impl Shell {
             window: self.window,
             assistant: assistant.to_owned(),
             welcome,
-            appearance_ready,
+            appearance_generation,
             appearance_error,
         };
         self.screen = screen.clone();

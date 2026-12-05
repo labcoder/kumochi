@@ -740,6 +740,29 @@ padding above and below the line keeps the editor centred in its minimum 44-poin
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
 
+A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
+Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
+while he is ready. `presence::navigation::Navigation` holds the tab and Settings section;
+every opening starts on Chat with the cursor in the field. The tabs take no input, and Ctrl+,
+does nothing, until the opening is activated. Input admission ends when the opening starts to
+close. Arrowing onto a tab selects it and keeps focus on the tabs; a click, or Enter or Space
+on the selected tab, moves focus to the Chat field, the Tasks tab, or the current Settings
+section. Ctrl+, focuses that section even when Settings is already selected. Escape from
+the header, Settings controls or the field goes through the shell-core Escape decision; IME
+composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
+to close the panel and apply the opening's foreground-restore policy.
+Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
+the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
+panel. There is no task count or connection dot: neither has a source on this shell yet.
+
+The panel's 136-point Settings sidebar and the app window render the same section views.
+Either host can save Appearance through the profile settings authority. A panel save carries
+both the current activated panel's ticket and the generation whose settings were shown.
+Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
+nor confirms an erase.
+The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
+Settings updates from either host update the shared view without moving the foreground.
+
 A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
 can take foreground before it requests the context menu, so the adapter distinguishes that press
 from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
@@ -812,13 +835,16 @@ offers the same Open and Retry actions with localized names, as well as Position
 still requires its live offer. The tray callback receiver does not own the popup: either the
 confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.
 
-Chat's draft field is the only Tab stop. The expanded panel's eventual tree order is header,
-sections, content, then composer; it doesn't add stops for regions that haven't shipped.
+The header is first in the panel's focus tree; only the active body follows it. Chat has
+the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
+The selected tab label stays underlined when focus moves into the body; an outer ring
+marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed
 departure to another app closes without restoring. An activation change within Kumochi or an
-input-method interaction is not by itself evidence of departure.
+input-method interaction is not by itself evidence of departure. Escape considers owned runs,
+not passive task status; this shell does not start or cancel tasks.
 
 ## Capture exclusion
 
@@ -983,7 +1009,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
 maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
-opens Appearance and Settings → Privacy's "Your data" group; the panel has no Settings tab yet.
+opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-language-and-greeting)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
@@ -991,6 +1017,7 @@ onboarding. Erase remains disabled.
 ```mermaid
 stateDiagram-v2
     Hidden --> Settings: tray Settings…
+    Hidden --> Settings: panel Delete… opens Privacy
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1012,7 +1039,7 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- In the panel, **Delete…** only opens or raises the app window on Privacy. In the app window, **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
 - The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
