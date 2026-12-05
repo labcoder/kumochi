@@ -29,6 +29,56 @@ const ONE_DRAWN: Drawn = Drawn {
     unbuilt: 0,
 };
 
+#[test]
+fn a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy() {
+    in_child(
+        "a_lost_shader_queue_keeps_unretired_allocations_through_explicit_destroy",
+        || {
+            let (device, queue) = crate::stage::shader_device(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            });
+            let allocated = || {
+                device
+                    .generate_allocator_report()
+                    .expect("a Direct3D 12 allocator")
+                    .total_allocated_bytes
+            };
+            let before = allocated();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 65_536,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let mut watch = crate::stage::Watch::new(&device).expect("a live device");
+            let gate = watch.hold(&device);
+            queue.write_buffer(&buffer, 0, &[9, 5, 2, 7]);
+            queue.submit([]);
+            assert!(watch.mark());
+            assert_eq!(watch.reached(), Some(false));
+            gate.open();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while watch.reached() == Some(false) && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            // Only the test knows the copy finished: even the old allocator can safely release it.
+            assert_eq!(watch.reached(), Some(true));
+            let with_copy = allocated();
+            assert!(with_copy > before, "the copy owns GPU allocations");
+            crate::stage::remove(&device);
+            drop(queue);
+            assert_eq!(allocated(), with_copy, "loss is not retirement");
+            buffer.destroy();
+            assert_eq!(
+                allocated(),
+                with_copy,
+                "destroy transfers the raw allocation"
+            );
+        },
+    );
+}
+
 /// Runs `case` when this is the copy, or else runs test `name` alone in a copy and checks that
 /// exactly that one test ran and passed within the deadline. The parent holds the device lock
 /// while the copy runs, so device work takes turns.

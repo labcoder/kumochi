@@ -36,7 +36,7 @@ pub(crate) use platform::Timer;
 pub(crate) use platform::{Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{
-    Visual, Window, Woke, dispatch, join, leave, probe, read_source, refresh, wait,
+    Visual, Watch, Window, Woke, dispatch, join, leave, probe, read_source, refresh, remove, wait,
 };
 #[cfg(test)]
 pub(crate) use show::Geometry;

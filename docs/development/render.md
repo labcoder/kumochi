@@ -259,8 +259,8 @@ A pinned device (below) is retained for the process, never torn down. One lost a
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
 A pin can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists and then
-fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core forgets the
-submission's encoders and temporary resources instead of dropping them ("The carried
+fails to signal the fence (`dx12/mod.rs` 1611 to 1617), the carried wgpu-core tracks the
+submission's encoders and temporary resources as unfenced instead of dropping them ("The carried
 wgpu-core"), since the GPU may be running them. A configure that fails after Direct3D 12 made the
 swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
 1504 to 1533).
@@ -481,8 +481,8 @@ flowchart TD
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
   resource the frame uses stays held by its submission. That is what makes dropping the other
-  handles of a pinned device safe. `Queue`'s own drop retires without that check, so the pin
-  keeps one clone of the queue and a retained device's queue never drops.
+  handles of a pinned device safe. The pin keeps one clone of the queue. Other users which drop
+  the last queue handle are protected at that boundary too ("The carried wgpu-core").
 - **The owner of teardown.** `Gpu`'s own drop. A device is torn down only at proved rest, read
   first if it isn't yet (up to 2,000 reads a millisecond apart), so a removal after the read
   meets nothing in flight. One that is pinned, still holds a surface, or whose rest can't be
@@ -1017,15 +1017,22 @@ loss: `Device::maintain` marks the device invalid and returns the loss before it
 submission or releases a resource, handing the loss callback back to run once nothing is locked
 (a poll, a failed submission and a failed configure all run it). `Global::device_poll` answers
 that loss as a poll with nothing done, and a wait as a timeout, instead of an error wgpu treats
-as fatal. Upstream reads the fence as completion and frees the frame's resources while the
-device may still run them. On Direct3D 12, a submission that fails at the hal forgets its
-executions instead of freeing them and loses the device: the command lists run before the
-fence's signal, the one step that can fail, as a removal between the two makes it. Two gaps remain for other users of the copy, such as NativeShell's
-shader device: a `Queue` dropped on a removed device still waits, reads completion and retires
-everything it tracks, and a buffer map pending at the loss is never answered. Forgetting in that
-drop would keep a removed singleton device held, so its adapter would open no device again; a
-user needs a rest proof of its own, as the stage has. The stage never drops a retained device's
-queue (the pin holds a clone) and maps no buffer outside tests.
+as fatal. On Direct3D 12 the HAL executes the command lists before it signals the fence. If
+that signal fails, the executions stay in the lifetime tracker at the reserved removal value;
+even an explicit buffer or texture destroy can still find its submission.
+
+Dropping the last queue uses a finite fence reading covering the last successful submission,
+not a successful wait alone. A removal or an unfenced tail never runs completion processing.
+If submissions are still tracked, their raw queue, pending writes, lifetime tracker and device
+stay together until process exit. Resource destruction can still reach those lists after the
+public queue handle is gone: it transfers ownership instead of freeing the allocation under
+the GPU. If a live poll had already retired all submissions, nothing needs retaining. After all
+references (including the HAL adapter) drop, the default singleton can open again on the same
+adapter LUID. That is different from recovering while unproved work is retained: the default
+singleton cannot be reopened then. Last-queue teardown fails pending map and compaction
+requests without mapping anything, and drops work-done callbacks without calling them. A
+poll on a removed device whose queue stays alive still does not answer pending maps; the
+drawing stage maps no buffer outside tests.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the changes over, or
 dropping the copy once upstream has them.
 

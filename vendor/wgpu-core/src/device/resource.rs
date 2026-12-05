@@ -61,8 +61,9 @@ use crate::{
 };
 
 use super::{
-    queue::Queue, DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures,
-    ENTRYPOINT_FAILURE_ERROR, ZERO_BUFFER_SIZE,
+    queue::{Queue, QueueResources},
+    DeviceDescriptor, DeviceError, DeviceLostClosure, UserClosures, ENTRYPOINT_FAILURE_ERROR,
+    ZERO_BUFFER_SIZE,
 };
 
 #[cfg(supports_64bit_atomics)]
@@ -209,7 +210,7 @@ impl ExternalTextureParams {
 pub struct Device {
     raw: Box<dyn hal::DynDevice>,
     pub(crate) adapter: Arc<Adapter>,
-    pub(crate) queue: OnceCellOrLock<Weak<Queue>>,
+    queue: OnceCellOrLock<(Weak<Queue>, Weak<QueueResources>)>,
     pub(crate) zero_buffer: ManuallyDrop<Box<dyn hal::DynBuffer>>,
     pub(crate) empty_bgl: ManuallyDrop<Box<dyn hal::DynBindGroupLayout>>,
     /// The `label` from the descriptor used to create the resource.
@@ -339,6 +340,17 @@ impl Drop for Device {
 impl Device {
     pub(crate) fn raw(&self) -> &dyn hal::DynDevice {
         self.raw.as_ref()
+    }
+
+    pub(crate) fn completed_submission(
+        &self,
+        fence: &dyn hal::DynFence,
+    ) -> Result<hal::FenceValue, hal::DeviceError> {
+        // A removed Direct3D 12 device signals every fence to MAX, never a completion index.
+        match unsafe { self.raw().get_fence_value(fence) } {
+            Ok(hal::FenceValue::MAX) => Err(hal::DeviceError::Lost),
+            result => result,
+        }
     }
     pub(crate) fn require_features(&self, feature: wgt::Features) -> Result<(), MissingFeatures> {
         if self.features.contains(feature) {
@@ -609,7 +621,7 @@ impl Device {
 
         let params_buffer = self.default_external_texture_params_buffer.as_ref();
         let queue = self.get_queue().unwrap();
-        let mut pending_writes = queue.pending_writes.lock();
+        let mut pending_writes = queue.resources.pending_writes.lock();
 
         unsafe {
             pending_writes
@@ -769,11 +781,35 @@ impl Device {
     }
 
     pub fn get_queue(&self) -> Option<Arc<Queue>> {
-        self.queue.get().as_ref()?.upgrade()
+        self.queue.get()?.0.upgrade()
+    }
+
+    pub(crate) fn queue_resources(&self) -> Option<Arc<QueueResources>> {
+        self.queue.get()?.1.upgrade()
+    }
+
+    pub(crate) fn schedule_readback(
+        &self,
+        register: impl FnOnce(&mut super::life::LifetimeTracker, bool) -> Option<crate::SubmissionIndex>,
+    ) -> Option<crate::SubmissionIndex> {
+        if let Some(queue) = self.get_queue() {
+            return Some(register(&mut queue.lock_life(), true).unwrap_or(0));
+        }
+        // The last handle can be gone while its destructor is still waiting on this resource.
+        let resources = self.queue_resources()?;
+        let mut life = resources.life_tracker.lock();
+        if self.is_valid() {
+            register(&mut life, false)
+        } else {
+            None
+        }
     }
 
     pub fn set_queue(&self, queue: &Arc<Queue>) {
-        assert!(self.queue.set(Arc::downgrade(queue)).is_ok());
+        assert!(self
+            .queue
+            .set((Arc::downgrade(queue), Arc::downgrade(&queue.resources)))
+            .is_ok());
     }
 
     pub fn poll(
@@ -885,6 +921,10 @@ impl Device {
             // This error match is only about `DeviceErrors`. At this stage we do not care if
             // the wait succeeded or not, and the `Ok(bool)`` variant is ignored.
             if let Err(e) = wait_result {
+                if e == hal::DeviceError::Lost {
+                    self.lose_deferred(&mut user_closures, "the device was removed");
+                    return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
+                }
                 let hal_error: WaitIdleError = self.handle_hal_error(e).into();
                 return (user_closures, Err(hal_error));
             }
@@ -892,22 +932,17 @@ impl Device {
 
         // Get the currently finished submission index. This may be higher than the requested
         // wait, or it may be less than the requested wait if the wait failed.
-        let fence_value_result = unsafe { self.raw().get_fence_value(fence.as_ref()) };
-        let current_finished_submission = match fence_value_result {
+        let current_finished_submission = match self.completed_submission(fence.as_ref()) {
             Ok(fence_value) => fence_value,
+            Err(hal::DeviceError::Lost) => {
+                self.lose_deferred(&mut user_closures, "the device was removed");
+                return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
+            }
             Err(e) => {
                 let hal_error: WaitIdleError = self.handle_hal_error(e).into();
                 return (user_closures, Err(hal_error));
             }
         };
-
-        // A removed Direct3D 12 device reads its fence as `u64::MAX`, which no submission
-        // index is: that is a loss, never completion, so nothing is retired or released while
-        // the GPU (or the software renderer's threads) may still be running it.
-        if current_finished_submission == hal::FenceValue::MAX {
-            self.lose_deferred(&mut user_closures, "the device was removed");
-            return (user_closures, Err(WaitIdleError::Device(DeviceError::Lost)));
-        }
 
         // Maintain all finished submissions on the queue, updating the relevant user closures and
         // collecting if the queue is empty.
@@ -915,31 +950,16 @@ impl Device {
         // We don't use the result of the wait here, as we want to progress forward as far as
         // possible and the wait could have been for submissions that finished long ago.
         let mut queue_empty = false;
-        if let Some(queue) = self.get_queue() {
-            let queue_result = queue.maintain(current_finished_submission, &snatch_guard);
+        if let Some(resources) = self.queue_resources() {
+            let queue_result = resources.maintain(current_finished_submission, &snatch_guard);
             (
                 user_closures.submissions,
                 user_closures.mappings,
                 user_closures.blas_compact_ready,
                 queue_empty,
             ) = queue_result;
-            // DEADLOCK PREVENTION: We must drop `snatch_guard` before `queue` goes out of scope.
-            //
-            // `Queue::drop` acquires the snatch guard. If we still hold it when `queue` is dropped
-            // at the end of this block, we would deadlock. This can happen in the following
-            // scenario:
-            //
-            // - Thread A calls `Device::maintain` while Thread B holds the last strong ref to the
-            //   queue.
-            // - Thread A calls `self.get_queue()`, obtaining a new strong ref, and enters this
-            //   branch.
-            // - Thread B drops its strong ref, making Thread A's ref the last one.
-            // - When `queue` goes out of scope here, `Queue::drop` runs and tries to acquire the
-            //   snatch guard — but Thread A (this thread) still holds it, causing a deadlock.
-            drop(snatch_guard);
-        } else {
-            drop(snatch_guard);
-        };
+        }
+        drop(snatch_guard);
 
         // Based on the queue empty status, and the current finished submission index, determine
         // the result of the poll.
@@ -4881,11 +4901,19 @@ impl Device {
         submission_index: crate::SubmissionIndex,
     ) -> Result<(), DeviceError> {
         let fence = self.fence.read();
-        let last_done_index = unsafe { self.raw().get_fence_value(fence.as_ref()) }
-            .map_err(|e| self.handle_hal_error(e))?;
+        let last_done_index = self
+            .completed_submission(fence.as_ref())
+            .map_err(DeviceError::from_hal)?;
         if last_done_index < submission_index {
             unsafe { self.raw().wait(fence.as_ref(), submission_index, None) }
                 .map_err(|e| self.handle_hal_error(e))?;
+            if self
+                .completed_submission(fence.as_ref())
+                .map_err(DeviceError::from_hal)?
+                < submission_index
+            {
+                return Err(DeviceError::Lost);
+            }
             drop(fence);
             if let Some(queue) = self.get_queue() {
                 let closures = queue.lock_life().triage_submissions(submission_index);
