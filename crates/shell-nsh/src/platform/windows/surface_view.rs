@@ -439,8 +439,11 @@ mod tests {
         };
         let conversation = Conversation::new(chat::Chat::default());
         let state = ViewState::with_chat(conversation);
-        let panel = Header::mounted(Navigation::default());
-        let window = Header::mounted(Navigation::default());
+        let [panel, window] = [(); 2].map(|()| Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(false),
+            targets: None,
+        });
         let panel_stamp = state.claim();
         let window_stamp = signal(None::<u64>);
         let a = panel.chat_mount(
