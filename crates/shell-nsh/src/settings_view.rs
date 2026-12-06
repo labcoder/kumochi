@@ -21,6 +21,7 @@ use crate::ui::theme::{LiveAppearance, Size};
 
 #[path = "connections_view.rs"]
 mod connections_view;
+use connections_view::Mode;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
@@ -168,12 +169,7 @@ pub(super) fn content(
                             .into_element()
                         }
                         Section::Connections => connections
-                            .section(
-                                settings,
-                                active,
-                                connect.clone(),
-                                connections_view::Mode::Settings,
-                            )
+                            .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
                         Section::Privacy => privacy(screen, delete.clone()).into_element(),
@@ -192,7 +188,7 @@ pub(super) fn welcome_connections(
         settings,
         active,
         send,
-        connections_view::Mode::Welcome,
+        Mode::Welcome,
     )
 }
 

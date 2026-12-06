@@ -318,7 +318,7 @@ fn greeting_saves_a_name_without_advancing_until_continue() {
 
 #[test]
 fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
-    use kumochi_protocol::message::OnboardingStep;
+    use kumochi_protocol::message::{ErrorKey, OnboardingStep};
 
     for (from, step) in [
         (OnboardingStep::Greeting, Welcome::Greeting),
@@ -348,9 +348,31 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
             );
             assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
             assert!(shell.screen.welcome.saving);
+            welcome_input(&mut shell, 1, WelcomeInput::Back);
+            press(&mut shell, Press::FinishLater { window: 1 });
+            assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+            assert_eq!(sent(&heard), []);
             let LinkEvent::Settings { mut view, .. } = fresh(1) else {
                 unreachable!("fixture settings");
             };
+            shell.apply(LinkEvent::Error {
+                generation: 1,
+                error: ErrorKey::SettingsRefused.into(),
+            });
+            shell.apply(LinkEvent::Settings {
+                generation: 1,
+                view: view.clone(),
+                answer: true,
+            });
+            shell.erase_screen();
+            assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+            assert!(!shell.screen.welcome.saving);
+            assert!(shell.screen.welcome.finish_error);
+            welcome_input(&mut shell, 1, WelcomeInput::Finish);
+            assert_eq!(
+                sent(&heard),
+                [ControlToBrain::Settings(SettingsOp::FinishOnboarding)]
+            );
             view.onboarded = true;
             shell.apply(LinkEvent::Settings {
                 generation: 1,
@@ -397,6 +419,87 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
             )]
         );
     }
+}
+
+#[test]
+fn welcome_keeps_your_name_until_the_save_succeeds() {
+    use kumochi_protocol::message::{ErrorKey, NameError, OnboardingStep, UserError, UserName};
+    use kumochi_shell_core::settings::Error;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let LinkEvent::Settings { mut view, .. } = fresh(1) else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::YourName;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: view.clone(),
+        answer: false,
+    });
+    shell.erase_screen();
+    sent(&heard);
+    let page = Page::Welcome(Welcome::YourName);
+
+    welcome_input(&mut shell, 1, WelcomeInput::Name("two\nlines".to_owned()));
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, page);
+    assert_eq!(
+        shell.screen.welcome.error,
+        Some(Error::Validation(NameError::NotOneLine))
+    );
+    assert_eq!(sent(&heard), []);
+
+    let name = UserName::new("Casey").expect("fixture name");
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    welcome_input(&mut shell, 1, WelcomeInput::Name(name.as_str().to_owned()));
+    welcome_input(&mut shell, 1, WelcomeInput::SaveName);
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, page);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetUserName(Some(
+            name.clone()
+        )))]
+    );
+    shell.apply(LinkEvent::Error {
+        generation: 1,
+        error: refused.clone(),
+    });
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: view.clone(),
+        answer: true,
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, page);
+    assert_eq!(shell.screen.welcome.error, Some(Error::Brain(refused)));
+    assert_eq!(sent(&heard), []);
+
+    welcome_input(&mut shell, 1, WelcomeInput::Name(name.as_str().to_owned()));
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, page);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetUserName(Some(
+            name.clone()
+        )))]
+    );
+    view.user_name = Some(name);
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Connect));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(OnboardingStep::YourName)
+        )]
+    );
 }
 
 fn press(shell: &mut Shell, press: Press) {

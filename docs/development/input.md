@@ -102,8 +102,8 @@ A plain Esc on the focused capture or practice control belongs to the UI. A fres
 after neutral suspends the attempt before another key can advance it; the focused Escape
 notification retires the attempt and restores the invoking button. Releasing Esc held on entry
 can establish neutral, but doesn't wait for a UI press that never arrived. A modified Escape
-cancels without claiming a key or restoring focus. Unmount and loss of focus always revoke the
-attempt.
+cancels without claiming a key or restoring focus. Unmount and loss of focus revoke the
+attempt, even if the focused pad has not yet received a route from the pump.
 
 Suspending the default also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving

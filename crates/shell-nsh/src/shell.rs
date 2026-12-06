@@ -22,7 +22,7 @@ use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutT
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
-use kumochi_shell_core::onboarding::{ThisRun, Welcome};
+use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -502,6 +502,7 @@ pub(crate) struct Shell {
     page: Page,
     onboarding_run: ThisRun,
     welcome_finish: welcome::FinishOffer,
+    welcome_name_advance: NameAdvance,
     /// What the root was last told the app window shows.
     screen: Screen,
     connections: connections::Mounted,
@@ -548,6 +549,7 @@ impl Shell {
             page: Page::Hidden,
             onboarding_run: ThisRun::Owed,
             welcome_finish: welcome::FinishOffer::Idle,
+            welcome_name_advance: NameAdvance::default(),
             screen: Screen::default(),
             connections: connections::Mounted::default(),
             consent: erase::Consent::SHIPPED,
@@ -1373,6 +1375,7 @@ impl Shell {
         }
         let act = match event {
             LinkEvent::Connected(session) => {
+                self.welcome_name_advance = NameAdvance::default();
                 if let Scenes::Refused(refuser) = &mut self.scenes {
                     refuser.connected(session.generation());
                 }
@@ -1386,6 +1389,7 @@ impl Shell {
                 open.then_some(Act::Opened)
             }
             LinkEvent::State(state) => {
+                self.welcome_name_advance = NameAdvance::default();
                 self.session = None;
                 self.forget_scenes();
                 self.prefs.disconnected();

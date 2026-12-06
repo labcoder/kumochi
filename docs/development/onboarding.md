@@ -8,8 +8,9 @@ dock, then asks for the user's name, an account connection and the shortcut.
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
 on the first incomplete page: Language, Greeting, Your name, Connect, Shortcut, then Ready.
-English is the only language choice. Both name fields use the validated settings save and
-are read-only while a save is in flight. Connect uses the Settings rows, with no Disconnect
+English is the only language choice. Both name fields use the validated settings save.
+Continue waits for a pending name save and leaves a refused edit on its page. Connect uses
+the Settings rows, with no Disconnect
 authority and no new sign-in flow. Shortcut shares the focused editor and practice control;
 its screen notice does not enable capture in a build that cannot send it. Voice will go
 between Connect and Shortcut once its Settings section is available.
@@ -17,7 +18,8 @@ between Connect and Shortcut once its Settings section is available.
 Continue records progress through the brain's ordered settings queue; Back does not rewind
 the saved marker. A refused progress save may show the same step on the next launch. Finish
 later, Escape and window Close defer this process only, without marking onboarding finished.
-Only the Ready page sends Finish, and only an accepted `onboarded: true` view ends that flow.
+Only Ready sends Finish. Its footer waits for the save, reports refusals, and ends onboarding
+only on an accepted `onboarded: true` view. Closing the window cannot cancel an already sent save.
 An existing installation with `onboarded: true` bypasses it.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can

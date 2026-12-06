@@ -206,11 +206,40 @@ pub enum Leave {
     Land(Landing),
 }
 
+/// Forward navigation through an optional name waits for the field's save.
+#[derive(Debug, Default)]
+pub struct NameAdvance(Option<Field>);
+
+impl NameAdvance {
+    pub fn requested(&mut self, field: Option<Field>, settings: &Settings) -> bool {
+        let Some(field) = field else {
+            return true;
+        };
+        let state = settings.field(field);
+        if state.saving {
+            self.0 = Some(field);
+            return false;
+        }
+        !matches!(state.error, Some(Error::Validation(_) | Error::Offline))
+    }
+
+    pub fn settled(&mut self, settings: &Settings) -> bool {
+        let Some(field) = self.0 else {
+            return false;
+        };
+        let state = settings.field(field);
+        if state.saving {
+            return false;
+        }
+        self.0 = None;
+        state.error.is_none()
+    }
+}
+
 #[derive(Debug)]
 pub struct Onboarding {
     step: Step,
-    /// Go on once this field's save settles without an error.
-    awaiting: Option<Field>,
+    awaiting: NameAdvance,
     /// `FinishOnboarding` is queued and unanswered, and where to land when it's answered.
     finishing: Option<Landing>,
     /// The last finish couldn't be sent.
@@ -223,7 +252,7 @@ impl Onboarding {
     pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
         run.owes(view).then_some(Self {
             step: Step::resume(view.onboarding_from),
-            awaiting: None,
+            awaiting: NameAdvance::default(),
             finishing: None,
             unsent: false,
         })
@@ -255,18 +284,11 @@ impl Onboarding {
         if self.finishing.is_some() {
             return Next::Stay;
         }
-        let Some(field) = self.step.field() else {
-            return self.go_on();
-        };
-        let state = settings.field(field);
-        if state.saving {
-            self.awaiting = Some(field);
-            return Next::Stay;
+        if self.awaiting.requested(self.step.field(), settings) {
+            self.go_on()
+        } else {
+            Next::Stay
         }
-        if matches!(state.error, Some(Error::Validation(_) | Error::Offline)) {
-            return Next::Stay;
-        }
-        self.go_on()
     }
 
     /// A settings view or answer was applied, or the link dropped. An awaited save that settled
@@ -283,18 +305,10 @@ impl Onboarding {
         if !settings.finishing() {
             self.finishing = None;
         }
-        let Some(field) = self.awaiting else {
-            return Next::Stay;
-        };
-        let state = settings.field(field);
-        if state.saving {
-            return Next::Stay;
-        }
-        self.awaiting = None;
-        if state.error.is_some() {
-            Next::Stay
-        } else {
+        if self.awaiting.settled(settings) {
             self.go_on()
+        } else {
+            Next::Stay
         }
     }
 
@@ -327,7 +341,7 @@ impl Onboarding {
 
     /// The link dropped: no save or finish is awaited any more, and the step stays.
     pub(crate) fn disconnected(&mut self) {
-        self.awaiting = None;
+        self.awaiting = NameAdvance::default();
         self.finishing = None;
     }
 

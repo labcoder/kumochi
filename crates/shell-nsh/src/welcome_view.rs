@@ -25,7 +25,6 @@ pub(crate) struct Detail {
     pub(crate) notice: Option<Notice>,
     pub(crate) saving: bool,
     pub(crate) error: Option<Error>,
-    pub(crate) name: String,
     pub(crate) finish_error: bool,
 }
 
@@ -68,7 +67,7 @@ pub(super) fn welcome(
         }
     };
     let connect = tell.clone();
-    let finish_later = move || tell(Press::Close { window });
+    let finish_later = move || tell(Press::FinishLater { window });
     let escape = finish_later.clone();
     let field_escape = escape.clone();
     let dropdown_open = signal(false);
@@ -87,7 +86,7 @@ pub(super) fn welcome(
                 escape();
             }
         })
-        .child(progress_dots(step))
+        .child(progress_dots(step, &strings))
         .children((step != Welcome::Language).then(crate::ui::kumo::view::welcome_face))
         .child(title(step, screen, Rc::clone(&strings)))
         .child(
@@ -142,7 +141,14 @@ pub(super) fn welcome(
                     .into_element(),
             }),
         )
-        .child(navigation(step, screen, notice, send, finish_later))
+        .child(navigation(
+            step,
+            screen,
+            notice,
+            send,
+            finish_later,
+            &strings,
+        ))
 }
 
 fn title(step: Welcome, screen: Signal<Screen>, strings: Rc<Strings>) -> impl IntoElement {
@@ -166,16 +172,19 @@ fn navigation(
     notice: Option<Notice>,
     send: impl Fn(WelcomeInput) + Clone + 'static,
     finish_later: impl Fn() + 'static,
+    strings: &Strings,
 ) -> impl IntoElement {
-    let strings = Strings::english();
     let offline = move || screen.with(|s| s.welcome.generation.is_none());
     let ready = step == Welcome::Ready;
+    let finishing = move || ready && screen.with(|s| s.welcome.saving);
+    let blocked = move || offline() || finishing();
     let label = if ready {
         Text::OnboardingFinish
     } else {
         Text::OnboardingContinue
     };
     let next = element_ref();
+    let defer = element_ref();
     let focused = signal(false);
     let go = send.clone();
     view()
@@ -187,43 +196,45 @@ fn navigation(
             action(
                 strings.get(Text::OnboardingBack),
                 Kind::Plain,
-                offline,
+                blocked,
                 move || {
                     send(WelcomeInput::Back);
                 },
             )
         }))
-        .child(action(
-            strings.get(Text::OnboardingClose),
-            Kind::Plain,
-            || false,
-            finish_later,
-        ))
         .child(
             action(
-                strings.get(label),
-                Kind::Primary,
-                move || offline() || (ready && screen.with(|s| s.welcome.saving)),
-                move || {
-                    go(if ready {
-                        WelcomeInput::Finish
-                    } else {
-                        WelcomeInput::Continue
-                    });
-                },
+                strings.get(Text::OnboardingClose),
+                Kind::Plain,
+                finishing,
+                finish_later,
             )
+            .element_ref(&defer),
+        )
+        .child(
+            action(strings.get(label), Kind::Primary, blocked, move || {
+                go(if ready {
+                    WelcomeInput::Finish
+                } else {
+                    WelcomeInput::Continue
+                });
+            })
             .element_ref(&next)
             .accessibility_hint(notice.map(|notice| strings.get(receipt_text(notice)).into()))
             .on_layout(move |_: &Bounds<Points>| {
-                if step == Welcome::Language && !focused.get_untracked() && !offline() {
+                if step.field().is_none() && !focused.get_untracked() {
                     focused.set(true);
-                    next.focus();
+                    if blocked() {
+                        defer.focus();
+                    } else {
+                        next.focus();
+                    }
                 }
             }),
         )
 }
 
-fn progress_dots(step: Welcome) -> impl IntoElement {
+fn progress_dots(step: Welcome, strings: &Strings) -> impl IntoElement {
     let total = Welcome::Ready.recorded().progress() + 1;
     let current = step.recorded().progress();
     view()
@@ -231,7 +242,7 @@ fn progress_dots(step: Welcome) -> impl IntoElement {
         .items_center()
         .gap(px(6.0))
         .role(AccessibilityRole::Group)
-        .label(Strings::english().onboarding_progress(current + 1, total))
+        .label(strings.onboarding_progress(current + 1, total))
         .children((0..total).map(|i| {
             let current = i == current;
             view()
@@ -309,7 +320,7 @@ fn name_field(
 ) -> impl IntoElement {
     let editable =
         move || screen.with(|screen| screen.welcome.generation.is_some() && !screen.welcome.saving);
-    let name = computed(move || screen.with(|screen| screen.welcome.name.clone()));
+    let name = computed(move || screen.with(|screen| screen.welcome_name.clone()));
     let change = send.clone();
     let submit = send.clone();
     let feedback = computed(move || {
@@ -322,20 +333,20 @@ fn name_field(
             )
         })
     });
-    let (label, help) = if step == Welcome::Greeting {
-        (
-            strings.get(Text::AssistantName),
-            strings.get(Text::OnboardingGreetingHelp),
-        )
+    let label = if step == Welcome::Greeting {
+        strings.get(Text::AssistantName)
     } else {
-        (
-            strings.get(Text::OnboardingYourName),
-            strings.with_names(
-                Text::OnboardingUserHelp,
-                &screen.with(|s| s.assistant.clone()),
-            ),
-        )
+        strings.get(Text::OnboardingYourName)
     };
+    let help_strings = Rc::clone(strings);
+    let assistant = computed(move || screen.with(|s| s.assistant.clone()));
+    let help = dynamic(move || {
+        muted(if step == Welcome::Greeting {
+            help_strings.get(Text::OnboardingGreetingHelp)
+        } else {
+            help_strings.with_names(Text::OnboardingUserHelp, &assistant.get())
+        })
+    });
     let strings = Rc::clone(strings);
     view()
         .gap(px(8.0))
@@ -361,7 +372,7 @@ fn name_field(
                 .border_color(|| theme().input)
                 .focus_visible(focus_ring),
         )
-        .child(muted(help))
+        .child(help)
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)

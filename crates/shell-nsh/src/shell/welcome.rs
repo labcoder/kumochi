@@ -19,9 +19,11 @@ impl Shell {
         let Some(view) = self.prefs.view() else {
             return;
         };
-        if matches!(self.page, Page::Welcome(_)) {
+        if let Page::Welcome(step) = self.page {
             if view.onboarded {
                 self.leave_welcome(Exit::Close(Landing::Quiet));
+            } else if self.welcome_name_advance.settled(&self.prefs) {
+                self.advance_welcome(step);
             }
         } else if !self.inert()
             && let Some(step) = Welcome::begin(view, self.onboarding_run)
@@ -54,24 +56,20 @@ impl Shell {
             return;
         }
         match input {
-            WelcomeInput::Continue | WelcomeInput::Back => {
-                let next = if matches!(input, WelcomeInput::Continue) {
-                    step.next()
-                } else {
-                    step.previous()
-                };
-                if let Some(next) = next {
-                    if step == Welcome::Language {
-                        self.runs.left_welcome();
-                    }
+            WelcomeInput::Continue => {
+                let field = step.field();
+                if let Some(field) = field {
+                    self.save_welcome_name(field);
+                }
+                if self.welcome_name_advance.requested(field, &self.prefs) {
+                    self.advance_welcome(step);
+                }
+            }
+            WelcomeInput::Back => {
+                if let Some(next) = step.previous() {
                     if let Some(field) = step.field() {
                         self.save_welcome_name(field);
                         self.prefs.cancel(field);
-                    }
-                    if matches!(input, WelcomeInput::Continue)
-                        && let Some(send) = sender(&self.link, self.session.as_ref())
-                    {
-                        self.prefs.complete_onboarding_step(step.recorded(), send);
                     }
                     self.show(Page::Welcome(next));
                 }
@@ -99,6 +97,19 @@ impl Shell {
             }
             WelcomeInput::Finish => {}
         }
+    }
+
+    fn advance_welcome(&mut self, step: Welcome) {
+        let Some(next) = step.next() else {
+            return;
+        };
+        if step == Welcome::Language {
+            self.runs.left_welcome();
+        }
+        if let Some(send) = sender(&self.link, self.session.as_ref()) {
+            self.prefs.complete_onboarding_step(step.recorded(), send);
+        }
+        self.show(Page::Welcome(next));
     }
 
     pub(super) fn dismiss_welcome(&mut self) {

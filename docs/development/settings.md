@@ -404,7 +404,8 @@ the next successful settings write. Without a successful write, another launch m
 remember it after use. An unconfirmed write freezes settings writes until restart.
 `FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
-only when that is further than the stored one; completing `shortcut` changes nothing.
+only when that is further than the stored one; completing `shortcut` records Ready without
+finishing onboarding.
 
 **Voice settings** live in a `[voice]` table. `SetTalkBack`, `SetSttUnload` and `SetHoldToTalk` save
 `talk_back`, `stt_unload` and `hold_to_talk` through the same queue and atomic save as every other change, and
