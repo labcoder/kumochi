@@ -194,7 +194,7 @@ pub enum OnboardingStep {
     Language,
     /// The `NativeShell` introduction after choosing a language.
     Greeting,
-    /// The `NativeShell` voice choices, between the shortcut and the finish.
+    /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
     Voice,
 }
 
@@ -205,9 +205,9 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Shortcut),
-            Self::Shortcut => Some(Self::Voice),
-            Self::Voice => Some(Self::Ready),
+            Self::Accounts => Some(Self::Voice),
+            Self::Voice => Some(Self::Shortcut),
+            Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
             Self::Language => Some(Self::Greeting),
         }
@@ -221,8 +221,8 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Shortcut => 4,
-            Self::Voice => 5,
+            Self::Voice => 4,
+            Self::Shortcut => 5,
             Self::Ready => 6,
         }
     }

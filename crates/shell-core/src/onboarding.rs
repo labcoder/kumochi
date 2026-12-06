@@ -105,8 +105,8 @@ pub enum Welcome {
     Greeting,
     YourName,
     Connect,
-    Shortcut,
     Voice,
+    Shortcut,
     Ready,
 }
 
@@ -117,8 +117,8 @@ impl Welcome {
             OnboardingStep::Greeting => Self::Greeting,
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Connect,
-            OnboardingStep::Shortcut => Self::Shortcut,
             OnboardingStep::Voice => Self::Voice,
+            OnboardingStep::Shortcut => Self::Shortcut,
             OnboardingStep::Ready => Self::Ready,
         })
     }
@@ -128,9 +128,9 @@ impl Welcome {
             Self::Language => Some(Self::Greeting),
             Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Connect),
-            Self::Connect => Some(Self::Shortcut),
-            Self::Shortcut => Some(Self::Voice),
-            Self::Voice => Some(Self::Ready),
+            Self::Connect => Some(Self::Voice),
+            Self::Voice => Some(Self::Shortcut),
+            Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
         }
     }
@@ -141,9 +141,9 @@ impl Welcome {
             Self::Greeting => Some(Self::Language),
             Self::YourName => Some(Self::Greeting),
             Self::Connect => Some(Self::YourName),
-            Self::Shortcut => Some(Self::Connect),
-            Self::Voice => Some(Self::Shortcut),
-            Self::Ready => Some(Self::Voice),
+            Self::Voice => Some(Self::Connect),
+            Self::Shortcut => Some(Self::Voice),
+            Self::Ready => Some(Self::Shortcut),
         }
     }
 
@@ -153,8 +153,8 @@ impl Welcome {
             Self::Greeting => OnboardingStep::Greeting,
             Self::YourName => OnboardingStep::YourName,
             Self::Connect => OnboardingStep::Accounts,
-            Self::Shortcut => OnboardingStep::Shortcut,
             Self::Voice => OnboardingStep::Voice,
+            Self::Shortcut => OnboardingStep::Shortcut,
             Self::Ready => OnboardingStep::Ready,
         }
     }

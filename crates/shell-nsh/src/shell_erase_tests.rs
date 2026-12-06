@@ -324,8 +324,8 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::Greeting, Welcome::Greeting),
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
-        (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Voice, Welcome::Voice),
+        (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Ready, Welcome::Ready),
     ] {
         let (link, heard) = recording();
@@ -407,9 +407,9 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
         (OnboardingStep::Language, Welcome::Greeting),
         (OnboardingStep::Greeting, Welcome::YourName),
         (OnboardingStep::YourName, Welcome::Connect),
-        (OnboardingStep::Accounts, Welcome::Shortcut),
-        (OnboardingStep::Shortcut, Welcome::Voice),
-        (OnboardingStep::Voice, Welcome::Ready),
+        (OnboardingStep::Accounts, Welcome::Voice),
+        (OnboardingStep::Voice, Welcome::Shortcut),
+        (OnboardingStep::Shortcut, Welcome::Ready),
     ] {
         welcome_input(&mut shell, 1, WelcomeInput::Continue);
         assert_eq!(shell.screen.page, Page::Welcome(next));
@@ -1342,7 +1342,7 @@ fn leaving_welcome_voice_retires_its_microphone_check() {
     let privacy = microphone_check_ticket(&mut shell);
 
     welcome_input(&mut shell, 1, WelcomeInput::Continue);
-    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Shortcut));
     welcome_input(&mut shell, 1, WelcomeInput::Back);
     assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
     shell.owed.clear();

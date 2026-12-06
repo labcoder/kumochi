@@ -1671,13 +1671,9 @@ fn native_welcome_reopens_at_greeting_and_ready_without_finishing() {
             OnboardingStep::Accounts,
             "accounts",
         ),
-        (
-            OnboardingStep::Accounts,
-            OnboardingStep::Shortcut,
-            "shortcut",
-        ),
-        (OnboardingStep::Shortcut, OnboardingStep::Voice, "voice"),
-        (OnboardingStep::Voice, OnboardingStep::Ready, "ready"),
+        (OnboardingStep::Accounts, OnboardingStep::Voice, "voice"),
+        (OnboardingStep::Voice, OnboardingStep::Shortcut, "shortcut"),
+        (OnboardingStep::Shortcut, OnboardingStep::Ready, "ready"),
     ] {
         apply(&mut config, SettingsOp::CompleteOnboardingStep(completed));
         assert_eq!(saved(&path)["onboarding_from"].as_str(), Some(value));

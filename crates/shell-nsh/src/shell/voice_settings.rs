@@ -504,7 +504,7 @@ mod tests {
         shell.sample.request = 1;
         shell.sample.view.active = true;
         shell.owed.clear();
-        shell.show(Page::Welcome(Welcome::Ready));
+        shell.show(Page::Welcome(Welcome::Shortcut));
         assert!(shell.sample_view().stopping);
         assert!(matches!(
             shell.owed.pop(),
