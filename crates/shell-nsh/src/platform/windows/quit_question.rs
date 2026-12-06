@@ -11,8 +11,8 @@ use nsh_core::JsonValue;
 use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
-    ComponentBuilder, Element, IntoElement, Owner, ParentElement, Signal, Styled, effect,
-    element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
+    ComponentBuilder, Element, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled,
+    effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
 use super::{APP_SHOWN_BY, binding};
@@ -195,11 +195,8 @@ impl QuitQuestion {
         drop(self.natives.try_send(NativeEvent::Tray(reply)));
     }
 
-    fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
-        let strings = Strings::english();
-        let window = current_window();
-        let adopted = window.clone();
-        let cancel = element_ref();
+    /// Readies the shown question and gives Cancel the keyboard once Windows focuses the window.
+    fn take_keyboard(self: &Rc<Self>, ticket: Ticket, window: WindowRef, cancel: ElementRef) {
         let this = Rc::clone(self);
         // Windows may refuse the question the foreground; a shown question still answers.
         let (asked, keyboard) = (Cell::new(false), Cell::new(false));
@@ -217,6 +214,14 @@ impl QuitQuestion {
                 cancel.focus();
             }
         });
+    }
+
+    fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
+        let strings = Strings::english();
+        let window = current_window();
+        let adopted = window.clone();
+        let cancel = element_ref();
+        self.take_keyboard(ticket, window, cancel);
         let escape = Rc::clone(self);
         on_key("escape", move |_| escape.answer(ticket, Decision::Cancel));
         let (cancelled, quitting) = (Rc::clone(self), Rc::clone(self));
