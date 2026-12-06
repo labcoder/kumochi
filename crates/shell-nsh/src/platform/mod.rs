@@ -64,9 +64,9 @@ pub(crate) use windows::{run, start};
 
 /// The shared shortcut section for a mounted Settings or Welcome opening.
 #[cfg(windows)]
-#[expect(dead_code, reason = "the two host mounts land independently")]
-pub(crate) fn shortcut_section(opening: u64) -> impl nsh_core::element::IntoElement {
-    windows::shortcut::section(opening)
+pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
+    use nsh_core::element::IntoElement as _;
+    windows::shortcut::section().into_element()
 }
 
 /// Off Windows there is no `NativeShell` backend here yet: the brain's 69 for unsupported, before

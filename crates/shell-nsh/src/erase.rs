@@ -24,6 +24,7 @@ use super::settings_view::{
     muted,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
+use crate::platform::shell::connections;
 use crate::ui::theme::Size;
 
 /// The app window's page; `Hidden` closes the window.
@@ -102,7 +103,7 @@ impl fmt::Debug for Screen {
 }
 
 /// What the user did in the app window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Press {
     /// An appearance choice from the current ordinary Settings opening.
     Appearance {
@@ -113,6 +114,10 @@ pub(crate) enum Press {
         opening: u64,
         generation: u64,
         press: VoicePress,
+    },
+    Connections {
+        window: u64,
+        input: connections::Input,
     },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
     Confirm { opening: u64, remove_models: bool },
@@ -329,15 +334,24 @@ pub(crate) fn content(
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
                     let refs = settings_view::section_refs();
-                    let voice = tell.clone();
-                    let save = move |generation, change| {
+                    let connect = tell.clone();
+                    let preference = move |generation, press| {
                         let opening = screen.with_untracked(|s| {
                             s.opening.filter(|_| {
                                 s.window == window && s.appearance_generation == Some(generation)
                             })
                         });
                         if let Some(opening) = opening {
-                            tell(Press::Appearance { opening, change });
+                            tell(match press {
+                                settings_view::PreferencePress::Appearance(change) => {
+                                    Press::Appearance { opening, change }
+                                }
+                                settings_view::PreferencePress::Voice(press) => Press::Voice {
+                                    opening,
+                                    generation,
+                                    press,
+                                },
+                            });
                         }
                     };
                     view()
@@ -357,18 +371,7 @@ pub(crate) fn content(
                                 section.set(target);
                                 settings_view::focus_section(refs, target);
                             },
-                            save,
-                            move |generation, press| {
-                                let opening = screen
-                                    .with_untracked(|s| s.opening.filter(|_| s.window == window));
-                                if let Some(opening) = opening {
-                                    voice(Press::Voice {
-                                        opening,
-                                        generation,
-                                        press,
-                                    });
-                                }
-                            },
+                            preference,
                             move || {
                                 consent.set(
                                     screen.with_untracked(|s| {
@@ -376,6 +379,10 @@ pub(crate) fn content(
                                     }),
                                 );
                             },
+                            (
+                                move || page.get() == Page::Settings,
+                                move |input| connect(Press::Connections { window, input }),
+                            ),
                         ))
                         .into_element()
                 }

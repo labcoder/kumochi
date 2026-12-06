@@ -10,6 +10,8 @@ pub enum Section {
     #[default]
     Appearance,
     Voice,
+    Connections,
+    Shortcut,
     Privacy,
 }
 

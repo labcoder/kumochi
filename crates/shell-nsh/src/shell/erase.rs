@@ -166,6 +166,9 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
+            Press::Connections { window, input } => {
+                self.connections_input(super::connections::Host::App(window), input, now);
+            }
             Press::Appearance { opening, change } => {
                 if self.page == Page::Settings
                     && self.opening == Some(opening)

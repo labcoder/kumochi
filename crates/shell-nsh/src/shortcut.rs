@@ -10,18 +10,19 @@ use kumochi_shell_core::input::shortcut::{
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, button, theme};
+use nsh_base::{ButtonElement, theme};
 use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
     element::{
-        AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive,
-        IntoElement, ParentElement, Signal, StyleRefinement, Styled, cleanup, dynamic, element_ref,
-        px, signal, text, view,
+        AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
+        ParentElement, Signal, Styled, cleanup, dynamic, element_ref, px, signal, text, view,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
 };
+
+use super::settings_view::{self, Kind, focus_ring};
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
@@ -111,6 +112,7 @@ pub(crate) fn section(
     press: impl Fn(u64, Action) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
+    let label = strings.get(Text::ShortcutSection);
     let pad = element_ref();
     let capture = element_ref();
     let practice = element_ref();
@@ -193,11 +195,13 @@ pub(crate) fn section(
     view()
         .element_ref(&area)
         .gap(px(8.0))
-        .child(text(strings.get(Text::ShortcutSection)).role(AccessibilityRole::Header))
-        .child(pad_view(model, pad, invoker, escape))
+        .text_color(|| theme().foreground)
+        .child(text(label.clone()).role(AccessibilityRole::Header))
+        .child(pad_view(model, pad, invoker, escape, label))
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .gap(px(8.0))
                 .children(invokers)
                 .children(writes),
@@ -205,14 +209,10 @@ pub(crate) fn section(
         .child(text(strings.get(Text::ShortcutPassThrough)).text_color(|| theme().muted_foreground))
 }
 
-fn action_button(label: String, disabled: impl Fn() -> bool + 'static) -> ButtonElement {
-    button()
-        .disabled(disabled)
+fn action_button(label: String, disabled: impl Fn() -> bool + Clone + 'static) -> ButtonElement {
+    settings_view::action_button(label, Kind::Plain, disabled)
         .px(px(12.0))
         .py(px(6.0))
-        .bg(|| theme().secondary)
-        .focus_visible(focus_ring)
-        .child(text(label).text_color(|| theme().foreground))
 }
 
 fn pad_view(
@@ -220,9 +220,12 @@ fn pad_view(
     pad: ElementRef,
     invoker: Signal<Option<ElementRef>>,
     escape: impl Fn(u64, Action) + 'static,
+    label: String,
 ) -> impl IntoElement {
     view()
         .element_ref(&pad)
+        .role(AccessibilityRole::Group)
+        .label(label)
         .focusable(true)
         .focus_visible(focus_ring)
         .capture_keys(move || {
@@ -251,13 +254,6 @@ fn pad_view(
             text(move || model.get().description())
                 .accessibility_live_region(|| LiveRegion::Polite),
         )
-}
-
-fn focus_ring(style: StyleRefinement) -> StyleRefinement {
-    style
-        .ring(px(2.0))
-        .ring_color(|| theme().ring)
-        .ring_offset(px(2.0))
 }
 
 impl Section {

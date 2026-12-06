@@ -3636,9 +3636,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                 role: Some(MenuRole::Copy),
                 label: String::new(),
                 enabled: selected,
-                action: Rc::new(move |_| {
+                action: Rc::new(move |surface| {
                     if let Some(text) = selected_text(&copy) {
-                        crate::system::set_clipboard_text(&text);
+                        crate::system::set_clipboard_text(surface.hwnd(), &text);
                     }
                 }),
             },
@@ -3695,7 +3695,7 @@ pub(crate) fn key(
     match event.vk {
         VK_C | VK_INSERT if ctrl => {
             if let Some(text) = selected_text(&view) {
-                crate::system::set_clipboard_text(&text);
+                crate::system::set_clipboard_text(surface.hwnd(), &text);
             }
         }
         VK_A if ctrl => {

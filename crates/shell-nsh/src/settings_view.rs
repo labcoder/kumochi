@@ -1,5 +1,7 @@
 //! Shared Settings sections. Hosts choose the destination, authenticate saves and handle Delete.
 
+use std::time::Instant;
+
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
@@ -7,33 +9,59 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, FontWeight, IntoElement,
-    ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, element_ref, px, scroll,
-    text, view, when,
+    AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
+    IntoElement, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, element_ref,
+    px, scroll, text, view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::erase::{Screen, row};
+use super::shell::connections::{Input, Projection};
 use crate::ui::theme::{LiveAppearance, Size};
 
+#[path = "connections_view.rs"]
+mod connections_view;
 #[path = "settings_view/voice.rs"]
 mod voice;
 pub(crate) use voice::{VoiceDisplay, VoicePress};
+
+pub(super) enum PreferencePress {
+    Appearance(AppearanceChange),
+    Voice(VoicePress),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
     pub(crate) appearance: LiveAppearance,
+    pub(crate) shortcut: fn() -> AnyElement,
+    pub(crate) connections: Signal<Projection>,
+    pub(crate) copy_failed: Signal<Option<Instant>>,
 }
 
-const SECTIONS: [(Section, Text); 4] = [
+impl Settings {
+    pub(crate) fn new(shortcut: fn() -> AnyElement) -> Self {
+        use nsh_core::element::signal;
+        Self {
+            screen: signal(Screen::default()),
+            appearance: LiveAppearance::new(),
+            shortcut,
+            connections: signal(Projection::default()),
+            copy_failed: signal(None),
+        }
+    }
+}
+
+pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
+
+const SECTIONS: [(Section, Text); 6] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
     (Section::Voice, Text::Voice),
+    (Section::Connections, Text::Connections),
+    (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
 ];
-
-pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
 pub(super) fn section_refs() -> SectionRefs {
     SECTIONS.map(|_| element_ref())
@@ -54,12 +82,24 @@ pub(super) fn content(
     section: impl Fn() -> Section + Copy + 'static,
     sidebar: (f32, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
-    save: impl Fn(u64, AppearanceChange) + Clone + 'static,
-    voice_press: impl Fn(u64, VoicePress) + Clone + 'static,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
+    (visible, connect): (
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn(Input) + Clone + 'static,
+    ),
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
-    let Settings { screen, appearance } = settings;
+    let Settings {
+        screen,
+        appearance,
+        shortcut,
+        ..
+    } = settings;
+    let selected_section = computed(section);
+    let active = move || visible() && section() == Section::Connections;
+    let connections = connections_view::Mount::new(active, connect.clone());
+    let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let strings = Strings::english();
     let sides = SECTIONS.into_iter().zip(refs).fold(
@@ -74,7 +114,7 @@ pub(super) fn content(
         |list, ((target, label), control)| {
             let label = strings.get(label);
             let select = select.clone();
-            let selected = move || section() == target;
+            let selected = move || selected_section.get() == target;
             list.child(
                 tab()
                     .element_ref(&control)
@@ -87,7 +127,7 @@ pub(super) fn content(
                     .px(px(12.0))
                     .py(px(8.0))
                     .bg(move || {
-                        if section() == target {
+                        if selected() {
                             theme().secondary
                         } else {
                             theme().background.opacity(0.0)
@@ -111,48 +151,50 @@ pub(super) fn content(
             scroll()
                 .flex_1()
                 .min_w(px(0.0))
-                .child(
-                    view()
-                        .px(px(4.0))
-                        .pb(px(12.0))
-                        .child(dynamic(move || match section() {
-                            Section::General => {
-                                let assistant = screen.with(|s| s.assistant.clone());
-                                view()
-                                    .gap(px(8.0))
-                                    .child(heading(
-                                        strings.get(Text::General),
-                                        Size::TextTitle,
-                                        Size::LeadingTitle,
-                                    ))
-                                    .child(muted(strings.get(Text::AssistantName)))
-                                    .child(body(assistant))
-                                    .into_element()
-                            }
-                            Section::Appearance => {
-                                let generation = displayed_generation.get();
-                                let save = save.clone();
-                                appearance_section(screen, appearance, move |change| {
-                                    if let Some(generation) = generation {
-                                        save(generation, change);
-                                    }
-                                })
+                .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
+                    match selected_section.get() {
+                        Section::General => {
+                            let assistant = screen.with(|s| s.assistant.clone());
+                            view()
+                                .gap(px(8.0))
+                                .child(heading(
+                                    strings.get(Text::General),
+                                    Size::TextTitle,
+                                    Size::LeadingTitle,
+                                ))
+                                .child(muted(strings.get(Text::AssistantName)))
+                                .child(body(assistant))
                                 .into_element()
-                            }
-                            Section::Voice => {
-                                let generation = displayed_generation.get();
-                                let voice_press = voice_press.clone();
-                                voice::content(screen, move |press| {
-                                    if let Some(generation) = generation {
-                                        voice_press(generation, press);
-                                    }
-                                })
-                                .into_element()
-                            }
-                            Section::Privacy => privacy(screen, delete.clone()).into_element(),
-                        })),
-                ),
+                        }
+                        Section::Appearance => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            appearance_section(screen, appearance, move |change| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Appearance(change));
+                                }
+                            })
+                            .into_element()
+                        }
+                        Section::Voice => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            voice::content(screen, move |press| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Voice(press));
+                                }
+                            })
+                            .into_element()
+                        }
+                        Section::Connections => connections
+                            .section(settings, active, connect.clone())
+                            .into_element(),
+                        Section::Shortcut => when(visible, shortcut).into_element(),
+                        Section::Privacy => privacy(screen, delete.clone()).into_element(),
+                    }
+                }))),
         )
+        .child(confirmation)
 }
 
 pub(super) fn length(size: Size, fallback: f32) -> f32 {
@@ -198,10 +240,17 @@ pub(super) fn action(
     disabled: impl Fn() -> bool + Clone + 'static,
     pressed: impl Fn() + 'static,
 ) -> ButtonElement {
+    action_button(label, kind, disabled).on_press(pressed)
+}
+
+pub(super) fn action_button(
+    label: String,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
     let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
     button()
         .disabled(disabled)
-        .on_press(pressed)
         .px(px(14.0))
         .py(px(8.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
