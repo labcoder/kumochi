@@ -143,9 +143,7 @@ impl Settings {
                 choice: self.hold_to_talk_choice(),
                 pending: self.hold_to_talk_pending(),
                 error: self.hold_to_talk_error(),
-                send_error: self
-                    .hold_to_talk_send_failed
-                    .then_some(Text::SettingsUnavailable),
+                send_error: self.hold_to_talk_send_error,
             },
             hearing_you,
             microphone: host.microphone,

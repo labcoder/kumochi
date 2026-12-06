@@ -112,8 +112,9 @@ impl Settings {
         if self.hold_to_talk_pending() || self.hold_to_talk_choice().is_none_or(|old| old == on) {
             return false;
         }
-        self.hold_to_talk_send_failed = !send(SettingsOp::SetHoldToTalk(on));
-        if self.hold_to_talk_send_failed {
+        self.hold_to_talk_send_error =
+            (!send(SettingsOp::SetHoldToTalk(on))).then_some(Text::SettingsUnavailable);
+        if self.hold_to_talk_send_error.is_some() {
             return false;
         }
         self.pending.push_back(Pending {
