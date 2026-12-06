@@ -432,7 +432,7 @@ impl Moves {
 #[derive(Debug)]
 pub struct Presenter {
     animator: Animator,
-    /// The accent when the state last changed, and when that was.
+    /// The accent when the state or the reply's mood last changed, and when that was.
     accent_from: Accent,
     changed_at: Option<Instant>,
     /// When the state last changed, which the face's ease counts from; a reply's mood alone
