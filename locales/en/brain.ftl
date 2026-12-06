@@ -16,3 +16,5 @@ screen-picture = The image is a screenshot of the user's screen, { $width } by {
 screen-pointed = While speaking, the user moved the mouse pointer, perhaps to show you something. The pink line on the image follows that movement. It was drawn on the image for you and is not on their screen. It lies inside the rectangle from ({ $left }, { $top }) to ({ $right }, { $bottom }), in image pixels, and its points gather most densely around ({ $x }, { $y }). Follow what the user says they mean first; the pointer is only a hint. When they ask what they are pointing at, the thing there is the likeliest answer, not where the line starts or everything it crosses.
 screen-picture-too-large = The screen was not included: its picture was too large.
 screen-display-changed = The screen was not included: the display changed while it was being captured.
+
+voice-preview = Hello, this is how I sound when I speak.

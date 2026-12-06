@@ -854,6 +854,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::MainChatCleared { .. }
             | ControlToShell::HistoryCleanupPending(_)
             | ControlToShell::ProfileErase { .. }
+            | ControlToShell::VoicePreview { .. }
             | ControlToShell::TurnRefused { .. }
             | ControlToShell::Settings { .. }
             | ControlToShell::SpokenRepliesDefaulted(_)
