@@ -15,8 +15,8 @@ use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll,
-    signal, text, view, when, window,
+    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic,
+    element_ref, px, scroll, signal, text, view, when, window,
 };
 
 use super::settings_view::{
@@ -306,9 +306,32 @@ pub(crate) fn content(
     // The opening the shown confirmation was made under; a new one from the pump closes it.
     let consent = signal(None::<u64>);
     let tell_page = tell.clone();
+    let stop_sample = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
+        .on_key_down(move |event: &nsh_core::KeyEvent| {
+            if event.key == "Escape"
+                && !event.repeat
+                && !event.default_prevented
+                && event.modifiers == nsh_core::keymap::Modifiers::default()
+                && page.get_untracked() == Page::Settings
+                && consent.get_untracked().is_none()
+                && let Some((opening, generation)) = screen.with_untracked(|s| {
+                    if s.voice.as_ref().is_some_and(VoiceDisplay::sample_active) {
+                        s.opening.zip(s.appearance_generation)
+                    } else {
+                        None
+                    }
+                })
+            {
+                stop_sample(Press::Voice {
+                    opening,
+                    generation,
+                    press: VoicePress::StopSample,
+                });
+            }
+        })
         .child(dynamic(move || {
             let tell = tell_page.clone();
             match page.get() {

@@ -532,6 +532,7 @@ pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent 
             show_screen: DEFAULT_SHOW_SCREEN,
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
+            microphone: None,
         },
         answer: false,
     }
@@ -682,6 +683,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
+            Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
         })
         .collect()
 }

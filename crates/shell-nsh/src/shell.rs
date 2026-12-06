@@ -114,6 +114,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/peek.rs"]
 mod peek;
+#[path = "shell/voice_settings.rs"]
+pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
 pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
@@ -161,6 +163,8 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
+    MicrophoneObserved(u64, voice_settings::Observation),
+    MicrophonePrivacy(u64, bool),
     Welcome {
         window: u64,
         generation: u64,
@@ -223,6 +227,8 @@ impl fmt::Debug for NativeEvent {
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
+            Self::MicrophoneObserved(..) => "MicrophoneObserved",
+            Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
@@ -393,6 +399,7 @@ pub(crate) enum Next {
     Screen(Screen),
     Connections(connections::Projection),
     CopyConnectionCode(connections::Challenge),
+    Microphone(voice_settings::Work),
     RaiseApp {
         window: u64,
         target: Option<SettingsTarget>,
@@ -483,6 +490,8 @@ pub(crate) struct Shell {
     copy: copy::Key<'static>,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
+    devices: voice_settings::Devices,
+    sample: voice_settings::Sample,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -535,6 +544,8 @@ impl Shell {
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
+            devices: voice_settings::Devices::default(),
+            sample: voice_settings::Sample::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             offer: Offer::None,
@@ -694,6 +705,14 @@ impl Shell {
             }
             NativeEvent::Connections(host, input) => {
                 self.connections_input(host, input, now);
+                None
+            }
+            NativeEvent::MicrophoneObserved(ticket, observation) => {
+                self.microphone_observed(ticket, observation);
+                None
+            }
+            NativeEvent::MicrophonePrivacy(ticket, opened) => {
+                self.microphone_privacy_result(ticket, opened);
                 None
             }
             NativeEvent::Shortcut(event) => {
@@ -1373,6 +1392,7 @@ impl Shell {
         }
         let act = match event {
             LinkEvent::Connected(session) => {
+                self.sample_disconnected();
                 if let Scenes::Refused(refuser) = &mut self.scenes {
                     refuser.connected(session.generation());
                 }
@@ -1386,6 +1406,7 @@ impl Shell {
                 open.then_some(Act::Opened)
             }
             LinkEvent::State(state) => {
+                self.sample_disconnected();
                 self.session = None;
                 self.forget_scenes();
                 self.prefs.disconnected();
@@ -1473,6 +1494,10 @@ impl Shell {
                     generation,
                     view,
                 );
+                None
+            }
+            LinkEvent::VoicePreview { request, state, .. } => {
+                self.sample_heard(request, state);
                 None
             }
             // The capture pass above settled these.
@@ -1925,14 +1950,14 @@ pub(crate) async fn retired<B: Future>(
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
-/// Starts the scene dropper, then the link on `Legacy` with no audio output announced, so the
-/// brain makes no speech for it. `None` when either can't start, and the pump asks for quit;
+/// Starts the scene dropper, then the link with the ordinary queued speaker. `None` when either
+/// can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started() -> (Option<LinkHandle>, Receiver<LinkEvent>) {
-    // Unbounded and always drained: a Legacy admission can poll a full receiver forever.
+    // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| link::prepare(sender, AudioSession::Legacy, Narration::Plain))
+        .and_then(|()| link::prepare(sender, AudioSession::QueuedRequired, Narration::Plain))
         .and_then(|(link, start)| start.spawn(|_| DrawingText::default()).map(|()| link))
         .ok();
     (link, events)

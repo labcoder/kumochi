@@ -93,6 +93,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::RaiseApp { .. } => "raise app",
         Next::Shortcut(_) => "shortcut",
         Next::Appearance(_) => "appearance",
+        Next::Microphone(_) => "microphone settings",
     }
 }
 

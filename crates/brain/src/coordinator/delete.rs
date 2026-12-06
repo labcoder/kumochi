@@ -134,6 +134,7 @@ impl Coordinator {
             return;
         }
         if self.admits(thread)
+            && !self.preview_busy()
             && !text.trim().is_empty()
             && self.replacement_for(thread) == working
             && (working.is_none() || turn == self.turns_read)

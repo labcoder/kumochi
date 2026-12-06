@@ -74,12 +74,57 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         show_screen: false,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
+        microphone: None,
     };
     let on = SettingsView {
         talk_back: true,
         ..off.clone()
     };
     (off, on)
+}
+
+#[test]
+fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired() {
+    use super::{CONTROL_ENDED, DATA_ENDED};
+    use kumochi_protocol::message::VoicePreviewState;
+
+    let owner = silent_owner();
+    assert!(owner.try_preview_ready(7));
+    assert!(!owner.queued_preview(8, 1, true, || true));
+    assert!(owner.queued_preview(7, 1, true, || true));
+    assert!(!owner.queued_turn(7, Some(1), || true));
+    assert!(!owner.queued_preview(7, 2, true, || true));
+    assert!(!owner.queued_preview(7, 2, false, || true));
+    assert!(owner.queued_preview(7, 1, false, || true));
+    assert!(!owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    {
+        let mut state = owner.lock();
+        let (_, queued) = state
+            .speech_queue(7)
+            .expect("explicit preview can speak while off");
+        let mut active = bound(LOCAL_QUIET);
+        active.preview = true;
+        active.delivery = None;
+        queued.preview.as_mut().unwrap().run = Some(active.id);
+        queued.active = Some(active);
+    }
+    assert!(!owner.preview_finished(7, 2, VoicePreviewState::Finished));
+    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    assert!(!owner.try_preview_ready(7));
+    assert!(owner.end_queued_run(7, RunId(1)));
+    let mut state = owner.lock();
+    let (_, queued) = state.queue(7).unwrap();
+    let active = queued.active.as_ref().unwrap();
+    assert_eq!(
+        active.proof.load(Ordering::Acquire) & (CONTROL_ENDED | DATA_ENDED),
+        CONTROL_ENDED | DATA_ENDED
+    );
+    assert!(
+        !queued.preview_ready(),
+        "local quiet is not a queued receipt"
+    );
+    active.proof.fetch_or(RECEIPT_QUEUED, Ordering::Release);
+    assert!(queued.preview_ready());
 }
 
 #[test]
@@ -156,6 +201,7 @@ fn a_speaking_hold_needs_the_previous_runs_queued_receipt_not_its_local_quiet() 
     let proof = Arc::new(AtomicU8::new(LOCAL_QUIET));
     owner.active = Some(Active {
         id: RunId(1),
+        preview: false,
         input: None,
         proof: Arc::clone(&proof),
         delivery: None,
@@ -215,6 +261,7 @@ fn narrated() -> OutputOwner {
 fn bound(proof: u8) -> Active {
     Active {
         id: RunId(1),
+        preview: false,
         input: None,
         proof: Arc::new(AtomicU8::new(proof)),
         delivery: Some(Delivery::default()),

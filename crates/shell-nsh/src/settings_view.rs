@@ -10,8 +10,8 @@ use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
-    IntoElement, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, element_ref,
-    px, scroll, text, view, when,
+    IntoElement, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, effect,
+    element_ref, px, scroll, text, view, when,
 };
 use nsh_core::geometry::Axis;
 
@@ -101,6 +101,18 @@ pub(super) fn content(
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    let recheck_microphone = preference.clone();
+    effect(move || {
+        if visible()
+            && section() == Section::Voice
+            && let Some(generation) = displayed_generation.get()
+        {
+            recheck_microphone(
+                generation,
+                PreferencePress::Voice(VoicePress::RefreshMicrophone),
+            );
+        }
+    });
     let strings = Strings::english();
     let sides = SECTIONS.into_iter().zip(refs).fold(
         tabs()
@@ -180,7 +192,10 @@ pub(super) fn content(
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
                             voice::content(screen, move |press| {
-                                if let Some(generation) = generation {
+                                if visible()
+                                    && section() == Section::Voice
+                                    && let Some(generation) = generation
+                                {
                                     preference(generation, PreferencePress::Voice(press));
                                 }
                             })

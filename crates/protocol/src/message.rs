@@ -62,7 +62,8 @@ pub use scenes::{
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
     DEFAULT_SHOW_SCREEN, DockEdge, DockPosition, KumoRate, Look, MAX_NAME_CHARS, MaxFrameRate,
-    NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
+    MicrophoneId, NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload,
+    UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
@@ -624,6 +625,24 @@ pub enum ControlToBrain {
         /// Also delete the downloaded speech models.
         remove_models: bool,
     },
+    /// Play or stop the fixed local Settings audition on this connection.
+    VoicePreview {
+        /// Nonzero, strictly increasing for Play; Stop repeats the current Play's number.
+        request: u32,
+        /// `true` requests playback, `false` stops it.
+        play: bool,
+    },
+}
+
+/// The state of one Settings audition, without a conversation or transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoicePreviewState {
+    /// The announced audio-only owner can accept queued speech frames.
+    Started(RunId),
+    /// All audio was played or stopped.
+    Finished,
+    /// The installed voice or output couldn't play.
+    Unavailable,
 }
 
 /// A main chat clear distinguishes the logical commit from removal of old disk copies.
@@ -942,6 +961,13 @@ pub enum ControlToShell {
         request: Option<u32>,
         /// Where the erase stands.
         state: EraseState,
+    },
+    /// The settings audition's audio-only run or its terminal result.
+    VoicePreview {
+        /// The Play request on this connection.
+        request: u32,
+        /// Playback admission or terminal state.
+        state: VoicePreviewState,
     },
 }
 
@@ -1318,6 +1344,34 @@ mod tests {
         ThreadRow,
     };
     use crate::frame::{self, HEADER_LEN, Pipe};
+
+    #[test]
+    fn voice_preview_appends_content_free_play_stop_and_output_state() {
+        use super::VoicePreviewState;
+
+        for (play, byte) in [(true, 1), (false, 0)] {
+            let msg = ControlToBrain::VoicePreview { request: 7, play };
+            let bytes = frame::encode(&msg, Pipe::Control).unwrap();
+            assert_eq!(&bytes[HEADER_LEN..], &[43, 7, byte]);
+            assert_eq!(
+                frame::read(&mut bytes.as_slice(), Pipe::Control).unwrap(),
+                Some(msg)
+            );
+        }
+        for (state, tail) in [
+            (VoicePreviewState::Started(RunId(9)), &[0, 9][..]),
+            (VoicePreviewState::Finished, &[1][..]),
+            (VoicePreviewState::Unavailable, &[2][..]),
+        ] {
+            let msg = ControlToShell::VoicePreview { request: 7, state };
+            let bytes = frame::encode(&msg, Pipe::Control).unwrap();
+            assert_eq!(&bytes[HEADER_LEN..], [&[45, 7][..], tail].concat());
+            assert_eq!(
+                frame::read(&mut bytes.as_slice(), Pipe::Control).unwrap(),
+                Some(msg)
+            );
+        }
+    }
 
     /// Hello and mismatch stay readable before the paired-build check; Welcome retains its
     /// tag and carries the reserved issue epoch.

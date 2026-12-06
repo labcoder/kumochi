@@ -5,7 +5,9 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::message::{ControlToBrain, Narration, RunOrigin, SegmentId, SettingsView};
+use kumochi_protocol::message::{
+    ControlToBrain, Narration, RunOrigin, SegmentId, SettingsView, VoicePreviewState,
+};
 
 use super::{
     Arc, Denied, Ordering, Output, OutputGeneration, OutputOwner, RunId, State, SyncSender,
@@ -92,7 +94,26 @@ pub(in crate::link) struct Queued {
     predecessor: Option<(RunId, Delivery, Option<Instant>)>,
     early_end: Option<RunId>,
     pending: Option<u32>,
+    preview: Option<Preview>,
     active: Option<Active>,
+}
+
+#[derive(Clone, Copy)]
+struct Preview {
+    request: u32,
+    run: Option<RunId>,
+    stopping: bool,
+}
+
+pub(in crate::link) enum BindingOrigin {
+    Run(RunOrigin),
+    Preview(u32),
+}
+
+impl From<RunOrigin> for BindingOrigin {
+    fn from(origin: RunOrigin) -> Self {
+        Self::Run(origin)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +145,7 @@ enum DeliveryTarget<'a> {
 
 struct Active {
     id: RunId,
+    preview: bool,
     input: Option<Input>,
     proof: Arc<AtomicU8>,
     delivery: Option<Delivery>,
@@ -156,6 +178,7 @@ impl Queued {
             predecessor: None,
             early_end: None,
             pending: None,
+            preview: None,
             active: None,
         }
     }
@@ -165,11 +188,24 @@ impl Queued {
     }
 
     fn owes_proof(&self, bit: u8) -> bool {
-        self.talk_back == Some(true)
+        self.active.as_ref().is_some_and(|run| {
+            (run.preview || self.talk_back == Some(true))
+                && run.proof.load(Ordering::Acquire) & bit == 0
+        })
+    }
+
+    fn preview_ready(&self) -> bool {
+        let ended = DATA_ENDED | CONTROL_ENDED;
+        self.narrated.is_none()
+            && self.ready()
+            && self.pending.is_none()
+            && self.preview.is_none()
+            && self.predecessor.is_none()
+            && !self.owes_proof(RECEIPT_QUEUED)
             && self
                 .active
                 .as_ref()
-                .is_some_and(|run| run.proof.load(Ordering::Acquire) & bit == 0)
+                .is_none_or(|run| run.proof.load(Ordering::Acquire) & ended == ended)
     }
 
     pub(super) fn close(&mut self) {
@@ -245,6 +281,7 @@ impl Queued {
         if (capturing && self.talk_back == Some(true))
             || !self.ready()
             || self.pending.is_some()
+            || self.preview.is_some()
             || self.predecessor.is_some()
             || run.is_some() && self.active.as_ref().map(|active| active.id) != run
         {
@@ -267,6 +304,7 @@ impl Queued {
             || self.show_screen.is_none()
             || self.closing.load(Ordering::Acquire)
             || self.pending.is_some()
+            || self.preview.is_some()
             || self.predecessor.is_some()
             || active.is_some_and(|active| active != run)
             || self.stopped > run
@@ -285,6 +323,7 @@ impl Queued {
     fn hold_ready(&self) -> bool {
         self.ready()
             && self.show_screen.is_some()
+            && self.preview.is_none()
             && !self.closing.load(Ordering::Acquire)
             && (self.talk_back == Some(false)
                 || self.pending.is_none()
@@ -350,12 +389,95 @@ impl State {
     }
 
     fn speech_queue(&mut self, session: u64) -> Option<(OutputGeneration, &mut Queued)> {
-        self.queue(session)
-            .filter(|(_, owner)| owner.talk_back == Some(true) && owner.ready())
+        self.queue(session).filter(|(_, owner)| {
+            owner.ready()
+                && (owner.talk_back == Some(true)
+                    || owner.preview.is_some()
+                    || owner.active.as_ref().is_some_and(|active| active.preview))
+        })
     }
 }
 
 impl OutputOwner {
+    pub(in crate::link) fn try_preview_ready(&self, session: u64) -> bool {
+        self.try_lock().is_ok_and(|mut state| {
+            state.inhibit.is_none()
+                && state
+                    .queue(session)
+                    .is_some_and(|(_, owner)| owner.preview_ready())
+        })
+    }
+
+    pub(in crate::link) fn queued_preview(
+        &self,
+        session: u64,
+        request: u32,
+        play: bool,
+        send: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut state = self.lock();
+        let captured = state.inhibit.is_some();
+        let Some((_, owner)) = state.queue(session) else {
+            return false;
+        };
+        if play {
+            if request == 0 || captured || !owner.preview_ready() || !send() {
+                return false;
+            }
+            owner.preview = Some(Preview {
+                request,
+                run: None,
+                stopping: false,
+            });
+            true
+        } else {
+            let Some(preview) = owner
+                .preview
+                .as_mut()
+                .filter(|p| p.request == request && !p.stopping)
+            else {
+                return false;
+            };
+            if !send() {
+                return false;
+            }
+            preview.stopping = true;
+            if let Some(run) = preview.run {
+                let _accepted = owner.stop(run);
+            }
+            true
+        }
+    }
+
+    pub(in crate::link) fn preview_finished(
+        &self,
+        session: u64,
+        request: u32,
+        result: VoicePreviewState,
+    ) -> bool {
+        let mut state = self.lock();
+        let Some((_, owner)) = state.queue(session) else {
+            return false;
+        };
+        let Some(preview) = owner.preview.filter(|preview| preview.request == request) else {
+            return false;
+        };
+        if let Some(run) = preview.run {
+            let Some(active) = owner.active.as_mut().filter(|active| active.id == run) else {
+                return false;
+            };
+            active.proof.fetch_or(CONTROL_ENDED, Ordering::Release);
+            active
+                .run_end_by
+                .get_or_insert(Instant::now() + HANDSHAKE_TIMEOUT);
+        } else if result != VoicePreviewState::Unavailable {
+            return false;
+        }
+        owner.preview = None;
+        owner.wake();
+        true
+    }
+
     /// The run `session`'s native route is presenting, and when that evidence runs out.
     ///
     /// # Errors
@@ -562,6 +684,7 @@ impl OutputOwner {
         if inhibited
             || !owner.ready()
             || owner.pending.is_some()
+            || owner.preview.is_some()
             || owner.predecessor.is_some()
             || owner.owes_proof(RECEIPT_QUEUED)
             || owner
@@ -720,7 +843,7 @@ impl OutputOwner {
         &self,
         session: u64,
         run: RunId,
-        turn: RunOrigin,
+        origin: impl Into<BindingOrigin>,
         out: &Sender<ControlToBrain>,
         mut credit: impl FnMut(u32) + Send + 'static,
         shared: Weak<Shared>,
@@ -734,12 +857,21 @@ impl OutputOwner {
             }) else {
                 return false;
             };
-            let offered = match turn {
-                RunOrigin::Typed { turn } => owner.pending == Some(turn),
-                RunOrigin::Hold { .. } => {
+            let origin = origin.into();
+            let offered = match origin {
+                BindingOrigin::Run(RunOrigin::Typed { turn }) => owner.pending == Some(turn),
+                BindingOrigin::Run(RunOrigin::Hold { .. }) => {
                     owner.pending.is_none()
+                        && owner.preview.is_none()
                         && (owner.talk_back == Some(false)
                             || owner.narration_ended(Narrated::wait_idle))
+                }
+                BindingOrigin::Preview(request) => {
+                    owner.narrated.is_none()
+                        && owner.preview.is_some_and(|preview| {
+                            preview.request == request && preview.run.is_none()
+                        })
+                        && owner.active.as_ref().is_none_or(|active| active.id < run)
                 }
             };
             if !offered {
@@ -759,9 +891,17 @@ impl OutputOwner {
                 owner.early_end = None;
                 proof.fetch_or(DATA_ENDED, Ordering::Relaxed);
             }
-            let silent = owner.talk_back == Some(false);
+            let preview = matches!(origin, BindingOrigin::Preview(_));
+            if preview && let Some(preview) = owner.preview.as_mut() {
+                preview.run = Some(run);
+                if preview.stopping {
+                    owner.stopped = run;
+                }
+            }
+            let silent = !preview && owner.talk_back == Some(false);
             owner.active = Some(Active {
                 id: run,
+                preview,
                 input: None,
                 proof: Arc::clone(&proof),
                 delivery: (!silent && owner.narrated.is_some() && !ended).then(Delivery::default),
@@ -1067,10 +1207,11 @@ impl OutputOwner {
                 .predecessor
                 .as_ref()
                 .is_some_and(|(.., by)| overdue(*by))
-                || owner
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.delivery.is_some() && overdue(active.run_end_by))
+                || owner.active.as_ref().is_some_and(|active| {
+                    (active.delivery.is_some()
+                        || active.preview && active.proof.load(Ordering::Acquire) & DATA_ENDED == 0)
+                        && overdue(active.run_end_by)
+                })
         })
     }
 

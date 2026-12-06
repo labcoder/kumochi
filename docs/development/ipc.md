@@ -691,9 +691,16 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
+  Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
   an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain
   through the settings reply. This affects neither the control bootstrap nor any tap payload.
+- **Voice preview** appends `ControlToBrain::VoicePreview` (43) and its state
+  `ControlToShell::VoicePreview` (45). Play and Stop share a request number on the current
+  connection. The shell sends no text; the brain only accepts Play for Ready spoken replies and
+  a registered idle output. The transient ID then uses the same queued speech, `RunEnd`, and
+  quiet receipts, without a `RunState`, thread, or provider request.
 - **Errors** the user should see travel as `Error(UserError)`: a closed `ErrorKey` into the
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over

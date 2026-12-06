@@ -5,14 +5,15 @@ use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{checkbox, progress, radio, radio_group, theme};
+use nsh_base::{button, checkbox, progress, radio, radio_group, theme};
 use nsh_core::element::{
-    Accessible, ComponentBuilder, IntoElement, ParentElement, Signal, Styled, computed, dynamic,
-    px, text, view, when,
+    ComponentBuilder, IntoElement, ParentElement, Signal, Styled, computed, dynamic, px, text,
+    view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::super::erase::Screen;
+use super::super::shell::voice_settings::{MicrophoneView, Observation, SampleView};
 use super::{Kind, action, body, focus_ring, heading, length, muted};
 use crate::ui::theme::Size;
 
@@ -22,6 +23,11 @@ pub(crate) enum VoicePress {
     SpeakAnswers(bool),
     Idle(SttUnload),
     Model(VoiceIntent),
+    RefreshMicrophone,
+    Microphone { revision: u64, item: Option<usize> },
+    MicrophonePrivacy(u64),
+    PlaySample,
+    StopSample,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -75,25 +81,37 @@ pub(crate) struct VoiceDisplay {
     link_notice: Option<Text>,
     use_voice: Preference<bool>,
     hearing_you: Model,
-    microphone_notice: Option<Text>,
+    microphone: MicrophoneView,
     speak_answers: Preference<bool>,
     speak_restart_needed: bool,
     talking_back: Model,
+    sample: SampleView,
+    can_play: bool,
     idle: Preference<SttUnload>,
 }
 
-impl From<VoiceSection<'_>> for VoiceDisplay {
-    fn from(value: VoiceSection<'_>) -> Self {
+impl VoiceDisplay {
+    pub(crate) fn new(
+        value: VoiceSection<'_>,
+        microphone: MicrophoneView,
+        sample: SampleView,
+    ) -> Self {
         Self {
             link_notice: value.link_notice,
             use_voice: value.use_voice.into(),
             hearing_you: value.hearing_you.into(),
-            microphone_notice: value.microphone.notice(),
+            microphone,
             speak_answers: value.speak_answers.into(),
             speak_restart_needed: value.speak_restart_needed,
             talking_back: value.talking_back.into(),
+            sample,
+            can_play: value.can_play,
             idle: value.free_memory_when_idle.into(),
         }
+    }
+
+    pub(crate) fn sample_active(&self) -> bool {
+        self.sample.active
     }
 }
 
@@ -106,6 +124,8 @@ pub(super) fn content(
     let speak = press.clone();
     let hearing = press.clone();
     let talking = press.clone();
+    let mic = press.clone();
+    let sample = press.clone();
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
         .child(heading(
@@ -135,19 +155,7 @@ pub(super) fn content(
             |v| &v.hearing_you,
             hearing,
         ))
-        .child(
-            view()
-                .gap(px(4.0))
-                .child(body(strings.get(Text::VoiceMicrophone)))
-                .child(line(move || {
-                    screen.with(|s| {
-                        s.voice
-                            .as_ref()
-                            .and_then(|v| v.microphone_notice)
-                            .map(local)
-                    })
-                })),
-        )
+        .child(microphone(screen, mic))
         .child(toggle(
             Text::SpeakAnswersAloud,
             move || {
@@ -175,7 +183,164 @@ pub(super) fn content(
             |v| &v.talking_back,
             talking,
         ))
+        .child(preview(screen, sample))
         .child(idle(screen, press))
+}
+
+fn preview(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let status = move || {
+        screen.with(|s| {
+            s.voice
+                .as_ref()
+                .map(|v| (v.sample, v.can_play))
+                .unwrap_or_default()
+        })
+    };
+    let disabled = move || {
+        let (sample, can_play) = status();
+        if sample.active {
+            sample.stopping
+        } else {
+            !can_play
+        }
+    };
+    view()
+        .gap(px(6.0))
+        .child(body(local(Text::VoiceKumo)))
+        .child(
+            view()
+                .gap(px(8.0))
+                .child(muted(local(Text::VoiceJuniper)))
+                .child(
+                    button()
+                        .disabled(disabled)
+                        .focus_visible(focus_ring)
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
+                        .bg(move || {
+                            if disabled() {
+                                theme().muted
+                            } else {
+                                theme().secondary
+                            }
+                        })
+                        .on_press(move || {
+                            press(if status().0.active {
+                                VoicePress::StopSample
+                            } else {
+                                VoicePress::PlaySample
+                            })
+                        })
+                        .child(
+                            text(move || {
+                                local(if status().0.active {
+                                    Text::VoiceStopPreview
+                                } else {
+                                    Text::VoicePlay
+                                })
+                            })
+                            .text_color(move || {
+                                if disabled() {
+                                    theme().muted_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }),
+                        ),
+                ),
+        )
+        .child(line(move || {
+            status().0.failed.then(|| local(Text::VoicePreviewFailed))
+        }))
+}
+
+fn microphone(
+    screen: Signal<Screen>,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let label = local(Text::VoiceMicrophone);
+    let read = move || screen.with(|s| s.voice.as_ref().map(|v| v.microphone.clone()));
+    let inventory = computed(move || read().map(|mic| (mic.revision, mic.observed)));
+    let disabled = move || {
+        read().is_none_or(|mic| mic.busy) || screen.with(|s| s.appearance_generation.is_none())
+    };
+    view()
+        .gap(px(6.0))
+        .child(body(label.clone()))
+        .child(line(move || read()?.current().notice().map(local)))
+        .child(line(move || {
+            read()?
+                .failed
+                .then(|| local(Text::VoiceMicrophoneActionFailed))
+        }))
+        .child(line(move || {
+            let mic = read()?;
+            if let (Some(selected), Observation::Available { devices, .. }) =
+                (mic.selected, mic.observed)
+                && !devices.iter().any(|device| device.id == selected)
+            {
+                return Some(local(Text::VoiceMicrophoneSelectedUnavailable));
+            }
+            None
+        }))
+        .child(dynamic(move || match inventory.get() {
+            Some((revision, Observation::Available { devices, .. })) => {
+                let options = std::iter::once((None, local(Text::VoiceMicrophoneDefault), None))
+                    .chain(devices.iter().enumerate().map(|(i, device)| {
+                        (Some(i), device.name.clone(), Some(device.id.clone()))
+                    }));
+                radio_group()
+                    .accessibility_label(label.clone())
+                    .axis(Some(Axis::Vertical))
+                    .flex_col()
+                    .gap(px(6.0))
+                    .children(options.map(|(item, label, id)| {
+                        let press = press.clone();
+                        let checked = move || read().is_some_and(|mic| mic.selected == id);
+                        let checked_fill = checked.clone();
+                        let checked_text = checked.clone();
+                        radio()
+                            .checked(checked)
+                            .disabled(disabled)
+                            .focus_visible(focus_ring)
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .bg(move || {
+                                if checked_fill() {
+                                    theme().primary
+                                } else {
+                                    theme().secondary
+                                }
+                            })
+                            .on_change(move |_: &bool| {
+                                press(VoicePress::Microphone { revision, item })
+                            })
+                            .child(text(label).text_color(move || {
+                                if checked_text() {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().foreground
+                                }
+                            }))
+                    }))
+                    .into_element()
+            }
+            Some((revision, Observation::Blocked)) => {
+                let press = press.clone();
+                action(
+                    local(Text::VoiceMicrophoneOpenWindowsSettings),
+                    Kind::Plain,
+                    disabled,
+                    move || press(VoicePress::MicrophonePrivacy(revision)),
+                )
+                .into_element()
+            }
+            _ => view().into_element(),
+        }))
 }
 
 fn local(text: Text) -> String {

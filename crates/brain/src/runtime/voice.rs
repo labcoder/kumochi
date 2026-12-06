@@ -609,6 +609,18 @@ impl Brain {
         }
     }
 
+    pub(super) fn preview_sentence(&self) -> Option<String> {
+        if self.pump.is_none()
+            || !self
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.installer.ready(VoicePart::SpokenReplies))
+        {
+            return None;
+        }
+        crate::context::localized_line("voice-preview", None)
+    }
+
     /// A connection's voice view, after the reports that came while no shell was connected, then
     /// any Activate they queued.
     pub(super) fn voice_opened(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {

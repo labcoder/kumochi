@@ -14,8 +14,8 @@ use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, DockPosition, ErrorKey, MaxFrameRate,
-    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    MicrophoneId, OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning,
+    ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -45,6 +45,7 @@ const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
 const KUMO_RATE: &str = "kumo_rate";
 const VOICE: &str = "voice";
+const MICROPHONE: &str = "microphone";
 const TALK_BACK: &str = "talk_back";
 const STT_UNLOAD: &str = "stt_unload";
 const HOLD_TO_TALK: &str = "hold_to_talk";
@@ -507,6 +508,12 @@ impl Config {
             SettingsOp::SetShortcut(None) => {
                 table.remove(SHORTCUT);
             }
+            SettingsOp::SetMicrophone(Some(id)) => {
+                voice_mut(&mut table).insert(MICROPHONE.to_owned(), Value::String(id.into()));
+            }
+            SettingsOp::SetMicrophone(None) => {
+                voice_mut(&mut table).remove(MICROPHONE);
+            }
             SettingsOp::SetTalkBack(on) => {
                 voice_mut(&mut table).insert(TALK_BACK.to_owned(), Value::Boolean(on));
             }
@@ -828,6 +835,12 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         show_screen,
         shortcut: shortcut_of(table),
         appearance: appearance_of(table),
+        microphone: table
+            .get(VOICE)
+            .and_then(Value::as_table)
+            .and_then(|voice| voice.get(MICROPHONE))
+            .and_then(Value::as_str)
+            .and_then(|id| MicrophoneId::new(id).ok()),
     }
 }
 

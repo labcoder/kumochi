@@ -1,6 +1,6 @@
 //! The shared Settings → Voice section. Reads observations and offers commands; it does no I/O.
 
-use kumochi_protocol::message::{PartState, SttUnload, UserError};
+use kumochi_protocol::message::{MicrophoneId, PartState, SttUnload, UserError};
 use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
 
 use super::{Settings, VoiceAction, VoiceIntent};
@@ -15,11 +15,11 @@ pub struct VoiceHost<'a> {
     pub sample_available: bool,
 }
 
-#[derive(Clone, Copy)]
-pub struct MicrophoneDevice<'a> {
+#[derive(Clone, PartialEq, Eq)]
+pub struct MicrophoneDevice {
     /// A stable host device ID, not its display name or position in the list.
-    pub id: &'a str,
-    pub name: &'a str,
+    pub id: MicrophoneId,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -31,9 +31,11 @@ pub enum Microphone<'a> {
         windows_settings_available: bool,
     },
     Available {
-        devices: &'a [MicrophoneDevice<'a>],
+        devices: &'a [MicrophoneDevice],
         /// `None` selects the system default.
-        selected: Option<&'a str>,
+        selected: Option<&'a MicrophoneId>,
+        /// Desktop endpoint enumeration doesn't prove permission to open a stream.
+        access_unverified: bool,
     },
 }
 
@@ -43,6 +45,10 @@ impl Microphone<'_> {
             Self::Unknown => Some(Text::VoiceMicrophoneUnknown),
             Self::Unavailable => Some(Text::VoiceMicrophoneUnavailable),
             Self::Blocked { .. } => Some(Text::VoiceMicrophoneBlocked),
+            Self::Available {
+                access_unverified: true,
+                ..
+            } => Some(Text::VoiceMicrophoneUnknown),
             Self::Available { .. } => None,
         }
     }
@@ -50,7 +56,7 @@ impl Microphone<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VoicePlatformAction<'a> {
-    SetMicrophone(Option<&'a str>),
+    SetMicrophone(Option<&'a MicrophoneId>),
     OpenMicrophonePrivacy,
     PlayKumoVoice,
 }
@@ -98,8 +104,10 @@ impl VoiceSection<'_> {
         let offered = match (action, self.microphone) {
             (
                 VoicePlatformAction::SetMicrophone(next),
-                Microphone::Available { devices, selected },
-            ) => next != selected && next.is_none_or(|id| devices.iter().any(|mic| mic.id == id)),
+                Microphone::Available {
+                    devices, selected, ..
+                },
+            ) => next != selected && next.is_none_or(|id| devices.iter().any(|mic| &mic.id == id)),
             (
                 VoicePlatformAction::OpenMicrophonePrivacy,
                 Microphone::Blocked {

@@ -22,7 +22,7 @@ use kumochi_protocol::message::{
     DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
     Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
     RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewState,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -172,6 +172,11 @@ pub enum LinkEvent {
     Voice {
         generation: u64,
         view: kumochi_protocol::message::VoiceView,
+    },
+    VoicePreview {
+        generation: u64,
+        request: u32,
+        state: VoicePreviewState,
     },
     Connections {
         generation: u64,
@@ -970,9 +975,17 @@ impl Shared {
         message: ControlToBrain,
     ) -> bool {
         if !session.io.queued {
-            return self.queue_voice_control(out, message);
+            return !matches!(&message, ControlToBrain::VoicePreview { .. })
+                && self.queue_voice_control(out, message);
         }
         let generation = session.generation;
+        if let ControlToBrain::VoicePreview { request, play } = message {
+            return (!play || input.hold.is_none() && input.consent_answers == 0)
+                && self.output.queued_preview(generation, request, play, || {
+                    out.try_send(ControlToBrain::VoicePreview { request, play })
+                        .is_ok()
+                });
+        }
         if let ControlToBrain::Settings(op) = &message {
             let Some(answers) = input.settings_answers.checked_add(1) else {
                 return false;
@@ -1705,6 +1718,11 @@ impl LinkHandle {
                 queued
             })
             .unwrap_or(false)
+    }
+
+    /// Whether the ordinary queued output can admit a Settings audition without cutting other work.
+    pub fn voice_preview_available(&self, session: &Session) -> bool {
+        session.open() && self.shared.output.try_preview_ready(session.generation)
     }
 
     /// Offers the preference without interrupting a queued pair's work.
@@ -2850,6 +2868,39 @@ fn watch(
                 if events
                     .send_blocking(LinkEvent::Voice { generation, view })
                     .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::VoicePreview { request, state })) => {
+                let Some(credit) = queued else {
+                    return;
+                };
+                let accepted = match state {
+                    VoicePreviewState::Started(run) => {
+                        let credit = Arc::clone(credit);
+                        run.0 > 0
+                            && shared.output.bind_queued(
+                                generation,
+                                run,
+                                output::BindingOrigin::Preview(request),
+                                out,
+                                move |bytes| credit.grant(bytes),
+                                Arc::downgrade(shared),
+                            )
+                    }
+                    VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
+                        shared.output.preview_finished(generation, request, state)
+                    }
+                };
+                if !accepted
+                    || events
+                        .send_blocking(LinkEvent::VoicePreview {
+                            generation,
+                            request,
+                            state,
+                        })
+                        .is_err()
                 {
                     return;
                 }

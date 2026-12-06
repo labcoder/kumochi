@@ -5,6 +5,10 @@ in the roaming application data root (`Kumochi Dev` for debug builds, so a dev b
 touches an install).
 The shell shows them and asks for changes; it never reads the file.
 
+The optional `[voice] microphone` is the profile's last confirmed capture-endpoint ID.
+An absent key follows the system default; removing the override leaves other Voice
+preferences intact. Endpoint inventory, permission state and playback are not saved.
+
 On Windows, `platform::config_dir` asks the shared resolver for the roaming root. A release
 build reads `APPDATA` and requires an absolute path, just as the local data folder requires an
 absolute `LOCALAPPDATA`; missing, empty or relative roots never fall back to the working

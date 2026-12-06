@@ -237,14 +237,28 @@ peek or Chat is open, and this process under 0.2% of a core and 0.03 points of i
 Solid costs nothing measurable. Not measured: presents and missed refreshes (PresentMon needs
 rights the measuring session lacked), DWM's CPU, and the allocations above.
 
+## Voice settings
+
+The tray Settings window and the typing panel mount the same Voice rows. `Settings::voice_section`
+projects the current model status, progress and available operations; the pump checks the opening
+and connection again before sending a save. The microphone inventory and the audition are shared
+across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
+device rechecks it before sending the profile save. A pending or refused save does not change the
+confirmed selection.
+
+The output owner only accepts Play when it can start an audio-only run without replacing any
+other work. Stop or Escape revokes that sample through the same quiet path as ordinary speech.
+The Settings section never opens a capture stream. NativeShell will consume the saved microphone
+selection for capture when OSC-953 gives it a voice owner.
+
 ## The link and the pump
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
-threads. It uses `AudioSession::Legacy` and never announces an audio output, so the brain makes no
-speech for it, and it gives the empty text profile (`DrawingText::default()`); the drawing
-owner's profile (below) replaces it when drawings switch on. The event channel is
-unbounded and always drained, since a Legacy admission can poll a full receiver forever. The link
+threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`: the audio worker plays
+ordinary speech and the Settings audition, without binding speech to drawing steps. It gives the
+empty text profile (`DrawingText::default()`); the drawing owner's profile (below) replaces it
+when drawings switch on. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 

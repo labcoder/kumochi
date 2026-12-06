@@ -274,8 +274,15 @@ impl Shell {
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
-        let voice = Some(VoiceDisplay::from(
-            self.prefs.voice_section(VoiceHost::default()),
+        let microphone = self.microphone_view();
+        let voice = Some(VoiceDisplay::new(
+            self.prefs.voice_section(VoiceHost {
+                microphone: microphone.current(),
+                sample_available: self.sample_available(),
+                ..Default::default()
+            }),
+            microphone.clone(),
+            self.sample_view(),
         ));
         let old = &self.screen;
         if old.page == self.page
@@ -315,6 +322,30 @@ impl Shell {
     pub(super) fn voice_settings_pressed(&mut self, generation: u64, press: VoicePress) {
         if self.inert() || self.prefs.view_generation() != Some(generation) {
             return;
+        }
+        use super::voice_settings::MicPress;
+        match press {
+            VoicePress::RefreshMicrophone => {
+                self.microphone_pressed(generation, MicPress::Refresh);
+                return;
+            }
+            VoicePress::Microphone { revision, item } => {
+                self.microphone_pressed(generation, MicPress::Select { revision, item });
+                return;
+            }
+            VoicePress::MicrophonePrivacy(revision) => {
+                self.microphone_pressed(generation, MicPress::Privacy(revision));
+                return;
+            }
+            VoicePress::PlaySample => {
+                self.play_sample();
+                return;
+            }
+            VoicePress::StopSample => {
+                self.stop_sample();
+                return;
+            }
+            _ => {}
         }
         let section = self.prefs.voice_section(VoiceHost::default());
         let save = match press {

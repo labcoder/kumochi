@@ -1012,6 +1012,125 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
 }
 
 #[test]
+fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::MicrophoneId;
+    use kumochi_shell_core::settings::MicrophoneDevice;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    let id = MicrophoneId::new("endpoint-sentinel").unwrap();
+    let found = || Observation::Available {
+        devices: vec![MicrophoneDevice {
+            id: id.clone(),
+            name: "friendly-sentinel".into(),
+        }]
+        .into(),
+        access_unverified: true,
+    };
+    let choose = |shell: &mut Shell, intent| {
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: intent,
+            },
+        )
+    };
+    let latest_check = |shell: &mut Shell| {
+        shell
+            .owed
+            .drain(..)
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(ticket),
+                _ => None,
+            })
+            .unwrap()
+    };
+    choose(&mut shell, VoicePress::RefreshMicrophone);
+    let ticket = latest_check(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(ticket, found()),
+        Instant::now(),
+    );
+    let old = shell.microphone_view().revision;
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision: old,
+            item: Some(0),
+        },
+    );
+    let recheck = latest_check(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(recheck, Observation::Unavailable),
+        Instant::now(),
+    );
+    assert_eq!(shell.microphone_view().observed, Observation::Unavailable);
+    assert!(sent(&heard).is_empty());
+    assert!(shell.microphone_view().failed);
+
+    choose(&mut shell, VoicePress::RefreshMicrophone);
+    let ticket = latest_check(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(ticket, found()),
+        Instant::now(),
+    );
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision: old,
+            item: Some(0),
+        },
+    );
+    assert!(!shell.microphone_view().busy);
+    let revision = shell.microphone_view().revision;
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision,
+            item: Some(0),
+        },
+    );
+    let recheck = latest_check(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(recheck, found()),
+        Instant::now(),
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetMicrophone(Some(
+            id.clone()
+        )))]
+    );
+    assert_eq!(shell.microphone_view().selected, None);
+    assert!(shell.microphone_view().busy);
+    let mut answer = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings {
+        answer: reply,
+        view,
+        ..
+    } = &mut answer
+    else {
+        unreachable!("the fixture sends settings")
+    };
+    *reply = true;
+    view.microphone = Some(id.clone());
+    shell.apply(answer);
+    let view = shell.microphone_view();
+    assert_eq!(view.selected, Some(id));
+    assert!(!view.busy);
+    let diagnostics = format!("{shell:?}");
+    assert!(!diagnostics.contains("endpoint-sentinel"));
+    assert!(!diagnostics.contains("friendly-sentinel"));
+}
+
+#[test]
 fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);

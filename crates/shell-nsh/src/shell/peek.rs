@@ -297,6 +297,10 @@ impl Shell {
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
+                if self.panel().is_some_and(|panel| panel.opening.id() == id) && self.stop_sample()
+                {
+                    return;
+                }
                 let activity = Activity {
                     working: self.runs.stoppable().is_some(),
                     ..Activity::default()

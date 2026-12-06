@@ -194,6 +194,7 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         show_screen: false,
         shortcut: super::ShortcutView::Default,
         appearance: crate::message::AppearanceSettings::default(),
+        microphone: None,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);

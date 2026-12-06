@@ -495,10 +495,10 @@ impl ModelRequest {
                 screen_picture_line(width, height)
             }
             Screen::PictureNotIncluded(ScreenClass::TooLarge) => {
-                screen_line("screen-picture-too-large", None)
+                localized_line("screen-picture-too-large", None)
             }
             Screen::PictureNotIncluded(ScreenClass::Changed) => {
-                screen_line("screen-display-changed", None)
+                localized_line("screen-display-changed", None)
             }
             // A screen hold never closes with the last three, which describe one window.
             Screen::PictureNotIncluded(
@@ -506,9 +506,9 @@ impl ModelRequest {
                 | ScreenClass::NothingThere
                 | ScreenClass::CantShare
                 | ScreenClass::Unreadable,
-            ) => screen_line("screen-not-ready", None),
+            ) => localized_line("screen-not-ready", None),
             Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => {
-                screen_line("screen-model-cant-see", None)
+                localized_line("screen-model-cant-see", None)
             }
             Screen::Withdrawn => return Err(ImageRefused::Withdrawn),
         };
@@ -525,7 +525,9 @@ impl ModelRequest {
             ] {
                 args.set(name, value);
             }
-            lines.push(screen_line("screen-pointed", Some(&args)).ok_or(ImageRefused::Unbundled)?);
+            lines.push(
+                localized_line("screen-pointed", Some(&args)).ok_or(ImageRefused::Unbundled)?,
+            );
         }
         let after = match screen {
             Screen::Picture(image, ..) => {
@@ -685,12 +687,15 @@ pub(crate) fn screen_picture_line(width: u32, height: u32) -> Option<String> {
     args.set("width", width);
     args.set("height", height);
     args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-    screen_line("screen-picture", Some(&args))
+    localized_line("screen-picture", Some(&args))
 }
 
-/// A fixed developer line from `locales/en/brain.ftl`; `None` only if the bundled messages are
+/// A fixed line from `locales/en/brain.ftl`; `None` only if the bundled messages are
 /// broken.
-fn screen_line(id: &str, args: Option<&fluent_bundle::FluentArgs<'_>>) -> Option<String> {
+pub(crate) fn localized_line(
+    id: &str,
+    args: Option<&fluent_bundle::FluentArgs<'_>>,
+) -> Option<String> {
     let resource = fluent_bundle::FluentResource::try_new(
         include_str!("../../../../locales/en/brain.ftl").to_owned(),
     )

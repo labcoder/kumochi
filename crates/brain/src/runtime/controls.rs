@@ -267,6 +267,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::QueuedAudioReconnect(..)
         | ControlToBrain::Quitting
         | ControlToBrain::Settings(_)
+        | ControlToBrain::VoicePreview { .. }
         | ControlToBrain::AccountOp(_)
         | ControlToBrain::Connection(_)
         | ControlToBrain::Warm { .. } => None,
@@ -376,6 +377,18 @@ impl Brain {
             link.control(&ControlToShell::QueuedAudioRegistered(output))
                 .map_err(|Full| Ended::Lost)?;
             registration.set(Registration::Applied(output));
+            return Ok(None);
+        }
+        if let ControlToBrain::VoicePreview { request, play } = message {
+            let sentence = (play
+                && !self.erase_fenced()
+                && link.registration.is_some_and(|registration| {
+                    matches!(registration.get(), Registration::Applied(_))
+                }))
+            .then(|| self.preview_sentence())
+            .flatten();
+            let effects = self.coordinator.preview_request(request, play, sentence);
+            self.apply(effects, Some(link))?;
             return Ok(None);
         }
         let hold = self.hold_control(&message, link);
