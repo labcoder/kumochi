@@ -85,6 +85,8 @@ fn separator(ch: char) -> bool {
     ch.is_whitespace() || ".!,".contains(ch)
 }
 
+// shortcut: English-only, a handful of openers, Neutral otherwise; use a model-supplied mood
+// or a locale-backed list when multilingual replies land.
 fn classify(text: &str) -> ReplyMood {
     let text = text.trim();
     if text.ends_with('?') {
