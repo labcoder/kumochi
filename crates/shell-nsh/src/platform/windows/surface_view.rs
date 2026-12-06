@@ -118,12 +118,19 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+#[derive(Clone, Copy)]
+enum HostKind {
+    Panel,
+    Window,
+}
+
 fn host_controls(
-    floating: bool,
+    host: HostKind,
     header: Header,
     state: ViewState,
     press: impl Fn(ViewPress) + 'static,
 ) -> (impl IntoElement, impl IntoElement) {
+    let floating = matches!(host, HostKind::Window);
     let Header {
         navigation,
         admitted,
@@ -192,7 +199,11 @@ impl Mount {
                 .map(Mood::word)
         };
         let inactive = move |tab| navigation.get().tab() != tab;
-        let floating = window.is_some();
+        let host = if window.is_some() {
+            HostKind::Window
+        } else {
+            HostKind::Panel
+        };
         let wide = nsh_core::element::computed(move || {
             window
                 .as_ref()
@@ -243,7 +254,7 @@ impl Mount {
                 word,
                 move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
                 choose,
-                host_controls(floating, header, state, move_host),
+                host_controls(host, header, state, move_host),
             ))
             .child(
                 view()
