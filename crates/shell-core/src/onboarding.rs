@@ -48,10 +48,12 @@ impl Step {
     /// Where a launch resumes: the first step not yet completed.
     fn resume(from: OnboardingStep) -> Self {
         match from {
-            OnboardingStep::Welcome => Self::Welcome,
+            OnboardingStep::Welcome | OnboardingStep::Language | OnboardingStep::Greeting => {
+                Self::Welcome
+            }
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Accounts,
-            OnboardingStep::Shortcut => Self::Shortcut,
+            OnboardingStep::Shortcut | OnboardingStep::Ready => Self::Shortcut,
         }
     }
 }
@@ -94,33 +96,72 @@ impl ThisRun {
     }
 }
 
-/// The first two pages the `NativeShell` host can show. Neither records progress until the rest
-/// of the flow can resume it; the GPUI window keeps its existing recordable steps.
+/// First-run pages in the `NativeShell` window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Welcome {
     Language,
     Greeting,
+    YourName,
+    Connect,
+    Shortcut,
+    Ready,
 }
 
 impl Welcome {
     pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
-        run.owes(view).then_some(Self::Language)
+        run.owes(view).then_some(match view.onboarding_from {
+            OnboardingStep::Welcome | OnboardingStep::Language => Self::Language,
+            OnboardingStep::Greeting => Self::Greeting,
+            OnboardingStep::YourName => Self::YourName,
+            OnboardingStep::Accounts => Self::Connect,
+            OnboardingStep::Shortcut => Self::Shortcut,
+            OnboardingStep::Ready => Self::Ready,
+        })
     }
 
     pub fn next(self) -> Option<Self> {
-        (self == Self::Language).then_some(Self::Greeting)
+        match self {
+            Self::Language => Some(Self::Greeting),
+            Self::Greeting => Some(Self::YourName),
+            Self::YourName => Some(Self::Connect),
+            Self::Connect => Some(Self::Shortcut),
+            Self::Shortcut => Some(Self::Ready),
+            Self::Ready => None,
+        }
     }
 
     pub fn previous(self) -> Option<Self> {
-        (self == Self::Greeting).then_some(Self::Language)
+        match self {
+            Self::Language => None,
+            Self::Greeting => Some(Self::Language),
+            Self::YourName => Some(Self::Greeting),
+            Self::Connect => Some(Self::YourName),
+            Self::Shortcut => Some(Self::Connect),
+            Self::Ready => Some(Self::Shortcut),
+        }
+    }
+
+    pub fn recorded(self) -> OnboardingStep {
+        match self {
+            Self::Language => OnboardingStep::Language,
+            Self::Greeting => OnboardingStep::Greeting,
+            Self::YourName => OnboardingStep::YourName,
+            Self::Connect => OnboardingStep::Accounts,
+            Self::Shortcut => OnboardingStep::Shortcut,
+            Self::Ready => OnboardingStep::Ready,
+        }
+    }
+
+    pub fn field(self) -> Option<Field> {
+        match self {
+            Self::Greeting => Some(Field::Assistant),
+            Self::YourName => Some(Field::User),
+            _ => None,
+        }
     }
 
     pub fn leave(self, exit: Exit, settings: &Settings) -> Vec<Leave> {
-        leave(
-            (self == Self::Greeting).then_some(Field::Assistant),
-            exit,
-            settings,
-        )
+        leave(self.field(), exit, settings)
     }
 }
 
@@ -165,11 +206,40 @@ pub enum Leave {
     Land(Landing),
 }
 
+/// Forward navigation through an optional name waits for the field's save.
+#[derive(Debug, Default)]
+pub struct NameAdvance(Option<Field>);
+
+impl NameAdvance {
+    pub fn requested(&mut self, field: Option<Field>, settings: &Settings) -> bool {
+        let Some(field) = field else {
+            return true;
+        };
+        let state = settings.field(field);
+        if state.saving {
+            self.0 = Some(field);
+            return false;
+        }
+        !matches!(state.error, Some(Error::Validation(_) | Error::Offline))
+    }
+
+    pub fn settled(&mut self, settings: &Settings) -> bool {
+        let Some(field) = self.0 else {
+            return false;
+        };
+        let state = settings.field(field);
+        if state.saving {
+            return false;
+        }
+        self.0 = None;
+        state.error.is_none()
+    }
+}
+
 #[derive(Debug)]
 pub struct Onboarding {
     step: Step,
-    /// Go on once this field's save settles without an error.
-    awaiting: Option<Field>,
+    awaiting: NameAdvance,
     /// `FinishOnboarding` is queued and unanswered, and where to land when it's answered.
     finishing: Option<Landing>,
     /// The last finish couldn't be sent.
@@ -182,7 +252,7 @@ impl Onboarding {
     pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
         run.owes(view).then_some(Self {
             step: Step::resume(view.onboarding_from),
-            awaiting: None,
+            awaiting: NameAdvance::default(),
             finishing: None,
             unsent: false,
         })
@@ -214,18 +284,11 @@ impl Onboarding {
         if self.finishing.is_some() {
             return Next::Stay;
         }
-        let Some(field) = self.step.field() else {
-            return self.go_on();
-        };
-        let state = settings.field(field);
-        if state.saving {
-            self.awaiting = Some(field);
-            return Next::Stay;
+        if self.awaiting.requested(self.step.field(), settings) {
+            self.go_on()
+        } else {
+            Next::Stay
         }
-        if matches!(state.error, Some(Error::Validation(_) | Error::Offline)) {
-            return Next::Stay;
-        }
-        self.go_on()
     }
 
     /// A settings view or answer was applied, or the link dropped. An awaited save that settled
@@ -242,18 +305,10 @@ impl Onboarding {
         if !settings.finishing() {
             self.finishing = None;
         }
-        let Some(field) = self.awaiting else {
-            return Next::Stay;
-        };
-        let state = settings.field(field);
-        if state.saving {
-            return Next::Stay;
-        }
-        self.awaiting = None;
-        if state.error.is_some() {
-            Next::Stay
-        } else {
+        if self.awaiting.settled(settings) {
             self.go_on()
+        } else {
+            Next::Stay
         }
     }
 
@@ -286,7 +341,7 @@ impl Onboarding {
 
     /// The link dropped: no save or finish is awaited any more, and the step stays.
     pub(crate) fn disconnected(&mut self) {
-        self.awaiting = None;
+        self.awaiting = NameAdvance::default();
         self.finishing = None;
     }
 

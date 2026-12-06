@@ -55,6 +55,7 @@ pub(crate) struct Screen {
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
     pub(crate) welcome: Detail,
+    pub(crate) welcome_name: String,
     pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_saving: AppearanceSaving,
     pub(crate) appearance_error: bool,
@@ -72,6 +73,7 @@ impl Default for Screen {
             window: 0,
             assistant: String::new(),
             welcome: Detail::default(),
+            welcome_name: String::new(),
             appearance_generation: None,
             appearance_saving: AppearanceSaving::default(),
             appearance_error: false,
@@ -108,17 +110,29 @@ pub(crate) enum Press {
         change: AppearanceChange,
     },
     Connections {
-        window: u64,
+        host: connections::Host,
         input: connections::Input,
     },
+    FinishLater {
+        window: u64,
+    },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
-    Confirm { opening: u64, remove_models: bool },
+    Confirm {
+        opening: u64,
+        remove_models: bool,
+    },
     /// Try again on the retry offer the page showed.
-    TryAgain { offer: u64 },
+    TryAgain {
+        offer: u64,
+    },
     /// The close button of the app window shown for `window`.
-    Close { window: u64 },
+    Close {
+        window: u64,
+    },
     /// The app window for `window` couldn't open, so nothing the pump asked for shows.
-    Unshown { window: u64 },
+    Unshown {
+        window: u64,
+    },
 }
 
 /// The Delete everything row's control and the lines under it.
@@ -280,7 +294,7 @@ pub(crate) fn content(
     settings: Settings,
     section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
-    onboard: impl Fn(u64, u64, WelcomeInput) + Clone + 'static,
+    onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
@@ -313,15 +327,11 @@ pub(crate) fn content(
                         retry.clone(),
                     )))
                     .into_element(),
-                Page::Welcome(step) => scroll()
+                Page::Welcome(step) => view()
+                    .key(step.recorded().progress().to_string())
                     .size_full()
-                    .child(view().p(pad).child(welcome(
-                        step,
-                        window,
-                        screen,
-                        tell,
-                        onboard.clone(),
-                    )))
+                    .p(pad)
+                    .child(welcome(step, window, settings, tell, onboard.clone()))
                     .into_element(),
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
@@ -364,7 +374,12 @@ pub(crate) fn content(
                             },
                             (
                                 move || page.get() == Page::Settings,
-                                move |input| connect(Press::Connections { window, input }),
+                                move |input| {
+                                    connect(Press::Connections {
+                                        host: connections::Host::App(window),
+                                        input,
+                                    });
+                                },
                             ),
                         ))
                         .into_element()

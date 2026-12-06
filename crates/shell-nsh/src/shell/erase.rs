@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
@@ -139,6 +139,9 @@ impl Shell {
 
     /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
     pub(super) fn show(&mut self, page: Page) {
+        if self.page != page {
+            self.welcome_name_advance = NameAdvance::default();
+        }
         if page != Page::Hidden
             && (self.page == Page::Hidden
                 || matches!(self.page, Page::Welcome(_)) != matches!(page, Page::Welcome(_)))
@@ -165,8 +168,16 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
-            Press::Connections { window, input } => {
-                self.connections_input(super::connections::Host::App(window), input, now);
+            Press::Connections { host, input } => {
+                self.connections_input(host, input, now);
+            }
+            Press::FinishLater { window } => {
+                if self.window == window
+                    && matches!(self.page, Page::Welcome(_))
+                    && !self.prefs.finishing()
+                {
+                    self.dismiss_welcome();
+                }
             }
             Press::Appearance { opening, change } => {
                 if self.page == Page::Settings
@@ -247,19 +258,27 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
+        let mut welcome_name = "";
         let welcome = match self.page {
             Page::Welcome(step) => {
                 let mut detail = Detail {
                     generation: self.prefs.view_generation(),
                     ..Detail::default()
                 };
-                match step {
-                    Welcome::Language => detail.notice = self.runs.erase_notice(),
-                    Welcome::Greeting => {
-                        let name = self.prefs.field(Field::Assistant);
-                        detail.saving = name.saving;
-                        detail.error.clone_from(&name.error);
-                    }
+                if step == Welcome::Language {
+                    detail.notice = self.runs.erase_notice();
+                }
+                if let Some(field) = step.field() {
+                    let name = self.prefs.field(field);
+                    detail.saving = name.saving;
+                    detail.error.clone_from(&name.error);
+                    welcome_name = self.prefs.value(field);
+                }
+                if step == Welcome::Ready {
+                    detail.saving = self.prefs.finishing();
+                    detail.finish_error = self.welcome_finish
+                        == super::welcome::FinishOffer::Unsent
+                        || self.prefs.finish_refusal().is_some();
                 }
                 detail
             }
@@ -277,6 +296,7 @@ impl Shell {
             && old.window == self.window
             && old.assistant == assistant
             && old.welcome == welcome
+            && old.welcome_name == welcome_name
             && old.appearance_generation == appearance_generation
             && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
@@ -293,6 +313,7 @@ impl Shell {
             window: self.window,
             assistant: assistant.to_owned(),
             welcome,
+            welcome_name: welcome_name.to_owned(),
             appearance_generation,
             appearance_saving,
             appearance_error,

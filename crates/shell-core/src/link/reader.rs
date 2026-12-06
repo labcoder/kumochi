@@ -48,6 +48,8 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
         DataToShell::SceneCutApplied { .. } | DataToShell::SceneEnd { .. } => Naming::Other,
         DataToShell::AssistantText { .. }
         | DataToShell::Work { .. }
+        | DataToShell::ReplySpeech { .. }
+        | DataToShell::ReplySegment { .. }
         | DataToShell::StepCommit { .. }
         | DataToShell::RunEnd { .. }
         | DataToShell::ThreadList { .. }

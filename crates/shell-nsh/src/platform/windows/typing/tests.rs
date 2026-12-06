@@ -295,7 +295,7 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                     });
                 }
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             || {},
             |_| {},
         )

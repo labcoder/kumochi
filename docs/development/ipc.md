@@ -691,6 +691,9 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
+  Greeting at 4–6. Progress order is separate from tag order. The existing build check
+  still refuses mismatched shells and brains, and the tap records no settings payload.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
   an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain
   through the settings reply. This affects neither the control bootstrap nor any tap payload.
@@ -758,6 +761,22 @@ Claude Code's MCP calls and stdout text have no shared upstream order; the brain
 it observed. The pipe accounts for work bytes normally; GPUI credits work and drops it.
 History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
 control bootstrap, and add nothing to the pipe tap's recorded payloads.
+
+### Reply speech hints
+
+On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
+reply. `ReplySegment { run, segment, text_end }` precedes that plain segment's `SegmentQueued`
+on the same credited FIFO, after the text it covers. `text_end` is an exclusive byte offset in
+the delivered `AssistantText`, including paragraph breaks and text released after a drawing.
+Speech for a drawing that is not in the reply has no range hint.
+
+`ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
+speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
+run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
+for it. Audio ingress does not read these display hints. The current shell credits and ignores
+them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
+advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
+control bootstrap are unchanged.
 
 ## Thread ops
 

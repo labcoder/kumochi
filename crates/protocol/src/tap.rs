@@ -280,6 +280,8 @@ impl Tapped for DataToShell {
             Self::HoldStored { .. } => "HoldStored",
             Self::EventsChanged { .. } => "EventsChanged",
             Self::Work { .. } => "Work",
+            Self::ReplySpeech { .. } => "ReplySpeech",
+            Self::ReplySegment { .. } => "ReplySegment",
         }
     }
 

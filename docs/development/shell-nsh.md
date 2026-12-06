@@ -1069,7 +1069,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
 maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
 opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
-The same host opens the narrower [Welcome window](onboarding.md#nativeshell-language-and-greeting)
+The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
@@ -1278,8 +1278,8 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 
 ## Shared shortcut section
 
-The panel and app window mount `platform::shortcut_section` from the shared Shortcut sidebar
-section. Each mount gets its own opening. Leaving panel Settings unmounts the editor rather than
+The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
+gets its own opening. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the

@@ -720,7 +720,7 @@ impl Settings {
     }
 
     /// Whether a `FinishOnboarding` is queued and unanswered.
-    pub(crate) fn finishing(&self) -> bool {
+    pub fn finishing(&self) -> bool {
         self.pending
             .iter()
             .any(|pending| pending.slot == Slot::Onboarding)
