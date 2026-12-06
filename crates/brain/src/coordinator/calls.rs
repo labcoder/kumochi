@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{CallOutcome, ControlToShell, RunId, ThreadId};
 
+use super::activity::History;
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, Run, Stale, StoreOp};
 use crate::bridge::listener::{McpOrigin, McpReply};
@@ -310,7 +311,7 @@ impl Coordinator {
             && let Ok(run) = self.current_call(&key)
         {
             let outcome = run.call_outcome(&key, output);
-            self.end_activity(&key, outcome, false, effects);
+            self.end_activity(&key, outcome, History::Buffer, effects);
         }
         dispatch
     }
@@ -471,7 +472,7 @@ impl Coordinator {
         match current.ledger.drawn(key, end) {
             dispatch::Drawn::Refused(answers) => {
                 if let Some(outcome) = deliver(current, key, answers) {
-                    self.end_activity(key, outcome, false, effects);
+                    self.end_activity(key, outcome, History::Buffer, effects);
                 }
             }
             dispatch::Drawn::Commit(hash) => {
@@ -504,7 +505,12 @@ impl Coordinator {
         let run = self.current_call(key)?;
         if let Some(answers) = run.ledger.committed(key) {
             if let Some(outcome) = deliver(run, key, answers) {
-                self.end_activity(key, outcome, matches!(key.route, Route::Mcp(_)), effects);
+                let history = if matches!(key.route, Route::Mcp(_)) {
+                    History::AlreadyStored
+                } else {
+                    History::Buffer
+                };
+                self.end_activity(key, outcome, history, effects);
             }
             if let Some(
                 Then::Focus(thread)
@@ -542,7 +548,7 @@ impl Coordinator {
             .map(|caller| (caller, ToolOutput::Error(error)))
             .collect();
         if let Some(outcome) = deliver(run, key, answers) {
-            self.end_activity(key, outcome, false, effects);
+            self.end_activity(key, outcome, History::Buffer, effects);
         }
         if !self.current_call(key)?.tools.dispatched() {
             return Ok(());

@@ -573,16 +573,7 @@ impl Pages<'_> {
                         "user" => user_event_kind(row)?,
                         "assistant_text" => PageEventKind::AssistantText,
                         "note" => PageEventKind::Note,
-                        "tool_call" => {
-                            let bytes = row.get_ref(5)?.as_blob()?;
-                            let call: super::ToolCallEvent = serde_json::from_slice(bytes)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                            PageEventKind::ToolCall {
-                                call: call.call,
-                                tool: call.tool,
-                                outcome: call.outcome,
-                            }
-                        }
+                        "tool_call" => tool_call_kind(row)?,
                         "scene_step" => row.get::<_, Option<i64>>(4)?.map_or(
                             PageEventKind::SceneStep,
                             |scene| PageEventKind::NoVisual {
@@ -614,6 +605,17 @@ impl Pages<'_> {
         let next = rows.last().filter(|_| more).map(|row| row.id);
         Ok((rows, next))
     }
+}
+
+fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    let bytes = row.get_ref(5)?.as_blob()?;
+    let call: super::ToolCallEvent =
+        serde_json::from_slice(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(PageEventKind::ToolCall {
+        call: call.call,
+        tool: call.tool,
+        outcome: call.outcome,
+    })
 }
 
 fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {

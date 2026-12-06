@@ -30,6 +30,11 @@ enum State {
     Ended(Option<ToolCallEvent>),
 }
 
+pub(super) enum History {
+    Buffer,
+    AlreadyStored,
+}
+
 impl Activity {
     fn position(&self, build: BuildKey, key: &LedgerKey) -> Option<usize> {
         self.0
@@ -97,7 +102,7 @@ impl Coordinator {
         let key = run.model_caller(call.clone()).key();
         let outcome = run.call_outcome(&key, &output);
         if run.tools.answer(call, output) {
-            self.end_activity(&key, outcome, false, effects);
+            self.end_activity(&key, outcome, History::Buffer, effects);
         }
         Ok(())
     }
@@ -124,7 +129,7 @@ impl Coordinator {
         &mut self,
         key: &LedgerKey,
         outcome: CallOutcome,
-        stored: bool,
+        history: History,
         effects: &mut Vec<Effect>,
     ) {
         let Ok(run) = self.current(key.run) else {
@@ -149,7 +154,8 @@ impl Coordinator {
         let Some((at, event)) = run.activity.event(build, key, outcome) else {
             return;
         };
-        run.activity.0[at].state = State::Ended((!stored).then_some(event));
+        run.activity.0[at].state =
+            State::Ended(matches!(history, History::Buffer).then_some(event));
         self.work(
             build,
             Work::CallEnded {

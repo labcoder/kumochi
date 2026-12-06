@@ -25,6 +25,12 @@ enum TextPosition {
     Continuing,
 }
 
+#[derive(Clone, Copy)]
+enum TextKind {
+    Reply,
+    Note,
+}
+
 /// The draw call a run's steps stream in, one step per closed line of its arguments.
 pub(super) struct DrawArgs {
     call: CallId,
@@ -387,7 +393,7 @@ impl Coordinator {
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {
         answering(current, effects);
-        Self::carry_text(current, delta, false, effects);
+        Self::carry_text(current, delta, TextKind::Reply, effects);
     }
 
     fn note(&mut self, key: BuildKey, text: String, effects: &mut Vec<Effect>) {
@@ -411,7 +417,7 @@ impl Coordinator {
         };
         current.retain_work(&work);
         if let Work::Note(text) = work {
-            Self::carry_text(current, &text, true, effects);
+            Self::carry_text(current, &text, TextKind::Note, effects);
         } else {
             let frame = DataToShell::Work { run: key.run, work };
             if let Some(behind) = current.held.back_mut() {
@@ -422,7 +428,7 @@ impl Coordinator {
         }
     }
 
-    fn carry_text(current: &mut Run, delta: &str, note: bool, effects: &mut Vec<Effect>) {
+    fn carry_text(current: &mut Run, delta: &str, kind: TextKind, effects: &mut Vec<Effect>) {
         let run = current.id;
         let mut rest = delta;
         while !rest.is_empty() {
@@ -431,31 +437,31 @@ impl Coordinator {
                 cut -= 1;
             }
             let (piece, tail) = rest.split_at(cut);
-            let frame = || {
-                if note {
-                    DataToShell::Work {
-                        run,
-                        work: Work::Note(piece.into()),
-                    }
-                } else {
-                    DataToShell::AssistantText {
-                        run,
-                        delta: piece.into(),
-                    }
-                }
+            let frame = || match kind {
+                TextKind::Note => DataToShell::Work {
+                    run,
+                    work: Work::Note(piece.into()),
+                },
+                TextKind::Reply => DataToShell::AssistantText {
+                    run,
+                    delta: piece.into(),
+                },
             };
             // Held text joins the frame before it, so small deltas don't each cost an entry.
             match current.held.back_mut() {
                 Some(behind) => match behind.last_mut() {
                     Some(DataToShell::AssistantText { delta, .. })
-                        if !note && delta.len() + piece.len() <= MAX_DELTA =>
+                        if matches!(kind, TextKind::Reply)
+                            && delta.len() + piece.len() <= MAX_DELTA =>
                     {
                         delta.push_str(piece);
                     }
                     Some(DataToShell::Work {
                         work: Work::Note(delta),
                         ..
-                    }) if note && delta.len() + piece.len() <= MAX_DELTA => {
+                    }) if matches!(kind, TextKind::Note)
+                        && delta.len() + piece.len() <= MAX_DELTA =>
+                    {
                         delta.push_str(piece);
                     }
                     _ => behind.push(frame()),
