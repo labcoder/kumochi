@@ -93,6 +93,53 @@ fn view(attention: &Attention, now: Instant, ms: i64) -> Projection<'_> {
 }
 
 #[test]
+fn only_a_completed_chat_clear_or_a_newer_run_retires_the_failed_chat() {
+    let now = Instant::now();
+    let failed = || {
+        let mut attention = Attention::default();
+        pair(&mut attention, 1, now);
+        attention.apply(
+            &LinkEvent::RunState {
+                generation: 1,
+                thread: MAIN,
+                run: RunId(7),
+                phase: Phase::Failed,
+                error: Some(ErrorKey::AnthropicCredit.into()),
+                origin: None,
+            },
+            || (now, wall(AT)),
+        );
+        assert_eq!(view(&attention, now, AT).facts.run, Run::Failed(now));
+        attention
+    };
+    for (outcome, run) in [
+        (ClearChatOutcome::Busy, Run::Failed(now)),
+        (ClearChatOutcome::Complete, Run::None),
+        (
+            ClearChatOutcome::CleanupPending {
+                last_run: Some(RunId(7)),
+            },
+            Run::None,
+        ),
+    ] {
+        let mut attention = failed();
+        attention.apply(
+            &LinkEvent::MainChatCleared {
+                generation: 1,
+                request: 1,
+                thread: MAIN,
+                outcome,
+            },
+            || panic!("clear does not read the clock"),
+        );
+        assert_eq!(view(&attention, now, AT).facts.run, run);
+    }
+    let mut attention = failed();
+    phase(&mut attention, 1, MAIN, 8, Phase::Thinking, None);
+    assert_eq!(view(&attention, now, AT).facts.run, Run::None);
+}
+
+#[test]
 fn only_the_current_authoritatively_announced_task_is_working() {
     let now = Instant::now();
     let mut attention = Attention::default();

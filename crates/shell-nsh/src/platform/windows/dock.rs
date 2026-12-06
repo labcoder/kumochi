@@ -61,7 +61,13 @@ enum Change {
     Display,
     Present(Presentation),
     Admit(u64, Position),
-    Preview(Option<u64>),
+    Preview(Preview),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Preview {
+    Refresh,
+    Settle(u64),
 }
 
 thread_local! {
@@ -69,7 +75,7 @@ thread_local! {
     static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
-    static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
+    static PENDING_PREVIEW: Cell<Option<Preview>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
     static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
     static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
@@ -346,15 +352,15 @@ pub(super) fn peek_opening() -> PeekOpening {
     opening.map_or(PeekOpening::Closed, PeekOpening::Shown)
 }
 
-pub(super) fn preview(settle: Option<u64>) {
+pub(super) fn preview(preview: Preview) {
     if busy() {
-        let stamp = match PENDING_PREVIEW.get() {
-            Some(Change::Preview(old)) => old.max(settle),
-            _ => settle,
-        };
-        PENDING_PREVIEW.set(Some(Change::Preview(stamp)));
+        PENDING_PREVIEW.set(Some(
+            PENDING_PREVIEW
+                .get()
+                .map_or(preview, |old| old.max(preview)),
+        ));
     } else {
-        current(Change::Preview(settle));
+        current(Change::Preview(preview));
     }
 }
 
@@ -400,10 +406,10 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
                     ui.picture.admit(ticket);
                 }
             }
-            Change::Preview(Some(stamp)) => {
+            Change::Preview(Preview::Settle(stamp)) => {
                 ui.pointer.settle(stamp);
             }
-            Change::Preview(None) => {}
+            Change::Preview(Preview::Refresh) => {}
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
@@ -507,8 +513,8 @@ fn with_dock(
             Change::Display
         } else if let Some(want) = PENDING_PRESENTATION.take() {
             Change::Present(want)
-        } else if let Some(change) = PENDING_PREVIEW.take() {
-            change
+        } else if let Some(preview) = PENDING_PREVIEW.take() {
+            Change::Preview(preview)
         } else {
             break;
         };
@@ -884,6 +890,91 @@ pub(super) mod tests {
             panic!("expected a shown peek");
         };
         opening
+    }
+
+    #[test]
+    fn refused_capture_release_retires_the_bound_proxy_without_saving() {
+        assert_refused_cleanup(&pointer::native::REFUSE_RELEASE);
+    }
+
+    #[test]
+    fn uncertain_escape_release_retires_the_bound_proxy_without_saving() {
+        assert_refused_cleanup(&pointer::native::REFUSE_ESCAPE_RELEASE);
+    }
+
+    fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>) {
+        use pointer::native::{OWNER, TIMER};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        with_bound_drag(|_, proxy, told| {
+            refuse.set(true);
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            OWNER.set(HWND::default());
+            assert!(!alive(proxy), "refused cleanup must retire its proxy");
+            assert_eq!(TIMER.get(), None);
+            let events: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            assert!(
+                events.iter().any(
+                    |event| matches!(event, NativeEvent::Destroyed(id) if *id == DOCK_SURFACE)
+                )
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, NativeEvent::BarReleased { .. }))
+            );
+        });
+    }
+
+    #[test]
+    fn capture_transferred_to_another_window_cancels_without_retiring_the_dock() {
+        use pointer::native::{OWNER, TIMER};
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CAPTURECHANGED, WM_LBUTTONUP};
+
+        with_bound_drag(|window, proxy, told| {
+            OWNER.set(window);
+            drag_message(proxy, WM_CAPTURECHANGED, 209);
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            assert_eq!(OWNER.replace(HWND::default()), window);
+            assert_eq!(TIMER.get(), None);
+            assert!(alive(proxy));
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok()).all(|event| !matches!(
+                    event,
+                    NativeEvent::BarReleased { .. } | NativeEvent::Destroyed(_)
+                ))
+            );
+        });
+    }
+
+    fn with_bound_drag(check: impl FnOnce(HWND, HWND, &async_channel::Receiver<NativeEvent>)) {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_MOUSEMOVE};
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|window, _, _| {
+            while told.try_recv().is_ok() {}
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            assert!(pointer::native::TIMER.get().is_some(), "capture began");
+            drag_message(proxy, WM_MOUSEMOVE, 209);
+            check(window, proxy, &told);
+        });
+    }
+
+    fn drag_message(proxy: HWND, message: u32, x: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        // SAFETY: an integer-only message to this thread's hidden test proxy.
+        unsafe {
+            SendMessageW(
+                proxy,
+                message,
+                Some(WPARAM(usize::from(message != WM_LBUTTONUP))),
+                Some(LPARAM(x | (40 << 16))),
+            )
+        };
     }
 
     #[test]

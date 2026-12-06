@@ -23,14 +23,13 @@ fn project(told: Told, now: Instant) -> (Mood, Option<Instant>) {
 
 /// One root-owned projection for the bar and tray, independent of the peek's mount.
 pub(super) fn mood(
-    facts: Signal<Told>,
+    facts: Memo<Told>,
     preset: Option<Preset>,
     expired: impl Fn() + Clone + 'static,
 ) -> Signal<Mood> {
-    let read = move || preset.map_or_else(|| facts.get(), |preset| preset.told);
-    let state = signal(project(untracked(read), now()).0);
+    let state = signal(project(untracked(|| facts.get()), now()).0);
     effect(move || {
-        let told = read();
+        let told = facts.get();
         let (mood, end) = project(told, now());
         let show = move |mood| {
             if state.get_untracked() != mood {
@@ -73,7 +72,7 @@ fn light(mood: Mood) -> Option<(Tone, f32)> {
 pub(super) fn content(
     marker: NativeView,
     geometry: Signal<Option<DockGeometry>>,
-    facts: Signal<Told>,
+    facts: Memo<Told>,
     preset: Option<Preset>,
     mood: Signal<Mood>,
     copy: Signal<PeekCopy>,
@@ -166,16 +165,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tooltip_shows_only_the_product_and_localized_state() {
+        use kumochi_protocol::constants::DISPLAY_NAME;
+
+        let strings = kumochi_shell_core::strings::Strings::english();
+        assert_eq!(
+            strings.dock_tooltip(Mood::NeedsYou.word()),
+            format!("{DISPLAY_NAME} · Needs you")
+        );
+        assert_eq!(
+            strings.dock_tooltip(Mood::Failed.word()),
+            format!("{DISPLAY_NAME} · Something failed")
+        );
+    }
+
+    #[test]
     fn done_arms_one_deadline_then_projects_the_standing_notice() {
         let now = Instant::now();
         let end = now + Duration::from_millis(1500);
-        let done = Preset::parse("done").expect("a known preset").told;
-        let Run::Done(start) = done.facts.run else {
-            panic!("the Done preset starts a hop");
-        };
-        let expired = start + Duration::from_millis(1500);
-        assert_eq!(project(done, start), (Mood::Done, Some(expired)));
-        assert_eq!(project(done, expired), (Mood::Ready, None));
+        let done = Preset::parse("done")
+            .expect("a known preset")
+            .facts_at_mount(now);
+        assert_eq!(done.facts.run, Run::Done(now));
+        assert_eq!(project(done, now), (Mood::Done, Some(end)));
+        assert_eq!(project(done, end), (Mood::Ready, None));
 
         let told = Told {
             facts: Facts {

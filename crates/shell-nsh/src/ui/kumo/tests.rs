@@ -160,7 +160,7 @@ fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
         "Quiet",
     ]) {
         let preset = Preset::parse(name).expect(name);
-        let facts = preset.told.at(now);
+        let facts = preset.facts_at_mount(now).at(now);
         assert_eq!(facts.mood(now), state, "{name}");
         let mut stage = Stage::new(facts, now);
         let shown = stage.step(live(facts), now);
@@ -336,7 +336,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
         ("working", KumoRate::Uncapped, 288),
     ] {
         let preset = Preset::parse(preset).expect(preset);
-        let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
+        let input = Input::new(Some(preset), preset.facts_at_mount(now), false, true);
         let mut stage = Stage::new(working, now);
         stage.rate = rate;
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
@@ -359,12 +359,10 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
 fn a_preset_names_a_state_and_its_options_and_nothing_else() {
     let preset =
         Preset::parse("thinking:48:day:ambient:still:plain:bar:solid").expect("every option");
+    let now = Instant::now();
+    let told = preset.facts_at_mount(now);
     assert_eq!(
-        (
-            preset.told.facts.mood(Instant::now()),
-            preset.width,
-            preset.look
-        ),
+        (told.facts.mood(now), preset.width, preset.look),
         (Mood::Thinking, Size::KumoCarried, Some(Look::Day))
     );
     assert_eq!(
@@ -402,12 +400,10 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
     ] {
         assert_eq!(Preset::parse(refused), None, "{refused:?}");
     }
-    // A preset's facts, stillness and plainness win over the live ones.
-    let facts = preset.told.facts;
-    let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
+    let input = Input::new(Some(preset), told, false, true);
     assert_eq!(
         (input.told, input.motion, input.shader, input.focus),
-        (Told::only(facts), Motion::Reduced, false, Focus::Ambient)
+        (told, Motion::Reduced, false, Focus::Ambient)
     );
     let live = Input::new(None, Told::only(Facts::READY), false, true);
     assert_eq!(
@@ -590,7 +586,7 @@ fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
     let now = Instant::now();
     let mut widest = 0.0_f32;
     for (name, _) in STATES {
-        let facts = Preset::parse(name).expect(name).told.at(now);
+        let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
         let mut stage = Stage::new(facts, now);
         for frame in 0..900 {
             let shown = stage.step(live(facts), now + Duration::from_millis(16) * frame);
