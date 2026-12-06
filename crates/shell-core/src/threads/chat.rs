@@ -12,7 +12,7 @@ use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Day(pub i64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Event(EventId),
     Answer(RunId),
@@ -99,7 +99,7 @@ pub struct AnswerHandoff {
     pub event: EventId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Notice {
     ReadFailed(HistoryEdge),
     Unavailable,

@@ -199,7 +199,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         assert_eq!(shell.screen.welcome.notice, expected);
         welcome_input(&mut shell, 3, WelcomeInput::Continue);
         assert_eq!(shell.screen.page, Page::Welcome(Welcome::Greeting));
-        assert_eq!(shell.runs.erase_notice(), None);
+        assert_eq!(shell.chat.runs().erase_notice(), None);
         shell.apply(receipt(3));
         welcome_input(&mut shell, 3, WelcomeInput::Back);
         assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
@@ -234,7 +234,7 @@ fn finish_later_while_offline_spends_the_receipt_without_finishing() {
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     close(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
-    assert_eq!(shell.runs.erase_notice(), None);
+    assert_eq!(shell.chat.runs().erase_notice(), None);
     connect(&mut shell, 2);
     shell.apply(fresh(2));
     shell.erase_screen();

@@ -743,8 +743,8 @@ unavailable-state counts at exit without reporting any window identifiers.
 ## The typing panel
 
 The click-through overlay draws the panel's glass, Kumo and his trail. A separate, transparent,
-frameless `Panel` owned by the overlay draws the Chat field at its final size; the conversation
-body is empty. A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi**
+frameless `Panel` owned by the overlay draws the Chat transcript and composer at their final size.
+A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi**
 asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
 The native editor uses the theme's body font, line height, and text and hint colours. Equal
 padding above and below the line keeps the editor centred in its minimum 44-point hit area.
@@ -780,10 +780,10 @@ Settings updates reach every mounted view without moving the foreground.
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
 separate focus targets. The hosts still own native placement and admission. A root draft drives both
 editors; the arriving view is read-only until it takes the foreground. The active view supplies
-the tab and Settings section when it hands over. A conversation's reading place belongs to its
-conversation model, not to a window or a mounted list viewport. The admitted host takes a draft
-writer stamp: blur can commit after an ordinary close, but an older editor can't overwrite the
-draft after a handover.
+the tab and Settings section when it hands over, and Chat focuses the destination composer.
+The incoming host uses the same history window with its own native list viewport. The admitted
+host takes a draft writer stamp: blur can commit after an ordinary close, but an older editor
+can't overwrite the draft after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` only after the new window is visible and focused; the reducer then hides the
@@ -801,6 +801,27 @@ layout uses 28-point Chat margins and a 190-point sidebar. NativeShell remembers
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too.
+
+### Chat
+
+Both hosts render one transcript projection from `Threads::bounded_pair()` and the bounded
+answer prefix from `Runs`. Each admission to the Chat tab starts its own visit, identified by
+the panel opening or window generation and a fresh token. The pump accepts history actions
+only from the current confirmed host and visit, and credits replies to their own session.
+Outbox contention defers admission without reserving a request. A hidden or replaced host
+retires its visit and stops exposing transcript rows to accessibility. The replacement uses
+the same history without reloading. Losing the pair or entering profile maintenance retires
+private text even while hidden. A failed page offers a retry, not a resend of the message.
+
+The native virtual list renders only mounted rows. Stored text stays with its event,
+streamed text with its run. For day separators and Today/Yesterday, the host supplies
+the local date of the UTC instant. Windows uses its configured dynamic time zone and
+`SystemTimeToTzSpecificLocalTimeEx` so past events use the rules for their date, not
+today's DST rules. If conversion fails or the instant is outside the supported range
+(Win32 `SYSTEMTIME` starts in 1601), the shared calendar uses the UTC day.
+Local day keys and the live-to-stored handoff keep row
+identity stable. The view publishes text at most once per display frame and follows the
+newest loaded page only within a point of its end.
 
 ### Connections
 

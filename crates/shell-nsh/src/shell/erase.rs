@@ -38,11 +38,13 @@ impl Shell {
         match event {
             LinkEvent::Connected(session) => {
                 self.opening = None;
-                self.runs.connected(session.generation());
+                let mut runs = self.chat.runs_mut();
+                runs.met(session.incarnation());
+                runs.connected(session.generation());
             }
             LinkEvent::State(_) => {
                 self.opening = None;
-                self.runs.disconnected();
+                self.chat.runs_mut().disconnected();
             }
             &LinkEvent::ProfileErase {
                 generation,
@@ -52,7 +54,8 @@ impl Shell {
             } => {
                 // `Runs` keeps what the answer changed; the page reads it from there.
                 let _status_kept =
-                    self.runs
+                    self.chat
+                        .runs_mut()
                         .profile_erased(generation, request, state, maintenance);
             }
             _ => {}
@@ -63,7 +66,7 @@ impl Shell {
     /// Settings a new opening.
     pub(super) fn profile_opened(&mut self, generation: u64) {
         if self.prefs.view_generation() == Some(generation) {
-            self.runs.profile_opened(generation);
+            self.chat.runs_mut().profile_opened(generation);
             if self.page == Page::Settings && self.opening.is_none() {
                 self.issue_opening();
             }
@@ -77,7 +80,7 @@ impl Shell {
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
-        self.runs.erase_status(&KeyPaste::default())
+        self.chat.runs().erase_status(&KeyPaste::default())
     }
 
     /// While an erase is asked or owed, nothing else of the profile answers: no typing panel,
@@ -157,7 +160,7 @@ impl Shell {
             return;
         }
         let Self {
-            runs,
+            chat,
             link,
             session,
             ..
@@ -203,7 +206,9 @@ impl Shell {
             } => {
                 if self.consent == Consent::On && self.opening == Some(opening) {
                     // A refusal is the status the row reads next, never a log line.
-                    let _refused = runs.confirm_erase(remove_models, &KeyPaste::default(), send);
+                    let _refused =
+                        chat.runs_mut()
+                            .confirm_erase(remove_models, &KeyPaste::default(), send);
                     self.issue_opening();
                     // The profile is the erase's now: a typing panel shown or asked is refused, and
                     // a hovered peek is left.
@@ -213,7 +218,7 @@ impl Shell {
                 }
             }
             Press::TryAgain { offer } => {
-                let _refused = runs.try_again(offer, send);
+                let _refused = chat.runs_mut().try_again(offer, send);
             }
             // Nothing shows the page, so nothing could ever answer it: the shell ends on the
             // bounded quit, and the erase stays owed for the next shell.
@@ -266,7 +271,7 @@ impl Shell {
                     ..Detail::default()
                 };
                 if step == Welcome::Language {
-                    detail.notice = self.runs.erase_notice();
+                    detail.notice = self.chat.runs().erase_notice();
                 }
                 if let Some(field) = step.field() {
                     let name = self.prefs.field(field);

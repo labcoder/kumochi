@@ -6,6 +6,11 @@ takes inputs and returns effects, and the systems around it (the store, the engi
 timers) do the work and report back. So the order of Esc, late completions and interruption is
 tested as plain unit tests.
 
+The NativeShell conversation asks `Runs::for_chat_history()` for an append-only preview.
+It retains a UTF-8 prefix up to the history page's text budget, marks further text as cut,
+and discards the private preview on pair or profile retirement. The compact presence
+preview still shows its bounded tail. Neither mode holds a second copy of the run history.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,

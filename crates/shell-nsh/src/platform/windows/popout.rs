@@ -25,7 +25,7 @@ use super::surface_view::{Header, Mount, ViewPress, ViewState};
 use super::{APP_SHOWN_BY, app_window_attributes, binding};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
-use crate::platform::shell::{NativeEvent, WindowAsk, WindowEvent};
+use crate::platform::shell::{NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
 
 fn declaration() -> Window {
@@ -233,6 +233,10 @@ impl Popout {
         let mounted = self.mounted.borrow().clone();
         if let (Some(life), Some(mounted)) = (self.life.get_untracked(), mounted) {
             if life.stage == Stage::Minimized {
+                mounted
+                    .header
+                    .navigation
+                    .set(self.view.selected(request.tab));
                 self.admit(life, &mounted);
             }
             mounted
@@ -322,8 +326,8 @@ impl Popout {
             stage: Stage::Shown,
             ..life
         }));
-        mounted.header.admitted.set(true);
         self.report(life.generation, WindowReport::Shown);
+        mounted.header.admitted.set(true);
     }
 
     fn report_state(self: &Rc<Self>, state: Option<WindowState>) {
@@ -361,6 +365,25 @@ impl Popout {
         }
     }
 
+    fn current_mount(&self, identity: &Rc<Mounted>) -> bool {
+        self.mounted
+            .borrow()
+            .as_ref()
+            .is_some_and(|mount| Rc::ptr_eq(mount, identity))
+    }
+
+    fn chat_host(&self, mounted: &Rc<Mounted>) -> Option<chat::Host> {
+        let Life {
+            generation,
+            stage: Stage::Shown,
+        } = self.life.get()?
+        else {
+            return None;
+        };
+        (self.current_mount(mounted) && mounted.writer.get().is_some_and(|s| self.view.owns(s)))
+            .then_some(chat::Host::Window(generation))
+    }
+
     fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
         let window = current_window();
         let field = element_ref();
@@ -378,12 +401,7 @@ impl Popout {
         effect(move || {
             let state = watched.state();
             this.life.get();
-            let current = this
-                .mounted
-                .borrow()
-                .as_ref()
-                .is_some_and(|mount| Rc::ptr_eq(mount, &identity));
-            if current {
+            if this.current_mount(&identity) {
                 this.report_state(state);
             }
         });
@@ -407,6 +425,15 @@ impl Popout {
             }
         };
         let state = self.view;
+        let chat = state.chat.map(|conversation| {
+            let this = Rc::clone(self);
+            let identity = Rc::clone(&mounted);
+            header.chat_mount(
+                conversation,
+                move || this.chat_host(&identity),
+                self.natives.clone(),
+            )
+        });
         let contents = Mount {
             header,
             field,
@@ -414,6 +441,7 @@ impl Popout {
             mood: Some(self.mood),
             settings: Some(self.settings),
             window: Some(window),
+            chat,
         }
         .bodies(
             press,

@@ -1,7 +1,6 @@
 use std::num::NonZeroU64;
 use std::time::Instant;
 
-use kumochi_shell_core::escape::{self, Activity, Escape, Panel};
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
@@ -396,16 +395,7 @@ impl Shell {
             TypingEvent::Activated(id) => (id, PanelReport::Activated),
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
-            TypingEvent::Escape(id) => {
-                let activity = Activity {
-                    working: self.runs.stoppable().is_some(),
-                    ..Activity::default()
-                };
-                if escape::decide(activity, Panel::Open) != Escape::Dismiss {
-                    return;
-                }
-                (id, PanelReport::Dismissed)
-            }
+            TypingEvent::Escape(id) => (id, PanelReport::Dismissed),
             TypingEvent::Settings(id, press) => {
                 if !self.quit
                     && self

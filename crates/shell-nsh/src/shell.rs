@@ -40,7 +40,6 @@ use kumochi_shell_core::presence::wanted::{
     Ending, Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
-use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 
@@ -108,6 +107,8 @@ pub(crate) use copy::PeekCopy;
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
+#[path = "shell/chat.rs"]
+pub(crate) mod chat;
 #[path = "shell/connections.rs"]
 pub(crate) mod connections;
 #[path = "shell/erase.rs"]
@@ -121,6 +122,7 @@ pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
 pub(crate) enum NativeEvent {
+    Chat(chat::Visit, chat::Input),
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
     /// A confirmed placement pass of the dock, whose window the drawing host sits behind.
@@ -225,6 +227,7 @@ impl fmt::Debug for NativeEvent {
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
+            Self::Chat(_, _) => "Chat",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
@@ -386,6 +389,7 @@ pub(crate) struct Post {
 /// What the pump hands the root beside its acts.
 #[derive(Debug)]
 pub(crate) enum Next {
+    ChatChanged,
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),
@@ -526,8 +530,8 @@ pub(crate) struct Shell {
     /// The richest backdrop the system can draw, as the root was last told; it starts at Solid.
     drawable: Backdrop,
     owed: Vec<Owed>,
-    /// Delete everything's admission and status, as shell-core keeps them.
-    runs: Runs,
+    /// Both Chat hosts' history and the one run owner, including Delete everything's admission.
+    pub(crate) chat: chat::Chat,
     /// The app window's page.
     page: Page,
     onboarding_run: ThisRun,
@@ -546,7 +550,12 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
+    #[cfg(test)]
     pub(crate) fn new(link: LinkHandle) -> Self {
+        Self::with_chat(link, chat::Chat::default())
+    }
+
+    fn with_chat(link: LinkHandle, chat: chat::Chat) -> Self {
         Self {
             link,
             session: None,
@@ -575,7 +584,7 @@ impl Shell {
             watch_failed: false,
             drawable: Backdrop::Solid,
             owed: Vec::new(),
-            runs: Runs::default(),
+            chat,
             page: Page::Hidden,
             onboarding_run: ThisRun::Owed,
             welcome_finish: welcome::FinishOffer::Idle,
@@ -613,6 +622,7 @@ impl Shell {
         for act in drawings.take_acts() {
             if matches!(act, Act::End(..)) {
                 self.attention.disconnected();
+                self.chat.disconnected();
             }
             self.owed.push(Owed::Act(act));
         }
@@ -719,6 +729,10 @@ impl Shell {
             return None;
         }
         let next = match event {
+            NativeEvent::Chat(visit, input) => {
+                self.chat_input(visit, input);
+                None
+            }
             NativeEvent::Erase(press) => {
                 self.erase_pressed(press, now);
                 None
@@ -1205,7 +1219,7 @@ impl Shell {
     }
 
     fn receive_settings(&mut self, generation: u64, view: SettingsView, update: Update) {
-        if self.runs.maintenance_connection() {
+        if self.chat.runs().maintenance_connection() {
             return;
         }
         let appearance = view.appearance;
@@ -1221,6 +1235,9 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Appearance(appearance)));
             self.want_saved(self.prefs.dock_position_choice());
             self.profile_opened(generation);
+            if let (Some(view), Some(pair)) = (self.prefs.view(), self.session.as_ref()) {
+                self.chat.settings(view, pair);
+            }
             self.sync_welcome(Instant::now());
         }
     }
@@ -1364,12 +1381,8 @@ impl Shell {
             return;
         }
         // As a scene's refusal: a lapse the brain can't hear ends its connection.
-        if let Some(session) = self.session.take() {
-            session.close();
-            self.forget_scenes();
-            self.attention.disconnected();
-            self.owed
-                .push(Owed::Act(Act::End(self.link.clone(), session)));
+        if let Some(end) = self.end_session() {
+            self.owed.push(Owed::Act(end));
         }
     }
 
@@ -1413,6 +1426,7 @@ impl Shell {
             return None;
         }
         self.connections_heard(&event);
+        self.chat_heard(&event);
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         let stopped_link = matches!(
@@ -1462,6 +1476,14 @@ impl Shell {
                     LinkState::Reconnecting => Some(Act::Reconnecting),
                     LinkState::Connecting | LinkState::Connected => None,
                 }
+            }
+            LinkEvent::Data {
+                generation,
+                message,
+                bytes,
+            } if chat::takes(&message) => {
+                self.chat_data(generation, message, bytes);
+                None
             }
             LinkEvent::Data {
                 generation,
@@ -1535,16 +1557,16 @@ impl Shell {
             | LinkEvent::CaptureFailed { .. }
             // Stale: an error from another connection, or with none open, has no save to undo.
             | LinkEvent::Error { .. }
-            // State the brain pushes unasked, on connect or on change, owes no reply.
+            // These control events were offered to their mounted owners above.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
             | LinkEvent::GitHub { .. }
             | LinkEvent::ScreenHolds { .. }
+            | LinkEvent::RunState { .. }
             | LinkEvent::ThreadsChanged
             | LinkEvent::TaskAttention { .. }
             // The rest answer flows this shell never starts: turns, holds, queued audio, requests.
             | LinkEvent::TurnRefused { .. }
-            | LinkEvent::RunState { .. }
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
             | LinkEvent::NarrationReady(_)
@@ -1628,10 +1650,15 @@ impl Shell {
         {
             return None;
         }
+        self.end_session()
+    }
+
+    fn end_session(&mut self) -> Option<Act> {
         let session = self.session.take()?;
         session.close();
         self.forget_scenes();
         self.attention.disconnected();
+        self.chat.disconnected();
         Some(Act::End(self.link.clone(), session))
     }
 }
@@ -1656,7 +1683,16 @@ pub(crate) async fn pump(
     act: impl FnMut(Act),
 ) {
     let (_, natives) = async_channel::unbounded();
-    serve(link, events, natives, Report::wired(&[]), act, |_| {}).await;
+    serve(
+        link,
+        chat::Chat::default(),
+        events,
+        natives,
+        Report::wired(&[]),
+        act,
+        |_| {},
+    )
+    .await;
 }
 
 /// The drawing's own route into the pump: the stage thread's events, and the one timer the
@@ -1677,6 +1713,7 @@ type NoStage = Stage<fn(Instant) -> Pending<()>>;
 /// `None` when it never started.
 pub(crate) async fn serve(
     link: Option<LinkHandle>,
+    chat: chat::Chat,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
     report: Report,
@@ -1688,7 +1725,7 @@ pub(crate) async fn serve(
         return;
     };
     run(
-        Shell::new(link),
+        Shell::with_chat(link, chat),
         links,
         natives,
         None::<NoStage>,
@@ -1787,6 +1824,9 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
             }
         }
+        if shell.chat.take_change() {
+            post(Next::ChatChanged);
+        }
     }
     if let Some(events) = &events {
         shell.drain(events);
@@ -1828,7 +1868,9 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 /// Hands the root what the last event owed, in order.
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     shell.erase_screen();
-    shell.connections_settle(Instant::now());
+    let now = Instant::now();
+    shell.connections_settle(now);
+    shell.chat_settle(now);
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

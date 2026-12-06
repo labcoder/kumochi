@@ -165,7 +165,9 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
-        let shared_view = surface_view::ViewState::new();
+        let chat = shell::chat::Chat::new(super::chat_view::local_day);
+        let conversation = super::chat_view::Conversation::new(chat.clone());
+        let shared_view = surface_view::ViewState::with_chat(conversation);
         let panel = typing::Panel::new_with_reveal(
             natives.clone(),
             root,
@@ -215,11 +217,13 @@ impl Component for EmptyApp {
         };
         spawn(shell::serve(
             link,
+            chat,
             events,
             heard,
             REPORT,
             acts,
             move |next| match next {
+                Next::ChatChanged => conversation.changed(),
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
