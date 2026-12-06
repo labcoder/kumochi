@@ -5,37 +5,12 @@ use kumochi_protocol::constants::{
 use std::collections::BTreeSet;
 
 /// Every name the vault writes is a write-once generation name, and everything it wrote but no
-/// longer holds current is deleted again. The only legacy mutations are the open's deletes of
-/// all 262 earlier names, each once.
+/// longer holds current is deleted again when owned.
 #[test]
 fn every_vault_write_and_delete_uses_generation_names_only() {
     let (_scratch, path, service, store) = setup("vault-inventory");
     let legacy: Vec<_> = account_targets(&service).collect();
-    for name in &legacy {
-        store
-            .set(name, &Secret::new(Zeroizing::new(b"legacy".to_vec())))
-            .expect("legacy name");
-    }
-    store.0.lock().expect("fake lock").mutations.clear();
     let mut vault = open(&store, &service, &path);
-    {
-        let state = store.0.lock().expect("fake lock");
-        let swept: Vec<_> = state.mutations[..legacy.len()]
-            .iter()
-            .map(|mutation| match mutation {
-                Mutation::Delete(target) => target.clone(),
-                Mutation::Set(target) => panic!("a legacy write: {target}"),
-            })
-            .collect();
-        assert_eq!(swept, legacy, "the open deletes every legacy name once");
-        assert_eq!(state.mutations.len(), legacy.len(), "and nothing else");
-    }
-    assert_eq!(
-        store.names(),
-        Vec::<String>::new(),
-        "no legacy name is left"
-    );
-    store.0.lock().expect("fake lock").mutations.clear();
     store.arm(usize::MAX, Fault::Refuse);
     vault.host_id().expect("host");
     committed(vault.save_account(&account("old")));
@@ -111,62 +86,21 @@ fn every_vault_write_and_delete_uses_generation_names_only() {
     assert_only_current(&vault, &store);
 }
 
-/// A refused legacy delete never blocks the open; the next open deletes the name.
 #[test]
-fn a_refused_legacy_delete_waits_for_the_next_open() {
-    let (_scratch, path, service, store) = setup("vault-legacy-refused");
-    let legacy: Vec<_> = account_targets(&service).collect();
-    for name in &legacy {
+fn ordinary_opens_leave_all_fixed_legacy_names() {
+    let (_scratch, path, service, store) = setup("vault-legacy-names");
+    let mut names: Vec<_> = account_targets(&service).collect();
+    names.sort();
+    for name in &names {
         store
             .set(name, &Secret::new(Zeroizing::new(b"legacy".to_vec())))
             .expect("legacy name");
     }
-    store.0.lock().expect("fake lock").refusing = true;
-    let mut sorted = legacy;
-    sorted.sort();
     drop(open(&store, &service, &path));
-    assert_eq!(store.names(), sorted, "every refused name is still there");
-    store.0.lock().expect("fake lock").refusing = false;
+    assert_eq!(store.names(), names);
+    raw(&path)
+        .execute("UPDATE control SET legacy_done = 1", [])
+        .unwrap();
     drop(open(&store, &service, &path));
-    assert_eq!(
-        store.names(),
-        Vec::<String>::new(),
-        "the next open deletes them"
-    );
-}
-
-/// After a clean pass in a later open, the legacy names are left alone, except the staging
-/// name the shell still writes, which every open deletes.
-#[test]
-fn legacy_cleanup_stops_after_a_clean_pass_in_a_later_open() {
-    let (_scratch, path, service, store) = setup("vault-legacy-done");
-    let active = anthropic_key_target(&service);
-    let staged = anthropic_staging_target(&service);
-    let plant = |name: &String| {
-        store
-            .set(name, &Secret::new(Zeroizing::new(b"legacy".to_vec())))
-            .expect("legacy name");
-    };
-    drop(open(&store, &service, &path));
-    plant(&active);
-    drop(open(&store, &service, &path));
-    assert_eq!(
-        store.names(),
-        Vec::<String>::new(),
-        "the second open still deletes"
-    );
-    plant(&active);
-    plant(&staged);
-    store.0.lock().expect("fake lock").mutations.clear();
-    drop(open(&store, &service, &path));
-    assert_eq!(
-        store.names(),
-        vec![active],
-        "a finished cleanup leaves the rest alone"
-    );
-    let mutations = store.0.lock().expect("fake lock").mutations.clone();
-    assert!(
-        matches!(mutations.as_slice(), [Mutation::Delete(name)] if *name == staged),
-        "{mutations:?}"
-    );
+    assert_eq!(store.names(), names);
 }

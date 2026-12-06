@@ -86,10 +86,8 @@ pub(crate) enum Work {
     Status,
     /// Claude Code's own sign-in, for up to [`LOGIN_DEADLINE`].
     Login,
-    /// Mark Kumochi's folder for deletion, sign out first when `logout` and an install was found,
-    /// then delete the folder and the marker. A sign-out that fails or is refused still ends in
-    /// the deletion, unless its processes weren't confirmed ended: then the marker stays.
-    Disconnect { logout: bool },
+    /// Mark and delete Kumochi's local folder. A copied config cannot authorize remote logout.
+    Disconnect,
     /// Finish a deletion already marked, and nothing else.
     Cleanup,
 }
@@ -104,11 +102,8 @@ pub(crate) enum Outcome {
     },
     /// The sign-in ended, however it went; a Status tells.
     LoginEnded,
-    /// Kumochi's folder and its marker are gone, or there was no marker. `logged_out`: Claude
-    /// Code's own sign-out ran and exited cleanly first.
-    Removed {
-        logged_out: bool,
-    },
+    /// Kumochi's local deletion finished, or there was no marker to finish.
+    Removed,
 }
 
 /// Why a call gave nothing. It carries nothing Claude Code printed and no path.
@@ -408,30 +403,18 @@ impl Worker {
                     _ => Ok(Outcome::LoginEnded),
                 }
             }
-            Work::Disconnect { logout } => {
+            Work::Disconnect => {
                 let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
                 self.hold()?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
-                let mut logged_out = false;
-                if logout
-                    && let Ok((program, _)) = self.found()
-                    && let Ok(folders) = self.preflight()
-                {
-                    let logout = piped(STATUS_CAP);
-                    // The folder goes either way; only a clean exit says the account signed out.
-                    logged_out = matches!(
-                        self.call(&program, &folders.paths, &EntryPoint::Logout, logout),
-                        Ok((0, _))
-                    );
-                }
                 self.found = None;
                 self.settle()?;
-                Ok(Outcome::Removed { logged_out })
+                Ok(Outcome::Removed)
             }
             Work::Cleanup => {
                 self.settle()?;
-                Ok(Outcome::Removed { logged_out: false })
+                Ok(Outcome::Removed)
             }
         }
     }

@@ -978,7 +978,6 @@ fn a_version_one_file_is_migrated_with_the_legacy_cleanup_owed() {
         )
         .expect("a version 1 file");
     let authority = setup.open();
-    assert!(authority.legacy_owed().expect("owed"));
     assert_eq!(
         authority.current(Kind::Host).expect("head").active,
         Some(saved)
@@ -997,40 +996,6 @@ fn a_version_one_file_is_migrated_with_the_legacy_cleanup_owed() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
     assert_eq!(version, 5);
-}
-
-/// The legacy cleanup ends only after a clean pass in any open after the first pass's open.
-#[test]
-fn the_legacy_cleanup_ends_after_a_clean_pass_in_a_later_open() {
-    let setup = Setup::new("auth-legacy");
-    let mut authority = setup.open();
-    assert!(authority.legacy_owed().expect("owed"));
-    authority.legacy_deleted(0).expect("first clean pass");
-    assert!(authority.legacy_owed().expect("one open isn't enough"));
-    drop(authority);
-    let mut authority = setup.open();
-    authority.legacy_deleted(1).expect("a refused pass");
-    assert!(authority.legacy_owed().expect("a refusal never ends it"));
-    drop(authority);
-    let mut authority = setup.open();
-    authority.legacy_deleted(0).expect("a later clean pass");
-    assert!(!authority.legacy_owed().expect("done"));
-    drop(authority);
-    assert!(!setup.open().legacy_owed().expect("done for good"));
-}
-
-/// A second pass in the same open never ends the cleanup; the next open's clean pass does.
-#[test]
-fn two_clean_passes_in_one_open_leave_the_legacy_cleanup_owed() {
-    let setup = Setup::new("auth-legacy-same-open");
-    let mut authority = setup.open();
-    authority.legacy_deleted(0).expect("first clean pass");
-    authority.legacy_deleted(0).expect("second clean pass");
-    assert!(authority.legacy_owed().expect("the same open isn't later"));
-    drop(authority);
-    let mut authority = setup.open();
-    authority.legacy_deleted(0).expect("a later clean pass");
-    assert!(!authority.legacy_owed().expect("done"));
 }
 
 #[test]
@@ -1079,6 +1044,7 @@ fn the_marker_never_defaults_and_commits_with_its_transition() {
         schema_version: VERSION,
         profile_host: None,
         machine: None,
+        legacy_fixture: false,
         lifetime: 1,
     };
     assert!(matches!(authority.marker(), Err(AuthorityError::Corrupt)));
