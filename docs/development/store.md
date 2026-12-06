@@ -92,7 +92,7 @@ Later slices add assets, sends and cleanup jobs, each as a
 new migration. Migrations are numbered by `PRAGMA user_version` and run forward only, and a
 brain refuses a file whose version is newer than it knows.
 
-The ordinary open migrates to version 17, all pending migrations in one transaction, so a crash
+The ordinary open migrates to version 18, all pending migrations in one transaction, so a crash
 leaves the file at the version it had. Version 17 adds the Done acknowledgement and task attention
 index (see below). Version 16 changes no tables: older builds refuse a store
 that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
@@ -143,8 +143,17 @@ Repair `note` events use the text column but aren't part of the answer. A legacy
 round write or outcome writes them in order with reply and narration. Native Responses replay
 uses the provider's own items, not a second copy of their notes. Anthropic key replay puts notes
 beside their calls; text fallback keeps them as separate assistant items. Local text-only context
-refuses a run containing a note. Pages (and copy), search, recall and compaction omit them;
-their bytes still count as uncovered until the run is summarized.
+refuses a run containing a note. Event pages return notes as a distinct kind; they are not copied
+as reply text or returned by search, recall or compaction. Their bytes still count as uncovered
+until the run is summarized.
+
+A `tool_call` event records a settled call's run-local number, tool category and outcome in
+its body, with no text. It is not the result used for model replay or the `tool_calls` ledger
+that prevents re-execution. Model rounds commit activity with their results; MCP calls commit
+it with the ledger entry, or buffer it until the next flush or run outcome when answered
+without a write. Unanswered calls do not create a buffered row. Pages show the order of
+stored events, which can differ from delivery order around drawing and MCP writes. Version 18
+adds no DDL; it keeps earlier page readers from opening a store containing the new kind.
 
 The canonical reducer is the single writer and validates admission and cuts. The store checks
 run/thread membership, first-step name reservation, the encoded-body cap and retry identity

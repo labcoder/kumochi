@@ -597,9 +597,23 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         }
     }
 
+    /// The next data frame shown by the GPUI shell, which credits work without displaying it.
+    async fn data(&mut self) -> DataToShell {
+        loop {
+            let message = self.data_frame().await;
+            if !matches!(message, DataToShell::Work { .. }) {
+                return message;
+            }
+            let bytes = frame::encode(&message, Pipe::Data)
+                .expect("data encodes")
+                .len();
+            self.credit(bytes).await;
+        }
+    }
+
     /// The next data frame. Meanwhile it answers pings, as a shell's control reader does, so a
     /// slow store never reads as a shell that stopped answering; other control frames are held.
-    async fn data(&mut self) -> DataToShell {
+    async fn data_frame(&mut self) -> DataToShell {
         let Self {
             control_in,
             control_out,

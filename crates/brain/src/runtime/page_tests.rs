@@ -1036,7 +1036,8 @@ async fn read_pages_and_text(
             | DataToShell::SpeechPcm(_)
             | DataToShell::HoldWords { .. }
             | DataToShell::HoldStored { .. }
-            | DataToShell::EventsChanged { .. }) => {
+            | DataToShell::EventsChanged { .. }
+            | DataToShell::Work { .. }) => {
                 panic!("unexpected {other:?}")
             }
         }

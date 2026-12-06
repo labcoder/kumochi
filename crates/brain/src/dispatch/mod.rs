@@ -359,8 +359,16 @@ pub struct CommitCall {
     pub(crate) hash: [u8; 32],
     pub(crate) write: LocalWrite,
     pub(crate) output: ToolOutput,
+    pub(crate) activity: Option<CallActivity>,
     /// What the coordinator does once the write commits; it comes back with the acknowledgement.
     pub(crate) then: Option<Then>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CallActivity {
+    pub(crate) event: crate::store::ToolCallEvent,
+    pub(crate) launch: crate::engines::claude_code::audit::AuditGate,
+    pub(crate) until: std::time::Instant,
 }
 
 impl fmt::Debug for CommitCall {
@@ -727,6 +735,7 @@ pub(crate) fn call<'a>(
                 hash,
                 write,
                 output,
+                activity: None,
                 then,
             })
         }

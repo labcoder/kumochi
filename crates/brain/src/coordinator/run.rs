@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{
-    DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step,
+    DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, Work,
 };
 
 use super::gate::Response;
@@ -15,7 +15,7 @@ use super::{
     BuildKey, Coordinator, Effect, MAX_DELTA, MAX_TEXT, Notify, ReplyText, Run, Stale, StoreOp,
     admission, run_state,
 };
-use crate::drawing::TextEnd;
+use crate::drawing::{HeldReply, TextEnd};
 use crate::engines::{CallId, Finish, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
 
@@ -98,21 +98,28 @@ impl Coordinator {
             && let Some(held) = current.gate.calls_tool()
             && let Response::Notes(paragraph) = current.gate.response()
         {
+            let mut note = String::new();
             for (text, closed) in held.parts() {
-                current.unstored.note(paragraph.before(text));
-                current.unstored.note(text);
+                note.push_str(paragraph.before(text));
+                note.push_str(text);
                 if closed {
                     paragraph.close();
                 }
             }
+            self.note(key, note, effects);
         }
+        let current = self.current(run)?;
+        if let TurnEvent::ToolCallStarted { call, name } = &event {
+            if !current.tools.charge(limit) {
+                return self.fail(run, Failure::Budget, effects);
+            }
+            let caller = current.model_caller(call.clone());
+            self.start_activity(key, caller.key(), *name, effects);
+        }
+        let current = self.current(run)?;
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
-            // Charged before anything of the call is kept (D13-M2).
-            TurnEvent::ToolCallStarted { .. } if !current.tools.charge(limit) => {
-                self.fail(run, Failure::Budget, effects)?;
-            }
             // A draw the request didn't offer has no effect (D13-H2).
             TurnEvent::ToolCallStarted {
                 call,
@@ -239,8 +246,8 @@ impl Coordinator {
                 Ok(())
             }
             Response::Notes(paragraph) => {
-                current.unstored.note(paragraph.before(delta));
-                current.unstored.note(delta);
+                let before = paragraph.before(delta);
+                self.note(key, format!("{before}{delta}"), effects);
                 Ok(())
             }
         }
@@ -379,8 +386,44 @@ impl Coordinator {
     }
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {
-        let run = current.id;
         answering(current, effects);
+        Self::carry_text(current, delta, false, effects);
+    }
+
+    fn note(&mut self, key: BuildKey, text: String, effects: &mut Vec<Effect>) {
+        if !text.is_empty() {
+            self.work(key, Work::Note(text.into()), effects);
+        }
+    }
+
+    pub(super) fn work(&mut self, key: BuildKey, work: Work, effects: &mut Vec<Effect>) {
+        if self.drawing.pending_for(key.run) {
+            let output = self.drawing.hold_work(key, work);
+            self.drawing_output(output, effects);
+        } else {
+            self.release_work(key, work, effects);
+        }
+    }
+
+    pub(super) fn release_work(&mut self, key: BuildKey, work: Work, effects: &mut Vec<Effect>) {
+        let Some(current) = self.current_attempt(key) else {
+            return;
+        };
+        current.retain_work(&work);
+        if let Work::Note(text) = work {
+            Self::carry_text(current, &text, true, effects);
+        } else {
+            let frame = DataToShell::Work { run: key.run, work };
+            if let Some(behind) = current.held.back_mut() {
+                behind.push(frame);
+            } else {
+                effects.push(Effect::Data(frame));
+            }
+        }
+    }
+
+    fn carry_text(current: &mut Run, delta: &str, note: bool, effects: &mut Vec<Effect>) {
+        let run = current.id;
         let mut rest = delta;
         while !rest.is_empty() {
             let mut cut = rest.len().min(MAX_DELTA);
@@ -388,16 +431,31 @@ impl Coordinator {
                 cut -= 1;
             }
             let (piece, tail) = rest.split_at(cut);
-            let frame = || DataToShell::AssistantText {
-                run,
-                delta: piece.into(),
+            let frame = || {
+                if note {
+                    DataToShell::Work {
+                        run,
+                        work: Work::Note(piece.into()),
+                    }
+                } else {
+                    DataToShell::AssistantText {
+                        run,
+                        delta: piece.into(),
+                    }
+                }
             };
             // Held text joins the frame before it, so small deltas don't each cost an entry.
             match current.held.back_mut() {
                 Some(behind) => match behind.last_mut() {
                     Some(DataToShell::AssistantText { delta, .. })
-                        if delta.len() + piece.len() <= MAX_DELTA =>
+                        if !note && delta.len() + piece.len() <= MAX_DELTA =>
                     {
+                        delta.push_str(piece);
+                    }
+                    Some(DataToShell::Work {
+                        work: Work::Note(delta),
+                        ..
+                    }) if note && delta.len() + piece.len() <= MAX_DELTA => {
                         delta.push_str(piece);
                     }
                     _ => behind.push(frame()),
@@ -632,10 +690,15 @@ impl Run {
     /// An ending run keeps accepted text and its paragraph boundaries, not pending narration.
     pub(super) fn retain_drawing_reply(&mut self, drawing: &crate::drawing::Drawing) {
         if let Some(build) = self.build.as_ref().filter(|build| build.admitted()) {
-            for (text, end) in drawing.held_reply_text(build.key()) {
-                self.order_reply_text(text);
-                if end == TextEnd::Closed {
-                    self.progress.paragraph.close();
+            for held in drawing.held_reply(build.key()) {
+                match held {
+                    HeldReply::Text(text, end) => {
+                        self.order_reply_text(text);
+                        if end == TextEnd::Closed {
+                            self.progress.paragraph.close();
+                        }
+                    }
+                    HeldReply::Work(work) => self.retain_work(work),
                 }
             }
         }
@@ -643,6 +706,18 @@ impl Run {
         let delayed = self.unstored.delayed();
         let paragraph = self.progress.paragraph.before(delayed);
         self.unstored.release(paragraph, delayed.len());
+    }
+
+    fn retain_work(&mut self, work: &Work) {
+        match work {
+            Work::Note(text) => self.unstored.note(text),
+            Work::CallEnded { call, .. } => {
+                if let Some(row) = self.activity.take_row(*call) {
+                    self.unstored.tool_call(row);
+                }
+            }
+            Work::CallStarted { .. } => {}
+        }
     }
 
     pub(super) fn wrote_reply(&mut self, text: Option<&ReplyText>) {

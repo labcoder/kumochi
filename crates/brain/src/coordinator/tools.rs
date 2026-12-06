@@ -319,7 +319,7 @@ impl Coordinator {
                     return Ok(());
                 }
                 if let Dispatch::Answered(output) = dispatch {
-                    current.tools.answer(&call, output);
+                    self.model_answer(run, &call, output, effects)?;
                 }
             }
         }

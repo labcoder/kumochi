@@ -199,7 +199,7 @@ fn a_completed_round_then_late_events_send_nothing_after_its_run_end() {
 fn a_draw_line_with_no_newline_fails_at_the_label_cap() {
     let mut core = started();
     assert_eq!(
-        core.handle(engine(super::engine_key(&core, R), draw_call())),
+        core.handle_without_work(engine(super::engine_key(&core, R), draw_call())),
         Ok(Vec::new())
     );
     let quarter = "x".repeat(MAX_STEP_LABEL / 4);

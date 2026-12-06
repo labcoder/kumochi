@@ -610,6 +610,7 @@ impl Presence {
                     self.request_pages(cx);
                     bytes
                 }
+                DataToShell::Work { .. } => bytes,
                 DataToShell::Models { connection, models } => {
                     self.settings.update(cx, |state, cx| {
                         state.set_models(connection, models);

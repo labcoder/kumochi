@@ -639,7 +639,7 @@ flowchart LR
 | Pipe | Carries | Bound | When it's full |
 |---|---|---|---|
 | Control | `RunState`, `Ping`, `Settings`, `Error`, `Scenes`, `ThreadDeleted`, `TurnRefused`, `ThreadsChanged`, `Focus` | 256 queued frames [guess] | The connection ends, a deliberate overload policy; store, engine and timer effects still apply |
-| Data | `AssistantText`, `StepCommit`, `RunEnd`, `ThreadList`, `Page`, `PageFailed`, `SceneSnapshot`, `ScenesRemoved` | 512 KiB queued pauses the engine and new turns [guess]; credit limits bytes in flight to 512 KiB [guess] | Frames wait; 2 s with bytes waiting and no write finishing, on credit or on a shell that stopped reading, ends the run as `view_stalled` |
+| Data | `AssistantText`, `Work`, `StepCommit`, `RunEnd`, `ThreadList`, `Page`, `PageFailed`, `SceneSnapshot`, `ScenesRemoved` | 512 KiB queued pauses the engine and new turns [guess]; credit limits bytes in flight to 512 KiB [guess] | Frames wait; 2 s with bytes waiting and no write finishing, on credit or on a shell that stopped reading, ends the run as `view_stalled` |
 
 | Page message | Direction | Fields |
 |---|---|---|
@@ -742,6 +742,20 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
 - shortcut: the control queue reserves no slots for urgent frames and doesn't coalesce
   `RunState`, so a burst can fill it and end the connection even with a slow but healthy shell;
   both come with the first urgent brain-to-shell message.
+
+### Turn work
+
+`DataToShell::Work` carries a repair note fragment, a typed call start, or a typed call end.
+The call number counts starts within the run, not provider IDs. The frame has no tool arguments,
+results, or error text. Note fragments use the same UTF-8 byte limit as reply deltas and are never
+reply or speech. The next non-note frame for the run ends the note.
+
+Work waits first behind the drawing write's attempt-keyed queue, then behind any pending
+step acknowledgement, like reply text. Adjacent note fragments share a waiting queue entry.
+Claude Code's MCP calls and stdout text have no shared upstream order; the brain keeps the order
+it observed. The pipe accounts for work bytes normally; GPUI credits work and drops it.
+History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
+control bootstrap, and add nothing to the pipe tap's recorded payloads.
 
 ## Thread ops
 

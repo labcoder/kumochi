@@ -42,8 +42,119 @@ fn renaming(thread: ThreadId, run: RunId, call: &str) -> CommitCall {
         hash: [7; 32],
         write: LocalWrite::Title("After".to_owned()),
         output: ToolOutput::Text("probed".to_owned()),
+        activity: None,
         then: None,
     }
+}
+
+#[test]
+fn mcp_result_transaction_only_records_activity_for_a_live_launch() {
+    use crate::dispatch::CallActivity;
+    use crate::engines::claude_code::audit::AuditGate;
+    use crate::store::ToolCallEvent;
+    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool};
+
+    for (revoked, expired) in [(false, false), (true, false), (false, true)] {
+        let scratch = Scratch::new("mcp-activity");
+        let mut store = Store::open(&scratch.db()).expect("store");
+        let (thread, run) = task(&mut store);
+        let mut call = renaming(thread, run, "mcp");
+        let launch = AuditGate::new();
+        launch.pass();
+        let now = std::time::Instant::now();
+        call.activity = Some(CallActivity {
+            event: ToolCallEvent {
+                call: 0,
+                tool: Tool::Other,
+                outcome: CallOutcome::Done,
+            },
+            launch: launch.clone(),
+            until: if expired {
+                now
+            } else {
+                now + std::time::Duration::from_secs(10)
+            },
+        });
+        if revoked {
+            launch.fail();
+        }
+        assert_eq!(
+            store.commit_call(&call).expect("ledger committed"),
+            Committed::Done
+        );
+        let (page, next) = store.pages().events_page(thread, None, 2).expect("page");
+        assert_eq!(next, None);
+        let kinds: Vec<_> = page.iter().map(|event| event.kind).collect();
+        if !revoked && !expired {
+            assert_eq!(
+                kinds,
+                [
+                    PageEventKind::ToolCall {
+                        call: 0,
+                        tool: Tool::Other,
+                        outcome: CallOutcome::Done
+                    },
+                    PageEventKind::User,
+                ]
+            );
+        } else {
+            assert_eq!(kinds, [PageEventKind::User]);
+        }
+    }
+}
+
+#[test]
+fn tool_call_page_reads_only_bounded_typed_metadata() {
+    use crate::store::{EventKind, NewEvent};
+    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool};
+
+    let scratch = Scratch::new("activity-page-bound");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run) = task(&mut store);
+    let mut body = format!("{:96}", r#"{"call":0,"tool":"Draw","outcome":"Done"}"#);
+    let append = |store: &mut Store, body: &str| {
+        store
+            .append(
+                thread,
+                run,
+                &[NewEvent {
+                    kind: EventKind::ToolCall,
+                    text: Some("not a tool-call field"),
+                    body: Some(body),
+                }],
+            )
+            .expect("test row");
+    };
+    append(&mut store, &body);
+    let (events, _) = store
+        .pages()
+        .events_page(thread, None, 1)
+        .expect("bounded body");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (&*events[0].text, events[0].kind),
+        (
+            "",
+            PageEventKind::ToolCall {
+                call: 0,
+                tool: Tool::Draw,
+                outcome: CallOutcome::Done,
+            }
+        )
+    );
+    assert_eq!(
+        store
+            .pages()
+            .search_ids("not a tool-call field")
+            .expect("search"),
+        []
+    );
+    body.push(' ');
+    append(&mut store, &body);
+    assert!(matches!(
+        store.pages().events_page(thread, None, 1),
+        Err(StoreError::Read)
+    ));
 }
 
 fn title(conn: &Connection, thread: ThreadId) -> String {

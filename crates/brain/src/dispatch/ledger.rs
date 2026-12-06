@@ -283,6 +283,7 @@ impl Ledger {
             hash: call.hash,
             write: super::LocalWrite::None,
             output,
+            activity: None,
             then: None,
         };
         *entry = Entry::Running {

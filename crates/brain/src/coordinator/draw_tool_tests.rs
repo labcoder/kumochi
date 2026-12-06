@@ -207,12 +207,12 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
         },
     ] {
         assert_eq!(
-            core.handle(Input::Engine { key: first, event }),
+            core.handle_without_work(Input::Engine { key: first, event }),
             Ok(Vec::new())
         );
     }
     let effects = core
-        .handle(Input::Engine {
+        .handle_without_work(Input::Engine {
             key: first,
             event: TurnEvent::Finished(Finish::Completed),
         })
@@ -444,7 +444,7 @@ fn an_offered_draw_uses_real_scene_commits_then_waits_for_its_result_write() {
     let args = String::from_utf8(args(None)).expect("JSON");
     let key = super::engine_key(&core, R);
     assert_eq!(
-        core.handle(Input::Engine {
+        core.handle_without_work(Input::Engine {
             key,
             event: TurnEvent::ToolCallStarted {
                 call: id("model"),

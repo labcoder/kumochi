@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{Store, StoreError, now_ms, sql_id};
+use super::{EventKind, NewEvent, Store, StoreError, insert_events, now_ms, sql_id};
 use kumochi_protocol::message::ThreadId;
 
 use crate::dispatch::{CommitCall, Committed, LocalWrite, ToolError};
@@ -141,6 +141,22 @@ impl Store {
         )?;
         if recorded == 0 {
             return Ok(Committed::Failed);
+        }
+        if let Some(activity) = &call.activity
+            && activity.launch.may_call()
+            && std::time::Instant::now() < activity.until
+        {
+            insert_events(
+                &tx,
+                thread,
+                run,
+                &[NewEvent {
+                    kind: EventKind::ToolCall,
+                    text: None,
+                    body: Some(&activity.event.body()),
+                }],
+                now_ms(),
+            )?;
         }
         tx.commit()?;
         Ok(Committed::Done)

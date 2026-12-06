@@ -188,6 +188,16 @@ fn ended() -> Dispatch {
 
 fn mcp(
     core: &mut Coordinator,
+    at: (BuildKey, LaunchId, u32),
+    tool: ToolName,
+    args: &[u8],
+) -> (Dispatch, Vec<Effect>) {
+    let (dispatch, effects) = mcp_frames(core, at, tool, args);
+    (dispatch, super::without_work(effects))
+}
+
+fn mcp_frames(
+    core: &mut Coordinator,
     (build, launch, n): (BuildKey, LaunchId, u32),
     tool: ToolName,
     args: &[u8],
@@ -689,6 +699,85 @@ fn a_structurally_invalid_third_record_writes_nothing_over_mcp_and_stays_refused
 }
 
 #[test]
+fn reopening_keeps_an_mcp_answer_without_a_result_write_once() {
+    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool, Work};
+
+    let scratch = Scratch::new("mcp-no-result-work");
+    let mut store = store(&scratch);
+    let (mut core, build) = offering(drawing());
+    assert!(bound(&mut core, build, L1));
+    let bad = args(Some(json!({"id":"s3","unexpected":true})));
+    let at = (build, L1, 1);
+    let (dispatch, effects) = mcp_frames(&mut core, at, ToolName::Draw, &bad);
+    assert_eq!(dispatch, Dispatch::Committing);
+    let work: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::Work { run: R, work }) => Some(work.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        work,
+        [
+            Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw
+            },
+            Work::CallEnded {
+                call: 0,
+                outcome: CallOutcome::Stopped
+            },
+        ]
+    );
+    assert_eq!(drawn(&mut core, &mut store, effects), (None, 0));
+    let answer = core
+        .take_mcp_answer(build, L1, &key(1))
+        .expect("authorized")
+        .expect("refused");
+    assert_eq!(
+        mcp_frames(&mut core, at, ToolName::Draw, &bad),
+        (Dispatch::Answered(answer), Vec::new())
+    );
+    let effects = core
+        .handle(Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        })
+        .expect("end");
+    let (text, end) = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::EndRun { text, end, .. }) => Some((text.as_ref(), *end)),
+            _ => None,
+        })
+        .expect("outcome");
+    store
+        .end_run(T, R, &text.expect("buffered work").events(), end)
+        .expect("stored");
+    drop(store);
+    let reopened = Store::open(&scratch.db()).expect("reopened");
+    let (page, next) = reopened.pages().events_page(T, None, 10).expect("page");
+    assert_eq!(next, None);
+    assert_eq!(
+        page.iter()
+            .map(|event| (event.kind, event.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                PageEventKind::ToolCall {
+                    call: 0,
+                    tool: Tool::Draw,
+                    outcome: CallOutcome::Stopped
+                },
+                ""
+            ),
+            (PageEventKind::User, "turn"),
+        ]
+    );
+}
+
+#[test]
 fn a_stopped_draw_answers_as_an_error_through_its_replay_and_a_whole_one_does_not() {
     let third = args(Some(json!({"id":"s3","remove":["missing"]})));
     let expected =
@@ -750,7 +839,7 @@ fn a_stopped_draw_answers_as_an_error_through_its_replay_and_a_whole_one_does_no
 /// Feeds a streamed model call's arguments to the run's engine.
 fn streamed(core: &mut Coordinator, event: TurnEvent) -> Vec<Effect> {
     let key = super::engine_key(core, R);
-    core.handle(Input::Engine { key, event })
+    core.handle_without_work(Input::Engine { key, event })
         .expect("current provider event")
 }
 

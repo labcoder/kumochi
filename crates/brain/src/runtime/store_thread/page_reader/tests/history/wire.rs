@@ -39,7 +39,10 @@ fn wire(core: &mut Coordinator, key: BuildKey, name: &str, args: &str) -> Vec<Ef
             ended = true;
         }
         for event in events {
-            effects.extend(core.handle(Input::Engine { key, event }).unwrap());
+            effects.extend(
+                core.handle_without_work(Input::Engine { key, event })
+                    .unwrap(),
+            );
         }
     }
     assert!(ended);
@@ -126,7 +129,7 @@ fn succeeds(thread: ThreadId, name: &str, args: &str, selection: Selection) {
             ..
         }
     ));
-    let effects = core.handle(ack).unwrap();
+    let effects = core.handle_without_work(ack).unwrap();
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("answer after commit acknowledgement: {effects:?}")
     };
@@ -282,7 +285,7 @@ fn store_wire_recall(running: &Running, core: &mut Coordinator, key: BuildKey) {
         panic!("the read was not committed");
     };
     assert!(running.thread.send(StoreOp::CommitCall(commit.clone())));
-    let effects = core.handle(running.ack()).unwrap();
+    let effects = core.handle_without_work(running.ack()).unwrap();
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("the committed result did not reach the round");
     };

@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{ControlToShell, RunId, ThreadId};
+use kumochi_protocol::message::{CallOutcome, ControlToShell, RunId, ThreadId};
 
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, Run, Stale, StoreOp};
@@ -26,8 +26,8 @@ use crate::store::Failure;
 #[derive(Debug)]
 pub(super) struct McpAuthority {
     build: BuildKey,
-    gate: AuditGate,
-    until: Instant,
+    pub(super) gate: AuditGate,
+    pub(super) until: Instant,
     tools: Vec<ToolName>,
 }
 
@@ -302,7 +302,17 @@ impl Coordinator {
                 .expect("the run is current");
             return Dispatch::Answered(ToolOutput::Error(ToolError::Ended));
         }
-        self.tool_call(caller, tool, args, effects)
+        let key = caller.key();
+        let first = self.start_activity(build, key.clone(), tool, effects);
+        let dispatch = self.tool_input(caller, tool, dispatch::CallInput::Complete(args), effects);
+        if first
+            && let Dispatch::Answered(output) = &dispatch
+            && let Ok(run) = self.current_call(&key)
+        {
+            let outcome = run.call_outcome(&key, output);
+            self.end_activity(&key, outcome, false, effects);
+        }
+        dispatch
     }
 
     /// Takes the settled answer to `launch`'s call `key` for `build`: `None` until it has one,
@@ -459,7 +469,11 @@ impl Coordinator {
         let end = end.into();
         let output = end.output.clone();
         match current.ledger.drawn(key, end) {
-            dispatch::Drawn::Refused(answers) => deliver(current, answers),
+            dispatch::Drawn::Refused(answers) => {
+                if let Some(outcome) = deliver(current, key, answers) {
+                    self.end_activity(key, outcome, false, effects);
+                }
+            }
             dispatch::Drawn::Commit(hash) => {
                 let call = current.stored_call(dispatch::CommitCall {
                     key: key.clone(),
@@ -469,6 +483,7 @@ impl Coordinator {
                     write: LocalWrite::None,
                     output,
                     then: None,
+                    activity: None,
                 });
                 effects.push(Effect::Store(StoreOp::CommitCall(call)));
             }
@@ -488,7 +503,9 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let run = self.current_call(key)?;
         if let Some(answers) = run.ledger.committed(key) {
-            deliver(run, answers);
+            if let Some(outcome) = deliver(run, key, answers) {
+                self.end_activity(key, outcome, matches!(key.route, Route::Mcp(_)), effects);
+            }
             if let Some(
                 Then::Focus(thread)
                 | Then::Created {
@@ -503,7 +520,7 @@ impl Coordinator {
                 }));
             }
         }
-        if !run.tools.dispatched() {
+        if !self.current_call(key)?.tools.dispatched() {
             return Ok(());
         }
         self.store_round(key.run, effects)
@@ -524,8 +541,10 @@ impl Coordinator {
             .into_iter()
             .map(|caller| (caller, ToolOutput::Error(error)))
             .collect();
-        deliver(run, answers);
-        if !run.tools.dispatched() {
+        if let Some(outcome) = deliver(run, key, answers) {
+            self.end_activity(key, outcome, false, effects);
+        }
+        if !self.current_call(key)?.tools.dispatched() {
             return Ok(());
         }
         self.store_round(key.run, effects)
@@ -544,6 +563,7 @@ impl Coordinator {
 
 impl Run {
     fn stored_call(&self, mut call: dispatch::CommitCall) -> dispatch::CommitCall {
+        call.activity = self.mcp_call_event(&call.key, &call.output);
         if self.pictured_key_model().is_some() {
             call.output = ToolOutput::Text(dispatch::PICTURE_RESULT.to_owned());
         }
@@ -554,16 +574,23 @@ impl Run {
 /// Answers settled callers. A model call answers its round's call once, so the round stores one
 /// result per call; any other answer waits in `answered`, which no round reads. An MCP caller
 /// whose launch is no longer the authorized one gets nothing.
-fn deliver(run: &mut Run, answers: Vec<(Caller, ToolOutput)>) {
+fn deliver(
+    run: &mut Run,
+    key: &LedgerKey,
+    answers: Vec<(Caller, ToolOutput)>,
+) -> Option<CallOutcome> {
+    let mut settled = None;
     for (caller, output) in answers {
+        let outcome = run.call_outcome(key, &output);
         if let Caller::Model { call, .. } | Caller::ModelRound { call, .. } = &caller
             && run.provider_calls.contains(&caller.key())
         {
             if run
                 .tools
                 .provider_registered(call, run.build.as_ref().map(super::admission::Build::key))
+                && run.tools.answer(call, output)
             {
-                run.tools.answer(call, output);
+                settled = Some(outcome);
             }
             continue;
         }
@@ -583,5 +610,7 @@ fn deliver(run: &mut Run, answers: Vec<(Caller, ToolOutput)>) {
         if !taken {
             run.answered.push((caller, output));
         }
+        settled = Some(outcome);
     }
+    settled
 }

@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
-    OutputGeneration, SegmentId,
+    OutputGeneration, SegmentId, Work,
 };
 
 use super::*;
@@ -113,14 +113,21 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
 
     assert_eq!(phrase(&mut core, "I need to fix it."), Vec::new());
     play(&mut core, probe(4, r#"{"word":"c"}"#));
-    assert_eq!(phrase(&mut core, "I'll check again."), Vec::new());
+    assert_eq!(
+        phrase(&mut core, "I'll check again."),
+        [Effect::Data(DataToShell::Work {
+            run: R,
+            work: Work::Note("\n\nI'll check again.".into()),
+        })]
+    );
     let ack = commits(&mut core);
     let retry = core.handle(ack).expect("stored retry");
     assert_eq!(output(&retry), (String::new(), Vec::new()));
     let note = round(&retry).text.as_ref().expect("stored note");
     assert_eq!(&**note, "");
     let notes = note.events();
-    assert_eq!(notes.len(), 1);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1].kind, EventKind::ToolCall);
     assert_eq!(notes[0].kind, EventKind::Note);
     assert_eq!(
         notes[0].text,
