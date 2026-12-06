@@ -205,6 +205,8 @@ task-focus = You're in: { $task }
 panel-chat = Chat
 panel-sections = Sections
 panel-tasks-later = Tasks come to this panel in a later version.
+open-as-window = Open as window
+back-to-dock = Back to the dock
 
 # Settings
 

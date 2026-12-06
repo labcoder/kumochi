@@ -1,4 +1,4 @@
-//! The capture exclusion's windows on the UI thread: the dock, its proxy and the typing panel, each
+//! The capture exclusion's windows on the UI thread: the dock, proxy, panel and pop-out, each
 //! read at every ask with its destruction witness, and the affinity each receipt read, kept here
 //! under the serial the engine holds. Every other slot has no window in this shell.
 
@@ -14,11 +14,11 @@ use super::dock::PROXY;
 use crate::platform::capture::{Held, Op, Reply};
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
-const SLOTS: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
+const SLOTS: [Slot; 4] = [Slot::Dock, Slot::Proxy, Slot::Text, Slot::Threads];
 
 thread_local! {
     /// Each window's receipt: its serial and the affinity it read.
-    static HELD: RefCell<[Option<(u64, Affinity)>; 3]> = const { RefCell::new([const { None }; 3]) };
+    static HELD: RefCell<[Option<(u64, Affinity)>; SLOTS.len()]> = const { RefCell::new([const { None }; SLOTS.len()]) };
     /// The newest receipt's serial.
     static SERIAL: Cell<u64> = const { Cell::new(0) };
 }
@@ -29,7 +29,8 @@ fn window(slot: Slot) -> Option<(HWND, Rc<Cell<bool>>)> {
         Slot::Dock => binding::witnessed(Kind::Dock),
         Slot::Proxy => PROXY.with_borrow(Clone::clone),
         Slot::Text => binding::witnessed(Kind::Panel),
-        Slot::Status | Slot::Threads | Slot::Settings | Slot::Drawing | Slot::Onboarding => None,
+        Slot::Threads => binding::witnessed(Kind::Window),
+        Slot::Status | Slot::Settings | Slot::Drawing | Slot::Onboarding => None,
     }
 }
 
@@ -84,7 +85,7 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        GetWindowDisplayAffinity, IsIconic, WDA_EXCLUDEFROMCAPTURE,
     };
 
     use super::super::binding::tests::{Window, dock_under, panel_under};
@@ -145,6 +146,26 @@ mod tests {
             Reply::Failed,
             "a gone receipt is let go"
         );
+    }
+
+    #[test]
+    fn the_popout_binding_can_cover_a_minimized_window_without_touching_the_panel() {
+        use super::super::binding::tests::window_under;
+
+        let panel = Window::top_level();
+        let window = Window::minimized();
+        let _panel = panel_under(panel.0);
+        let _window = window_under(window.0);
+        // SAFETY: the hidden fixture's own live top-level window.
+        assert!(unsafe { IsIconic(window.0) }.as_bool());
+        let Reply::Read(Some(held)) = answer(Slot::Threads, Op::Snapshot, None) else {
+            panic!("the minimized window has its own receipt");
+        };
+        assert_eq!(answer(Slot::Threads, Op::Exclude, Some(held)), Reply::Done);
+        assert_eq!(affinity(window.0), WDA_EXCLUDEFROMCAPTURE.0);
+        assert_eq!(affinity(panel.0), 0);
+        assert_eq!(answer(Slot::Threads, Op::Restore, Some(held)), Reply::Done);
+        assert_eq!(affinity(window.0), 0);
     }
 
     #[test]

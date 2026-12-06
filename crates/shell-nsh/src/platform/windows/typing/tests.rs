@@ -174,7 +174,14 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
         let settings = Settings::new(crate::platform::shortcut_section);
-        let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings),
+            ViewState::new(),
+        );
         panel.window_life.set(Some(1));
         let field = element_ref();
         panel.field.set(Some(field));
@@ -693,6 +700,8 @@ fn switching_tabs_keeps_the_edited_field_mounted() {
 
 #[test]
 fn a_window_ref_without_a_show_refuses_once_and_does_not_revive() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
@@ -740,6 +749,8 @@ fn a_window_ref_without_a_show_refuses_once_and_does_not_revive() {
 
 #[test]
 fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for refused_first in [false, true] {
         let (send, reports) = async_channel::unbounded();
         let panel = Panel::new(send, Owner::detached());
@@ -797,6 +808,8 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
 
 #[test]
 fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (stage, name) in [
         (Admission::Placing, "placing"),
         (Admission::Shaping, "shaping"),
@@ -1045,6 +1058,8 @@ fn tray_menu_ignores_terminal_picks_from_a_retired_opening_or_icon() {
 
 #[test]
 fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, _) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     panel.opening.set(Some(1));
@@ -1054,16 +1069,18 @@ fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
     panel.edited(1, "retired");
     panel.window_life.set(Some(2));
     panel.edited(1, "stale");
-    assert_eq!(*panel.draft.borrow(), "draft");
+    assert_eq!(panel.view.draft.get_untracked(), "draft");
     panel.edited(2, "");
     assert!(
-        panel.draft.borrow().is_empty(),
+        panel.view.draft.get_untracked().is_empty(),
         "clearing the draft is also an edit"
     );
 }
 
 #[test]
 fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
@@ -1088,7 +1105,7 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     );
     panel.edited(1, "final commit");
     assert_eq!(
-        *panel.draft.borrow(),
+        panel.view.draft.get_untracked(),
         "final commit",
         "an ordinary close keeps the composition the blur committed"
     );
@@ -1180,6 +1197,8 @@ fn foreground_transaction_refuses_a_mouse_active_window_before_sampling_the_fron
 
 #[test]
 fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (stage, late) in [
         (Admission::Acquiring, false),
         (Admission::Focusing, false),
@@ -1241,6 +1260,8 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
 
 #[test]
 fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal_origin() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (restore, confirmed, expected_restore) in [
         (false, true, false),
         (true, true, true),

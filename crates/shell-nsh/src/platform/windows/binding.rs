@@ -37,6 +37,7 @@ pub(super) const MARKER: &str = "shell/marker";
 
 /// The typing panel's marker, which its content mounts.
 pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
+pub(super) const WINDOW_MARKER: &str = "shell/window-marker";
 
 /// The panel marker's one prop: `true` once its parent is the panel.
 pub(super) const ADOPTED: &str = "adopted";
@@ -66,17 +67,20 @@ struct Life {
 pub(super) enum Kind {
     Dock,
     Panel,
+    Window,
 }
 
 thread_local! {
     static LIFE: Cell<Option<Life>> = const { Cell::new(None) };
     /// The typing panel's marker, from its making until its Rust owner drops.
     static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
+    static WINDOW: Cell<Option<Life>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
     static DOCK_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+    static WINDOW_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
 /// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
@@ -87,6 +91,7 @@ fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
     match kind {
         Kind::Dock => &DOCK_GONE,
         Kind::Panel => &PANEL_GONE,
+        Kind::Window => &WINDOW_GONE,
     }
 }
 
@@ -96,6 +101,7 @@ pub(super) fn witnessed(kind: Kind) -> Option<(HWND, Rc<Cell<bool>>)> {
     let window = match kind {
         Kind::Dock => dock(),
         Kind::Panel => panel(),
+        Kind::Window => panel_like(Kind::Window).filter(|window| Some(*window) != panel()),
     }?;
     Some((window, witness(kind).with_borrow(Rc::clone)))
 }
@@ -105,12 +111,17 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
     match kind {
         Kind::Dock => &LIFE,
         Kind::Panel => &PANEL,
+        Kind::Window => &WINDOW,
     }
 }
 
 /// Registers both markers with the app's native components.
 pub(super) fn register(components: &Components) {
-    for (name, kind) in [(MARKER, Kind::Dock), (PANEL_MARKER, Kind::Panel)] {
+    for (name, kind) in [
+        (MARKER, Kind::Dock),
+        (PANEL_MARKER, Kind::Panel),
+        (WINDOW_MARKER, Kind::Window),
+    ] {
         components.register(name, Rc::new(move |_| Box::new(Marker::new(kind))));
     }
 }
@@ -130,7 +141,11 @@ pub(super) fn bound() -> Option<HWND> {
 /// The typing panel's window: its marker's immediate parent while that is still the parent it was
 /// adopted under, a top-level window of this thread and process, and not the dock's.
 pub(super) fn panel() -> Option<HWND> {
-    let life = PANEL.get()?;
+    panel_like(Kind::Panel)
+}
+
+fn panel_like(kind: Kind) -> Option<HWND> {
+    let life = life(kind).get()?;
     let (marker, adopted) = (life.window?, life.adopted?);
     (owned(marker, adopted) && dock() != Some(adopted)).then_some(adopted)
 }
@@ -490,15 +505,17 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
             ..life
         }));
     }
-    if message == WM_NCDESTROY
-        && let Some(life) = PANEL.get()
-        && life.window == Some(hwnd)
-    {
-        PANEL_GONE.with_borrow(|gone| gone.set(true));
-        PANEL.set(Some(Life {
-            window: None,
-            ..life
-        }));
+    if message == WM_NCDESTROY {
+        for kind in [Kind::Panel, Kind::Window] {
+            let current = life(kind);
+            if let Some(life) = current.get().filter(|entry| entry.window == Some(hwnd)) {
+                witness(kind).with_borrow(|gone| gone.set(true));
+                current.set(Some(Life {
+                    window: None,
+                    ..life
+                }));
+            }
+        }
     }
     // SAFETY: the arguments Windows passed to this procedure.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
@@ -516,7 +533,7 @@ pub(super) mod tests {
     use kumochi_shell_core::presence::surface::Binding;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, IsWindow, IsWindowVisible, SendMessageW, SetParent, SetWindowLongPtrW,
-        WINDOW_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
+        WINDOW_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MINIMIZE, WS_VISIBLE,
     };
 
     use super::super::dock::tests::{alive, inside, made};
@@ -550,6 +567,10 @@ pub(super) mod tests {
         pub(in crate::platform::windows) fn top_level() -> Self {
             Self::new(WS_POPUP, None)
         }
+
+        pub(in crate::platform::windows) fn minimized() -> Self {
+            Self::new(WS_POPUP | WS_MINIMIZE, None)
+        }
     }
 
     impl Drop for Window {
@@ -577,6 +598,10 @@ pub(super) mod tests {
     /// The typing panel's marker, adopted under `parent` as the pin mounts it.
     pub(in crate::platform::windows) fn panel_under(parent: HWND) -> impl Drop {
         adopted_as(Kind::Panel, parent)
+    }
+
+    pub(in crate::platform::windows) fn window_under(parent: HWND) -> impl Drop {
+        adopted_as(Kind::Window, parent)
     }
 
     /// The dock's marker, adopted under `parent` as the pin mounts it.

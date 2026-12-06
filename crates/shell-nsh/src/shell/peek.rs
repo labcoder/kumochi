@@ -7,10 +7,11 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
-    DockState, Effect, Event, PanelReport, PanelStatus, PeekEvent, Surfaces, Tab,
+    Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
+    Surfaces, Tab, WindowReport, WindowStatus,
 };
 
-use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent};
+use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent};
 use crate::platform::erase::Page;
 
 /// One reducer decision: the picture to draw and the input the proxy may own.
@@ -130,6 +131,7 @@ pub(super) struct Peek {
     surfaces: Surfaces,
     mask: Option<Mask>,
     hiding: Option<u64>,
+    window_hiding: Option<Generation>,
     shortcut: Option<(u64, super::ShortcutLease)>,
 }
 
@@ -145,6 +147,7 @@ impl Default for Peek {
             surfaces: Surfaces::unplaced(),
             mask: None,
             hiding: None,
+            window_hiding: None,
             shortcut: None,
         }
     }
@@ -178,11 +181,67 @@ impl Shell {
         self.peek.as_ref()?.surfaces.panel()
     }
 
+    pub(super) fn popout(&self) -> Option<WindowStatus> {
+        self.peek.as_ref()?.surfaces.window()
+    }
+
+    pub(super) fn window_admitted(&self, generation: Generation) -> bool {
+        !self.quit
+            && !self.inert()
+            && self.peek.as_ref().is_some_and(|peek| {
+                peek.surfaces
+                    .window()
+                    .is_some_and(|window| window.generation == generation)
+                    && peek.surfaces.wanted().live == Live::Window
+            })
+    }
+
     pub(super) fn withdraw_profile_surfaces(&mut self, now: Instant) {
         if let Some(panel) = self.panel() {
             self.surface(Event::Panel(panel.opening, PanelReport::Refused), now);
         }
+        if let Some(window) = self.popout() {
+            self.capture.revoke();
+            self.owed
+                .push(Owed::Next(Next::Window(WindowAsk::Hide(window.generation))));
+        }
         self.surface(Event::Peek(PeekEvent::HoverLeft), now);
+    }
+
+    pub(super) fn window_event(&mut self, event: WindowEvent, now: Instant) {
+        let event = match event {
+            WindowEvent::Open(id, tab)
+                if !self.quit
+                    && !self.inert()
+                    && self
+                        .panel()
+                        .is_some_and(|p| p.activated && p.opening.id() == id)
+                    && self
+                        .peek
+                        .as_ref()
+                        .is_some_and(|p| p.surfaces.wanted().live == Live::Dock) =>
+            {
+                Event::OpenWindow(tab)
+            }
+            WindowEvent::Back(generation, tab) if self.window_admitted(generation) => {
+                Event::BackToDock(tab)
+            }
+            WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
+                self.surface_settings(press);
+                return;
+            }
+            WindowEvent::Report(generation, report) => {
+                if report == WindowReport::Closed
+                    && let Some(peek) = &mut self.peek
+                    && peek.window_hiding == Some(generation)
+                {
+                    peek.window_hiding = None;
+                }
+                Event::Window(generation, report)
+            }
+            _ => return,
+        };
+        self.surface(event, now);
     }
 
     pub(super) fn surface(&mut self, event: Event, now: Instant) {
@@ -237,16 +296,23 @@ impl Shell {
             }
         }
         for effect in [native, waited].into_iter().flatten() {
-            let ask = match effect {
+            self.capture.revoke();
+            let next = match effect {
                 Effect::AskPanel { opening, ask } => {
                     let Shown::At(position) = position else {
                         unreachable!("open requires a placed dock")
                     };
-                    debug_assert_eq!(ask.tab, Tab::Chat, "the existing field serves Chat only");
-                    self.capture.revoke();
                     peek.hiding = None;
                     let opening = opening.id();
-                    if let Some((_, shortcut)) = peek.shortcut.filter(|(id, _)| *id == opening) {
+                    Next::Typing(if ask.from == Asker::BackToDock {
+                        TypingAsk::Back {
+                            opening,
+                            position,
+                            tab: ask.tab,
+                        }
+                    } else if let Some((_, shortcut)) =
+                        peek.shortcut.filter(|(id, _)| *id == opening)
+                    {
                         let Some(pair) = self.session.clone() else {
                             continue;
                         };
@@ -257,21 +323,25 @@ impl Shell {
                         }
                     } else {
                         TypingAsk::Open { opening, position }
-                    }
+                    })
                 }
                 Effect::HidePanel { opening, restore } => {
-                    self.capture.revoke();
                     peek.hiding = Some(opening.id());
-                    TypingAsk::Hide {
+                    Next::Typing(TypingAsk::Hide {
                         opening: opening.id(),
                         restore,
-                    }
+                    })
                 }
-                Effect::ShowWindow { .. } | Effect::HideWindow(_) | Effect::Wake(_) => {
-                    unreachable!("this host requests only the Chat field")
+                Effect::ShowWindow { generation, tab } => {
+                    Next::Window(WindowAsk::Show { generation, tab })
                 }
+                Effect::HideWindow(generation) => {
+                    peek.window_hiding = Some(generation);
+                    Next::Window(WindowAsk::Hide(generation))
+                }
+                Effect::Wake(_) => unreachable!("wakes are returned separately"),
             };
-            self.owed.push(Owed::Next(Next::Typing(ask)));
+            self.owed.push(Owed::Next(next));
         }
         if !self.quit
             && !self.dock.settled()
@@ -312,14 +382,7 @@ impl Shell {
                         .panel()
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
-                    match press {
-                        SettingsPress::Appearance { generation, change } => {
-                            self.appearance_pressed(generation, change);
-                        }
-                        SettingsPress::OpenPrivacy => {
-                            self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
-                        }
-                    }
+                    self.surface_settings(press);
                 }
                 return;
             }
@@ -329,23 +392,67 @@ impl Shell {
         }
     }
 
+    fn surface_settings(&mut self, press: SettingsPress) {
+        match press {
+            SettingsPress::Appearance { generation, change } => {
+                self.appearance_pressed(generation, change);
+            }
+            SettingsPress::OpenPrivacy => {
+                self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
+            }
+        }
+    }
+
     pub(super) fn panel_hiding(&self) -> bool {
         self.peek.as_ref().is_some_and(|p| p.hiding.is_some())
     }
 
+    pub(super) fn window_hiding(&self) -> bool {
+        self.peek
+            .as_ref()
+            .is_some_and(|p| p.window_hiding.is_some())
+    }
+
     /// Ends the host once; late receipts and requests cannot revive it.
-    pub(super) fn close_panel(&mut self) -> Option<Next> {
-        let panel = self.peek.take()?.surfaces.panel()?;
-        Some(Next::Typing(TypingAsk::Hide {
-            opening: panel.opening.id(),
-            restore: false,
-        }))
+    pub(super) fn close_surfaces(&mut self) -> [Option<Next>; 2] {
+        let Some(peek) = self.peek.take() else {
+            return [None, None];
+        };
+        [
+            peek.surfaces.panel().map(|panel| {
+                Next::Typing(TypingAsk::Hide {
+                    opening: panel.opening.id(),
+                    restore: false,
+                })
+            }),
+            peek.surfaces
+                .window()
+                .map(|w| Next::Window(WindowAsk::Hide(w.generation))),
+        ]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_window_does_not_hide_the_panel_until_native_arrival() {
+        let now = Instant::now();
+        let mut shell = Shell::new(super::super::LinkHandle::detached());
+        let mut peek = Peek::default();
+        peek.surfaces.step(now, Event::Dock(DockState::Placed));
+        let [Some(Effect::AskPanel { opening, .. }), ..] = peek.surfaces.step(now, Event::TrayOpen)
+        else {
+            panic!("a placed dock opens the panel");
+        };
+        for report in [PanelReport::Shown, PanelReport::Activated] {
+            peek.surfaces.step(now, Event::Panel(opening, report));
+        }
+        shell.peek = Some(peek);
+        shell.surface(Event::OpenWindow(Tab::Settings), now);
+        assert_eq!(shell.panel().map(|panel| panel.opening), Some(opening));
+    }
 
     #[test]
     fn opening_chat_preserves_the_last_presented_peek_in_screen_space() {

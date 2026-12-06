@@ -87,9 +87,10 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
-The root grants NativeShell only app lifecycle and its three windows, including the overlay
-capability required for the dock's click-through. The typing panel is the second window, and the
-app window ([Delete everything](#delete-everything)) the third.
+The root grants NativeShell app lifecycle and four windows, including the overlay capability
+required for the dock's click-through. The other windows are the typing panel,
+the [pop-out](#open-as-window), and the setup and maintenance host
+([Delete everything](#delete-everything)).
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
@@ -756,23 +757,40 @@ the hidden field keeps its text. Tasks shows a neutral line until the task list 
 panel. There is no task count yet. The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
-The panel's 136-point Settings sidebar and the app window render the same section views.
-Either host can save Appearance through the profile settings authority. A panel save carries
+The panel, pop-out, and maintenance window render the same section views.
+Each host can save Appearance through the profile settings authority. A panel save carries
 both the current activated panel's ticket and the generation whose settings were shown.
 Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
 nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
-Settings updates from either host update the shared view without moving the foreground.
+Settings updates reach every mounted view without moving the foreground.
 
-`surface_view::Mount` composes the typing view and owns its per-mount focus targets. The
-panel supplies the draft and accepts actions for its current activated opening; the shared
-view does not own native placement or foreground admission.
+### Open as window
+
+The panel and pop-out mount the same Chat, Tasks and Settings bodies. A root draft drives both
+editors; the arriving view is read-only until it takes the foreground. The active view supplies
+the tab and Settings section when it hands over. A conversation's reading place belongs to its
+conversation model, not to a window or a mounted list viewport.
+
+Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
+reports `Shown` only after the new window is visible and focused; the reducer then hides the
+old panel. Back to the dock asks for a panel on the current tab and keeps the window until
+the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
+without quitting; minimize leaves the dock at rest, and the shortcut, peek or tray open restores
+the existing window on the requested tab. A taskbar restore keeps its current tab.
+
+The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
+minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
+layout uses 28-point Chat margins and a 190-point sidebar. NativeShell remembers the placement
+under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
+work area. The normal frame retains native minimize, maximize and close; the empty header
+space drags it too.
 
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
 portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
-while either host shows Connections. A saved but unlisted GitHub account gets one repository
+while a host shows Connections. A saved but unlisted GitHub account gets one repository
 listing request on that visit; loading a different Settings section doesn't list repositories.
 There are no sign-in controls here, and Claude Code has no standalone Check.
 
@@ -877,8 +895,9 @@ Core's lease (`presence::exclusion::machine`) runs on the engine thread, in `cap
 UI thread answers its asks one window at a time (`platform/windows/capture.rs`). The asks go down
 the same first-in, first-out route as every other request, so one window's asks arrive in the order
 the lease took them. The engine holds a receipt only as a serial (`Held`); the window's affinity,
-which isn't `Send`, stays on the UI thread under it. Three slots have windows here: the dock (the
-main window the binding adopted, which its placements show), its hit proxy and the typing panel.
+which isn't `Send`, stays on the UI thread under it. Four slots have windows here: the dock (the
+main window the binding adopted, which its placements show), its hit proxy, the typing panel,
+and the pop-out (the normal conversation window, in `Slot::Threads`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. Every other slot answers that it has no window.
@@ -886,8 +905,12 @@ receipt. Every other slot answers that it has no window.
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- A window that opens under a lease would show before it is covered, so a typing open, or a
-  placement, which can make the proxy, revokes the lease first.
+- A window that opens under a lease would show before it is covered, so typing open, pop-out,
+  Back to the dock and placement revoke the lease before requesting the new surface.
+- The pop-out has its own pinned marker and is covered on the same HWND even while minimized,
+  so a taskbar restore does not depend on a new show notice. Its changing lifetime refuses capture.
+  If Windows can't identify the expected window or read back its excluded affinity, the lease
+  fails before any capture is released. The real-hold capture run is not proved by these checks.
 - A failed snapshot or exclude, one still out at the 250 ms acquire bound, a lost UI route, the
   link's failure or reconnect, the quit and the lease's 3 s deadline each revoke it. Its restores
   are asked; a failed one stays as debt, which refuses the next lease until the deadline, or a

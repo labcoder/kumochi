@@ -94,6 +94,7 @@ impl Component for App {
                 || None,
                 move || settings.connections.with(|p| p.needs_you),
                 |_, _| {},
+                (view(), view()),
             ))
             .child(erase::content(
                 id,

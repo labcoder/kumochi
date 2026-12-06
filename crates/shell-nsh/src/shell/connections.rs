@@ -14,11 +14,16 @@ use crate::platform::erase::Page;
 pub(crate) enum Host {
     App(u64),
     Panel(u64),
+    Window(kumochi_shell_core::presence::wanted::Generation),
 }
 
 impl Host {
     fn index(self) -> usize {
-        usize::from(matches!(self, Self::Panel(_)))
+        match self {
+            Self::App(_) => 0,
+            Self::Panel(_) => 1,
+            Self::Window(_) => 2,
+        }
     }
 }
 
@@ -80,7 +85,7 @@ impl Default for Projection {
 #[derive(Default)]
 pub(super) struct Mounted {
     model: Connections,
-    visits: [Option<(Host, Visit)>; 2],
+    visits: [Option<(Host, Visit)>; 3],
     last: Projection,
     session: Option<u64>,
     dirty: bool,
@@ -101,6 +106,7 @@ impl Shell {
                 Host::Panel(opening) => self
                     .panel()
                     .is_some_and(|p| p.activated && p.opening.id() == opening),
+                Host::Window(generation) => self.window_admitted(generation),
             }
     }
 

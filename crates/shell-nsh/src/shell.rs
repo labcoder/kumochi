@@ -37,7 +37,7 @@ use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Ending, Event as SurfaceEvent, Front, PeekEvent, Primary,
+    Ending, Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::runs::Runs;
@@ -170,6 +170,7 @@ pub(crate) enum NativeEvent {
     TrayOpen,
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
+    Window(WindowEvent),
     /// The dock's keys, from the `stamp`th keys made on the UI thread.
     Keys {
         stamp: u64,
@@ -227,6 +228,7 @@ impl fmt::Debug for NativeEvent {
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
             Self::Typing(_) => "Typing",
+            Self::Window(_) => "Window",
             Self::Keys { .. } => "Keys",
             Self::KeysLost => "KeysLost",
             Self::Shortcut(_) => "Shortcut",
@@ -293,6 +295,20 @@ pub(crate) enum SettingsPress {
     OpenPrivacy,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowEvent {
+    Open(u64, Tab),
+    Back(Generation, Tab),
+    Settings(Generation, SettingsPress),
+    Report(Generation, WindowReport),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowAsk {
+    Show { generation: Generation, tab: Tab },
+    Hide(Generation),
+}
+
 /// Whether the hold a capture is for was admitted as a screen hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admission {
@@ -342,6 +358,11 @@ pub(crate) enum TypingAsk {
         position: Position,
         shortcut: PairedLease,
     },
+    Back {
+        opening: u64,
+        position: Position,
+        tab: Tab,
+    },
     /// Hide, giving the foreground back first only for `restore`.
     Hide { opening: u64, restore: bool },
 }
@@ -372,6 +393,7 @@ pub(crate) enum Next {
     Offer(Option<u64>),
     /// A request for the typing panel.
     Typing(TypingAsk),
+    Window(WindowAsk),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
     /// One of the capture exclusion's asks, with the receipt it carries.
@@ -770,8 +792,9 @@ impl Shell {
                 self.placing.stop();
                 self.capture.revoke();
                 // Its hide goes right behind the retire, both ahead of the quit's barrier.
-                let hide = self.close_panel();
-                self.owed.extend(hide.map(Owed::Next));
+                let hides = self.close_surfaces();
+                self.owed
+                    .extend(hides.into_iter().flatten().map(Owed::Next));
                 self.dock.retire()
             }
             NativeEvent::Picked(pick) => self.picked(pick, now),
@@ -843,6 +866,10 @@ impl Shell {
                 self.typed(event, now);
                 None
             }
+            NativeEvent::Window(event) => {
+                self.window_event(event, now);
+                None
+            }
             NativeEvent::Keys { stamp, effect } => {
                 self.keyed(stamp, effect, now);
                 None
@@ -891,9 +918,12 @@ impl Shell {
             }
             NativeEvent::Exclusion(mut answer) => {
                 // A shown panel the UI thread can't find would stay uncovered: the lease fails.
-                if self.panel().is_some_and(|panel| panel.shown)
-                    && answer.ask.slot == Slot::Text
-                    && answer.reply == Reply::Read(None)
+                if answer.reply == Reply::Read(None)
+                    && match answer.ask.slot {
+                        Slot::Text => self.panel().is_some_and(|panel| panel.shown),
+                        Slot::Threads => self.popout().is_some() || self.window_hiding(),
+                        _ => false,
+                    }
                 {
                     answer.reply = Reply::Failed;
                 }
@@ -1207,7 +1237,11 @@ impl Shell {
         if self.page != Page::Hidden {
             return Err(Refusal::Busy);
         }
-        if self.panel_hiding() || self.panel().is_some_and(|panel| !panel.shown) {
+        if self.panel_hiding()
+            || self.window_hiding()
+            || self.panel().is_some_and(|panel| !panel.shown)
+            || self.popout().is_some_and(|window| !window.shown)
+        {
             return Err(Refusal::TypingChanging);
         }
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
@@ -1731,7 +1765,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     if let Some(events) = &events {
         shell.drain(events);
     }
-    if let Some(hide) = shell.close_panel() {
+    for hide in shell.close_surfaces().into_iter().flatten() {
         post(hide);
     }
     if let Some(watch) = shell.watch.take() {

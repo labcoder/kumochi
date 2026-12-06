@@ -639,6 +639,37 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
 }
 
 #[test]
+fn a_minimized_popout_without_its_binding_refuses_capture() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    let generation = shell.popout().expect("window requested").generation;
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::TypingChanging)
+    );
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let mut snapshots = asks(&mut shell);
+    let window = snapshots
+        .iter()
+        .position(|(ask, _)| ask.slot == Slot::Threads)
+        .expect("window snapshot");
+    reply(&mut shell, snapshots.remove(window), Reply::Read(None), now);
+    read(&mut shell, snapshots, 0, now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    assert!(
+        asks(&mut shell).is_empty(),
+        "late valid replies cannot grant"
+    );
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
 fn a_lost_answer_to_a_stale_ask_revokes_a_granted_lease_once() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);

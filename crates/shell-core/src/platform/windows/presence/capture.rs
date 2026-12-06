@@ -31,10 +31,10 @@ impl Affinity {
         if hwnd.is_invalid() || destroyed.get() {
             return Err(WindowError::NotWin32);
         }
-        let mut value = 0;
-        // SAFETY: the current owner supplies its live window and writable DWORD.
-        unsafe { GetWindowDisplayAffinity(hwnd, &raw mut value) }?;
-        Ok(Self { value, destroyed })
+        Ok(Self {
+            value: read(hwnd)?,
+            destroyed,
+        })
     }
 
     /// Whether the window this was read from has been destroyed.
@@ -74,8 +74,19 @@ impl Affinity {
         }
         // SAFETY: the live owner's destruction witness matches this receipt on the UI thread.
         unsafe { SetWindowDisplayAffinity(hwnd, value) }?;
-        Ok(())
+        if read(hwnd)? == value.0 {
+            Ok(())
+        } else {
+            Err(WindowError::AffinityNotApplied)
+        }
     }
+}
+
+fn read(hwnd: HWND) -> Result<u32, WindowError> {
+    let mut value = 0;
+    // SAFETY: the current owner supplies its live window and writable DWORD.
+    unsafe { GetWindowDisplayAffinity(hwnd, &raw mut value) }?;
+    Ok(value)
 }
 
 #[cfg(test)]

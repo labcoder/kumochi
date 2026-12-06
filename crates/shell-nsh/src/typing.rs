@@ -74,6 +74,7 @@ pub(crate) fn header(
     word: impl Fn() -> Option<Text> + 'static,
     needs_you: impl Fn() -> bool + Copy + 'static,
     choose: impl Fn(Tab, Intent) + Clone + 'static,
+    (leading, trailing): (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
     let strings = Strings::english();
     let switch =
@@ -153,7 +154,7 @@ pub(crate) fn header(
         .h(header_height)
         .flex_shrink_0()
         .px(|| px(theme().number(Size::PadPanel.token()).unwrap_or(16.0)))
-        .child(view().w(px(40.0)))
+        .child(leading)
         .child(switch)
         .child(
             text(move || word().map_or_default(|w| strings.get(w)))
@@ -162,6 +163,7 @@ pub(crate) fn header(
                 .line_height(px(16.0))
                 .text_color(|| theme().muted_foreground),
         )
+        .child(trailing)
 }
 
 fn attention_dot() -> impl IntoElement {
@@ -208,12 +210,19 @@ pub(crate) fn tasks() -> impl IntoElement {
 /// The composer in the empty conversation; the backdrop and Kumo belong to the overlay.
 pub(crate) fn field(
     field: ElementRef,
-    draft: String,
+    (draft, admitted): (Signal<String>, Signal<bool>),
+    wide: impl Fn() -> bool + Copy + 'static,
     changed: impl Fn(&str) + 'static,
     focused: impl Fn() + 'static,
     dismiss: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let inset = || px(theme().number(Size::PadPanel.token()).unwrap_or(16.0));
+    let inset = move || {
+        px(if wide() {
+            28.0
+        } else {
+            theme().number(Size::PadPanel.token()).unwrap_or(16.0)
+        })
+    };
     let hint = Strings::english().get(Text::ChatEmpty);
     view().size_full().child(
         text_input()
@@ -221,7 +230,8 @@ pub(crate) fn field(
             // The name a screen reader says as Chat opens and focuses it.
             .label(hint.clone())
             .placeholder(hint)
-            .default_value(draft)
+            .value(draft)
+            .readonly(move || !admitted.get())
             .on_change(changed)
             .on_focus(focused)
             .on_key_press(move |key: &str| {
@@ -276,6 +286,7 @@ mod tests {
                 || None,
                 || false,
                 |_, _| {},
+                (view().w(px(40.0)), view()),
             )
         }
     }
@@ -323,7 +334,14 @@ mod tests {
                         opacity: 0.8,
                     })
                 },
-                field(element_ref(), String::new(), |_| {}, || {}, || {}),
+                field(
+                    element_ref(),
+                    (signal(String::new()), signal(true)),
+                    || false,
+                    |_| {},
+                    || {},
+                    || {},
+                ),
             ))
         }
     }
@@ -402,7 +420,14 @@ mod tests {
                         opacity: 1.0,
                     })
                 },
-                field(element_ref(), "Ag".into(), |_| {}, || {}, || {}),
+                field(
+                    element_ref(),
+                    (signal("Ag".into()), signal(true)),
+                    || false,
+                    |_| {},
+                    || {},
+                    || {},
+                ),
             )
         }
     }
