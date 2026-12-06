@@ -68,6 +68,9 @@ pub enum WindowError {
     /// Windows kept the current foreground; it gives no code.
     #[error("Windows kept the foreground")]
     Activate,
+    /// Windows did not read back the requested display affinity.
+    #[error("the window's display affinity was not applied")]
+    AffinityNotApplied,
     /// A Win32 call failed.
     #[error("a Win32 call failed")]
     Os(#[from] windows::core::Error),
@@ -81,6 +84,7 @@ impl fmt::Debug for WindowError {
             Self::MaskSize => f.write_str("MaskSize"),
             Self::Tray => f.write_str("Tray"),
             Self::Activate => f.write_str("Activate"),
+            Self::AffinityNotApplied => f.write_str("AffinityNotApplied"),
             Self::Os(error) => write!(f, "Os({})", os_code(error)),
         }
     }

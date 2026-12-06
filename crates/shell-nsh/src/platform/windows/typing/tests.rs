@@ -26,11 +26,12 @@ use super::*;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
     use std::sync::atomic::Ordering;
 
+    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let now = Instant::now();
     let due = now + ANSWER;
     let (stop, _stopped) = async_channel::bounded(1);
@@ -103,9 +104,11 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let (_arrival, _stopped) = panel.begin(2, now);
     for stage in [Admission::Focusing, Admission::Confirming] {
         panel.admission.set(stage);
-        retired.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
+        retired.navigate(None, panel.view, |n| {
+            n.choose(Tab::Tasks, Intent::Activated)
+        });
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "tab press");
-        retired.navigate(None, |n| n.settings(None));
+        retired.navigate(None, panel.view, |n| n.settings(None));
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "Ctrl+,");
         assert!(reports.is_empty());
     }
@@ -129,9 +132,11 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     panel.header.set(Some(replacement));
     panel.finish(3, TypingEvent::Activated(3), now);
 
-    retired.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
+    retired.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "discarded window");
-    replacement.navigate(None, |n| n.settings(None));
+    replacement.navigate(None, panel.view, |n| n.settings(None));
     assert_eq!(
         replacement.navigation.get_untracked().tab(),
         Tab::Settings,
@@ -146,7 +151,9 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
             })
             .is_some()
     );
-    replacement.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
+    replacement.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(
         replacement.navigation.get_untracked().tab(),
         Tab::Settings,
@@ -171,13 +178,15 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     panel.header.set(Some(header));
     let (_first, _stopped) = panel.begin(1, now);
     panel.finish(1, TypingEvent::Activated(1), now);
-    header.navigate(None, |n| {
+    header.navigate(None, panel.view, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Privacy)))
     });
     assert_eq!(nav.get_untracked().tab(), Tab::Settings);
 
     let (_second, _stopped) = panel.begin(2, now);
-    header.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
+    header.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "reset on reopen");
     assert_eq!(nav.get_untracked().section(), Section::Appearance);
 }
@@ -191,7 +200,14 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
         let settings = Settings::new(crate::platform::shortcut_section);
-        let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings),
+            ViewState::new(),
+        );
         panel.window_life.set(Some(1));
         let field = element_ref();
         panel.field.set(Some(field));
@@ -790,6 +806,8 @@ fn switching_tabs_keeps_the_edited_field_mounted() {
 
 #[test]
 fn a_window_ref_without_a_show_refuses_once_and_does_not_revive() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
@@ -837,6 +855,8 @@ fn a_window_ref_without_a_show_refuses_once_and_does_not_revive() {
 
 #[test]
 fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for refused_first in [false, true] {
         let (send, reports) = async_channel::unbounded();
         let panel = Panel::new(send, Owner::detached());
@@ -894,6 +914,8 @@ fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
 
 #[test]
 fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (stage, name) in [
         (Admission::Placing, "placing"),
         (Admission::Shaping, "shaping"),
@@ -1142,6 +1164,8 @@ fn tray_menu_ignores_terminal_picks_from_a_retired_opening_or_icon() {
 
 #[test]
 fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, _) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     panel.opening.set(Some(1));
@@ -1151,16 +1175,37 @@ fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
     panel.edited(1, "retired");
     panel.window_life.set(Some(2));
     panel.edited(1, "stale");
-    assert_eq!(*panel.draft.borrow(), "draft");
+    assert_eq!(panel.view.draft.get_untracked(), "draft");
     panel.edited(2, "");
     assert!(
-        panel.draft.borrow().is_empty(),
+        panel.view.draft.get_untracked().is_empty(),
         "clearing the draft is also an edit"
     );
 }
 
 #[test]
+fn the_retiring_panels_blur_cannot_overwrite_the_new_windows_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, _) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let now = Instant::now();
+    panel.window_life.set(Some(1));
+    let (_opening, _stopped) = panel.begin(1, now);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    panel.edited(1, "dock edit");
+    let window = panel.view.claim();
+    panel.edited(1, "final composition");
+    assert_eq!(panel.view.draft.get_untracked(), "final composition");
+    panel.view.edit(window, "new window edit");
+    panel.edited(1, "late dock composition");
+    assert_eq!(panel.view.draft.get_untracked(), "new window edit");
+}
+
+#[test]
 fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
@@ -1185,7 +1230,7 @@ fn a_reused_fields_late_callbacks_are_not_reported_for_the_next_opening() {
     );
     panel.edited(1, "final commit");
     assert_eq!(
-        *panel.draft.borrow(),
+        panel.view.draft.get_untracked(),
         "final commit",
         "an ordinary close keeps the composition the blur committed"
     );
@@ -1277,6 +1322,8 @@ fn foreground_transaction_refuses_a_mouse_active_window_before_sampling_the_fron
 
 #[test]
 fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (stage, late) in [
         (Admission::Acquiring, false),
         (Admission::Focusing, false),
@@ -1338,6 +1385,8 @@ fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
 
 #[test]
 fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal_origin() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
     for (restore, confirmed, expected_restore) in [
         (false, true, false),
         (true, true, true),

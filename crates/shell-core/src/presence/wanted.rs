@@ -200,7 +200,7 @@ pub enum Front {
 /// `Shown` follows its `Minimized`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowReport {
-    /// Shown, or restored, and in front.
+    /// A new window shown and in front, or an existing window restored and visible.
     Shown,
     Minimized,
     Closed,
@@ -291,6 +291,13 @@ pub struct PanelStatus {
     pub activated: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowStatus {
+    pub generation: Generation,
+    /// This window arrived; minimizing does not retire its native binding.
+    pub shown: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Window {
     generation: Generation,
@@ -366,6 +373,18 @@ impl Surfaces {
         })
     }
 
+    pub fn window(&self) -> Option<WindowStatus> {
+        match self.open {
+            Open::Window(window) | Open::PopOut(_, window) | Open::BackToDock(window, _) => {
+                Some(WindowStatus {
+                    generation: window.generation,
+                    shown: window.shown,
+                })
+            }
+            Open::Dock | Open::Panel(_) => None,
+        }
+    }
+
     /// Applies one event at `now`: at most one request to a native window's owner, the window
     /// that waited for a panel's activation, and one wake, in a fixed array of `Copy` values, so
     /// a step allocates nothing.
@@ -407,7 +426,12 @@ impl Surfaces {
             }
             Event::OpenWindow(tab) => self.open_window(tab),
             Event::BackToDock(tab) => match self.open {
-                Open::Window(window) if window.shown && !window.minimized => {
+                Open::Window(window)
+                    if window.shown
+                        && !window.minimized
+                        && self.dock == DockState::Placed
+                        && !self.fullscreen =>
+                {
                     let (panel, ask) = self.new_panel(tab, Asker::BackToDock);
                     self.open = Open::BackToDock(window, panel);
                     Some(ask)

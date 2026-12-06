@@ -43,6 +43,7 @@ mod dock_view;
 )]
 mod fullscreen;
 mod keys;
+mod popout;
 pub(super) mod shortcut;
 mod surface_view;
 #[cfg_attr(
@@ -164,7 +165,16 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
-        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal, mood, settings);
+        let shared_view = surface_view::ViewState::new();
+        let panel = typing::Panel::new_with_reveal(
+            natives.clone(),
+            root,
+            reveal,
+            mood,
+            settings,
+            shared_view,
+        );
+        let popout = popout::Popout::new(root, natives.clone(), shared_view, mood, settings);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -245,6 +255,7 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::Window(ask) => popout.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();
@@ -767,7 +778,7 @@ pub(super) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(3);
+    windows.max = Some(4);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -941,7 +952,12 @@ mod tests {
         assert_eq!(
             access.check_window(WindowKind::Normal, &app_window_attributes(), 2),
             Ok(()),
-            "the app window is the third"
+            "the setup and maintenance host still has a slot"
+        );
+        assert_eq!(
+            access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
+            Ok(()),
+            "the pop-out has a separate normal window slot"
         );
         assert!(access.allows_application(), "the root owns explicit quit");
     }

@@ -1,0 +1,464 @@
+//! Native window lifetime, separate from the view and from the surface reducer.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use async_channel::Sender;
+use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::navigation::Intent;
+use kumochi_shell_core::presence::wanted::{Generation, Tab, WindowReport};
+use nsh_base::theme;
+use nsh_core::JsonValue;
+use nsh_core::desktop::{WindowKind, WindowPosition, WindowState};
+use nsh_core::element::desktop::{
+    Window, WindowRef, current_window, displays, open_window, window,
+};
+use nsh_core::element::{
+    ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native, px,
+    reduce_motion, signal, size, spawn, timer, view,
+};
+
+use super::surface_view::{Header, Mount, ViewPress, ViewState};
+use super::{APP_SHOWN_BY, app_window_attributes, binding};
+use crate::platform::settings_view::Settings;
+use crate::platform::shell::connections::Host;
+use crate::platform::shell::{NativeEvent, WindowAsk, WindowEvent};
+use crate::platform::shortcut::PairedLease;
+
+fn declaration() -> Window {
+    let declared = window()
+        .id("popout")
+        .kind(WindowKind::Normal)
+        .attributes(app_window_attributes())
+        .default_size(size(px(920.0), px(720.0)))
+        .default_position(WindowPosition::Center)
+        .restore_bounds(true);
+    if let Some(primary) = displays().into_iter().find(|d| d.primary) {
+        declared.display(primary.id)
+    } else {
+        declared
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Opening,
+    Shown,
+    Minimized,
+    Hiding,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Life {
+    generation: Generation,
+    stage: Stage,
+}
+
+#[derive(Clone)]
+struct ShortcutRestore {
+    lease: PairedLease,
+    retired: Arc<AtomicBool>,
+    tab: Tab,
+}
+
+impl ShortcutRestore {
+    fn current(&self) -> bool {
+        !self.retired.load(Ordering::Acquire) && self.lease.current()
+    }
+}
+
+struct Mounted {
+    header: Header,
+    field: ElementRef,
+    writer: Cell<Option<u64>>,
+}
+
+pub(super) struct Popout {
+    root: Owner,
+    natives: Sender<NativeEvent>,
+    window: RefCell<Option<WindowRef>>,
+    life: Signal<Option<Life>>,
+    focus_tab: Cell<Option<Tab>>,
+    shortcut: RefCell<Option<ShortcutRestore>>,
+    mounted: RefCell<Option<Rc<Mounted>>>,
+    view: ViewState,
+    mood: Signal<Mood>,
+    settings: Settings,
+}
+
+impl Popout {
+    pub(super) fn new(
+        root: Owner,
+        natives: Sender<NativeEvent>,
+        view: ViewState,
+        mood: Signal<Mood>,
+        settings: Settings,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            root,
+            natives,
+            window: RefCell::default(),
+            life: signal(None),
+            focus_tab: Cell::default(),
+            shortcut: RefCell::default(),
+            mounted: RefCell::default(),
+            view,
+            mood,
+            settings,
+        })
+    }
+
+    pub(super) fn ask(self: &Rc<Self>, ask: WindowAsk) {
+        match ask {
+            WindowAsk::Show { generation, tab } => self.show(generation, tab),
+            WindowAsk::RestoreShortcut {
+                generation,
+                tab,
+                lease,
+            } => {
+                self.restore_shortcut(generation, tab, lease);
+            }
+            WindowAsk::Hide(generation) => self.hide(generation),
+        }
+    }
+
+    fn show(self: &Rc<Self>, generation: Generation, tab: Tab) {
+        self.cancel_shortcut();
+        let current = self.life.get_untracked();
+        if current.is_some_and(|life| life.stage == Stage::Hiding) {
+            self.report(generation, WindowReport::Closed);
+            return;
+        }
+        self.focus_tab.set(Some(tab));
+        let fresh = current.is_none_or(|life| life.generation != generation);
+        if fresh {
+            self.life.set(Some(Life {
+                generation,
+                stage: Stage::Opening,
+            }));
+        }
+        let existing = self.window.borrow().clone();
+        if let Some(window) = existing {
+            if fresh {
+                if let Some(state) = window.state() {
+                    window.set_placement(state.placement);
+                }
+                if let Some(mounted) = self.mounted.borrow().as_ref() {
+                    mounted.header.admitted.set(false);
+                    mounted.header.navigation.set(self.view.selected(tab));
+                }
+            }
+            window.focus();
+            if !fresh {
+                self.report_state(window.state());
+            }
+        } else {
+            let body = Rc::clone(self);
+            let close = Rc::clone(self);
+            let declared = declaration()
+                .on_close_press(move |_| {
+                    if let Some(life) = close.life.get_untracked() {
+                        close.hide(life.generation);
+                    }
+                })
+                .content(move || body.content());
+            if let Some(window) = open_window(declared) {
+                self.window.replace(Some(window));
+            } else {
+                self.closed(generation);
+                return;
+            }
+        }
+        if fresh {
+            let this = Rc::clone(self);
+            self.root.run(|| {
+                spawn(async move {
+                    timer(APP_SHOWN_BY).await;
+                    if this.life.get_untracked()
+                        == Some(Life {
+                            generation,
+                            stage: Stage::Opening,
+                        })
+                    {
+                        this.hide(generation);
+                    }
+                })
+            });
+        }
+    }
+
+    fn restore_shortcut(self: &Rc<Self>, generation: Generation, tab: Tab, lease: PairedLease) {
+        if !lease.current()
+            || !self.life.get_untracked().is_some_and(|life| {
+                life.generation == generation
+                    && matches!(life.stage, Stage::Shown | Stage::Minimized)
+            })
+        {
+            return;
+        }
+        self.cancel_shortcut();
+        self.focus_tab.set(None);
+        let request = ShortcutRestore {
+            lease,
+            retired: Arc::default(),
+            tab,
+        };
+        self.shortcut.replace(Some(request.clone()));
+        let native = request.clone();
+        let this = Rc::clone(self);
+        super::ask(
+            move || Some(binding::restore_popout(|| native.current())),
+            Some(Instant::now() + super::ANSWER),
+            self.root,
+            move |receipt| this.finish_shortcut(&request, receipt.flatten()),
+        );
+    }
+
+    fn finish_shortcut(&self, request: &ShortcutRestore, receipt: Option<bool>) {
+        let Some(request) = self
+            .shortcut
+            .borrow_mut()
+            .take_if(|pending| Arc::ptr_eq(&pending.retired, &request.retired))
+        else {
+            return;
+        };
+        let restored = receipt == Some(true) && request.current();
+        request.retired.store(true, Ordering::Release);
+        if !restored {
+            return;
+        }
+        let mounted = self.mounted.borrow().clone();
+        if let (Some(life), Some(mounted)) = (self.life.get_untracked(), mounted) {
+            if life.stage == Stage::Minimized {
+                self.admit(life, &mounted);
+            }
+            mounted
+                .header
+                .navigate(Some(mounted.field), self.view, |n| {
+                    n.choose(request.tab, Intent::Activated)
+                });
+        }
+    }
+
+    fn cancel_shortcut(&self) {
+        if let Some(request) = self.shortcut.take() {
+            request.retired.store(true, Ordering::Release);
+        }
+    }
+
+    fn hide(self: &Rc<Self>, generation: Generation) {
+        if self
+            .life
+            .get_untracked()
+            .is_none_or(|life| life.generation != generation || life.stage == Stage::Hiding)
+        {
+            return;
+        }
+        self.life.set(Some(Life {
+            generation,
+            stage: Stage::Hiding,
+        }));
+        self.focus_tab.set(None);
+        self.cancel_shortcut();
+        if let Some(mounted) = self.mounted.borrow().as_ref() {
+            mounted.header.admitted.set(false);
+        }
+        let window = self.window.borrow().clone();
+        if let Some(window) = window {
+            window.hide();
+            let this = Rc::clone(self);
+            super::ask(
+                || binding::popout_hidden().then_some(()),
+                Some(Instant::now() + super::ANSWER),
+                self.root,
+                move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
+            );
+        } else {
+            self.finish_hide(generation, false);
+        }
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native visibility readback"
+    )]
+    fn finish_hide(&self, generation: Generation, hidden: bool) {
+        if self.life.get_untracked()
+            != Some(Life {
+                generation,
+                stage: Stage::Hiding,
+            })
+        {
+            return;
+        }
+        if !hidden && let Some(window) = self.window.take() {
+            self.mounted.take();
+            window.close();
+        }
+        self.closed(generation);
+    }
+
+    fn closed(&self, generation: Generation) {
+        self.life.set(None);
+        self.report(generation, WindowReport::Closed);
+    }
+
+    fn report(&self, generation: Generation, report: WindowReport) {
+        self.send(WindowEvent::Report(generation, report));
+    }
+
+    fn send(&self, event: WindowEvent) {
+        drop(self.natives.try_send(NativeEvent::Window(event)));
+    }
+
+    fn admit(&self, life: Life, mounted: &Mounted) {
+        if life.stage == Stage::Opening {
+            mounted.writer.set(Some(self.view.claim()));
+        }
+        self.life.set(Some(Life {
+            stage: Stage::Shown,
+            ..life
+        }));
+        mounted.header.admitted.set(true);
+        self.report(life.generation, WindowReport::Shown);
+    }
+
+    fn report_state(self: &Rc<Self>, state: Option<WindowState>) {
+        let Some(life) = self.life.get_untracked() else {
+            return;
+        };
+        if life.stage == Stage::Hiding {
+            return;
+        }
+        let Some(state) = state else { return };
+        if state.minimized && life.stage == Stage::Opening {
+            self.hide(life.generation);
+            return;
+        }
+        let Some(mounted) = self.mounted.borrow().clone() else {
+            return;
+        };
+        let Mounted { header, field, .. } = *mounted;
+        if state.minimized && life.stage != Stage::Minimized {
+            header.admitted.set(false);
+            self.life.set(Some(Life {
+                stage: Stage::Minimized,
+                ..life
+            }));
+            self.report(life.generation, WindowReport::Minimized);
+        } else if state.visible {
+            if life.stage == Stage::Minimized || life.stage == Stage::Opening && state.focused {
+                self.admit(life, &mounted);
+            }
+            if state.focused
+                && let Some(tab) = self.focus_tab.take()
+            {
+                header.navigate(Some(field), self.view, |n| n.choose(tab, Intent::Activated));
+            }
+        }
+    }
+
+    fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
+        let window = current_window();
+        let field = element_ref();
+        let tab = self.focus_tab.get().unwrap_or(Tab::Chat);
+        let header = Header::mounted(self.view.selected(tab));
+        let mounted = Rc::new(Mounted {
+            header,
+            field,
+            writer: Cell::default(),
+        });
+        self.mounted.replace(Some(Rc::clone(&mounted)));
+        let watched = window.clone();
+        let this = Rc::clone(self);
+        let identity = Rc::clone(&mounted);
+        effect(move || {
+            let state = watched.state();
+            this.life.get();
+            let current = this
+                .mounted
+                .borrow()
+                .as_ref()
+                .is_some_and(|mount| Rc::ptr_eq(mount, &identity));
+            if current {
+                this.report_state(state);
+            }
+        });
+        let adopted = window.clone();
+        let this = Rc::clone(self);
+        let press = move |press| {
+            let Some(Life {
+                generation,
+                stage: Stage::Shown,
+            }) = this.life.get_untracked()
+            else {
+                return;
+            };
+            match press {
+                ViewPress::Move(tab) => this.send(WindowEvent::Back(generation, tab)),
+                ViewPress::Settings(press) => this.send(WindowEvent::Settings(generation, press)),
+                ViewPress::Connections(input) => drop(
+                    this.natives
+                        .try_send(NativeEvent::Connections(Host::Window(generation), input)),
+                ),
+            }
+        };
+        let state = self.view;
+        let contents = Mount {
+            header,
+            field,
+            state,
+            mood: Some(self.mood),
+            settings: Some(self.settings),
+            window: Some(window),
+        }
+        .bodies(
+            press,
+            move |text| {
+                if let Some(stamp) = mounted.writer.get() {
+                    state.edit(stamp, text);
+                }
+            },
+            || {},
+            || {},
+        );
+        view()
+            .size_full()
+            .bg(|| theme().background)
+            .child(
+                native(binding::WINDOW_MARKER)
+                    .prop(binding::ADOPTED, move || {
+                        JsonValue::Bool(adopted.state().is_some())
+                    })
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+            )
+            .child(
+                view()
+                    .size_full()
+                    .style_with(move |style| {
+                        if reduce_motion() {
+                            style
+                        } else {
+                            let shown = header.admitted.get();
+                            let scale = if shown { 1.0 } else { 0.96 };
+                            style
+                                .transition_all()
+                                .duration(crate::ui::motion::LIGHT_MS)
+                                .ease_out()
+                                .scale_x(scale)
+                                .scale_y(scale)
+                                .opacity(if shown { 1.0 } else { 0.0 })
+                        }
+                    })
+                    .child(contents),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests;
