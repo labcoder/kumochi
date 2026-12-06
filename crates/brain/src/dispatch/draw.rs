@@ -110,10 +110,20 @@ pub(crate) fn string_records(args: &[u8]) -> Option<String> {
     struct Quoted {
         records: String,
     }
+    if !opens_string_records(args) {
+        return None;
+    }
     let quoted = serde_json::from_slice::<Quoted>(args).ok()?.records;
     let array = quoted.strip_suffix('}')?;
     serde_json::from_str::<Vec<serde::de::IgnoredAny>>(array).ok()?;
     Some(format!(r#"{{"records":{array}}}"#))
+}
+
+/// The arguments open `{"records":"` with only whitespace between those bytes: the one spelling
+/// both the streamed and the complete path repair, so a `\u`-escaped key stays malformed on both.
+pub(crate) fn opens_string_records(args: &[u8]) -> bool {
+    let mut bytes = args.iter().filter(|byte| !byte.is_ascii_whitespace());
+    br#"{"records":""#.iter().all(|byte| bytes.next() == Some(byte))
 }
 
 fn checked(

@@ -7,7 +7,7 @@ use super::{BodyError, MAX_TEXT_ID, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_
 use crate::connections::model::error::{Code, Failure, ProviderError};
 use crate::connections::model::sse::Reader;
 use crate::context::{BODY_CEILING, BOUND, InputItem, Jpeg, ModelRequest, Role, ToolSchema};
-use crate::engines::{CallId, EngineFailure, Finish, Opaque, ToolName, TurnEvent};
+use crate::engines::{CallId, EngineFailure, Finish, Opaque, TextPhase, ToolName, TurnEvent};
 
 const TOOL_ROUND: &[u8] = include_bytes!("../../../fixtures/responses/tool_round.sse");
 const FAILED: &[u8] = include_bytes!("../../../fixtures/responses/failed_usage_limit.sse");
@@ -1173,4 +1173,67 @@ fn measure_responses_stream() {
         times[times.len() / 2],
         times[times.len() * 95 / 100]
     );
+}
+
+#[test]
+fn a_labelled_message_names_its_phase_when_it_opens() {
+    let stream = include_bytes!("../../../fixtures/responses/phase.sse");
+    let done = |id: &str, said: &str, phase: &str, index: u32| {
+        item(
+            index,
+            &json!({
+                "type": "message", "id": id, "role": "assistant", "status": "completed",
+                "content": [{ "type": "output_text", "text": said, "annotations": [] }],
+                "phase": phase,
+            }),
+        )
+    };
+    let expected = vec![
+        TurnEvent::TextOpened(TextPhase::Commentary),
+        text("The label was too long."),
+        TurnEvent::TextClosed,
+        done("msg_commentary", "The label was too long.", "commentary", 0),
+        TurnEvent::TextOpened(TextPhase::FinalAnswer),
+        text("The deadline is Friday."),
+        TurnEvent::TextClosed,
+        done("msg_final", "The deadline is Friday.", "final_answer", 1),
+        finished(Finish::Completed),
+    ];
+    for chunk in [stream.len(), 1, 7] {
+        assert_eq!(play(stream, chunk), expected, "{chunk}-byte reads");
+    }
+}
+
+#[test]
+fn an_unknown_phase_or_an_item_without_a_kept_id_names_no_phase() {
+    let labelled = |id: Option<&str>, phase: &str| {
+        let mut item = message_item(id);
+        item["phase"] = json!(phase);
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": item })
+    };
+    plays_as(vec![
+        (
+            "an unknown phase",
+            vec![
+                labelled(Some("msg_1"), "final"),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), TurnEvent::TextClosed, message("msg_1", 0)],
+        ),
+        (
+            "no id",
+            vec![labelled(None, "final_answer"), text_of(None, "a")],
+            vec![text("a")],
+        ),
+        (
+            "a repeated id",
+            vec![
+                message_added("msg_1", 0),
+                labelled(Some("msg_1"), "commentary"),
+                text_of(Some("msg_1"), "a"),
+            ],
+            vec![text("a")],
+        ),
+    ]);
 }
