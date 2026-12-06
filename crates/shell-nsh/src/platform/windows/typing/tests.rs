@@ -271,18 +271,7 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
 #[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
     let (mut core, items) = mount::<AppSettings>();
-    let radio = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.role == AccessibilityRole::Radio
-                    && !props.accessibility.state.selected =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .expect("unselected Look radio");
+    let radio = appearance_radio(&items, "Dusk");
     assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
     activate_tab(&mut core, radio);
     let updated = core.commit().expect("the save refusal is shown");
