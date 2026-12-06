@@ -59,6 +59,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::Quit => "quit",
         Act::Restart => "restart",
         Act::End(..) => "end",
+        Act::Preview(..) => "voice preview",
         Act::Waiting => "waiting",
         Act::Retry(_) => "retry",
     }

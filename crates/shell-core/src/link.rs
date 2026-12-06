@@ -178,6 +178,9 @@ pub enum LinkEvent {
         request: u32,
         state: VoicePreviewState,
     },
+    VoicePreviewReady {
+        generation: u64,
+    },
     Connections {
         generation: u64,
         view: ConnectionsView,
@@ -1722,8 +1725,14 @@ impl LinkHandle {
     }
 
     /// Whether the ordinary queued output can admit a Settings audition without cutting other work.
-    pub fn voice_preview_available(&self, session: &Session) -> bool {
-        session.open() && self.shared.output.try_preview_ready(session.generation)
+    ///
+    /// # Errors
+    /// `Busy` while another owner holds the snapshot lock.
+    pub fn voice_preview_available(&self, session: &Session) -> Result<bool, output::Denied> {
+        if !session.open() {
+            return Ok(false);
+        }
+        self.shared.output.try_preview_ready(session.generation)
     }
 
     /// Offers the preference without interrupting a queued pair's work.
@@ -2629,17 +2638,21 @@ impl Link {
                     {
                         shared.output.end(generation);
                     } else if plain {
-                        shared
-                            .output
-                            .watch_preview_end(generation, |request, state| {
-                                events
-                                    .try_send(LinkEvent::VoicePreview {
+                        shared.output.watch_preview_end(generation, |notice| {
+                            let event = match notice {
+                                output::PreviewNotice::Completed(request, state) => {
+                                    LinkEvent::VoicePreview {
                                         generation,
                                         request,
                                         state,
-                                    })
-                                    .is_ok()
-                            });
+                                    }
+                                }
+                                output::PreviewNotice::Ready => {
+                                    LinkEvent::VoicePreviewReady { generation }
+                                }
+                            };
+                            events.try_send(event).is_ok()
+                        });
                     }
                 })?;
             }

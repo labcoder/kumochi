@@ -212,6 +212,14 @@ impl Component for EmptyApp {
                 link.end(&session);
                 tracing::warn!("ending the connection");
             })),
+            Act::Preview(link, session, command) => {
+                let report = natives.clone();
+                drop(blocking(move || {
+                    let _closed = report.try_send(NativeEvent::PreviewSubmitted(
+                        command.submit(&link, &session),
+                    ));
+                }));
+            }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
         };

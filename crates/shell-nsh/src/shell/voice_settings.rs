@@ -11,8 +11,9 @@ use kumochi_shell_core::settings::{
     Microphone, MicrophoneDevice, Save, VoiceHost, VoicePlatformAction,
 };
 
-use super::{Next, Owed, Shell};
+use super::{Act, Next, Owed, Shell};
 use crate::platform::erase::Page;
+use kumochi_shell_core::link::{LinkHandle, Session};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) enum Observation {
@@ -133,7 +134,36 @@ pub(crate) struct SampleView {
 #[derive(Debug, Default)]
 pub(super) struct Sample {
     request: u32,
+    submitting: Option<VoicePreviewAction>,
     view: SampleView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewCommand {
+    request: u32,
+    action: VoicePreviewAction,
+}
+
+pub(crate) struct PreviewReceipt {
+    generation: u64,
+    command: PreviewCommand,
+    delivered: bool,
+}
+
+impl PreviewCommand {
+    pub(crate) fn submit(self, link: &LinkHandle, session: &Session) -> PreviewReceipt {
+        PreviewReceipt {
+            generation: session.generation(),
+            command: self,
+            delivered: link.send_control(
+                session,
+                ControlToBrain::VoicePreview {
+                    request: self.request,
+                    action: self.action,
+                },
+            ),
+        }
+    }
 }
 
 impl fmt::Debug for Devices {
@@ -169,7 +199,9 @@ impl Shell {
         !self.sample.view.active
             && self.runs.stoppable().is_none()
             && self.session.as_ref().is_some_and(|session| {
-                session.open() && self.prefs.view_generation() == Some(session.generation())
+                session.open()
+                    && self.prefs.view_generation() == Some(session.generation())
+                    && !matches!(self.link.voice_preview_available(session), Ok(false))
             })
     }
 
@@ -188,42 +220,64 @@ impl Shell {
         let Some(request) = self.sample.request.checked_add(1) else {
             return;
         };
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
-        let sent = self.link.send_control(
-            session,
-            ControlToBrain::VoicePreview {
-                request,
-                action: VoicePreviewAction::Play,
-            },
-        );
         self.sample.request = request;
         self.sample.view = SampleView {
-            active: sent,
-            stopping: false,
-            failed: !sent,
+            active: true,
+            ..SampleView::default()
         };
+        self.submit_preview(VoicePreviewAction::Play);
     }
 
     pub(super) fn stop_sample(&mut self) -> bool {
         if !self.sample.view.active {
             return false;
         }
-        if !self.sample.view.stopping
-            && let Some(session) = self.session.as_ref()
-        {
-            let stopped = self.link.send_control(
-                session,
-                ControlToBrain::VoicePreview {
-                    request: self.sample.request,
-                    action: VoicePreviewAction::Stop,
-                },
-            );
-            self.sample.view.stopping = stopped;
-            self.sample.view.failed = !stopped;
+        if !self.sample.view.stopping {
+            self.sample.view.stopping = true;
+            if self.sample.submitting.is_none() {
+                self.submit_preview(VoicePreviewAction::Stop);
+            }
         }
         true
+    }
+
+    fn submit_preview(&mut self, action: VoicePreviewAction) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.sample.submitting = Some(action);
+        self.owed.push(Owed::Act(Act::Preview(
+            self.link.clone(),
+            session,
+            PreviewCommand {
+                request: self.sample.request,
+                action,
+            },
+        )));
+    }
+
+    pub(super) fn preview_submitted(&mut self, receipt: PreviewReceipt) {
+        let PreviewCommand { request, action } = receipt.command;
+        if self.sample.request != request
+            || self.sample.submitting != Some(action)
+            || self.session.as_ref().map(Session::generation) != Some(receipt.generation)
+        {
+            return;
+        }
+        self.sample.submitting = None;
+        match (action, receipt.delivered) {
+            (VoicePreviewAction::Play, true) if self.sample.view.stopping => {
+                self.submit_preview(VoicePreviewAction::Stop);
+            }
+            (VoicePreviewAction::Play, false) => {
+                self.sample.view = SampleView {
+                    failed: true,
+                    ..SampleView::default()
+                };
+            }
+            (VoicePreviewAction::Stop, false) => self.sample.view.failed = true,
+            _ => {}
+        }
     }
 
     pub(super) fn sample_heard(&mut self, request: u32, state: VoicePreviewState) {
@@ -231,6 +285,7 @@ impl Shell {
             match state {
                 VoicePreviewState::Started(_) => {}
                 VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
+                    self.sample.submitting = None;
                     self.sample.view = SampleView {
                         failed: state == VoicePreviewState::Unavailable,
                         ..SampleView::default()
@@ -241,6 +296,7 @@ impl Shell {
     }
 
     pub(super) fn sample_disconnected(&mut self) {
+        self.sample.submitting = None;
         self.sample.view = SampleView::default();
     }
 
@@ -387,5 +443,66 @@ impl Shell {
                 self.devices.failed = matches!(result, PrivacyLaunch::Unavailable);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kumochi_protocol::message::{DockPosition, Incarnation, PartState, VoiceView};
+    use kumochi_shell_core::link::LinkEvent;
+
+    use super::*;
+
+    #[test]
+    fn preview_stop_waits_for_the_off_engine_play_submission() {
+        let mut shell = Shell::new(LinkHandle::detached());
+        shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        shell.apply(super::super::tests::settings_at(1, DockPosition::Center));
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+            },
+        });
+        shell.owed.clear();
+        shell.sample.request = 1;
+        shell.sample.view.active = true;
+        shell.submit_preview(VoicePreviewAction::Play);
+        let ask = |shell: &mut Shell| match shell.owed.pop() {
+            Some(Owed::Act(Act::Preview(_, _, command))) => command,
+            _ => panic!("the pump owes one off-engine preview submission"),
+        };
+        let play = ask(&mut shell);
+        assert_eq!(
+            play,
+            PreviewCommand {
+                request: 1,
+                action: VoicePreviewAction::Play
+            }
+        );
+        assert!(shell.stop_sample());
+        assert!(shell.owed.is_empty(), "Stop cannot overtake Play");
+        assert!(shell.sample_view().stopping);
+        shell.preview_submitted(PreviewReceipt {
+            generation: 1,
+            command: play,
+            delivered: true,
+        });
+        let stop = ask(&mut shell);
+        assert_eq!(
+            stop,
+            PreviewCommand {
+                request: 1,
+                action: VoicePreviewAction::Stop
+            }
+        );
+        shell.sample_heard(1, VoicePreviewState::Finished);
+        shell.preview_submitted(PreviewReceipt {
+            generation: 1,
+            command: stop,
+            delivered: false,
+        });
+        assert_eq!(shell.sample_view(), SampleView::default());
     }
 }

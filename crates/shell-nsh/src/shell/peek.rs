@@ -260,6 +260,10 @@ impl Shell {
                 self.surface_settings(SettingsHost::Window(generation), press);
                 return;
             }
+            WindowEvent::Escape(generation) if self.window_admitted(generation) => {
+                self.stop_sample();
+                return;
+            }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed
                     && let Some(peek) = &mut self.peek

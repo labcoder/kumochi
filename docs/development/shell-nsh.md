@@ -240,7 +240,7 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-The tray Settings window and the typing panel mount the same Voice rows. `Settings::voice_section`
+Tray Settings, the typing panel and the pop-out mount the same Voice rows. `Settings::voice_section`
 projects the current model status, progress and available operations; the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
@@ -252,9 +252,13 @@ If a previous check is still running, only the latest current opening's refresh 
 
 The output owner only accepts Play when it can start an audio-only run without replacing any
 other work. Stop or Escape revokes that sample through the same quiet path as ordinary speech.
+Play and Stop submit to the link on the blocking pool. A Stop pressed during Play submission is
+retained by the pump and sent only after Play is admitted.
 The UI receives a terminal sample event only after the shared output owner has terminal control,
 the exact data end and queued local quiet. It does not poll the speaker to re-enable Play.
-Play is not offered during a pending spoken-reply mode switch; the queue rechecks admission at dispatch.
+Play reflects the queue's nonblocking availability check, including a pending spoken-reply mode
+switch. The output sends a wake if an ordinary reply goes quiet after its other terminal events;
+a contended snapshot does not pin the control disabled. The queue rechecks admission at dispatch.
 The Settings section never opens a capture stream. NativeShell will consume the saved microphone
 selection for capture when OSC-953 gives it a voice owner.
 

@@ -98,6 +98,7 @@ pub(in crate::link) struct Queued {
     last_preview: u32,
     preview: Option<Preview>,
     preview_completion: Option<(u32, VoicePreviewState)>,
+    preview_ready_notice: bool,
     active: Option<Active>,
 }
 
@@ -107,6 +108,12 @@ struct Preview {
     run: Option<RunId>,
     stopping: bool,
     terminal: Option<VoicePreviewState>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::link) enum PreviewNotice {
+    Completed(u32, VoicePreviewState),
+    Ready,
 }
 
 pub(in crate::link) enum BindingOrigin {
@@ -185,6 +192,7 @@ impl Queued {
             last_preview: 0,
             preview: None,
             preview_completion: None,
+            preview_ready_notice: false,
             active: None,
         }
     }
@@ -421,8 +429,8 @@ impl State {
 }
 
 impl OutputOwner {
-    pub(in crate::link) fn try_preview_ready(&self, session: u64) -> bool {
-        self.try_lock().is_ok_and(|mut state| {
+    pub(in crate::link) fn try_preview_ready(&self, session: u64) -> Result<bool, Denied> {
+        self.try_lock().map(|mut state| {
             state.inhibit.is_none()
                 && state
                     .queue(session)
@@ -518,13 +526,20 @@ impl OutputOwner {
     pub(in crate::link) fn watch_preview_end(
         &self,
         session: u64,
-        mut completed: impl FnMut(u32, VoicePreviewState) -> bool,
+        mut notify: impl FnMut(PreviewNotice) -> bool,
     ) {
         let mut state = self.lock();
         while let Some((_, owner)) = state.queue(session) {
-            if let Some((request, terminal)) = owner.preview_completion.take() {
+            let notice = owner
+                .preview_completion
+                .take()
+                .map(|(request, terminal)| PreviewNotice::Completed(request, terminal))
+                .or_else(|| {
+                    std::mem::take(&mut owner.preview_ready_notice).then_some(PreviewNotice::Ready)
+                });
+            if let Some(notice) = notice {
                 drop(state);
-                if !completed(request, terminal) {
+                if !notify(notice) {
                     self.end(session);
                     return;
                 }
@@ -1408,6 +1423,9 @@ fn offer_queued_report(
         proof.fetch_or(RECEIPT_QUEUED, Ordering::AcqRel);
         if owner.preview.is_some() {
             owner.settle_preview();
+            shared.output.preview_changed.notify_one();
+        } else if owner.preview_ready() {
+            owner.preview_ready_notice = true;
             shared.output.preview_changed.notify_one();
         }
     }

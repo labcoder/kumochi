@@ -86,6 +86,7 @@ pub(crate) enum Act {
     /// The mailbox refused a scene refusal, so the connection is sealed here: end it off the
     /// engine thread, and the link reconnects.
     End(LinkHandle, Session),
+    Preview(LinkHandle, Session, voice_settings::PreviewCommand),
     /// The tray shows Retry for the failed link, so the attempt limit waits for the user.
     Waiting,
     /// The user picked Retry: ask the link off the engine thread, since a retry already pending
@@ -165,6 +166,7 @@ pub(crate) enum NativeEvent {
     Connections(connections::Host, connections::Input),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
+    PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
         generation: u64,
@@ -231,6 +233,7 @@ impl fmt::Debug for NativeEvent {
             Self::Connections(_, _) => "Connections",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
+            Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
@@ -311,6 +314,7 @@ pub(crate) enum WindowEvent {
     Open(u64, Tab),
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
+    Escape(Generation),
     Report(Generation, WindowReport),
 }
 
@@ -748,6 +752,10 @@ impl Shell {
             }
             NativeEvent::MicrophonePrivacy(ticket, result) => {
                 self.microphone_privacy_result(ticket, result);
+                None
+            }
+            NativeEvent::PreviewSubmitted(receipt) => {
+                self.preview_submitted(receipt);
                 None
             }
             NativeEvent::Shortcut(event) => {
@@ -1588,6 +1596,7 @@ impl Shell {
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::TextReady { .. }
             | LinkEvent::VoicePreview { .. }
+            | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }

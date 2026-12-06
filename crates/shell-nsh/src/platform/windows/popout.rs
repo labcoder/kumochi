@@ -425,9 +425,23 @@ impl Popout {
             || {},
             || {},
         );
+        let keys = Rc::clone(self);
         view()
             .size_full()
             .bg(|| theme().background)
+            .on_key_down(move |event: &nsh_core::KeyEvent| {
+                if event.key == "Escape"
+                    && !event.repeat
+                    && !event.default_prevented
+                    && event.modifiers == nsh_core::keymap::Modifiers::default()
+                    && let Some(Life {
+                        generation,
+                        stage: Stage::Shown,
+                    }) = keys.life.get_untracked()
+                {
+                    keys.send(WindowEvent::Escape(generation));
+                }
+            })
             .child(
                 native(binding::WINDOW_MARKER)
                     .prop(binding::ADOPTED, move || {

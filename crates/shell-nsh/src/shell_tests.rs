@@ -88,6 +88,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Quit) => "quit",
         Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
+        Some(Act::Preview(..)) => "voice preview",
         Some(Act::Waiting) => "waiting",
         Some(Act::Retry(_)) => "retry",
     }
