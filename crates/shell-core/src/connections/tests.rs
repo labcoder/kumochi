@@ -694,7 +694,9 @@ fn a_new_github_attempt_has_its_own_deadline_but_old_copy_clicks_do_not_follow_i
 #[test]
 fn the_first_challenge_does_not_gain_time_while_waiting_in_the_ui_queue() {
     let processed_at = Instant::now();
-    let received_at = processed_at - Duration::from_secs(3);
+    let received_at = processed_at
+        .checked_sub(Duration::from_secs(3))
+        .expect("three seconds fit");
     let mut model = opened();
     model.receive(
         &github_at(
