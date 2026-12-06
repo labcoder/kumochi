@@ -1,6 +1,6 @@
 # OSC-170: a reply expression, not a provider feature
 
-The owner wants eyes that convey emotion when talking: “Blinking, sad, excited or happy depending on specific message or context.” Make salient replies expressive without guessing the user's feelings or replacing signs that the app is listening, busy, or broken. Blinking is animation, not a semantic label. NativeShell pose, animation, reduced motion, tuning at the desk, and real provider calls are outside this cut.
+Kumo's eyes should convey the reply's emotion while it talks or writes: sadness, excitement, or happiness that fits the reply. Make salient replies expressive without guessing the user's feelings or replacing signs that the app is listening, busy, or broken. Blinking is animation, not a semantic label. NativeShell pose, animation, reduced motion, and visual validation are separate.
 
 ## Decision
 
