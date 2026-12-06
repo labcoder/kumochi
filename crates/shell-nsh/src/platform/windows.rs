@@ -239,7 +239,7 @@ impl Component for EmptyApp {
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
                 Next::SettleBar(id) => {
                     drop(run_on_main_thread(move || {
-                        dock::preview(dock::Preview::Settle(id))
+                        dock::preview(dock::Preview::Settle(id));
                     }));
                 }
                 Next::Post(next) => post(&next, &poster, root, marker),

@@ -166,14 +166,16 @@ mod tests {
 
     #[test]
     fn the_tooltip_shows_only_the_product_and_localized_state() {
+        use kumochi_protocol::constants::DISPLAY_NAME;
+
         let strings = kumochi_shell_core::strings::Strings::english();
         assert_eq!(
             strings.dock_tooltip(Mood::NeedsYou.word()),
-            "Kumochi · Needs you"
+            format!("{DISPLAY_NAME} · Needs you")
         );
         assert_eq!(
             strings.dock_tooltip(Mood::Failed.word()),
-            "Kumochi · Something failed"
+            format!("{DISPLAY_NAME} · Something failed")
         );
     }
 
