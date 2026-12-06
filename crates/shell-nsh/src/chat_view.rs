@@ -514,6 +514,28 @@ impl List {
             }
         })
     }
+    fn observe_cursor(self) {
+        let life = stored(self.conversation.life.get_untracked());
+        let visit = stored(self.visit.get_untracked());
+        effect(move || {
+            let current = self.visit.get();
+            let changed_host = visit.replace(current) != current;
+            self.conversation.page.with(|p| {
+                let retired = life.replace(p.life) != p.life;
+                if retired {
+                    self.sizes.with(HashMap::clear);
+                }
+                if retired || changed_host {
+                    self.cursor.set(None);
+                    self.active_message.set(None);
+                } else if let Some(cursor) = self.cursor.get_untracked() {
+                    let key = p.stored_key(cursor);
+                    self.cursor
+                        .set(p.rows.iter().any(|(k, _)| *k == key).then_some(key));
+                }
+            });
+        });
+    }
 }
 
 pub(crate) fn content(
@@ -564,28 +586,7 @@ pub(crate) fn content(
             }
         })),
     };
-    let cursor_life = stored(life.get_untracked());
-    let cursor_visit = stored(visit.get_untracked());
-    effect(move || {
-        let current_visit = visit.get();
-        let changed_host = cursor_visit.replace(current_visit) != current_visit;
-        conversation.page.with(|p| {
-            let retired = cursor_life.replace(p.life) != p.life;
-            if retired {
-                list.sizes.with(HashMap::clear);
-            }
-            if retired || changed_host {
-                list.cursor.set(None);
-                list.active_message.set(None);
-                return;
-            }
-            if let Some(cursor) = list.cursor.get_untracked() {
-                let key = p.stored_key(cursor);
-                list.cursor
-                    .set(p.rows.iter().any(|(k, _)| *k == key).then_some(key));
-            }
-        });
-    });
+    list.observe_cursor();
     list.observe_layout(mapping);
     view()
         .size_full()

@@ -223,10 +223,10 @@ impl Mounted {
     }
 
     fn ending_at(pages: u64, newest: u64) -> Self {
-        Self::mount(pages, newest, false)
+        Self::mount::<false>(pages, newest)
     }
 
-    fn mount(pages: u64, newest: u64, two_lists: bool) -> Self {
+    fn mount<const TWO_LISTS: bool>(pages: u64, newest: u64) -> Self {
         let chat = Chat::default();
         chat.fixture_update(|threads, runs| {
             runs.settings(MAIN);
@@ -252,7 +252,7 @@ impl Mounted {
             chat: chat.clone(),
             changes: feed,
             inputs: send,
-            two_lists,
+            two_lists: TWO_LISTS,
         }));
         let mut core = Core::new(
             DWriteTextEngine::default(),
@@ -855,7 +855,7 @@ fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement
 
 #[test]
 fn a_second_mounted_list_restores_the_anchor_and_rejects_the_departed_scope() {
-    let mut m = Mounted::mount(1, 250, true);
+    let mut m = Mounted::mount::<true>(1, 250);
     let first = m.list();
     m.scroll(543.0);
     let anchor = m.reading(HistoryEdge::Inside);
