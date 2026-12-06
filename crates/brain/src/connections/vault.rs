@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{CREDENTIAL_SERVICE, account_targets, anthropic_staging_target};
+use kumochi_protocol::constants::CREDENTIAL_SERVICE;
 use kumochi_protocol::message::SavedSignInFailure;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -159,6 +159,10 @@ impl<S: CredentialStore> Vault<S> {
         self.authority.uses_inline_host()
     }
 
+    pub(super) fn may_revoke(&self) -> bool {
+        self.binds_custody() || self.authority.is_legacy_fixture()
+    }
+
     /// What the current sign-in may read: everything only at the ordinary schema, which no
     /// repair ever reached, and nothing otherwise.
     pub(crate) fn proof(&self) -> Proof {
@@ -215,8 +219,7 @@ impl<S: CredentialStore> Vault<S> {
         )
     }
 
-    /// Takes the lock at `path`, then opens the authority beside it and sweeps once, legacy
-    /// names included.
+    /// Takes the lock at `path`, then opens the fixture authority beside it and sweeps once.
     #[cfg(test)]
     pub(crate) fn with_service(store: S, service: &str, path: &Path) -> Result<Self, VaultError> {
         Self::with_stores(store, None, service, path)
@@ -248,8 +251,7 @@ impl<S: CredentialStore> Vault<S> {
         ))
     }
 
-    /// Opens the authority beside `session`'s lock and sweeps legacy names and recorded
-    /// retired generations.
+    /// Opens the authority beside `session`'s lock and sweeps owned retired generations.
     /// `missing` says whether a missing authority is created. Pasted keys are staged in
     /// `staging`, or in `store` itself when that is the store the shell writes, as on Windows.
     pub(crate) fn with_lock(
@@ -282,9 +284,6 @@ impl<S: CredentialStore> Vault<S> {
             owner,
             _session: session,
         };
-        if !vault.authority.uses_inline_host() {
-            vault.sweep_legacy();
-        }
         vault.sweep();
         vault
     }
@@ -552,6 +551,21 @@ impl<S: CredentialStore> Vault<S> {
         self.read(Kind::Revocations)
     }
 
+    /// For an unproved vault, keeps the uncertainty but not the unrevokable local list.
+    pub(super) fn forget_unowned_revocations(&mut self) -> Result<(), VaultError> {
+        let marker = self.marker()?;
+        if marker.sign_out.is_none() && self.authority.current(Kind::Revocations)?.active.is_some()
+        {
+            let next = marker
+                .merge(MarkerUpdate::UnknownOutcome)?
+                .merge(MarkerUpdate::FinishSweep)?;
+            self.remove(&[Kind::Revocations], Some(next))?;
+        } else if marker.sweep && marker.sign_out.is_none() {
+            self.update_marker(MarkerUpdate::FinishSweep)?;
+        }
+        Ok(())
+    }
+
     /// Commits the revocation record and the sweep flag together.
     pub fn save_revocations(&mut self, list: &Secret<RevocationList>) -> SaveResult {
         let result = (|| {
@@ -815,38 +829,6 @@ impl<S: CredentialStore> Vault<S> {
                 }
                 _ => Ok(()),
             },
-        }
-    }
-
-    /// Deletes the 262 names earlier builds wrote, never reading one, until a clean pass in any
-    /// open after the first one ends it; a refused delete waits for the next open. Every open
-    /// also deletes the old staging name as defense against earlier writers.
-    fn sweep_legacy(&mut self) {
-        match self.authority.legacy_owed() {
-            Ok(true) => {}
-            Ok(false) => {
-                if self
-                    .store
-                    .delete(&anthropic_staging_target(&self.service))
-                    .is_err()
-                {
-                    tracing::warn!("a staged key paste wasn't deleted");
-                }
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "earlier credential names weren't checked for cleanup");
-                return;
-            }
-        }
-        let refused = account_targets(&self.service)
-            .filter(|name| self.store.delete(name).is_err())
-            .count();
-        if refused > 0 {
-            tracing::warn!(refused, "earlier credential names weren't all deleted");
-        }
-        if let Err(error) = self.authority.legacy_deleted(refused) {
-            tracing::warn!(%error, "an earlier credential cleanup wasn't recorded");
         }
     }
 

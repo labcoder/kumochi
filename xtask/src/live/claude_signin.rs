@@ -25,8 +25,8 @@ pub(super) const FIND: Duration = Duration::from_secs(30);
 /// How long the sign-in may take to settle: the lane ends `claude`'s login at 5 minutes, then
 /// reads the status under 10 s. One deadline, however many views arrive.
 const SIGNIN: Duration = Duration::from_secs(330);
-/// The harness's whole budget for Disconnect [guess]: the logout, the deletion and discovery
-/// again. The lane bounds each call's root run at 10 s; teardown and the deletion come on top.
+/// The harness's whole budget for Disconnect [guess]: local deletion and rediscovery.
+/// The lane bounds each call's root run at 10 s; teardown and deletion come on top.
 const CLEANUP: Duration = Duration::from_secs(45);
 
 /// The copied harness: starts the brain with no model budget, signs Claude Code in or out, and

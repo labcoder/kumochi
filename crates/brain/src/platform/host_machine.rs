@@ -56,7 +56,7 @@ impl Machine {
         self.custody
     }
 
-    /// Rechecks both held objects and their names before granting explicit cleanup authority.
+    /// Rechecks both held objects and their names before granting cleanup authority.
     pub(crate) fn cleanup_custody(&self) -> Option<[u8; 32]> {
         #[cfg(windows)]
         if let Some(held) = &self.held {

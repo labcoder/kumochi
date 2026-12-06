@@ -127,7 +127,6 @@ fn each_entry_point_gets_exactly_its_arguments() {
         strings(&args(EntryPoint::Login { user: &user })),
         ["auth", "login"]
     );
-    assert_eq!(strings(&args(EntryPoint::Logout)), ["auth", "logout"]);
 
     let none = BTreeSet::new();
     let bare = launch_data(
@@ -214,7 +213,6 @@ fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
     for entry in [
         EntryPoint::Version,
         EntryPoint::Status,
-        EntryPoint::Logout,
         EntryPoint::Question {
             mcp_config: &mcp,
             allowed_tools: &tools,
