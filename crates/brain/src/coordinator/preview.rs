@@ -24,6 +24,7 @@ struct Active {
     run: RunId,
     reply: Reply,
     unavailable: bool,
+    stopped: bool,
 }
 
 impl Coordinator {
@@ -38,10 +39,12 @@ impl Coordinator {
             if let Some(active) = self
                 .preview
                 .active
-                .as_ref()
-                .filter(|p| p.request == request)
+                .as_mut()
+                .filter(|p| p.request == request && !p.reply.revoked())
             {
-                self.revoke_preview(active.run, &mut effects);
+                active.stopped = true;
+                let run = active.run;
+                self.revoke_preview(run, &mut effects);
             }
             return effects;
         }
@@ -55,7 +58,11 @@ impl Coordinator {
         let (Some((rate, generation, mode)), Some(sentence)) = (output, sentence) else {
             return vec![status(request, VoicePreviewState::Unavailable)];
         };
-        if self.current.is_some() || !self.ending.is_empty() || self.preview.active.is_some() {
+        if self.current.is_some()
+            || !self.ending.is_empty()
+            || self.preview_busy()
+            || self.erasing.is_some()
+        {
             return vec![status(request, VoicePreviewState::Unavailable)];
         }
         let Some(next) = self.last_run.0.checked_add(1) else {
@@ -72,6 +79,7 @@ impl Coordinator {
             run,
             reply,
             unavailable: false,
+            stopped: false,
         });
         effects.push(status(request, VoicePreviewState::Started(run)));
         effects.push(Effect::ArmDeadline {
@@ -85,7 +93,7 @@ impl Coordinator {
         effects
     }
 
-    pub(super) fn has_preview(&self, run: RunId) -> bool {
+    pub(crate) fn has_preview(&self, run: RunId) -> bool {
         self.preview
             .active
             .as_ref()
@@ -128,10 +136,12 @@ impl Coordinator {
             effects.push(effect);
         }
         if active.reply.is_final() {
-            let state = if active.unavailable {
-                VoicePreviewState::Unavailable
-            } else {
+            let state = if active.stopped
+                || !active.unavailable && !active.reply.revoked() && active.reply.played_entirely()
+            {
                 VoicePreviewState::Finished
+            } else {
+                VoicePreviewState::Unavailable
             };
             effects.push(status(active.request, state));
             effects.push(Effect::Data(DataToShell::RunEnd { run }));
@@ -178,6 +188,44 @@ mod tests {
     use VoicePreviewAction::{Play, Stop};
 
     #[test]
+    fn voice_preview_reports_virtual_only_output_as_unavailable() {
+        use kumochi_protocol::message::SpeechRetirement;
+
+        for (heard, expected) in [
+            (0, VoicePreviewState::Unavailable),
+            (240, VoicePreviewState::Finished),
+        ] {
+            let mut core = Coordinator::new(ThreadId(1), ThreadId(1), RunId(0), Vec::new());
+            let output = OutputGeneration(1);
+            core.register_queued_output(24_000, output, Narration::Plain)
+                .unwrap();
+            core.preview_request(1, Play, Some("Hello.".into()));
+            let (run, segment) = (RunId(1), SegmentId(0));
+            for made in [Synthesized::Audio(vec![5; 240]), Synthesized::Done] {
+                core.handle(Input::Tts { run, segment, made }).unwrap();
+            }
+            let finished = core
+                .handle(Input::SpeechRetired(SpeechRetirement {
+                    run,
+                    output,
+                    segment,
+                    retired: 240,
+                    heard,
+                    final_segment: true,
+                }))
+                .unwrap();
+            assert!(
+                matches!(
+                    finished.as_slice(),
+                    [Effect::Control(ControlToShell::VoicePreview { request: 1, state }),
+                    Effect::Data(DataToShell::RunEnd { run: RunId(1) })] if *state == expected
+                ),
+                "{finished:?}"
+            );
+        }
+    }
+
+    #[test]
     fn voice_preview_is_a_single_use_audio_owner_that_stops_without_storing_a_turn() {
         let mut core = Coordinator::new(ThreadId(1), ThreadId(1), RunId(8), Vec::new());
         let preview = || Some("This is a short voice sample.".to_owned());
@@ -190,7 +238,7 @@ mod tests {
         ));
         core.register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
             .unwrap();
-        assert!(core.preview_request(1, Play, preview()).is_empty());
+        assert_eq!(core.preview_request(1, Play, preview()).len(), 0);
         let effects = core.preview_request(2, Play, preview());
         assert!(matches!(
             effects.first(),
@@ -218,7 +266,7 @@ mod tests {
                 | Effect::Control(ControlToShell::VoicePreview { .. })
         )));
         assert!(core.current_run().is_none());
-        assert!(core.preview_request(1, Stop, None).is_empty());
+        assert_eq!(core.preview_request(1, Stop, None).len(), 0);
         assert!(
             core.preview_request(2, Stop, None)
                 .iter()
@@ -227,7 +275,7 @@ mod tests {
                     Effect::Control(ControlToShell::SpeechRevoked { run: RunId(9) })
                 ))
         );
-        assert!(core.preview_request(2, Stop, None).is_empty());
+        assert_eq!(core.preview_request(2, Stop, None).len(), 0);
         let late = core
             .handle(Input::Tts {
                 run: RunId(9),
@@ -259,6 +307,6 @@ mod tests {
                 Effect::Data(DataToShell::RunEnd { run: RunId(9) })
             ))
         );
-        assert!(core.preview_request(2, Play, preview()).is_empty());
+        assert_eq!(core.preview_request(2, Play, preview()).len(), 0);
     }
 }

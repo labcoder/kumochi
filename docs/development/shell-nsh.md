@@ -255,10 +255,11 @@ selection for capture when OSC-953 gives it a voice owner.
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
-threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`: the audio worker plays
-ordinary speech and the Settings audition, without binding speech to drawing steps. It gives the
-empty text profile (`DrawingText::default()`); the drawing owner's profile (below) replaces it
-when drawings switch on. The event channel is unbounded and always drained. The link
+threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
+shell's output registration, speech packets, retirement and cancellation, without synchronizing
+speech to drawing steps. The drawing owner's
+profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
+on. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 

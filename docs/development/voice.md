@@ -10,11 +10,13 @@ Voice is optional. A user installs each part separately, and each runs locally i
 
 Sizes are decimal megabytes of the exact bytes installed.
 
-In NativeShell, **Play** requires the installed Talking back model to be Ready and an idle
+The NativeShell **Play** command requires the installed Talking back model to be Ready and an idle
 queued output. The Brain supplies one localized sentence to the existing TTS worker. The
 transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
-provider, downloads a model, or stores text or audio. A matching Stop, playback stall, deadline
-or lost connection ends the audition using the existing revoke and retirement rules.
+provider, downloads a model, or stores text or audio. A matching Stop, playback stall,
+15-second deadline or lost connection ends the audition using the existing revoke and
+retirement rules. Without an explicit Stop, discarded or virtually retired samples do not
+count as a successful audition.
 
 Hold-to-talk failures log a closed stage and reason at shell admission, capture completion, and
 brain hold status/decode boundaries. These diagnostics contain no audio, recognized text,

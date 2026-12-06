@@ -160,6 +160,7 @@ impl Coordinator {
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
+            || self.preview_busy()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
                     || self
@@ -173,11 +174,12 @@ impl Coordinator {
 
     /// Fences every turn and ask for a Delete everything before the store checks it, as Clear
     /// sets its own fence before its op; false, with nothing fenced, while work still owns the
-    /// profile: a run current or ending, a lease held or failed closed, a delete or Clear in
-    /// flight, the background job, or another erase.
+    /// profile: a run current or ending, a preview, a lease held or failed closed, a delete or
+    /// Clear in flight, the background job, or another erase.
     pub(crate) fn fence_erase(&mut self, key: EraseKey) -> bool {
         if self.erasing.is_some()
             || self.current.is_some()
+            || self.preview_busy()
             || !self.ending.is_empty()
             || !self.leases.is_empty()
             || self.deletes_pending()

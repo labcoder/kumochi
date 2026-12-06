@@ -2620,12 +2620,15 @@ impl Link {
         let spawned = (|| {
             if let Some((started, deadline)) = registration {
                 let shared = Arc::clone(&self.shared);
+                let plain = !self.shared.narrated;
                 spawn_helper("queued-start-deadline", &mut helpers, move || {
                     if started
                         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                         .is_err()
                     {
                         shared.output.end(generation);
+                    } else if plain {
+                        shared.output.watch_preview_end(generation);
                     }
                 })?;
             }
