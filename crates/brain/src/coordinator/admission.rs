@@ -199,6 +199,13 @@ impl Build {
         &self.sources
     }
 
+    pub(super) fn work_voided(&self, carried: &[ThreadId]) -> bool {
+        self.sources
+            .iter()
+            .chain(carried)
+            .any(|source| self.exposed.contains(source))
+    }
+
     pub(super) fn private_scenes_for(
         &self,
         recipient: &PictureRecipient,
@@ -345,8 +352,18 @@ impl Coordinator {
     /// A delete was accepted: the current build may have read its thread.
     pub(super) fn expose(&mut self, thread: ThreadId) {
         self.expose_job(thread);
-        if let Some(build) = self.current.as_mut().and_then(|run| run.build.as_mut()) {
+        if let Some(run) = &mut self.current
+            && let Some(build) = &mut run.build
+        {
             build.exposed.insert(thread);
+            let carried = if run.key_granted {
+                run.sent.as_slice()
+            } else {
+                &[]
+            };
+            if build.work_voided(carried) {
+                run.withdraw_work();
+            }
         }
     }
 
@@ -567,6 +584,7 @@ impl Coordinator {
         build.control.0.cancel();
         build.blocked = voided & pending;
         let ready = build.blocked.is_empty();
+        current.withdraw_work();
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);
         if let Ok(current) = self.current(key.run) {

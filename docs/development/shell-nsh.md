@@ -148,6 +148,8 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking. Gate capture presets can override display,
 but never write the choices to disk.
+The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
+without remounting, restarting the animation, or waking a settled pose.
 
 ### The backdrop
 
@@ -763,6 +765,10 @@ Delete… in panel Privacy only opens or raises the app window on Privacy; it ne
 nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates from either host update the shared view without moving the foreground.
+
+`surface_view::Mount` composes the typing view and owns its per-mount focus targets. The
+panel supplies the draft and accepts actions for its current activated opening; the shared
+view does not own native placement or foreground admission.
 
 ### Connections
 

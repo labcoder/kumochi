@@ -44,6 +44,7 @@ mod dock_view;
 mod fullscreen;
 mod keys;
 pub(super) mod shortcut;
+mod surface_view;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
@@ -262,7 +263,16 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal, backdrop)
+                dock_view::content(
+                    marker,
+                    geometry,
+                    kumo,
+                    preset,
+                    mood,
+                    copy,
+                    reveal,
+                    (backdrop, appearance.saved),
+                )
             })
     }
 }

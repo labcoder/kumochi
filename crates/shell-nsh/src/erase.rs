@@ -9,7 +9,7 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
-use kumochi_shell_core::settings::AppearanceChange;
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
@@ -57,6 +57,7 @@ pub(crate) struct Screen {
     pub(crate) welcome: Detail,
     pub(crate) welcome_name: String,
     pub(crate) appearance_generation: Option<u64>,
+    pub(crate) appearance_saving: AppearanceSaving,
     pub(crate) appearance_error: bool,
 }
 
@@ -74,6 +75,7 @@ impl Default for Screen {
             welcome: Detail::default(),
             welcome_name: String::new(),
             appearance_generation: None,
+            appearance_saving: AppearanceSaving::default(),
             appearance_error: false,
         }
     }
@@ -93,6 +95,7 @@ impl fmt::Debug for Screen {
             .field("assistant_len", &self.assistant.len())
             .field("welcome_generation", &self.welcome.generation)
             .field("appearance_generation", &self.appearance_generation)
+            .field("appearance_saving", &self.appearance_saving)
             .field("appearance_error", &self.appearance_error)
             .finish_non_exhaustive()
     }

@@ -1083,6 +1083,7 @@ fn an_unconfirmed_replacement_does_not_publish_its_appearance() {
         AppearanceSettings {
             look: Look::Day,
             backdrop: Backdrop::Blurred,
+            kumo_rate: kumochi_protocol::message::KumoRate::Balanced,
         }
     );
     assert!(matches!(

@@ -357,7 +357,7 @@ mod tests {
         });
         core.handle(admitted).expect("admitted");
         let started = received.recv().await.expect("the call starts");
-        assert_eq!(core.handle(started), Ok(Vec::new()));
+        assert_eq!(core.handle_without_work(started), Ok(Vec::new()));
         let first = received.recv().await.expect("the first step");
         assert_eq!(
             core.handle(first),

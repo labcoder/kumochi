@@ -465,7 +465,7 @@ async fn assert_profile_free(scratch: &Scratch) {
 #[test]
 fn an_unversioned_profile_keeps_its_settings_and_accepts_an_appearance_save() {
     use kumochi_protocol::constants::CONFIG_FILE;
-    use kumochi_protocol::message::{AppearanceSettings, Backdrop, Look, SettingsOp};
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, KumoRate, Look, SettingsOp};
 
     let scratch = Scratch::trusted("startup-unversioned-appearance");
     let path = scratch.dir().join(CONFIG_FILE);
@@ -511,6 +511,7 @@ fn an_unversioned_profile_keeps_its_settings_and_accepts_an_appearance_save() {
         AppearanceSettings {
             look: Look::Day,
             backdrop: Backdrop::Blurred,
+            kumo_rate: KumoRate::Balanced,
         }
     );
 }

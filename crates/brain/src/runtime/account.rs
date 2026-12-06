@@ -236,8 +236,7 @@ pub(crate) struct Accounts {
 }
 
 impl Accounts {
-    /// Which vault the credential thread opened: only a v6 one's rows are bound to its file's
-    /// custody, so nothing it deletes can be a copied profile's.
+    /// Which vault the credential worker opened; only v6 is eligible for profile erase.
     pub(super) fn opened(&self) -> Opened {
         self.opened.get()
     }
@@ -786,6 +785,7 @@ impl Accounts {
                     self.events_tx.clone(),
                 ))),
                 Effect::Revoke(entries) => drop(tokio::spawn(revoke_task(
+                    self.opened.clone(),
                     entries,
                     Instant::now() + self.oauth.revoke,
                     self.oauth.backoff,
@@ -1193,15 +1193,22 @@ async fn account_http(
 }
 
 async fn revoke_task(
+    opened: OpenedVault,
     entries: Vec<Secret<Revocable>>,
     deadline: Instant,
     backoff: [Duration; 2],
     http: HttpFactory,
     events: mpsc::UnboundedSender<Input>,
 ) {
+    if !opened.may_revoke() {
+        events.send(Input::Revoked(Vec::new())).ok();
+        return;
+    }
     let ended = match account_http(http, deadline, std::future::pending()).await {
-        Ok(http) => Input::Revoked(revoke(&http, entries, deadline, backoff).await),
-        Err(_) => Input::Revoked(Vec::new()),
+        Ok(http) if opened.may_revoke() => {
+            Input::Revoked(revoke(&http, entries, deadline, backoff).await)
+        }
+        _ => Input::Revoked(Vec::new()),
     };
     events.send(ended).ok();
 }

@@ -7,7 +7,8 @@ use super::{
     DONE, Facts, FrameState, Mood, Motion, Presentation, Presenter, Run, Told, Voice, Wake,
 };
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, KumoRate};
+use crate::presence::frame_rate::Focus;
+use kumochi_protocol::message::KumoRate;
 
 /// A 144 Hz display's frame, and the 48 a second the 60 cap fits to it.
 const REFRESH: Duration = Duration::from_nanos(6_944_444);
@@ -273,6 +274,59 @@ fn accented(f: &FrameState) -> Vec<f32> {
         left.droop,
         right.lid - left.lid,
     ]
+}
+
+#[test]
+fn returning_to_balanced_counts_from_the_last_uncapped_frame() {
+    let start = Instant::now();
+    let mut p = Presenter::new(Mood::Working, 1);
+    for n in 1..=3 {
+        assert!(p.admits(
+            KumoRate::Uncapped,
+            Focus::Main,
+            start + REFRESH * n,
+            Some(REFRESH)
+        ));
+    }
+    for (n, wanted) in [(4, false), (5, false), (6, true)] {
+        assert_eq!(
+            p.admits(
+                KumoRate::Balanced,
+                Focus::Main,
+                start + REFRESH * n,
+                Some(REFRESH)
+            ),
+            wanted,
+            "callback {n}"
+        );
+    }
+}
+
+#[test]
+fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
+    let start = Instant::now();
+    let mut p = Presenter::new(Mood::Working, 1);
+    assert!(p.admits(
+        KumoRate::Balanced,
+        Focus::Main,
+        start,
+        Some(Duration::from_nanos(16_666_667)),
+    ));
+    for (n, refresh) in [(1, Some(REFRESH)), (2, None), (3, None)] {
+        assert!(p.admits(
+            KumoRate::Uncapped,
+            Focus::Main,
+            start + REFRESH * n,
+            refresh,
+        ));
+    }
+    for (n, wanted) in [(4, false), (5, false), (6, true)] {
+        assert_eq!(
+            p.admits(KumoRate::Balanced, Focus::Main, start + REFRESH * n, None),
+            wanted,
+            "callback {n}"
+        );
+    }
 }
 
 type Picked = fn(&FrameState) -> Vec<f32>;

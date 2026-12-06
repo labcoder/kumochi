@@ -20,6 +20,13 @@ mod saves;
 mod voice;
 mod voice_section;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppearanceSaving {
+    pub look: bool,
+    pub backdrop: bool,
+    pub kumo_rate: bool,
+}
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
 pub use voice_section::{
@@ -354,6 +361,19 @@ impl Settings {
         self.appearance_send_failed || matches!(self.notice_slot, Some(Slot::Appearance(_)))
     }
 
+    pub fn appearance_saving(&self) -> AppearanceSaving {
+        let mut saving = AppearanceSaving::default();
+        for pending in &self.pending {
+            match pending.slot {
+                Slot::Appearance(AppearanceChange::Look(_)) => saving.look = true,
+                Slot::Appearance(AppearanceChange::Backdrop(_)) => saving.backdrop = true,
+                Slot::Appearance(AppearanceChange::KumoRate(_)) => saving.kumo_rate = true,
+                _ => {}
+            }
+        }
+        saving
+    }
+
     pub fn dock_notice(&self) -> Option<Text> {
         if [&self.assistant, &self.user]
             .iter()
@@ -565,6 +585,10 @@ impl Settings {
             AppearanceChange::Backdrop(backdrop) => (
                 AppearanceChange::Backdrop(saved.backdrop),
                 SettingsOp::SetBackdrop(backdrop),
+            ),
+            AppearanceChange::KumoRate(rate) => (
+                AppearanceChange::KumoRate(saved.kumo_rate),
+                SettingsOp::SetKumoRate(rate),
             ),
         };
         let latest = self

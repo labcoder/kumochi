@@ -383,6 +383,7 @@ than growing the window with the text. The existing Settings content region owns
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `blurred` or `solid` | `blurred` |
+| `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
 | `[voice] hold_to_talk` | boolean | `true` |
@@ -574,10 +575,11 @@ the UI thread.
 
 ## NativeShell appearance
 
-NativeShell saves Look and Backdrop independently and renders only confirmed settings. An
-existing file without `[appearance]` uses Match system and Blurred; saving one choice leaves the
-rest of the file intact. The drawable backdrop can fall back to Solid and hide the control when
-blur is unavailable, without changing the saved choice.
+NativeShell saves Look, Backdrop and Kumo frame rate independently and renders only confirmed
+saves. A pending group shows Saving and keeps the confirmed selection visible while its
+controls are disabled. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
+saving one choice leaves the rest of the file intact. The drawable backdrop can fall back to
+Solid and hide the control when blur is unavailable, without changing the saved choice.
 
 ## When the file is bad
 

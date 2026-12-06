@@ -243,6 +243,17 @@ pub enum Backdrop {
     Solid,
 }
 
+/// How often the `NativeShell` Kumo may step an animation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KumoRate {
+    /// Up to 60 frames a second in focus, and 30 when ambient.
+    #[default]
+    Balanced,
+    /// Every display refresh while animating.
+    Uncapped,
+}
+
 /// The saved `NativeShell` appearance choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -250,6 +261,8 @@ pub struct AppearanceSettings {
     pub look: Look,
     /// Which material to request.
     pub backdrop: Backdrop,
+    /// The pacing policy for animated Kumo.
+    pub kumo_rate: KumoRate,
 }
 
 /// A settings change, shell to brain. Each one is answered by exactly one
@@ -298,6 +311,8 @@ pub enum SettingsOp {
     SetLook(Look),
     /// Choose the `NativeShell` backdrop material.
     SetBackdrop(Backdrop),
+    /// Choose how often `NativeShell` can step Kumo while it animates.
+    SetKumoRate(KumoRate),
 }
 
 /// The initial held-speech choice, also used by older settings files without the key.
@@ -535,7 +550,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 0][..],
+                &[0, 0, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -546,11 +561,12 @@ mod tests {
                     appearance: super::AppearanceSettings {
                         look: super::Look::Dusk,
                         backdrop: super::Backdrop::Solid,
+                        kumo_rate: super::KumoRate::Uncapped,
                     },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24, 1, 1],
+                &[1, 2, 1, 24, 1, 1, 1],
             ),
             (
                 SettingsView {
@@ -562,11 +578,12 @@ mod tests {
                     appearance: super::AppearanceSettings {
                         look: super::Look::Day,
                         backdrop: super::Backdrop::Blurred,
+                        kumo_rate: super::KumoRate::Balanced,
                     },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0],
+                &[2, 2, 0, 0],
             ),
             (
                 SettingsView {
@@ -574,7 +591,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0],
+                &[3, 0, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -615,6 +632,8 @@ mod tests {
             (SettingsOp::SetLook(super::Look::Day), [18, 2]),
             (SettingsOp::SetBackdrop(super::Backdrop::Blurred), [19, 0]),
             (SettingsOp::SetBackdrop(super::Backdrop::Solid), [19, 1]),
+            (SettingsOp::SetKumoRate(super::KumoRate::Balanced), [20, 0]),
+            (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);

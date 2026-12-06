@@ -460,9 +460,9 @@ fn legacy_bytes_cannot_authorize_a_fresh_plan() {
         vault.adopt_anthropic_paste(authority::Generation::from_stage_id(KeyStageId([0; 16]))),
         Err(PasteError::Changed)
     ));
-    assert!(
-        store.names().is_empty(),
-        "the open deleted both legacy names"
+    assert_eq!(
+        store.names(),
+        [staged.clone(), anthropic_key_target(&service)]
     );
     assert!(!is_current(&vault, Kind::AnthropicKey));
     plant_legacy(&staged);

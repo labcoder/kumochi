@@ -1176,6 +1176,7 @@ impl Threads {
             | DataToShell::IssueCardsDone { .. }
             | DataToShell::IssueReview { .. }
             | DataToShell::AssistantText { .. }
+            | DataToShell::Work { .. }
             | DataToShell::StepCommit { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::SceneSnapshot { .. }

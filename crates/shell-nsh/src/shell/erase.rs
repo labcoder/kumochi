@@ -281,6 +281,7 @@ impl Shell {
             _ => Detail::default(),
         };
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
+        let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let old = &self.screen;
         if old.page == self.page
@@ -293,6 +294,7 @@ impl Shell {
             && old.welcome == welcome
             && old.welcome_name == welcome_name
             && old.appearance_generation == appearance_generation
+            && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
         {
             return;
@@ -309,6 +311,7 @@ impl Shell {
             welcome,
             welcome_name: welcome_name.to_owned(),
             appearance_generation,
+            appearance_saving,
             appearance_error,
         };
         self.screen = screen.clone();
