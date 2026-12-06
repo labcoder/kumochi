@@ -680,6 +680,8 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Announce(_)) => "announce".to_owned(),
             Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
+            Owed::Next(Next::Connections(_)) => "connections".to_owned(),
+            Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
         })
         .collect()
 }

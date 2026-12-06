@@ -1,0 +1,444 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use async_channel::{Receiver, Sender};
+use kumochi_protocol::message::{
+    ControlToBrain, ErrorKey, GitHubLogin, GitHubOp, GitHubView, Incarnation, RepoName, UserCode,
+};
+use kumochi_scene::text::Bounded;
+use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::presence::navigation::{Navigation, Section};
+use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
+use nsh_core::element::{
+    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, signal,
+    spawn, view,
+};
+use nsh_core::platform::Os;
+use nsh_core::time::{Clock, ClockGuard};
+use nsh_core::{
+    AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points,
+    PressEvent, Size,
+};
+use nsh_platform_windows::DWriteTextEngine;
+
+use super::{ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Session, Shell, Visit};
+use crate::platform::erase::{self, Page, Press, Screen};
+use crate::platform::settings_view::Settings;
+use crate::platform::shell::NativeEvent;
+use crate::platform::windows::{app_capabilities, clipboard, typing_view};
+
+struct Fixture {
+    shell: Shell,
+    links: Receiver<LinkEvent>,
+    now: Rc<Cell<Instant>>,
+}
+
+thread_local! {
+    static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+}
+
+fn publish(shell: &mut Shell, settings: Settings, now: Instant) {
+    shell.connections_settle(now);
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Connections(view)) => settings.connections.set(view),
+            Owed::Next(Next::CopyConnectionCode(code)) => clipboard::copy(code, settings),
+            _ => {}
+        }
+    }
+}
+
+struct App;
+
+impl Component for App {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let Fixture { shell, links, now } = FIXTURE.take().expect("one mounted fixture");
+        let settings = Settings::new();
+        settings.screen.set(Screen {
+            page: Page::Settings,
+            window: shell.window,
+            ..Screen::default()
+        });
+        let shell = Rc::new(RefCell::new(shell));
+        let feed = Rc::clone(&shell);
+        let clock = Rc::clone(&now);
+        let (timers, ticks) = async_channel::unbounded();
+        clipboard::watch_expiry(settings, timers);
+        let due = Rc::clone(&shell);
+        let due_at = Rc::clone(&now);
+        spawn(async move {
+            while let Ok(event) = ticks.recv().await {
+                let mut shell = due.borrow_mut();
+                shell.native(event, due_at.get());
+                publish(&mut shell, settings, due_at.get());
+            }
+        });
+        spawn(async move {
+            while let Ok(event) = links.recv().await {
+                let mut shell = feed.borrow_mut();
+                shell.apply(event);
+                publish(&mut shell, settings, clock.get());
+            }
+        });
+        let id = shell.borrow().window;
+        view()
+            .child(typing_view::header(
+                signal(Navigation::default()),
+                signal(true),
+                std::array::from_fn(|_| element_ref()),
+                || None,
+                move || settings.connections.with(|p| p.needs_you),
+                |_, _| {},
+            ))
+            .child(erase::content(
+                id,
+                settings,
+                signal(Section::Appearance),
+                move |press: Press| {
+                    let mut shell = shell.borrow_mut();
+                    shell.native(NativeEvent::Erase(press), now.get());
+                    publish(&mut shell, settings, now.get());
+                },
+                |_, _, _| {},
+                || {},
+                |_| {},
+            ))
+    }
+}
+
+struct Mounted {
+    core: Core<DWriteTextEngine>,
+    clock: Clock,
+    _time: ClockGuard,
+    links: Sender<LinkEvent>,
+    controls: Receiver<ControlToBrain>,
+    clipboard: Arc<MemoryClipboard>,
+    now: Rc<Cell<Instant>>,
+}
+
+impl Mounted {
+    fn new() -> (Self, Vec<MountItem>) {
+        let mut link = LinkHandle::detached();
+        let controls = link.record_controls();
+        let mut shell = Shell::new(link);
+        shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        shell.open_settings(None);
+        let (links, events) = async_channel::unbounded();
+        let now = Rc::new(Cell::new(Instant::now()));
+        FIXTURE.replace(Some(Fixture {
+            shell,
+            links: events,
+            now: Rc::clone(&now),
+        }));
+        let clipboard = Arc::new(MemoryClipboard::new(Some("keep this".into())));
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let time = clock.enter();
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Size::new(Points(640.0), Points(700.0)),
+        );
+        core.set_environment(Environment {
+            os: Os::Windows,
+            ..Environment::default()
+        });
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.set_access(Arc::new(nsh_core::access::Access {
+            declared: app_capabilities(),
+            granted: None,
+        }));
+        core.set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+        core.mount_root(&Root::new::<App>(|| ()));
+        let mut mounted = Self {
+            core,
+            clock,
+            _time: time,
+            links,
+            controls,
+            clipboard,
+            now,
+        };
+        let first = mounted.flush();
+        (mounted, first)
+    }
+
+    fn flush(&mut self) -> Vec<MountItem> {
+        self.core.run_component_tasks();
+        self.core.commit().map_or_default(|batch| batch.items)
+    }
+
+    fn event(&mut self, event: LinkEvent) -> Vec<MountItem> {
+        self.links.try_send(event).expect("fixture link");
+        self.flush()
+    }
+
+    fn press(&mut self, node: NodeId) -> Vec<MountItem> {
+        assert!(
+            self.core.component_event(
+                node,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default()),
+            ),
+            "the mounted control must handle its Press event"
+        );
+        self.flush()
+    }
+}
+
+fn named(items: &[MountItem], role: AccessibilityRole, name: &str) -> NodeId {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == role
+                    && props.accessibility.label.as_deref() == Some(name) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing {role:?} {name}"))
+}
+
+fn words(items: &[MountItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. } => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn github(view: GitHubView) -> LinkEvent {
+    LinkEvent::GitHub {
+        generation: 1,
+        view,
+        received_at: Instant::now(),
+    }
+}
+
+fn listed() -> LinkEvent {
+    github(GitHubView::Connected {
+        login: GitHubLogin::new("example").expect("fixture login"),
+        repos: Bounded::new(vec![
+            RepoName::new("example/repository").expect("fixture repository"),
+        ])
+        .expect("one repository fits"),
+        truncated: false,
+        default: None,
+    })
+}
+
+#[test]
+fn connections_mount_lists_on_entry_and_settings_marks_failure() {
+    let (mut app, first) = Mounted::new();
+    let tab = named(&first, AccessibilityRole::Tab, "Settings");
+    let section = named(&first, AccessibilityRole::Tab, "Connections");
+    let empty = app.press(section);
+    let text = words(&empty);
+    assert_eq!(
+        text.iter().filter(|&&word| word == "Not connected").count(),
+        4
+    );
+    for row in ["ChatGPT plan", "Claude plan", "Anthropic API key", "GitHub"] {
+        assert!(text.contains(&row), "missing {row}");
+    }
+    app.press(named(&first, AccessibilityRole::Tab, "Appearance"));
+    app.event(github(GitHubView::ConnectedUnlisted {
+        login: GitHubLogin::new("example").expect("fixture login"),
+        listing: false,
+    }));
+    assert!(
+        app.controls.is_empty(),
+        "Appearance never lists repositories"
+    );
+    let checking = app.press(section);
+    assert_eq!(
+        app.controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted))
+    );
+    assert!(app.controls.is_empty(), "one list on entry");
+    assert!(words(&checking).contains(&"Checking…"));
+    let connected = app.event(listed());
+    assert!(words(&connected).contains(&"Connected"));
+    assert!(words(&connected).contains(&"example/repository"));
+    app.press(named(
+        &connected,
+        AccessibilityRole::Button,
+        "GitHub, Check connection",
+    ));
+    assert_eq!(
+        app.controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::RefreshRepos))
+    );
+    let failed = app.event(LinkEvent::GitHubError {
+        generation: 1,
+        error: ErrorKey::RequestRefused.into(),
+    });
+    assert!(words(&failed).contains(&"Failed"));
+    assert_eq!(
+        failed
+            .iter()
+            .filter(|item| matches!(item, MountItem::Frame { frame, .. }
+                if frame.size == Size::new(Points(6.0), Points(6.0))))
+            .count(),
+        1,
+        "the attention dot is drawn"
+    );
+    assert!(failed.iter().any(|item| matches!(
+        item, MountItem::AccessibilityLabel { id, label }
+        if *id == tab && label.as_deref() == Some("Settings, a connection needs you")
+    )));
+    let cleared = app.press(named(
+        &failed,
+        AccessibilityRole::Button,
+        "GitHub, Check connection",
+    ));
+    assert_eq!(
+        app.controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::RefreshRepos))
+    );
+    assert!(cleared.iter().any(|item| matches!(
+        item, MountItem::AccessibilityLabel { id, label }
+        if *id == tab && label.as_deref() == Some("Settings")
+    )));
+}
+
+#[test]
+fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let code = "ABCD-1234";
+    let shown = app.event(github(GitHubView::AwaitingUser {
+        user_code: UserCode::new(code).expect("fixture device code"),
+        expires_in_s: 60,
+    }));
+    assert!(words(&shown).contains(&code));
+    let copy = named(&shown, AccessibilityRole::Button, "GitHub, Copy code");
+    assert_eq!(
+        app.clipboard.text().as_deref(),
+        Some("keep this"),
+        "no automatic write"
+    );
+    app.press(copy);
+    assert_eq!(app.clipboard.text().as_deref(), Some(code));
+
+    app.clipboard.set_text(Some("clipboard after copy".into()));
+    app.now.set(app.now.get() + Duration::from_secs(61));
+    let expired = app.press(copy);
+    assert_eq!(
+        app.clipboard.text().as_deref(),
+        Some("clipboard after copy")
+    );
+    assert!(!app.core.listens(copy, EventKind::Press));
+    assert!(words(&expired).contains(&"Failed"));
+    assert!(app.controls.is_empty(), "Copy sends no IPC");
+}
+
+#[test]
+fn connections_mount_reports_denied_copy_and_hides_an_expired_code_while_idle() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let shown = app.event(github(GitHubView::AwaitingUser {
+        user_code: UserCode::new("ABCD-1234").expect("fixture device code"),
+        expires_in_s: 60,
+    }));
+    let copy = named(&shown, AccessibilityRole::Button, "GitHub, Copy code");
+    let mut declared = app_capabilities();
+    declared.clipboard = false;
+    app.core.set_access(Arc::new(nsh_core::access::Access {
+        declared,
+        granted: None,
+    }));
+    let mut refused = app.press(copy);
+    refused.extend(app.flush());
+    assert!(words(&refused).contains(&"Couldn't copy the code. Try again."));
+    assert_eq!(app.clipboard.text().as_deref(), Some("keep this"));
+
+    let expired = app.now.get() + Duration::from_secs(61);
+    app.now.set(expired);
+    app.clock.advance_to(expired);
+    let mut removed = app.flush();
+    removed.extend(app.flush());
+    assert!(
+        !app.core.listens(copy, EventKind::Press),
+        "timer retires Copy"
+    );
+    assert!(words(&removed).contains(&"Failed"));
+}
+
+#[test]
+fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let rows = app.event(listed());
+    let opener = named(&rows, AccessibilityRole::Button, "GitHub, Disconnect");
+    let confirmation = app.press(opener);
+    assert!(app.controls.is_empty(), "the opener is not consent");
+    let cancel = named(&confirmation, AccessibilityRole::Button, "Cancel");
+    assert!(confirmation.iter().any(|item| matches!(
+        item, MountItem::Command { id, command: Command::Focus } if *id == cancel
+    )));
+    assert!(app.controls.is_empty());
+    app.press(cancel);
+    assert!(app.controls.is_empty());
+
+    let confirmation = app.press(opener);
+    let stale = named(&confirmation, AccessibilityRole::Button, "Disconnect");
+    let new_rows = app.event(listed());
+    assert!(
+        !app.core.listens(stale, EventKind::Press),
+        "new row retires consent"
+    );
+    assert!(app.controls.is_empty());
+    let confirmation = app.press(named(
+        &new_rows,
+        AccessibilityRole::Button,
+        "GitHub, Disconnect",
+    ));
+    app.press(named(
+        &confirmation,
+        AccessibilityRole::Button,
+        "Disconnect",
+    ));
+    assert_eq!(
+        app.controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::SignOut))
+    );
+    assert!(app.controls.is_empty());
+}
+
+#[test]
+fn connections_mount_rejects_a_press_from_a_replaced_visit_even_if_the_row_is_current() {
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.open_settings(None);
+    shell.apply(listed());
+    let now = Instant::now();
+    let host = Host::App(shell.window);
+    let retired = Visit::default();
+    shell.connections_input(host, Input::Enter(retired.clone()), now);
+    let action = shell.connections.model.rows(now)[3]
+        .actions
+        .iter()
+        .find(|action| action.kind() == ActionKind::Disconnect)
+        .expect("GitHub disconnect")
+        .clone();
+    let current = Visit::default();
+    shell.connections_input(host, Input::Enter(current.clone()), now);
+    shell.connections_input(host, Input::ConfirmDisconnect(retired, action.clone()), now);
+    assert!(controls.is_empty());
+    shell.connections_input(host, Input::ConfirmDisconnect(current, action), now);
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::SignOut))
+    );
+}

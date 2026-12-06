@@ -67,8 +67,8 @@ impl Status {
         match self {
             Self::Empty => Text::ConnectionEmpty,
             Self::Checking => Text::ConnectionChecking,
-            Self::Connected => Text::Connected,
-            Self::Failed => Text::Failed,
+            Self::Connected => Text::ConnectionConnected,
+            Self::Failed => Text::ConnectionFailed,
         }
     }
 }
@@ -107,8 +107,18 @@ impl Action {
     }
 }
 
+impl PartialEq for Action {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.kind == other.kind
+            && Arc::ptr_eq(&self.origin, &other.origin)
+    }
+}
+
+impl Eq for Action {}
+
 /// A provider's status and the controls currently available.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub provider: Provider,
     pub status: Status,
@@ -173,12 +183,7 @@ impl Connections {
     }
 
     /// Accept ordered link events, ignoring answers from a replaced session.
-    pub fn receive(
-        &mut self,
-        event: &LinkEvent,
-        now: Instant,
-        send: impl FnOnce(ControlToBrain) -> bool,
-    ) {
+    pub fn receive(&mut self, event: &LinkEvent, send: impl FnOnce(ControlToBrain) -> bool) {
         match event {
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
@@ -212,9 +217,13 @@ impl Connections {
                 }
                 self.invalidate(Provider::ClaudeKey);
             }
-            LinkEvent::GitHub { generation, view } if self.session == Some(*generation) => {
+            LinkEvent::GitHub {
+                generation,
+                view,
+                received_at,
+            } if self.session == Some(*generation) => {
                 self.github
-                    .receive(self.session, *generation, view.clone(), now);
+                    .receive(self.session, *generation, view.clone(), *received_at);
                 self.invalidate(Provider::GitHub);
                 self.list_repositories(send);
             }
@@ -281,6 +290,14 @@ impl Connections {
         self.open
             .then(|| self.github.code(self.session, now))
             .flatten()
+    }
+
+    /// The current code and its exact expiry, only during an open visit.
+    pub fn device_challenge(&self, now: Instant) -> Option<(&UserCode, Instant)> {
+        if !self.open {
+            return None;
+        }
+        self.github.active_challenge(self.session, now)
     }
 
     /// Resolve a Copy click at the time of the click; never put code text in the action itself.

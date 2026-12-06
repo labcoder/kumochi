@@ -133,6 +133,7 @@ fn tagged_existing_errors_clear_pending_intent_and_survive_their_authoritative_v
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view: awaiting.clone(),
                 }]),
@@ -183,6 +184,7 @@ fn tagged_existing_errors_clear_pending_intent_and_survive_their_authoritative_v
             owner
                 .link_events(
                     Batch::Plain(vec![LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: GitHubView::SignedOut { cleanup: None },
                     }]),
@@ -198,6 +200,7 @@ fn tagged_existing_errors_clear_pending_intent_and_survive_their_authoritative_v
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view: GitHubView::Requesting,
                 }]),
@@ -222,10 +225,12 @@ fn snapshots_follow_the_current_session_and_generic_errors_stay_with_accounts(
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: connected(),
                     },
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 6,
                         view: GitHubView::Requesting,
                     },
@@ -289,11 +294,13 @@ fn snapshots_follow_the_current_session_and_generic_errors_stay_with_accounts(
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 8,
                         view: connected(),
                     },
                     LinkEvent::State(LinkState::Reconnecting),
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 8,
                         view: connected(),
                     },
@@ -316,6 +323,7 @@ fn a_batched_scope_loss_and_same_return_retires_the_old_origin_before_observers(
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view: connected(),
                 }]),
@@ -331,14 +339,17 @@ fn a_batched_scope_loss_and_same_return_retires_the_old_origin_before_observers(
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: connected(),
                     },
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 6,
                         view: GitHubView::SignedOut { cleanup: None },
                     },
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: truncated,
                     },
@@ -351,10 +362,12 @@ fn a_batched_scope_loss_and_same_return_retires_the_old_origin_before_observers(
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: GitHubView::SignedOut { cleanup: None },
                     },
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: connected(),
                     },
@@ -368,6 +381,7 @@ fn a_batched_scope_loss_and_same_return_retires_the_old_origin_before_observers(
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view: connected(),
                 }]),

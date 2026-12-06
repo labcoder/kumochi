@@ -327,13 +327,14 @@ impl Presence {
                 snapshot @ LinkEvent::Account { generation, .. } => {
                     self.account_changed(generation, snapshot, cx);
                 }
-                LinkEvent::GitHub { generation, view } => {
+                LinkEvent::GitHub {
+                    generation,
+                    view,
+                    received_at,
+                } => {
                     let current = self.session.as_ref().map(crate::link::Session::generation);
                     let accepted = self.settings.update(cx, |state, cx| {
-                        let accepted =
-                            state
-                                .github
-                                .receive(current, generation, view, Instant::now());
+                        let accepted = state.github.receive(current, generation, view, received_at);
                         if accepted {
                             cx.notify();
                         }
