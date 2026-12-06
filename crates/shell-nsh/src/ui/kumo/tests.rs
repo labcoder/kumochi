@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{KumoRate, ReplyMood};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::Position;
@@ -175,6 +175,57 @@ fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
                 "{name}"
             );
         }
+    }
+}
+
+#[test]
+fn a_reply_mood_reaches_the_eyes_words_and_keeps_the_state_s_word() {
+    let now = Instant::now();
+    let rows = [
+        (
+            ReplyMood::Happy,
+            [-0.2, 0.4, 0.052, 0.101],
+            [0.0, 1.0, 0.0, 0.0],
+            0.04,
+        ),
+        (
+            ReplyMood::Sad,
+            [-0.2, 0.4, 0.052, 0.101],
+            [0.45, 0.0, 1.0, 0.0],
+            -0.035,
+        ),
+        (
+            ReplyMood::Excited,
+            [-0.2, 0.4, 0.052 * 1.30, 0.101 * 1.35],
+            [0.0; 4],
+            0.05,
+        ),
+    ];
+    for (mood, left_eye, lids, lift) in rows {
+        let facts = Facts {
+            reply_expression: Some(mood),
+            ..Facts::READY
+        };
+        let mut stage = Stage::new(Facts::READY, now);
+        // Reduced motion shows the mood's still pose at once.
+        let shown = stage.step(Input::new(None, Told::only(facts), true, true), now);
+        assert_eq!(shown.state, Mood::Ready, "{mood:?}");
+        assert!(
+            near(shown.words.eyes[0], left_eye),
+            "{mood:?}: {:?}",
+            shown.words.eyes[0]
+        );
+        assert!(
+            near(shown.words.lids[0], lids),
+            "{mood:?}: {:?}",
+            shown.words.lids[0]
+        );
+        assert!(
+            near(shown.words.lids[1], lids),
+            "{mood:?}: {:?}",
+            shown.words.lids[1]
+        );
+        assert!((shown.words.pose[2] - lift * 1.14).abs() < 1e-6, "{mood:?}");
     }
 }
 
