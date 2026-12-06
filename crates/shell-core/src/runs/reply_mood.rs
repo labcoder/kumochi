@@ -173,6 +173,12 @@ mod tests {
             assert_eq!(expression(&runs, just_before), Some(ReplyMood::Sad));
             assert_eq!(expression(&runs, deadline), None);
         }
+        let mut late = live();
+        late.apply(R, T, Phase::Done, None, None, || at);
+        assert_eq!(expression(&late, deadline), None);
+        assert_eq!(late.apply_data(hint(R, ReplyMood::Excited), 17), 17);
+        assert_eq!(expression(&late, deadline), None);
+        assert_eq!(late.apply_data(DataToShell::RunEnd { run: R }, 8), 8);
     }
 
     #[test]

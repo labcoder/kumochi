@@ -93,7 +93,11 @@ fn classify(text: &str) -> ReplyMood {
     for (mood, phrases) in [
         (
             ReplyMood::Excited,
-            &["congratulations", "that's wonderful news"][..],
+            &[
+                "congratulations on",
+                "congratulations",
+                "that's wonderful news",
+            ][..],
         ),
         (
             ReplyMood::Sad,
@@ -178,6 +182,7 @@ mod tests {
     fn explicit_openings_express_tone_without_guessing_at_other_text() {
         for (text, mood) in [
             (" Congratulations! You finished.", ReplyMood::Excited),
+            ("Congratulations on your promotion!", ReplyMood::Excited),
             ("I'm glad to hear that.", ReplyMood::Happy),
             ("I’m sorry to hear about the delay.", ReplyMood::Sad),
             ("\"Congratulations!\" is a greeting.", ReplyMood::Neutral),
