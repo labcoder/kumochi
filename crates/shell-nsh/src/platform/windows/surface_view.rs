@@ -181,8 +181,8 @@ impl ChatMount {
                 conversation,
                 active,
                 visit,
-                move |visit| {
-                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Retry)));
+                move |visit, input| {
+                    drop(natives.try_send(NativeEvent::Chat(visit, input)));
                 },
             ))
     }

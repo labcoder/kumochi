@@ -1,0 +1,608 @@
+//! Reader position, list measurement and keyboard navigation for one mounted conversation.
+
+use kumochi_shell_core::threads::{
+    HistoryEdge,
+    chat::{Mapping, Reading, Row, RowKey, Tail},
+};
+use nsh_core::element::{ElementRef, ReaderScrollEvent, px, spawn};
+use nsh_core::geometry::{Points, Size, percentage};
+use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
+
+use super::{
+    Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
+};
+
+fn keeps_local_inset(key: RowKey) -> bool {
+    matches!(key, RowKey::Answer(_) | RowKey::Notice(_, Some(_)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrollIntent {
+    Read(HistoryEdge),
+    FollowAtEnd,
+}
+
+impl ScrollIntent {
+    fn edge(self) -> HistoryEdge {
+        match self {
+            Self::Read(edge) => edge,
+            Self::FollowAtEnd => HistoryEdge::Newer,
+        }
+    }
+}
+
+impl List {
+    pub(super) fn restore(self) {
+        let c = self.conversation;
+        let reading = c.reading.get_untracked();
+        let width = self.column_width();
+        if reading != Reading::Following
+            && width.0 > 0.0
+            && self.height.get_untracked().0 > 0.0
+            && let Some(place) = c.known_end.get()
+            && let Some(index) = c
+                .page
+                .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))
+        {
+            self.delta_basis.replace(None);
+            self.element.scroll_to_index(
+                u32::try_from(index).expect("bounded chat rows"),
+                percentage(0.0),
+                px(-place.at_width(width).0),
+                false,
+            );
+            return;
+        }
+        match reading {
+            Reading::Following => {
+                self.remember_end();
+                self.element.scroll_to_end(false);
+            }
+            Reading::Paused => {}
+            Reading::At(anchor) => {
+                let index = c.page.with_untracked(|page| {
+                    page.rows
+                        .iter()
+                        .position(|(key, _)| *key == RowKey::Event(anchor.event))
+                });
+                if let Some(index) = index.and_then(|i| u32::try_from(i).ok()) {
+                    self.delta_basis.replace(None);
+                    self.track_viewport(Viewport::Measured);
+                    self.element
+                        .scroll_to_index(index, percentage(0.0), px(-anchor.offset), false);
+                }
+            }
+        }
+    }
+
+    fn remember_end(self) {
+        if let Some(place) = self.place_from_end(self.height.get_untracked()) {
+            self.conversation.known_end.replace(Some(place));
+        }
+    }
+
+    fn confirm_depth(self, from_end: Points) {
+        if let Some(place) = self.place_from_end(from_end) {
+            self.conversation.known_end.replace(Some(place));
+            self.confirm_row(place);
+        }
+    }
+
+    fn column_width(self) -> Points {
+        px(self.width.get_untracked().0 - 2.0 * LIST_SIDE)
+    }
+
+    fn place_from_end(self, from_end: Points) -> Option<RowPlace> {
+        let c = self.conversation;
+        let width = self.column_width();
+        c.page.with_untracked(|p| {
+            if p.tail != Tail::Newest || from_end.0 <= 0.0 {
+                return None;
+            }
+            self.sizes.with(|sizes| {
+                let mut left = from_end.0 - LIST_BOTTOM;
+                for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
+                    let size = *sizes.get(&key).filter(|s| s.width == width)?;
+                    left -= size.height.0;
+                    if left <= 0.0 || i == 0 {
+                        return Some(RowPlace {
+                            key,
+                            size,
+                            inset: px((-left).max(-LIST_TOP)),
+                        });
+                    }
+                }
+                None
+            })
+        })
+    }
+
+    pub(super) fn row_layout(self, key: RowKey, size: Size<Points>) {
+        let c = self.conversation;
+        if !self.active.get_untracked() || size.width.0 <= 0.0 || size.height.0 <= 0.0 {
+            return;
+        }
+        self.sizes.with(|sizes| sizes.insert(key, size));
+        if c.reading.get_untracked() == Reading::Following
+            && c.page
+                .with_untracked(|p| p.rows.last().is_some_and(|r| r.0 == key))
+        {
+            self.confirm_depth(self.height.get_untracked());
+        }
+        let RowKey::Event(event) = key else { return };
+        if let (Reading::At(mut anchor), Some(mut passage)) =
+            (c.reading.get_untracked(), c.passage.get())
+            && event == anchor.event
+            && event == passage.event
+            && size.width != passage.width
+        {
+            anchor.offset = size.height.0 * passage.fraction;
+            passage.width = size.width;
+            c.passage.replace(Some(passage));
+            c.reading.set(Reading::At(anchor));
+            self.restore();
+        }
+    }
+
+    pub(super) fn scrolled(self, event: &ReaderScrollEvent) {
+        if !self.active.get_untracked() || event.delta.y.0 == 0.0 {
+            return;
+        }
+        let c = self.conversation;
+        if self.visit.get_untracked() != Some(event.scope) {
+            return;
+        }
+        let Some(current) = self.current_mapping() else {
+            return;
+        };
+        let basis = self.delta_basis.replace(None);
+        self.invalidate();
+        let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
+        if !event.offset_installed {
+            self.pause(current);
+            self.track_viewport(Viewport::OffsetNotInstalled);
+            return;
+        }
+        let same_layout =
+            current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
+        if same_layout
+            && !event.geometry_available
+            && (event.size == Size::default()
+                || event.size == Size::new(self.width.get_untracked(), self.height.get_untracked()))
+        {
+            self.advance_within_row(basis, event.delta.y);
+        }
+        if !event.geometry_available
+            || !same_layout
+            || event.size.width != self.width.get_untracked()
+            || event.size.height != self.height.get_untracked()
+        {
+            self.pause(current);
+            self.remeasure();
+            return;
+        }
+        let end = event.delta.y.0 > 0.0
+            && event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
+        let edge = if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
+            HistoryEdge::Older
+        } else if end {
+            HistoryEdge::Newer
+        } else {
+            HistoryEdge::Inside
+        };
+        if end && tail == Tail::Newest {
+            self.track_viewport(Viewport::Measured);
+            self.confirm_depth(self.height.get_untracked());
+            c.reading.set(Reading::Following);
+            c.passage.replace(None);
+            self.send(Input::Scrolled(mapping, Reading::Following, edge));
+            return;
+        }
+        let index = event.row.as_deref().and_then(|tag| {
+            let (host, index) = tag.rsplit_once(':')?;
+            (host == event.host)
+                .then(|| index.parse::<usize>().ok())
+                .flatten()
+        });
+        let anchor = index.and_then(|i| {
+            c.chat.with(|chat| {
+                chat.read(|threads, rows, _| {
+                    rows.measured_anchor(threads, mapping, i, event.inset.0.max(0.0))
+                })
+            })
+        });
+        let reading = anchor.map_or(Reading::Paused, Reading::At);
+        if let Some(a) = anchor {
+            self.track_viewport(Viewport::Measured);
+            c.passage.replace(
+                (event.row_size.height > event.size.height).then(|| Passage {
+                    event: a.event,
+                    width: event.row_size.width,
+                    fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
+                }),
+            );
+            c.reading.set(reading);
+        } else {
+            self.confirm_depth(event.content_size.height - event.offset.y);
+            self.keep_place();
+        }
+        if let Some(key) = index.and_then(|i| c.page.with_untracked(|p| p.rows.get(i).map(|r| r.0)))
+            && event.row_size.width == self.column_width()
+            && event.row_size.height.0 > 0.0
+        {
+            let place = RowPlace {
+                key,
+                inset: event.inset,
+                size: event.row_size,
+            };
+            self.confirm_row(place);
+            if anchor.is_none() || keeps_local_inset(key) {
+                c.known_end.replace(Some(place));
+            }
+        }
+        self.send(Input::Scrolled(mapping, reading, edge));
+        if anchor.is_none() {
+            self.remeasure();
+        }
+    }
+
+    pub(super) fn invalidate(self) -> u64 {
+        self.serial.with(|s| {
+            *s = s.wrapping_add(1);
+            *s
+        })
+    }
+
+    fn row_layout_stamp(self) -> Option<RowLayout> {
+        Some(RowLayout {
+            visit: self.visit.get_untracked()?,
+            mapping: self.conversation.page.with_untracked(|p| p.mapping),
+            viewport: Size::new(self.width.get_untracked(), self.height.get_untracked()),
+        })
+    }
+
+    fn confirm_row(self, place: RowPlace) {
+        let layout = self
+            .row_layout_stamp()
+            .filter(|_| place.inset.0 >= 0.0 && place.inset < place.size.height);
+        self.delta_basis
+            .replace(layout.map(|layout| (layout, place)));
+    }
+
+    fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
+        if let Some((layout, mut place)) = basis
+            && Some(layout) == self.row_layout_stamp()
+            && place.size.width == self.column_width()
+            && self
+                .sizes
+                .with(|sizes| sizes.get(&place.key) == Some(&place.size))
+        {
+            let next = place.inset + movement;
+            if next.0 >= 0.0 && next < place.size.height {
+                place.inset = next;
+                self.conversation.known_end.replace(Some(place));
+                self.confirm_row(place);
+            }
+        }
+    }
+
+    pub(super) fn remeasure(self) {
+        self.read_after(ScrollIntent::Read(HistoryEdge::Inside));
+    }
+
+    fn read_after(self, intent: ScrollIntent) {
+        self.at_viewport(intent.edge(), move |mapping, pos, height, edge| {
+            let c = self.conversation;
+            self.delta_basis.replace(None);
+            if intent == ScrollIntent::FollowAtEnd
+                && edge == HistoryEdge::Newer
+                && c.page.with_untracked(|p| p.tail == Tail::Newest)
+            {
+                self.track_viewport(Viewport::Measured);
+                self.confirm_depth(self.height.get_untracked());
+                c.passage.replace(None);
+                c.reading.set(Reading::Following);
+                self.send(Input::Scrolled(mapping, Reading::Following, edge));
+                return;
+            }
+            let anchor = pos.and_then(|pos| {
+                c.chat.with(|chat| {
+                    chat.read(|threads, rows, _| {
+                        rows.measured_anchor(
+                            threads,
+                            mapping,
+                            usize::try_from(pos.index).ok()?,
+                            pos.offset.0.max(0.0),
+                        )
+                    })
+                })
+            });
+            if let Some(a) = anchor {
+                self.track_viewport(Viewport::Measured);
+                c.passage.replace(self.sizes.with(|sizes| {
+                    let size = sizes.get(&RowKey::Event(a.event))?;
+                    (size.height > height).then(|| Passage {
+                        event: a.event,
+                        width: size.width,
+                        fraction: (a.offset / size.height.0).clamp(0.0, 1.0),
+                    })
+                }));
+                c.reading.set(Reading::At(a));
+                self.send(Input::Scrolled(mapping, Reading::At(a), edge));
+            } else if edge != HistoryEdge::Inside {
+                self.send(Input::Scrolled(mapping, Reading::Paused, edge));
+            }
+            if let Some(pos) = pos
+                && let Some(key) = c
+                    .page
+                    .with_untracked(|p| p.rows.get(usize::try_from(pos.index).ok()?).map(|r| r.0))
+                && let Some(size) = self.sizes.with(|sizes| sizes.get(&key).copied())
+                && size.width == self.column_width()
+            {
+                let place = RowPlace {
+                    key,
+                    inset: pos.offset,
+                    size,
+                };
+                self.confirm_row(place);
+                if anchor.is_none() || keeps_local_inset(key) {
+                    c.known_end.replace(Some(place));
+                }
+            }
+        });
+    }
+
+    fn keyboard_scroll(self, intent: ScrollIntent, command: impl FnOnce(ElementRef)) {
+        let Some(current) = self.current_mapping() else {
+            return;
+        };
+        self.invalidate();
+        self.delta_basis.replace(None);
+        if !(intent == ScrollIntent::FollowAtEnd && self.following_newest()) {
+            self.pause(current);
+        }
+        command(self.element);
+        self.read_after(intent);
+    }
+
+    fn current_mapping(self) -> Option<Mapping> {
+        let c = self.conversation;
+        let life = c.page.with_untracked(|p| p.life)?;
+        c.chat.with(|chat| {
+            (chat.reading_life() == Some(life)).then(|| chat.read(|_, rows, _| rows.mapping()))
+        })
+    }
+
+    fn pause(self, mapping: Mapping) {
+        self.keep_place();
+        self.send(Input::Scrolled(
+            mapping,
+            Reading::Paused,
+            HistoryEdge::Inside,
+        ));
+    }
+
+    fn keep_place(self) {
+        let c = self.conversation;
+        self.track_viewport(Viewport::NeedsMeasurement);
+        if !matches!(c.reading.get_untracked(), Reading::At(_)) {
+            c.reading.set(Reading::Paused);
+            c.passage.replace(None);
+        }
+    }
+
+    fn track_viewport(self, state: Viewport) {
+        if state == Viewport::Measured {
+            self.conversation.known_end.replace(None);
+        }
+        self.viewport
+            .replace(self.visit.get_untracked().map(|v| (v, state)));
+    }
+
+    fn following_newest(self) -> bool {
+        let c = self.conversation;
+        c.page
+            .with_untracked(|p| p.tail.follows(c.reading.get_untracked()))
+    }
+
+    pub(super) fn latest(self) {
+        if !self.active.get_untracked() {
+            return;
+        }
+        let c = self.conversation;
+        self.invalidate();
+        self.delta_basis.replace(None);
+        self.track_viewport(Viewport::Measured);
+        self.send(Input::Latest);
+        if c.page.with_untracked(|page| page.tail == Tail::Newest) {
+            self.remember_end();
+            self.element.scroll_to_end(false);
+        }
+        c.reading.set(Reading::Following);
+    }
+
+    fn at_viewport(
+        self,
+        toward: HistoryEdge,
+        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, HistoryEdge) + 'static,
+    ) {
+        if !self.active.get_untracked() {
+            return;
+        }
+        let c = self.conversation;
+        let mapping = c.page.with_untracked(|p| p.mapping);
+        let life = c.life.get_untracked();
+        let visit = self.visit.get_untracked();
+        let width = self.width.get_untracked();
+        let height = self.height.get_untracked();
+        let serial = self.serial.get();
+        let measured = self.element.measure_scroll_position();
+        let end =
+            (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
+        spawn(async move {
+            let position = measured.await;
+            let edge = if let Some((viewport, bottom)) = end {
+                let (Some(viewport), Some(bottom)) = (viewport.await, bottom.await) else {
+                    return;
+                };
+                if height.0 <= 0.0
+                    || viewport.frame.size.height != height
+                    || bottom.frame.size.height.0 <= 0.0
+                {
+                    return;
+                }
+                if bottom.page.y + bottom.frame.size.height <= viewport.page.y + height {
+                    HistoryEdge::Newer
+                } else {
+                    HistoryEdge::Inside
+                }
+            } else if toward == HistoryEdge::Older
+                && position.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP)
+            {
+                HistoryEdge::Older
+            } else {
+                HistoryEdge::Inside
+            };
+            if self.active.get_untracked()
+                && self.visit.get_untracked() == visit
+                && self.serial.get() == serial
+                && self.width.get_untracked() == width
+                && self.height.get_untracked() == height
+                && c.life.get_untracked() == life
+                && c.page.with_untracked(|p| p.mapping) == mapping
+                && self.current_mapping() == Some(mapping)
+            {
+                act(mapping, position, height, edge);
+            }
+        });
+    }
+
+    pub(super) fn older(self) {
+        self.at_viewport(HistoryEdge::Inside, move |mapping, position, _, _| {
+            let c = self.conversation;
+            if !c.page.with_untracked(|p| p.older) {
+                return;
+            }
+            let anchor = position.and_then(|position| {
+                c.chat.with(|chat| {
+                    chat.read(|threads, rows, _| {
+                        rows.measured_anchor(
+                            threads,
+                            mapping,
+                            usize::try_from(position.index).ok()?,
+                            position.offset.0.max(0.0),
+                        )
+                    })
+                })
+            });
+            let reading = anchor.map_or(Reading::Paused, Reading::At);
+            if anchor.is_some() {
+                self.track_viewport(Viewport::Measured);
+                c.reading.set(reading);
+            } else {
+                self.keep_place();
+            }
+            self.send(Input::Scrolled(mapping, reading, HistoryEdge::Older));
+        });
+    }
+
+    fn page_by(self, intent: ScrollIntent) {
+        let down = intent.edge() == HistoryEdge::Newer;
+        let check = if down && self.following_newest() {
+            HistoryEdge::Newer
+        } else {
+            HistoryEdge::Inside
+        };
+        self.at_viewport(check, move |_, position, height, edge| {
+            if down && edge == HistoryEdge::Newer && self.following_newest() {
+                return;
+            }
+            let distance = if down { height.0 } else { -height.0 };
+            self.keyboard_scroll(intent, move |list| {
+                if let Some(position) = position {
+                    list.scroll_to_index(
+                        position.index,
+                        percentage(0.0),
+                        px(-position.offset.0 - distance),
+                        false,
+                    );
+                } else if down {
+                    list.scroll_to_end(false);
+                } else {
+                    list.scroll_to_offset(px(0.0), false);
+                }
+            });
+        });
+    }
+
+    pub(super) fn move_cursor(self, key: &KeyEvent) {
+        if !self.active.get_untracked() || key.modifiers != Modifiers::default() {
+            return;
+        }
+        let down = match key.key.as_ref() {
+            "ArrowDown" => true,
+            "ArrowUp" => false,
+            "PageDown" => return self.page_by(ScrollIntent::FollowAtEnd),
+            "PageUp" => return self.page_by(ScrollIntent::Read(HistoryEdge::Older)),
+            "End" => return self.latest(),
+            "Home" => {
+                return self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Inside), |list| {
+                    list.scroll_to_offset(px(0.0), false);
+                });
+            }
+            _ => return,
+        };
+        let c = self.conversation;
+        let current = self
+            .cursor
+            .get_untracked()
+            .or_else(|| match c.reading.get_untracked() {
+                Reading::At(anchor) => Some(RowKey::Event(anchor.event)),
+                Reading::Following | Reading::Paused => None,
+            });
+        let target = c.page.with_untracked(|page| {
+            let at = page.rows.iter().position(|(key, _)| Some(*key) == current);
+            let mut messages = page
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, row))| matches!(row, Row::Mine(_) | Row::Kumo(_)));
+            if down {
+                messages.find(|(i, _)| at.is_none_or(|at| *i > at))
+            } else {
+                messages.rfind(|(i, _)| at.is_none_or(|at| *i < at))
+            }
+            .map(|(i, &(key, _))| (i, key))
+        });
+        let toward = if down {
+            HistoryEdge::Newer
+        } else {
+            HistoryEdge::Older
+        };
+        if let Some((i, key)) = target {
+            self.cursor.set(Some(key));
+            self.keyboard_scroll(ScrollIntent::Read(toward), move |list| {
+                list.scroll_to_index(
+                    u32::try_from(i).expect("bounded chat rows"),
+                    percentage(0.0),
+                    px(0.0),
+                    false,
+                );
+            });
+        } else if c.page.with_untracked(|p| {
+            if down {
+                p.tail == Tail::Evicted
+            } else {
+                p.older
+            }
+        }) {
+            self.keyboard_scroll(ScrollIntent::Read(toward), move |list| {
+                if down {
+                    list.scroll_to_end(false);
+                } else {
+                    list.scroll_to_offset(px(0.0), false);
+                }
+            });
+        }
+    }
+}

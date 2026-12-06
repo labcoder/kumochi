@@ -1,28 +1,49 @@
-//! A bounded virtual transcript of the current conversation.
+//! One conversation across panel lives. Only the mounted host owns list measurements.
 
-use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_protocol::message::ThreadId;
-use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::threads::chat::{AnswerHandoff, Day, Notice, Row, RowKey, Tail};
-use nsh_core::element::{
-    Accessible, Interactive, IntoElement, ListLayout, Memo, ParentElement, SharedString, Signal,
-    Stored, Styled, computed, dynamic, px, request_animation_frame, signal, stored, view,
-    virtual_list,
+use std::{collections::HashMap, rc::Rc, sync::Arc};
+
+use kumochi_protocol::{
+    constants::DEFAULT_ASSISTANT_NAME,
+    message::{EventId, ThreadId},
 };
-use std::rc::Rc;
-use std::sync::Arc;
+use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::threads::chat::{
+    AnswerHandoff, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+};
+use nsh_base::{button, theme};
+use nsh_core::element::{
+    AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
+    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
+    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, px,
+    request_animation_frame, signal, stored, text, view, virtual_list, when,
+};
+use nsh_core::geometry::{Bounds, Points, Size, percentage};
+use nsh_core::{
+    KeyCapture, KeyEvent,
+    keymap::{Key, Keystroke, Modifiers},
+};
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::settings_view::focus_ring;
-use super::shell::chat::{Chat, Visit};
+use super::settings_view::{Kind, action, focus_ring};
+use super::shell::chat::{Chat, Input, Visit};
+
+#[path = "chat_view/reading.rs"]
+mod reading;
+#[path = "chat_view/row.rs"]
+mod row;
 
 #[cfg(test)]
 #[path = "chat_view/publication_tests.rs"]
 mod publication_tests;
-#[path = "chat_view/row.rs"]
-mod row;
+
+#[cfg(all(test, windows))]
+#[path = "chat_view/tests.rs"]
+mod tests;
 
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
+const LIST_TOP: f32 = 16.0;
+const LIST_BOTTOM: f32 = 8.0;
+const LIST_SIDE: f32 = 20.0;
 
 pub(super) fn local_day(ms: i64) -> Day {
     day_at(ms, super::local_date)
@@ -66,10 +87,24 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
+    mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
     tail: Tail,
+    older: bool,
     assistant: String,
+    writing: bool,
+}
+
+impl Page {
+    fn stored_key(&self, key: RowKey) -> RowKey {
+        match (key, self.alias) {
+            (RowKey::Answer(run), Some(handoff)) if run == handoff.run => {
+                RowKey::Event(handoff.event)
+            }
+            _ => key,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,8 +113,12 @@ pub(crate) struct Conversation {
     page: Signal<Page>,
     life: Memo<Option<(u64, ThreadId)>>,
     version: Stored<u64>,
+    reading: Signal<Reading>,
+    passage: Stored<Option<Passage>>,
+    known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
     scheduled: Stored<bool>,
+    visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
 }
 
@@ -91,17 +130,30 @@ impl Conversation {
             life: computed(move || page.with(|p| p.life)),
             version: stored(chat.version()),
             chat: stored(chat),
+            reading: signal(Reading::Following),
+            passage: stored(None),
+            known_end: stored(None),
             live: signal(0),
             scheduled: stored(false),
+            visits: stored(0),
             strings: stored(Rc::new(Strings::english())),
         }
     }
 
     fn page(chat: &Chat) -> Page {
-        let (rows, tail, assistant) = chat.read(|threads, rows, _| {
+        let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
+            let tail = threads.chat_tail();
             (
+                rows.mapping(),
                 rows.rows().to_vec(),
-                threads.chat_tail(),
+                tail,
+                tail != Tail::Unknown
+                    && threads.before.is_some()
+                    && !threads.reading()
+                    && !rows
+                        .rows()
+                        .iter()
+                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _))),
                 threads
                     .settings
                     .as_ref()
@@ -109,19 +161,21 @@ impl Conversation {
                     .to_owned(),
             )
         });
-
         Page {
             life: chat.reading_life(),
+            mapping,
             rows,
             tail,
+            older,
             assistant,
             alias: chat.handoff(),
+            writing: chat.writing(),
         }
     }
 
     pub(crate) fn changed(self) {
         let life = self.chat.with(|chat| chat.reading_life());
-        if life.is_none() || self.life.get_untracked() != life {
+        if life.is_none() || self.page.with_untracked(|page| page.life != life) {
             self.publish();
             return;
         }
@@ -138,6 +192,30 @@ impl Conversation {
             (self.version.replace(chat.version()) != chat.version()).then(|| Self::page(chat))
         });
         if let Some(page) = page {
+            if self.page.with_untracked(|old| old.life != page.life) {
+                self.known_end.replace(None);
+                self.reading.set(Reading::Following);
+                self.passage.replace(None);
+            } else {
+                if let Some(mut place) = self.known_end.get() {
+                    place.key = page.stored_key(place.key);
+                    self.known_end.replace(
+                        page.rows
+                            .iter()
+                            .any(|(key, _)| *key == place.key)
+                            .then_some(place),
+                    );
+                }
+                if let Reading::At(anchor) = self.reading.get_untracked()
+                    && !page
+                        .rows
+                        .iter()
+                        .any(|(key, _)| *key == RowKey::Event(anchor.event))
+                {
+                    self.reading.set(Reading::Paused);
+                    self.passage.replace(None);
+                }
+            }
             self.page.set(page);
         }
         self.live.update(|n| *n = n.wrapping_add(1));
@@ -177,78 +255,378 @@ impl Conversation {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Passage {
+    event: EventId,
+    width: Points,
+    fraction: f32,
+}
+
+#[derive(Clone, Copy)]
+struct RowPlace {
+    key: RowKey,
+    inset: Points,
+    size: Size<Points>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RowLayout {
+    visit: u64,
+    mapping: Mapping,
+    viewport: Size<Points>,
+}
+
+impl RowPlace {
+    fn at_width(self, width: Points) -> Points {
+        // Estimate reflow from the old column, never from the length of a later answer.
+        if width != self.size.width && self.inset.0 > 0.0 {
+            px(self.inset.0.min(self.size.height.0) * self.size.width.0 / width.0)
+        } else {
+            self.inset
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Viewport {
+    Measured,
+    NeedsMeasurement,
+    OffsetNotInstalled,
+}
+
+#[derive(Clone, Copy)]
+struct List {
+    conversation: Conversation,
+    element: ElementRef,
+    bottom: ElementRef,
+    width: Signal<Points>,
+    height: Signal<Points>,
+    active: Memo<bool>,
+    visit: Memo<Option<u64>>,
+    viewport: Stored<Option<(u64, Viewport)>>,
+    delta_basis: Stored<Option<(RowLayout, RowPlace)>>,
+    tag: Memo<String>,
+    cursor: Signal<Option<RowKey>>,
+    active_message: Signal<Option<(RowKey, ElementRef)>>,
+    sizes: Stored<HashMap<RowKey, Size<Points>>>,
+    serial: Stored<u64>,
+    send: Stored<Rc<dyn Fn(Input)>>,
+}
+
+impl List {
+    fn accepts(self, visit: Option<u64>) -> bool {
+        visit.is_some() && self.active.get_untracked() && self.visit.get_untracked() == visit
+    }
+
+    fn send(self, input: Input) {
+        if self.active.get_untracked() {
+            (self.send.get())(input);
+        }
+    }
+
+    fn observe_layout(self, mapping: Memo<Mapping>) {
+        let conversation = self.conversation;
+        effect(move || {
+            let active = self.active.get();
+            let visit = self.visit.get();
+            let width = self.width.get();
+            let height = self.height.get();
+            let mapping = mapping.get();
+            let layout = visit.map(|visit| RowLayout {
+                visit,
+                mapping,
+                viewport: Size::new(width, height),
+            });
+            self.delta_basis.with(|basis| {
+                if basis.is_some_and(|(source, _)| Some(source) != layout) {
+                    *basis = None;
+                }
+            });
+            self.sizes.with(|sizes| {
+                conversation.page.with_untracked(|p| {
+                    sizes.retain(|key, _| p.rows.iter().any(|(k, _)| k == key));
+                });
+            });
+            let stamp = self.invalidate();
+            if active && width.0 > 0.0 {
+                request_animation_frame(move |_| {
+                    if self.accepts(visit)
+                        && self.width.get_untracked() == width
+                        && self.height.get_untracked() == height
+                        && conversation.page.with_untracked(|p| p.mapping) == mapping
+                        && self.serial.get() == stamp
+                    {
+                        let reading = conversation.reading.get_untracked();
+                        match self
+                            .viewport
+                            .get()
+                            .filter(|(v, _)| Some(*v) == visit)
+                            .map(|(_, state)| state)
+                        {
+                            Some(Viewport::OffsetNotInstalled) => {}
+                            Some(Viewport::NeedsMeasurement) => self.remeasure(),
+                            Some(Viewport::Measured) if reading == Reading::Paused => {
+                                self.remeasure();
+                            }
+                            _ => self.restore(),
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn older_button(self, focusable: impl Fn() -> bool + 'static) -> impl IntoElement {
+        let visit = self.visit.get();
+        view().items_center().child(
+            action(
+                self.conversation
+                    .strings
+                    .with(|s| s.get(Text::OlderMessages)),
+                Kind::Plain,
+                move || !self.active.get(),
+                move || {
+                    if self.accepts(visit) {
+                        self.older();
+                    }
+                },
+            )
+            .focusable(focusable),
+        )
+    }
+
+    fn cell(self, index: usize, first_visible: Signal<bool>) -> Option<impl IntoElement> {
+        let visit = self.visit.get();
+        self.conversation.page.with(|p| {
+            let &(key, row) = p.rows.get(index)?;
+            let previous = index.checked_sub(1).map(|i| p.rows[i].1);
+            let gap = match (previous, row) {
+                (None, _) => 0.0,
+                (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
+                _ => 8.0,
+            };
+            let mut cell = view()
+                .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+                .pt(px(gap))
+                .on_layout(move |bounds: &Bounds<Points>| {
+                    if self.accepts(visit) {
+                        self.row_layout(key, bounds.size);
+                    }
+                });
+            if index == 0 && p.older {
+                cell = cell.child(self.older_button(move || first_visible.get()));
+            }
+            Some(cell.child(row::row(self, &p.assistant, key, row)))
+        })
+    }
+
+    fn rows(self) -> impl IntoElement {
+        let c = self.conversation;
+        let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
+        dynamic(move || {
+            let visit = self.visit.get();
+            let first_visible = signal(false);
+            let list = virtual_list(
+                move || c.page.with(|p| p.rows.len()),
+                move |at| dynamic(move || self.cell(at.index(), first_visible)),
+            )
+            .element_ref(&self.element)
+            .native_id(&self.tag.get())
+            .viewability(Viewability {
+                item_visible_threshold: Some(percentage(1.0)),
+                ..Default::default()
+            })
+            .on_viewable_items_change(move |items: &ViewableItems| {
+                first_visible.set(items.indices().contains(&0));
+            })
+            .empty(when(
+                move || c.page.with(|p| p.older),
+                move || self.older_button(|| true),
+            ))
+            .keys(move || {
+                c.page.with(|p| {
+                    p.rows
+                        .iter()
+                        .map(|&(key, _)| match (key, p.alias) {
+                            (RowKey::Event(event), Some(h)) if h.event == event => {
+                                RowKey::Answer(h.run)
+                            }
+                            _ => key,
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .estimated_item_size(px(48.0))
+            .content_padding_x(px(LIST_SIDE))
+            .content_padding_top(px(LIST_TOP))
+            .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .size_full()
+            .role(AccessibilityRole::List)
+            .focusable(move || self.active.get())
+            .accessibility_active_descendant(move || {
+                let current = self.cursor.get()?;
+                self.active_message
+                    .get()
+                    .filter(|(key, _)| *key == current)
+                    .map(|(_, target)| target)
+            })
+            .label(move || {
+                c.page.with(|p| {
+                    c.strings
+                        .with(|s| s.with_names(Text::ChatConversation, &p.assistant))
+                })
+            })
+            .focus_visible(focus_ring)
+            .capture_keys(KeyCapture::keys(
+                [
+                    Key::Up,
+                    Key::Down,
+                    Key::Home,
+                    Key::End,
+                    Key::PageUp,
+                    Key::PageDown,
+                ]
+                .map(|key| Keystroke {
+                    key,
+                    modifiers: Modifiers::default(),
+                }),
+            ))
+            .on_key_down(move |key: &KeyEvent| {
+                if self.accepts(visit) {
+                    self.move_cursor(key);
+                }
+            })
+            .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
+                if Some(event.scope) == visit {
+                    self.scrolled(event);
+                }
+            })
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if self.visit.get_untracked() == visit {
+                    self.height.set(bounds.size.height);
+                    self.width.set(bounds.size.width);
+                }
+            });
+            if follow.get() {
+                list.follow_end(px(1.0))
+            } else {
+                list
+            }
+        })
+    }
+}
+
 pub(crate) fn content(
-    c: Conversation,
+    conversation: Conversation,
     active: impl Fn() -> bool + 'static,
-    visit: Signal<Option<Visit>>,
-    retry: impl Fn(Visit) + 'static,
+    authority: Signal<Option<Visit>>,
+    send: impl Fn(Visit, Input) + 'static,
 ) -> impl IntoElement {
     let active = computed(active);
-    let retry = stored(retry);
-    let newest = computed(move || c.page.with(|p| p.tail == Tail::Newest));
-    dynamic(move || {
-        let list = virtual_list(
-            move || c.page.with(|p| p.rows.len()),
-            move |at| {
-                dynamic(move || {
-                    c.page.with(|p| {
-                        let &(key, row) = p.rows.get(at.index())?;
-                        let displayed = if matches!(key, RowKey::Notice(Notice::ReadFailed(_), _)) {
-                            visit.get()
-                        } else {
-                            None
-                        };
-                        Some(view().py(px(4.0)).child(row::row(
-                            c.strings.get(),
-                            &p.assistant,
-                            key,
-                            row,
-                            move || c.body(key),
-                            move || {
-                                if active.get_untracked()
-                                    && let Some(entered) = &displayed
-                                    && visit
-                                        .with_untracked(|current| current.as_ref() == Some(entered))
-                                {
-                                    retry.with(|retry| retry(entered.clone()));
-                                }
-                            },
-                        )))
-                    })
+    let life = conversation.life;
+    let scope = computed(move || {
+        if !active.get() || life.get().is_none() {
+            return None;
+        }
+        let visit = authority.get()?;
+        let id = conversation.visits.with(|v| {
+            *v = v.wrapping_add(1);
+            *v
+        });
+        Some((id, visit))
+    });
+    let visit = computed(move || scope.with(|scope| scope.as_ref().map(|(id, _)| *id)));
+    let mapping = computed(move || conversation.page.with(|p| p.mapping));
+    let list = List {
+        conversation,
+        element: element_ref(),
+        bottom: element_ref(),
+        width: signal(px(0.0)),
+        height: signal(px(0.0)),
+        active,
+        visit,
+        viewport: stored(None),
+        delta_basis: stored(None),
+        tag: computed(move || {
+            format!(
+                "chat:{}:{}",
+                visit.get().unwrap_or_default(),
+                mapping.get().generation()
+            )
+        }),
+        cursor: signal(None),
+        active_message: signal(None),
+        sizes: stored(HashMap::new()),
+        serial: stored(0),
+        send: stored(Rc::new(move |input| {
+            if let Some((_, visit)) = scope.get_untracked() {
+                send(visit, input);
+            }
+        })),
+    };
+    let cursor_life = stored(life.get_untracked());
+    let cursor_visit = stored(visit.get_untracked());
+    effect(move || {
+        let current_visit = visit.get();
+        let changed_host = cursor_visit.replace(current_visit) != current_visit;
+        conversation.page.with(|p| {
+            let retired = cursor_life.replace(p.life) != p.life;
+            if retired {
+                list.sizes.with(HashMap::clear);
+            }
+            if retired || changed_host {
+                list.cursor.set(None);
+                list.active_message.set(None);
+                return;
+            }
+            if let Some(cursor) = list.cursor.get_untracked() {
+                let key = p.stored_key(cursor);
+                list.cursor
+                    .set(p.rows.iter().any(|(k, _)| *k == key).then_some(key));
+            }
+        });
+    });
+    list.observe_layout(mapping);
+    view()
+        .size_full()
+        .flex_col()
+        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
+        .child(when(
+            move || {
+                conversation.page.with(|p| match p.tail {
+                    Tail::Evicted => true,
+                    Tail::Newest => conversation.reading.get() != Reading::Following,
+                    Tail::Unknown => false,
                 })
             },
-        )
-        .keys(move || {
-            c.page.with(|p| {
-                p.rows
-                    .iter()
-                    .map(|&(key, _)| match (key, p.alias) {
-                        (RowKey::Event(event), Some(handoff)) if handoff.event == event => {
-                            RowKey::Answer(handoff.run)
-                        }
-                        _ => key,
-                    })
-                    .collect::<Vec<_>>()
-            })
-        })
-        .estimated_item_size(px(48.0))
-        .content_padding_x(px(20.0))
-        .content_padding_top(px(16.0))
-        .content_padding_bottom(px(8.0))
-        .initial_scroll_at_end()
-        .size_full()
-        .focusable(move || active.get())
-        .label(move || {
-            c.page.with(|p| {
-                c.strings
-                    .with(|s| s.with_names(Text::ChatConversation, &p.assistant))
-            })
-        })
-        .focus_visible(focus_ring);
-        if newest.get() {
-            list.follow_end(px(1.0))
-        } else {
-            list
-        }
-    })
+            move || {
+                let visit = list.visit.get();
+                view().items_center().child(
+                    button()
+                        .rounded(px(16.0))
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .bg(|| theme().secondary)
+                        .on_press(move || {
+                            if list.accepts(visit) {
+                                list.latest();
+                            }
+                        })
+                        .child(
+                            text(move || {
+                                conversation.page.with(|p| {
+                                    conversation.strings.with(|s| {
+                                        if p.writing {
+                                            s.with_names(Text::ChatAnsweringLatest, &p.assistant)
+                                        } else {
+                                            s.get(Text::ChatLatest)
+                                        }
+                                    })
+                                })
+                            })
+                            .text_color(|| theme().foreground),
+                        ),
+                )
+            },
+        ))
 }
