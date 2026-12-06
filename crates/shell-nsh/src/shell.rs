@@ -1048,11 +1048,20 @@ impl Shell {
         };
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);
-        let after = |end| (end, self.attention.project(live, end, wall).facts);
-        let told = Told {
-            facts: view.facts,
-            then: view.hop_ends.map(after),
+        let runs = self.chat.runs();
+        // No reply speaker plays here, so no run is `playing`.
+        let facts = runs.kumo_reply_expression(view.facts, None, now);
+        let then = match view.hop_ends {
+            // shortcut: a hop hides the reply's expression and Told carries one change, so the
+            // expression shows again only on a later event; give Told a second step if that shows.
+            Some(end) => Some((end, self.attention.project(live, end, wall).facts)),
+            None => runs.reply_expression_ends(&facts).map(|end| {
+                let facts = self.attention.project(live, end, wall).facts;
+                (end, runs.kumo_reply_expression(facts, None, end))
+            }),
         };
+        drop(runs);
+        let told = Told { facts, then };
         if self.kumo.settled(now) != told {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
