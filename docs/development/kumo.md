@@ -527,9 +527,9 @@ face's rate and lands exactly, like a change of state:
 
 | Mood | Eyes | Move |
 |---|---|---|
-| Happy | Upturned arcs (smile 0.85) | A small lift |
-| Sad | Lids down a quarter and slanted down at the outer corners | Sinks a little |
-| Excited | 12% wider and 22% taller | Two quick hops in 0.7 s, then holds a small lift |
+| Happy | Upturned arcs (full smile) | Lifts |
+| Sad | Lids nearly half down, slanted down at the outer corners | Sinks |
+| Excited | 30% wider and 35% taller | Two quick hops in 0.7 s, then holds a lift |
 
 Neutral adds nothing. When the facts drop the expression (the reply's Done window ends, Stop, a
 newer run or any fence the reducer applies), the eyes ease back to the plain state's. Ready keeps

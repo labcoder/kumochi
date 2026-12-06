@@ -202,7 +202,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "smile",
             smile,
             0.0,
-            0.85,
+            1.0,
             first_blink,
         ),
         (
@@ -211,7 +211,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "lift",
             lift,
             0.0,
-            0.015,
+            0.04,
             first_blink,
         ),
         (
@@ -220,7 +220,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "droop",
             droop,
             0.0,
-            0.6,
+            1.0,
             first_blink,
         ),
         (
@@ -229,7 +229,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "lid",
             lid,
             0.0,
-            0.25,
+            0.45,
             first_blink,
         ),
         (
@@ -238,7 +238,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "eye height",
             eye_height,
             0.098,
-            0.098 * 1.22,
+            0.098 * 1.35,
             first_blink,
         ),
         (
@@ -247,7 +247,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "eye width",
             eye_width,
             0.055,
-            0.055 * 1.12,
+            0.055 * 1.30,
             first_blink,
         ),
         (
@@ -259,7 +259,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             "droop",
             droop,
             0.0,
-            0.6,
+            1.0,
             Wake::None,
         ),
     ];
@@ -641,11 +641,11 @@ fn a_withdrawn_reply_mood_eases_back_to_exactly_the_plain_state() {
     for frame in 1..=67_u32 {
         shown = presenter.present(Told::only(happy), at + FRAME_48 * frame, Motion::Full, 0.0);
     }
-    assert!((smile(&shown.pose) - 0.85).abs() < 1e-6);
+    assert!((smile(&shown.pose) - 1.0).abs() < 1e-6);
     // Stop, a new run or the reply's end all tell the facts without it.
     let gone = at + FRAME_48 * 68;
     let first = presenter.present(Told::only(Facts::READY), gone, Motion::Full, 0.0);
-    assert_eq!((smile(&first.pose), first.next_wake), (0.85, Wake::Frame));
+    assert_eq!((smile(&first.pose), first.next_wake), (1.0, Wake::Frame));
     let mut last = first;
     for frame in 1..=67_u32 {
         last = presenter.present(
@@ -680,7 +680,7 @@ fn reduced_motion_shows_a_reply_mood_as_its_still_pose_at_once() {
             lift(&shown.pose),
             shown.next_wake
         ),
-        (0.098 * 1.22, 0.055 * 1.12, 0.03, Wake::None)
+        (0.098 * 1.35, 0.055 * 1.30, 0.05, Wake::None)
     );
     let later = presenter.present(
         Told::only(excited),
@@ -714,16 +714,16 @@ fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
             lifts[i] = lift(&last.pose);
         }
     }
-    let landing = 0.03 * (1.0 - (-7.0 * (FRAME_48 * 17).as_secs_f32()).exp());
+    let landing = 0.05 * (1.0 - (-7.0 * (FRAME_48 * 17).as_secs_f32()).exp());
     assert!(
-        lifts[0] > landing + 0.015 && lifts[2] > landing + 0.03,
+        lifts[0] > landing + 0.006 && lifts[2] > landing + 0.025,
         "two hops: {lifts:?}"
     );
     assert!(
         (lifts[1] - landing).abs() < 2e-3,
         "lands between them: {lifts:?}"
     );
-    assert!((lift(&last.pose) - 0.03).abs() < 1e-6);
+    assert!((lift(&last.pose) - 0.05).abs() < 1e-6);
     assert_eq!(
         last.next_wake,
         Wake::At(at + Duration::from_millis(3600)),
@@ -787,7 +787,7 @@ fn a_mood_kept_through_a_state_change_keeps_its_hops_from_when_it_began() {
     // Speaking moved until the change and the hops until 0.7 s after the mood began, not after
     // speech ended.
     assert!((last.pose.time - 0.7).abs() < 1e-6, "{}", last.pose.time);
-    assert!((lift(&last.pose) - 0.03).abs() < 1e-6);
+    assert!((lift(&last.pose) - 0.05).abs() < 1e-6);
     assert_ne!(last.next_wake, Wake::Frame);
 }
 

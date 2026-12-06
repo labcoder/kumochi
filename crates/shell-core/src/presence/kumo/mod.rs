@@ -100,7 +100,7 @@ const NEEDS_YOU: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(5);
 /// An excited reply's two quick hops each take this long; its lift holds after them.
 const EXCITED_HOP: Duration = Duration::from_millis(350);
-const EXCITED_LIFT: f32 = 0.03;
+const EXCITED_LIFT: f32 = 0.05;
 
 impl Facts {
     pub const READY: Self = Self {
@@ -229,14 +229,14 @@ impl Accent {
         match mood {
             ReplyMood::Neutral => self,
             ReplyMood::Happy => Self {
-                smile: 0.85,
-                lift: self.lift + 0.015,
+                smile: 1.0,
+                lift: self.lift + 0.04,
                 ..self
             },
             ReplyMood::Sad => Self {
-                droop: 0.6,
-                lid: 0.25,
-                lift: self.lift - 0.02,
+                droop: 1.0,
+                lid: 0.45,
+                lift: self.lift - 0.035,
                 ..self
             },
             ReplyMood::Excited => Self {
@@ -314,8 +314,8 @@ impl Accent {
         pose.body_lift = self.lift;
         for eye in &mut pose.eyes {
             eye.center.x += self.lean;
-            eye.half_w *= 1.0 + 0.12 * self.wide;
-            eye.half_h *= 1.0 + 0.22 * self.wide;
+            eye.half_w *= 1.0 + 0.30 * self.wide;
+            eye.half_h *= 1.0 + 0.35 * self.wide;
             eye.lid += self.lid;
             eye.smile = self.smile;
             eye.droop = self.droop;
@@ -671,7 +671,7 @@ impl Presenter {
             let hops =
                 now.saturating_duration_since(began).as_secs_f32() / EXCITED_HOP.as_secs_f32();
             if hops < 2.0 {
-                accent.lift += (hops * std::f32::consts::PI).sin().abs() * 0.04;
+                accent.lift += (hops * std::f32::consts::PI).sin().abs() * 0.03;
             }
         }
         accent
