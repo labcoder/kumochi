@@ -519,6 +519,9 @@ mod tests {
 
     #[test]
     fn append_reuses_native_soft_lines_and_keeps_full_geometry() {
+        let _fonts = crate::text::tests::REGISTERING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let engine = DWriteTextEngine::default();
         let style = ResolvedTextStyle {
             font_size: px(14.0),
