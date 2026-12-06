@@ -1,6 +1,6 @@
 //! One conversation across panel lives. Only the mounted host owns list measurements.
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::DEFAULT_ASSISTANT_NAME,
@@ -15,7 +15,7 @@ use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
     Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, px,
-    request_animation_frame, signal, stored, text, view, virtual_list, when,
+    request_animation_frame, signal, spawn, stored, text, timer, view, virtual_list, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, percentage};
 use nsh_core::{
@@ -117,6 +117,8 @@ pub(crate) struct Conversation {
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
+    spoken: Signal<u64>,
+    speaking: Stored<Option<(u64, ThreadId)>>,
     scheduled: Stored<bool>,
     visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
@@ -134,6 +136,8 @@ impl Conversation {
             passage: stored(None),
             known_end: stored(None),
             live: signal(0),
+            spoken: signal(0),
+            speaking: stored(None),
             scheduled: stored(false),
             visits: stored(0),
             strings: stored(Rc::new(Strings::english())),
@@ -174,10 +178,26 @@ impl Conversation {
     }
 
     pub(crate) fn changed(self) {
-        let life = self.chat.with(|chat| chat.reading_life());
-        if life.is_none() || self.page.with_untracked(|page| page.life != life) {
+        let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
+        if life.is_none()
+            || self
+                .page
+                .with_untracked(|page| page.life != life || (page.writing && !writing))
+        {
             self.publish();
             return;
+        }
+        if writing && self.speaking.get() != life {
+            self.speaking.replace(life);
+            spawn(async move {
+                timer(Duration::from_millis(500)).await;
+                if self.speaking.get() == life {
+                    self.speaking.replace(None);
+                }
+                if self.chat.with(|chat| chat.reading_life()) == life {
+                    self.spoken.update(|n| *n = n.wrapping_add(1));
+                }
+            });
         }
         if !self.scheduled.replace(true) {
             request_animation_frame(move |_| {

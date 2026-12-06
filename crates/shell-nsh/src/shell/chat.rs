@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{DataToShell, Phase, SettingsView, ThreadId};
+use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::runs::{Runs, Shown};
@@ -190,6 +190,23 @@ impl Chat {
             .open
             .filter(|_| model.threads.online())
             .map(|thread| (model.retired_at, thread))
+    }
+
+    /// Borrows the history preview without projecting the list or copying the body.
+    pub(crate) fn answer_text<T>(
+        &self,
+        (epoch, thread): (u64, ThreadId),
+        run: RunId,
+        read: impl FnOnce(Option<&Shown>) -> T,
+    ) -> T {
+        let model = self.0.borrow();
+        read(model.runs.shown().filter(|shown| {
+            model.retired_at == epoch
+                && model.threads.online()
+                && model.threads.open == Some(thread)
+                && shown.thread == Some(thread)
+                && shown.run == run
+        }))
     }
 
     pub(crate) fn writing(&self) -> bool {

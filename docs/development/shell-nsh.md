@@ -1337,6 +1337,17 @@ changing the viewport. A stale mapping carries only direction; a partial mount c
 authorize paging. The handler may measure the offset only when the engine installed it and
 no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
 
+The active assistant reply binds the append-only history preview to its own raw text node.
+Each append copies only the new suffix into that node. The core keeps at most three
+attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
+mounted text immutable. Rebinding, replacement, style or attachment changes rebuild
+normally. If the platform has not released any of the snapshots, publishing makes a
+full copy rather than waiting on the platform. The text engine may reuse the last
+prepared revision; unsupported widths or shaping cases still take the full path.
+The reply's accessible name reads the latest body on mount and focus/selection,
+then at most every 500 ms while writing, independently of animation frames.
+Completion and privacy retirement bypass that timer.
+
 Windows retains a text selection through an append only for a named, mounted streaming answer.
 Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,
 changing that identity, hiding the selected text or closing its window clears the selection

@@ -1,6 +1,7 @@
 //! A mounted conversation row. Only the text and the message cursor change in place.
 
-use kumochi_protocol::message::DeliveryProof;
+use kumochi_protocol::message::{DeliveryProof, RunId, ThreadId};
+use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Notice, Row, RowKey};
@@ -8,8 +9,8 @@ use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, Element, Interactive, IntoElement,
-    IntoReactive, Memo, ParentElement, SharedString, Styled, View, cleanup, computed, effect,
-    element_ref, px, relative, text, view, when,
+    IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate, View, append_text,
+    cleanup, computed, effect, element_ref, px, relative, signal, text, view, when,
 };
 
 use super::{Conversation, Input, List};
@@ -77,7 +78,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
                     }
                 })
             }))
-            .child(cut_caption(body, c))
+            .child(cut_caption(move || body.with(|(_, cut)| *cut), c))
         }
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
@@ -104,7 +105,13 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         _ => None,
     }
     .map(|key| strings.with_names(key, assistant));
-    let body = words(c, key);
+    let writing = match (key, row, c.life.get()) {
+        (RowKey::Answer(run), Row::Kumo(Answer::Writing), Some(life)) => {
+            Some(LiveText { c, life, run })
+        }
+        _ => None,
+    };
+    let body = writing.is_none().then(|| words(c, key));
     let current = computed(move || list.cursor.get() == Some(key));
     let target = element_ref();
     effect(move || {
@@ -117,12 +124,36 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             list.active_message.set(None);
         }
     });
-    let mut words = text(move || body.with(|(s, _)| s.clone()))
+    let focus = signal(0_u64);
+    let mut words = writing
+        .map_or_else(
+            || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
+            |live| {
+                append_text(move |prior| {
+                    live.c.live.get();
+                    live.read(|shown| stream_update(prior, shown.map_or("", |s| s.text.as_str())))
+                })
+            },
+        )
         .element_ref(&target)
         .select_text()
         .accessible(true)
         .role(AccessibilityRole::Text)
-        .label(move || body.with(|(s, _)| strings.chat_message(&speaker, s)))
+        .label(move || {
+            if let Some(live) = writing {
+                live.c.life.get();
+                live.c.spoken.get();
+                focus.get();
+                current.get();
+                live.read(|shown| {
+                    shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
+                })
+            } else {
+                body.map_or_else(String::new, |body| {
+                    body.with(|(s, _)| strings.chat_message(&speaker, s))
+                })
+            }
+        })
         .accessibility_state(move || AccessibilityState {
             selected: current.get(),
             ..Default::default()
@@ -139,10 +170,14 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             }
         });
     if row == Row::Kumo(Answer::Writing) {
-        if let RowKey::Answer(run) = key
-            && let Some((epoch, thread)) = c.life.get()
+        if let Some(LiveText {
+            life: (epoch, thread),
+            run,
+            ..
+        }) = writing
         {
             words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
+            words = words.on_focus(move |_: &()| focus.update(|n| *n = n.wrapping_add(1)));
         }
         words = words.child(
             view()
@@ -181,7 +216,18 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     .max_w(relative(0.85))
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble.child(words))
-    .child(cut_caption(body, c));
+    .child(cut_caption(
+        move || {
+            writing.map_or_else(
+                || body.is_some_and(|body| body.with(|(_, cut)| *cut)),
+                |live| {
+                    live.c.live.get();
+                    live.read(|shown| shown.is_some_and(|s| s.cut))
+                },
+            )
+        },
+        c,
+    ));
     if let Some(status) = status {
         content = content.child(caption(status));
     }
@@ -202,12 +248,54 @@ fn words(c: Conversation, key: RowKey) -> Memo<(SharedString, bool)> {
     computed(move || c.body(key))
 }
 
-fn cut_caption(body: Memo<(SharedString, bool)>, c: Conversation) -> impl IntoElement {
-    let cut = computed(move || body.with(|(_, cut)| *cut));
+fn cut_caption(cut: impl Fn() -> bool + 'static, c: Conversation) -> impl IntoElement {
+    let cut = computed(cut);
     when(
         move || cut.get(),
         move || caption(c.strings.with(|s| s.get(Text::ThreadCut))),
     )
+}
+
+#[derive(Clone, Copy)]
+struct LiveText {
+    c: Conversation,
+    life: (u64, ThreadId),
+    run: RunId,
+}
+
+impl LiveText {
+    fn read<T>(self, read: impl FnOnce(Option<&Shown>) -> T) -> T {
+        self.c
+            .chat
+            .with(|chat| chat.answer_text(self.life, self.run, read))
+    }
+}
+
+fn stream_update(prior: Option<usize>, current: &str) -> TextUpdate {
+    // Runs::for_chat_history publishes a prefix that can only grow for a
+    // single run in one reading lifetime. Retirement returns empty instead.
+    match prior.and_then(|start| current.get(start..)) {
+        Some("") => TextUpdate::Unchanged,
+        Some(suffix) => TextUpdate::Append(suffix.into()),
+        None => TextUpdate::Replace(current.into()),
+    }
+}
+
+#[cfg(test)]
+mod append_tests {
+    use super::{TextUpdate, stream_update};
+
+    #[test]
+    fn a_stream_update_copies_only_the_unseen_suffix_or_explicitly_replaces() {
+        assert!(matches!(stream_update(None, "é"), TextUpdate::Replace(s) if s == "é"));
+        assert!(matches!(stream_update(Some(2), "é🦀"), TextUpdate::Append(s) if s == "🦀"));
+        assert!(matches!(
+            stream_update(Some(6), "é🦀"),
+            TextUpdate::Unchanged
+        ));
+        assert!(matches!(stream_update(Some(6), ""), TextUpdate::Replace(s) if s.is_empty()));
+        assert!(matches!(stream_update(Some(1), "é"), TextUpdate::Replace(s) if s == "é"));
+    }
 }
 
 fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {

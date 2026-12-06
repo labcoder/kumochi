@@ -141,7 +141,7 @@ pub use self::{
         ComponentBuilder, ComponentElement, ElNode, Element, FluentBuilder, Image, InputPartStyle,
         Interactive, IntoChild, IntoElement, IntoListener, IntoTooltip, Items, ListConfig,
         ListElement, Listener, ParentElement, Position, Slot, SlotElement, Style, Text,
-        TextPartStyle, View, image, text, view,
+        TextPartStyle, TextUpdate, View, append_text, image, text, view,
     },
     call::{
         AnyValue, EventToJs, JsEvent, JsResult, MethodCall, OpCall, ParkedPost, Posts, RustCall,

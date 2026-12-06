@@ -1431,6 +1431,22 @@ pub trait TextEngine {
         self.prepare_aligned(text, alignments)
     }
 
+    /// Prepares an explicitly retained text revision. `unchanged_utf8` is the
+    /// length of the unchanged body prefix, excluding a terminal attachment.
+    /// A missing token starts a new chain. Implementations must still handle
+    /// widths and shaping boundaries at which the old preparation cannot be reused.
+    fn prepare_append(
+        &self,
+        previous: Option<Self::Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &AttachmentAlignments,
+        options: &TextOptions,
+        unchanged_utf8: usize,
+    ) -> Self::Prepared {
+        let _ = (previous, unchanged_utf8);
+        self.prepare_with(text, alignments, options)
+    }
+
     /// Size of the prepared text with an optional maximum width.
     fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
 

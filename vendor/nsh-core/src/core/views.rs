@@ -24,7 +24,7 @@ use crate::{
     NodeId, Op, Tag, TextEngine,
     element::{
         Attrs, BoundListConfig, ElNode, ListConfig, Owner, SharedString, StyleRefinement,
-        builder::BoundAttrs,
+        builder::{AppendSource, BoundAttrs, TextUpdate},
         flow::{Region, RegionElement},
         reactive::render_effect,
     },
@@ -37,6 +37,13 @@ pub(super) enum Patch {
         host: NodeId,
         id: NodeId,
         text: SharedString,
+    },
+    AppendText {
+        host: NodeId,
+        id: NodeId,
+        binding: Rc<()>,
+        expected: usize,
+        update: TextUpdate,
     },
     /// An element's props, the bound ones read again.
     Attrs {
@@ -98,6 +105,7 @@ pub(super) struct BoundNode {
     pub(super) classes: Classes,
     /// Its text's content and raw text node.
     pub(super) text: Option<(SharedString, NodeId)>,
+    append: Option<Rc<()>>,
 }
 
 /// A region of a parent's children.
@@ -128,6 +136,7 @@ pub(super) enum Anchor {
 /// applied.
 pub(super) struct Bound {
     text: Option<Rc<dyn Fn() -> SharedString>>,
+    append: Option<AppendSource>,
     attrs: Vec<BoundAttrs>,
     /// The style with its bound parts (none when it has none).
     style: Option<StyleRefinement>,
@@ -144,6 +153,7 @@ impl Bound {
         }
         Some(Self {
             text: el.bound_text.take(),
+            append: el.append_text.take(),
             attrs: std::mem::take(&mut el.bound_attrs),
             style: el.style.is_bound().then(|| {
                 let full = std::mem::take(&mut el.style);
@@ -195,7 +205,13 @@ impl<M: TextEngine> Core<M> {
     /// current owner and puts what they read now into `el`, whose parts are
     /// then applied together; their later runs queue patches against what
     /// [`Self::keep_bound`] records.
-    pub(super) fn bind_parts(&mut self, host: NodeId, id: NodeId, bound: Bound, el: &mut ElNode) {
+    pub(super) fn bind_parts(
+        &mut self,
+        host: NodeId,
+        id: NodeId,
+        bound: Bound,
+        el: &mut ElNode,
+    ) -> Option<Rc<()>> {
         let patches = self.components.patches.clone();
         if let Some(text) = bound.text {
             let patches = patches.clone();
@@ -209,6 +225,39 @@ impl<M: TextEngine> Core<M> {
                 el.text = Some(text);
             }
         }
+        let append = bound.append.map(|source| {
+            let owner = Rc::new(());
+            let binding = owner.clone();
+            let patches = patches.clone();
+            let first = Rc::new(RefCell::new(None));
+            let initial = first.clone();
+            let published = std::cell::Cell::new(None);
+            render_effect(move || {
+                let prior = published.get();
+                let update = source(prior);
+                if let Some(expected) = prior {
+                    let len = match &update {
+                        TextUpdate::Unchanged => return,
+                        TextUpdate::Replace(text) => text.len(),
+                        TextUpdate::Append(text) => expected + text.len(),
+                    };
+                    published.set(Some(len));
+                    patches.borrow_mut().push(Patch::AppendText {
+                        host,
+                        id,
+                        binding: binding.clone(),
+                        expected,
+                        update,
+                    });
+                } else {
+                    let text = update.initial();
+                    published.set(Some(text.as_str().len()));
+                    *initial.borrow_mut() = Some(text);
+                }
+            });
+            el.text = first.take();
+            owner
+        });
         if !bound.attrs.is_empty() {
             let base = el.attrs.clone();
             let parts = bound.attrs;
@@ -249,6 +298,7 @@ impl<M: TextEngine> Core<M> {
                 *c = config;
             }
         }
+        append
     }
 
     /// Records what was applied to node `id` of a view with bindings (its
@@ -261,6 +311,7 @@ impl<M: TextEngine> Core<M> {
         style: &StyleRefinement,
         classes: Classes,
         text: Option<(SharedString, NodeId)>,
+        append: Option<Rc<()>>,
     ) {
         inst.bound.insert(
             id,
@@ -269,6 +320,7 @@ impl<M: TextEngine> Core<M> {
                 style: style.clone(),
                 classes,
                 text,
+                append,
             }),
         );
     }
@@ -511,6 +563,7 @@ impl<M: TextEngine> Core<M> {
         // Keep its already queued bindings from changing a former slot's
         // JS node while host cleanup waits for this batch's boundary.
         if let Patch::Text { host, id, .. }
+        | Patch::AppendText { host, id, .. }
         | Patch::Attrs { host, id, .. }
         | Patch::Style { host, id, .. } = &patch
             && self.components.released_hosts.contains(host)
@@ -558,6 +611,39 @@ impl<M: TextEngine> Core<M> {
                 config.changes(&old, &mut props);
                 for prop in props {
                     let _ = self.apply_op(Op::SetProp { id: list, prop });
+                }
+            }
+            Patch::AppendText {
+                host,
+                id,
+                binding,
+                expected,
+                update,
+            } => {
+                let Some(raw) = self
+                    .components
+                    .instances
+                    .get(&host)
+                    .and_then(|inst| inst.bound.get(&id))
+                    .filter(|node| {
+                        node.append
+                            .as_ref()
+                            .is_some_and(|current| Rc::ptr_eq(current, &binding))
+                    })
+                    .and_then(|node| node.text.as_ref().map(|(_, raw)| *raw))
+                else {
+                    return;
+                };
+                match update {
+                    TextUpdate::Unchanged => {}
+                    TextUpdate::Replace(text) => {
+                        self.retain_raw_text(raw, false);
+                        let _ = self.apply_op(Op::SetText { id: raw, text });
+                        self.retain_raw_text(raw, true);
+                    }
+                    TextUpdate::Append(suffix) => {
+                        self.append_raw_text(raw, expected, &suffix);
+                    }
                 }
             }
             Patch::Text { host, id, text } => {

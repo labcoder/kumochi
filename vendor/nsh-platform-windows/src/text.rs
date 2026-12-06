@@ -95,6 +95,10 @@ use crate::{
     view::{NshView, ViewState},
 };
 
+#[path = "text_append.rs"]
+mod append;
+pub use append::Prepared;
+
 /// The line pitch DirectWrite lays lines out on, and the baseline in each
 /// line: any constant works, since lines are stacked again from their
 /// spans; a fixed pitch makes `numberOfLines` lines exactly
@@ -684,6 +688,7 @@ impl Run {
 }
 
 /// One line of a final layout.
+#[derive(Clone)]
 struct Line {
     info: TextLine,
     /// Its runs in [`WinLayout::runs`].
@@ -715,7 +720,7 @@ struct Stop {
 /// A final layout: plain data, drawn on the main thread.
 #[derive(Default)]
 pub(crate) struct WinLayout {
-    runs: Vec<Run>,
+    runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
     attachments: Vec<Option<(f32, f32)>>,
     /// The attachments placed, to hit test lines that hold them (the text
@@ -1213,7 +1218,7 @@ fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>) 
 }
 
 /// What [`DWriteTextEngine::prepare`] makes.
-pub struct Prepared {
+struct NativePrepared {
     text: Vec<u16>,
     /// The text a layout is made of: the block's own, with a leading margin
     /// in front of every non-empty paragraph when it has a `textIndent`.
@@ -1241,13 +1246,14 @@ pub struct Prepared {
     attributed: Option<Box<AttributedText>>,
     /// Line metrics of the last configuration (a reused buffer).
     lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
+    configured_width: Cell<Option<f32>>,
     /// The base style's size (lines without runs).
     base_size: f32,
     /// The width of an ellipsis at the end of a paragraph (0: none).
     ellipsis_width: f32,
 }
 
-impl Prepared {
+impl NativePrepared {
     /// The text its layout is made of.
     fn laid(&self) -> &[u16] {
         self.indented.laid(&self.text)
@@ -1618,18 +1624,22 @@ impl DWriteTextEngine {
 
     /// Sets `p`'s layout up for `width` (`None`: unbounded) and returns
     /// how many of its lines show; their metrics are in `p.lines`.
-    fn configure(&self, p: &Prepared, width: Option<f32>) -> usize {
+    fn configure(&self, p: &NativePrepared, width: Option<f32>) -> usize {
         let Some(layout) = &p.layout else { return 0 };
         let mut lines = p.lines.borrow_mut();
-        // SAFETY: COM calls on the engine thread's layout.
-        unsafe {
-            let _ = layout.SetMaxWidth(width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0)));
-            let _ = layout.SetMaxHeight(match p.max_lines {
-                0 => UNBOUNDED,
-                n => n as f32 * PITCH,
-            });
+        let width = width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0));
+        if p.configured_width.get() != Some(width) {
+            // SAFETY: COM calls on the engine thread's layout.
+            unsafe {
+                let _ = layout.SetMaxWidth(width);
+                let _ = layout.SetMaxHeight(match p.max_lines {
+                    0 => UNBOUNDED,
+                    n => n as f32 * PITCH,
+                });
+            }
+            line_metrics(layout, &mut lines);
+            p.configured_width.set(Some(width));
         }
-        line_metrics(layout, &mut lines);
         match p.max_lines {
             0 => lines.len(),
             n => lines.len().min(n as usize),
@@ -1655,7 +1665,7 @@ impl DWriteTextEngine {
     /// True when the last of `shown` configured lines of `p` ends a
     /// paragraph that lines after it continue: it gets an ellipsis of its
     /// own ([`DWriteTextEngine::paragraph_cut`]).
-    fn ends_paragraph(p: &Prepared, shown: usize) -> bool {
+    fn ends_paragraph(p: &NativePrepared, shown: usize) -> bool {
         let lines = p.lines.borrow();
         p.ellipsis_width > 0.0
             && lines.len() > shown
@@ -1666,7 +1676,7 @@ impl DWriteTextEngine {
     /// The extents above and below the baseline of the line of `p` from
     /// `start` to `end` (UTF-16): those of the spans in it (spans that only
     /// hold attachments there aside) and of its attachments.
-    fn line_box(p: &Prepared, start: u32, end: u32) -> (f32, f32) {
+    fn line_box(p: &NativePrepared, start: u32, end: u32) -> (f32, f32) {
         let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
         let placeholders = |a: u32, b: u32| {
             p.attachments
@@ -1712,7 +1722,7 @@ impl DWriteTextEngine {
 
     /// The width of the first `shown` lines of `p`'s configured layout,
     /// the last one `extra` wider.
-    fn lines_width(p: &Prepared, shown: usize, extra: f32) -> f32 {
+    fn lines_width(p: &NativePrepared, shown: usize, extra: f32) -> f32 {
         let Some(layout) = &p.layout else { return 0.0 };
         let lines = p.lines.borrow();
         let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
@@ -1885,7 +1895,7 @@ impl DWriteTextEngine {
 
     /// A layout of `p`'s text up to `end` (the end of the paragraph its
     /// last shown line ends) with an ellipsis, `shown` lines high.
-    fn paragraph_cut(&self, p: &Prepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
+    fn paragraph_cut(&self, p: &NativePrepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
         let t = p.attributed.as_deref()?;
         let format = p.format.as_ref()?;
         // The piece the cut ends in, and where it ends in the layout's
@@ -1952,7 +1962,7 @@ impl DWriteTextEngine {
 
     /// A layout of `p`'s single line with its middle or head cut out for
     /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
-    fn cut(&self, p: &Prepared, width: f32) -> Option<Cut> {
+    fn cut(&self, p: &NativePrepared, width: f32) -> Option<Cut> {
         let t = p.attributed.as_deref()?;
         let format = p.format.as_ref()?;
         let head = t.ellipsize == EllipsizeMode::Head;
@@ -2081,7 +2091,7 @@ impl DWriteTextEngine {
         t: &AttributedText,
         alignments: &nsh_core::AttachmentAlignments,
         indent: Option<Points>,
-    ) -> Prepared {
+    ) -> NativePrepared {
         let text: Vec<u16> = t.text.encode_utf16().collect();
         let rtl = t
             .writing_direction
@@ -2159,7 +2169,7 @@ impl DWriteTextEngine {
             Some(f) if ellipsis && paragraphs => self.ellipsis_width(f),
             _ => 0.0,
         };
-        Prepared {
+        NativePrepared {
             text,
             indented,
             layout,
@@ -2202,48 +2212,26 @@ impl DWriteTextEngine {
             cut,
             attributed: (cut || ellipsis && paragraphs).then(|| Box::new(t.clone())),
             lines: RefCell::default(),
+            configured_width: Cell::new(None),
             base_size: root_strut.font_size.0,
             ellipsis_width,
         }
     }
 }
 
-impl TextEngine for DWriteTextEngine {
-    type Prepared = Prepared;
-
-    fn draws_colors_from_text(&self) -> bool {
-        // Colors and decorations are read from the drawn text's spans.
-        true
-    }
-
-    fn prepare(&self, t: &AttributedText) -> Prepared {
-        self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None)
-    }
-
-    fn prepare_aligned(
+impl DWriteTextEngine {
+    fn measure_native(
         &self,
-        t: &AttributedText,
-        alignments: &nsh_core::AttachmentAlignments,
-    ) -> Prepared {
-        self.prepare_options(t, alignments, None)
-    }
-
-    fn prepare_with(
-        &self,
-        t: &AttributedText,
-        alignments: &nsh_core::AttachmentAlignments,
-        options: &nsh_core::TextOptions,
-    ) -> Prepared {
-        self.prepare_options(t, alignments, options.indent)
-    }
-
-    fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
+        p: &NativePrepared,
+        max_width: Option<Points>,
+        height: Points,
+    ) -> Size<Points> {
         let max_width = max_width.map(|m| m.0);
         let shown = self.configure(p, max_width);
         let Some(layout) = &p.layout else {
             return Size::new(px(0.0), px(0.0));
         };
-        let mut height = 0.0;
+        let mut height = height.0;
         let mut start = 0;
         let total = {
             let lines = p.lines.borrow();
@@ -2276,28 +2264,17 @@ impl TextEngine for DWriteTextEngine {
         Size::new(Points(width.ceil()), Points(height.ceil()))
     }
 
-    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
-        // Typeset at the size it measures `width` wide, as the text is laid
-        // out: the baseline of its first line (a run's is the same `top +
-        // ascent`; the line, as a line of only a break or an attachment has
-        // no runs).
-        let layout = self.layout(p, self.measure(p, Some(width)));
-        let layout = layout.downcast::<WinLayout>()?;
-        let first = &layout.lines.first()?.info;
-        Some(first.y + first.ascender)
-    }
-
-    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
-        let shown = self.configure(p, Some(size.width.0));
+    fn layout_native(&self, p: &NativePrepared, width: Points) -> WinLayout {
+        let shown = self.configure(p, Some(width.0));
         let Some(layout) = &p.layout else {
-            return TextLayout(Arc::new(WinLayout::default()));
+            return WinLayout::default();
         };
         let metrics: Vec<DWRITE_LINE_METRICS> = p.lines.borrow()[..shown].to_vec();
         let cut = if p.cut {
             metrics
                 .first()
                 .is_some_and(|l| l.isTrimmed.as_bool())
-                .then(|| self.cut(p, size.width.0))
+                .then(|| self.cut(p, width.0))
                 .flatten()
         } else if Self::ends_paragraph(p, shown) {
             // DirectWrite (as Pango) only trims a line its paragraph goes
@@ -2305,7 +2282,7 @@ impl TextEngine for DWriteTextEngine {
             // of the line break.
             let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                 - metrics.last().map_or(0, |l| l.newlineLength);
-            self.paragraph_cut(p, p.orig(laid_end), size.width.0, shown)
+            self.paragraph_cut(p, p.orig(laid_end), width.0, shown)
         } else {
             None
         };
@@ -2332,8 +2309,13 @@ impl TextEngine for DWriteTextEngine {
         let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
         // Where each line's trailing whitespace and line break start, in
         // the drawn layout's text (a cut one has its own).
-        let mut ends = Vec::new();
-        line_metrics(drawn, &mut ends);
+        let mut cut_metrics = Vec::new();
+        let ends = if cut.is_some() {
+            line_metrics(drawn, &mut cut_metrics);
+            cut_metrics.as_slice()
+        } else {
+            metrics.as_slice()
+        };
         let mut at = 0;
         let ends: Vec<(u32, u32)> = ends
             .iter()
@@ -2470,7 +2452,7 @@ impl TextEngine for DWriteTextEngine {
                     em = run.font.size;
                     cap_x = Some(run.font.cap_x);
                 }
-                out.runs.push(run);
+                out.runs.push(Arc::new(run));
             }
             for (i, o) in objects.iter().enumerate() {
                 if let Some((line, x)) = o
@@ -2508,7 +2490,61 @@ impl TextEngine for DWriteTextEngine {
                 runs: first..out.runs.len(),
             });
         }
-        TextLayout(Arc::new(out))
+        out
+    }
+}
+
+impl TextEngine for DWriteTextEngine {
+    type Prepared = Prepared;
+
+    fn draws_colors_from_text(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, t: &AttributedText) -> Prepared {
+        Prepared::plain(self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None))
+    }
+
+    fn prepare_aligned(
+        &self,
+        t: &AttributedText,
+        alignments: &nsh_core::AttachmentAlignments,
+    ) -> Prepared {
+        Prepared::plain(self.prepare_options(t, alignments, None))
+    }
+
+    fn prepare_with(
+        &self,
+        t: &AttributedText,
+        alignments: &nsh_core::AttachmentAlignments,
+        options: &nsh_core::TextOptions,
+    ) -> Prepared {
+        Prepared::plain(self.prepare_options(t, alignments, options.indent))
+    }
+
+    fn prepare_append(
+        &self,
+        previous: Option<Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &nsh_core::AttachmentAlignments,
+        options: &nsh_core::TextOptions,
+        unchanged_utf8: usize,
+    ) -> Prepared {
+        Prepared::append(previous, text, alignments, options, unchanged_utf8, self)
+    }
+
+    fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
+        p.measure(self, max_width)
+    }
+
+    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
+        let layout = self.layout(p, self.measure(p, Some(width)));
+        let first = &layout.downcast::<WinLayout>()?.lines.first()?.info;
+        Some(first.y + first.ascender)
+    }
+
+    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
+        TextLayout(Arc::new(p.layout(self, size.width)))
     }
 
     fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
@@ -4348,7 +4384,7 @@ mod tests {
             );
             for width in (40..400).step_by(7) {
                 let size = engine.measure(&prepared, Some(px(width as f32)));
-                let measured_lines = engine.configure(&prepared, Some(width as f32));
+                let measured_lines = engine.configure(prepared.native(&engine), Some(width as f32));
                 let lines = engine.lines(&engine.layout(&prepared, size));
                 assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                 let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);

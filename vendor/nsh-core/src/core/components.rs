@@ -3467,7 +3467,7 @@ impl<M: TextEngine> Core<M> {
     ) -> Option<(SharedString, NodeId)> {
         match (new, old) {
             (Some(content), Some((old, raw))) => {
-                if content != old {
+                if self.retain_raw_text(raw, false) || content != old {
                     let _ = self.apply_op(Op::SetText {
                         id: raw,
                         text: content.as_str().to_owned(),
@@ -3536,9 +3536,8 @@ impl<M: TextEngine> Core<M> {
         } else {
             None
         };
-        let bound = super::views::Bound::take(&mut el).map(|bound| {
-            self.bind_parts(host, host, bound, &mut el);
-        });
+        let bound = super::views::Bound::take(&mut el)
+            .map(|bound| self.bind_parts(host, host, bound, &mut el));
         inst.handlers.clear();
         inst.event_handlers.clear();
         inst.responders.clear();
@@ -3612,7 +3611,10 @@ impl<M: TextEngine> Core<M> {
             user,
         );
         let text = self.reconcile_text(host, host, el.text.take(), old_text);
-        if bound.is_some() {
+        if let Some(append) = bound {
+            if let (Some(_), Some((_, raw))) = (&append, &text) {
+                self.retain_raw_text(*raw, true);
+            }
             Self::keep_bound(
                 inst,
                 host,
@@ -3620,6 +3622,7 @@ impl<M: TextEngine> Core<M> {
                 &el.style,
                 classes.clone(),
                 text.clone(),
+                append,
             );
         }
         // The host listens to its component's events, JS's and those the
@@ -5217,7 +5220,15 @@ impl<M: TextEngine> Core<M> {
             None,
         );
         if bound.is_some() {
-            Self::keep_bound(inst, node, &el.attrs, &el.style, classes.clone(), None);
+            Self::keep_bound(
+                inst,
+                node,
+                &el.attrs,
+                &el.style,
+                classes.clone(),
+                None,
+                None,
+            );
         }
         // Its events are the component's first (`component_event` finds it
         // by its host); the node stays JS's or the placing view's.
@@ -5500,7 +5511,10 @@ impl<M: TextEngine> Core<M> {
             None,
         );
         let text = self.reconcile_text(id, host, el.text.take(), old_text);
-        if bound.is_some() {
+        if let Some(append) = bound {
+            if let (Some(_), Some((_, raw))) = (&append, &text) {
+                self.retain_raw_text(*raw, true);
+            }
             Self::keep_bound(
                 inst,
                 id,
@@ -5508,6 +5522,7 @@ impl<M: TextEngine> Core<M> {
                 &el.style,
                 classes.clone(),
                 text.clone(),
+                append,
             );
         }
         let events = self.apply_handlers(host, id, &el, old_events, EventMask::default(), inst);
