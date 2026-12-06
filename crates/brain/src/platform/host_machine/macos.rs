@@ -5,11 +5,10 @@ use std::io;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use kumochi_protocol::constants::HOST_ANCHOR_DIR;
 use kumochi_storage::{Seal, Untrusted, create_private_dir, hold_private_chain, open_sealed};
-use rustix::fs::{AtFlags, Mode, OFlags, statat};
+use rustix::fs::{AtFlags, Stat, fstat, statat};
 use sha2::{Digest as _, Sha256};
 
 use super::{ANCHOR, Access, Machine, load_anchor, unix};
@@ -25,24 +24,9 @@ pub(super) fn local_root() -> Option<PathBuf> {
 pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
     let authority_parent = authority_path.parent()?.to_path_buf();
     let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
-    let parent = authority_chain.last()?;
     let authority_name = authority_path.file_name()?.to_os_string();
-    let named = statat(parent, &authority_name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    if named.st_flags & SF_DATALESS != 0
-        || named.st_mode & libc::S_IFMT != libc::S_IFREG
-        || named.st_nlink != 1
-    {
-        return None;
-    }
-    let authority = File::from(
-        rustix::fs::openat(
-            parent,
-            &authority_name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?,
-    );
+    // No descriptor to the authority: closing one would release SQLite's POSIX locks on it.
+    let authority = admitted(authority_chain.last()?, &authority_name)?;
     let directory_path = root.join(HOST_ANCHOR_DIR);
     let directory_chain = if access == Access::Ordinary {
         create_private_dir(root, &directory_path)
@@ -79,7 +63,7 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
 }
 
 pub(super) struct Held {
-    authority: File,
+    authority: Stat,
     authority_parent: PathBuf,
     authority_name: std::ffi::OsString,
     authority_chain: Vec<File>,
@@ -101,26 +85,41 @@ impl Held {
                 return None;
             }
         }
-        // Closing another descriptor to the authority could release SQLite's POSIX locks.
-        let named = statat(parent, &self.authority_name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-        let metadata = self.authority.metadata().ok()?;
-        let parent_metadata = parent.metadata().ok()?;
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || named.st_flags & SF_DATALESS != 0
-            || u64::try_from(named.st_dev).ok()? != metadata.dev()
-            || named.st_ino != metadata.ino()
-            || metadata.dev() != parent_metadata.dev()
-            || metadata.uid() != parent_metadata.uid()
-            || metadata.mode() & 0o022 != 0
+        let authority = admitted(parent, &self.authority_name)?;
+        if (authority.st_dev, authority.st_ino, birth(&authority))
+            != (
+                self.authority.st_dev,
+                self.authority.st_ino,
+                birth(&self.authority),
+            )
         {
             return None;
         }
+        // Both chains are held on the volume of the root storage admitted.
         let mut hash = Sha256::new_with_prefix(b"kumochi/profile-custody/macos/v1\0");
-        hash_object(&mut hash, directory, &directory.metadata().ok()?)?;
-        hash_object(&mut hash, &self.authority, &metadata)?;
+        hash.update(volume_uuid(directory)?);
+        hash_object(&mut hash, &fstat(directory).ok()?)?;
+        hash_object(&mut hash, &authority)?;
         Some(hash.finalize().into())
     }
+}
+
+/// The authority's name in its held folder, if it names this user's one-link regular file there,
+/// not writable by others and not a dataless placeholder.
+fn admitted(parent: &File, name: &std::ffi::OsStr) -> Option<Stat> {
+    let named = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let folder = fstat(parent).ok()?;
+    (named.st_mode & libc::S_IFMT == libc::S_IFREG
+        && named.st_nlink == 1
+        && named.st_flags & SF_DATALESS == 0
+        && named.st_dev == folder.st_dev
+        && named.st_uid == folder.st_uid
+        && named.st_mode & 0o022 == 0)
+        .then_some(named)
+}
+
+const fn birth(stat: &Stat) -> (i64, i64) {
+    (stat.st_birthtime, stat.st_birthtime_nsec)
 }
 
 fn same_object(left: &Metadata, right: &Metadata) -> bool {
@@ -144,15 +143,14 @@ fn read_anchor(root: &Path, name: &Path, directory: &File) -> io::Result<File> {
     Ok(file)
 }
 
-fn hash_object(hash: &mut Sha256, file: &File, metadata: &Metadata) -> Option<()> {
-    let birth = metadata.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    if birth.is_zero() || metadata.ino() == 0 {
+fn hash_object(hash: &mut Sha256, stat: &Stat) -> Option<()> {
+    let (seconds, nanoseconds) = birth(stat);
+    if (seconds, nanoseconds) == (0, 0) || stat.st_ino == 0 {
         return None;
     }
-    hash.update(volume_uuid(file)?);
-    hash.update(metadata.ino().to_le_bytes());
-    hash.update(birth.as_secs().to_le_bytes());
-    hash.update(birth.subsec_nanos().to_le_bytes());
+    hash.update(stat.st_ino.to_le_bytes());
+    hash.update(seconds.to_le_bytes());
+    hash.update(nanoseconds.to_le_bytes());
     Some(())
 }
 

@@ -240,6 +240,9 @@ mod publication {
             io::ErrorKind::NotFound
         );
         fs::write(&anchor, b"truncated").expect("simulate a damaged canonical file");
+        #[cfg(target_os = "macos")]
+        fs::set_permissions(&anchor, std::os::unix::fs::PermissionsExt::from_mode(0o400))
+            .expect("damaged only in its bytes");
         let damaged = native::in_root(authority, root, Access::Maintenance)
             .expect("custody with invalid anchor");
         assert_eq!(
@@ -296,6 +299,15 @@ mod publication {
         );
         #[cfg(target_os = "macos")]
         {
+            let directory = root.join(kumochi_protocol::constants::HOST_ANCHOR_DIR);
+            fs::rename(&directory, root.join("aside")).expect("move the anchor folder");
+            assert_eq!(
+                first.cleanup_custody(),
+                None,
+                "a moved folder proves nothing"
+            );
+            fs::rename(root.join("aside"), &directory).expect("put the folder back");
+            assert_eq!(first.cleanup_custody(), Some(first.custody()));
             fs::rename(authority, authority.with_file_name("moved"))
                 .expect("move the original object");
             fs::rename(copy, authority).expect("give the old name to a different object");
