@@ -25,7 +25,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use kumochi_protocol::message::{Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId};
+use kumochi_protocol::message::{Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId, Work};
 use kumochi_scene::display::{PaintWork, TextMetricsV1, WideMeasure};
 use kumochi_scene::layout::LayoutState;
 use kumochi_scene::theme::Theme;
@@ -308,12 +308,21 @@ pub enum TextEnd {
     Closed,
 }
 
+pub(crate) enum HeldReply<'a> {
+    Text(&'a str, TextEnd),
+    Work(&'a Work),
+}
+
 /// Work that waits for the store to answer.
 enum Job {
     ReplyText {
         key: BuildKey,
         text: Content,
         end: TextEnd,
+    },
+    Work {
+        key: BuildKey,
+        work: Work,
     },
     Record {
         run: RunId,
@@ -711,7 +720,7 @@ impl Drawing {
             });
         writing
             || self.queue.iter().any(|job| {
-                matches!(job, Job::ReplyText { key, .. } if key.run == run)
+                matches!(job, Job::ReplyText { key, .. } | Job::Work { key, .. } if key.run == run)
                     || matches!(job, Job::Record { run: owner, .. }
                     | Job::Reject { run: owner, .. }
                     | Job::Finish { run: owner, .. } if *owner == run)
@@ -727,13 +736,14 @@ impl Drawing {
     }
 
     /// The accepted text and closes of this attempt, in order, for store-only settlement.
-    pub(crate) fn held_reply_text(&self, key: BuildKey) -> impl Iterator<Item = (&str, TextEnd)> {
+    pub(crate) fn held_reply(&self, key: BuildKey) -> impl Iterator<Item = HeldReply<'_>> {
         self.queue.iter().filter_map(move |job| match job {
             Job::ReplyText {
                 key: owner,
                 text,
                 end,
-            } if *owner == key => Some((text.as_str(), *end)),
+            } if *owner == key => Some(HeldReply::Text(text, *end)),
+            Job::Work { key: owner, work } if *owner == key => Some(HeldReply::Work(work)),
             _ => None,
         })
     }
@@ -757,6 +767,24 @@ impl Drawing {
                 },
                 &mut out,
             );
+        }
+        out
+    }
+
+    pub(crate) fn hold_work(&mut self, key: BuildKey, work: Work) -> Output {
+        let mut out = Output::default();
+        if let (
+            Some(Job::Work {
+                key: owner,
+                work: Work::Note(held),
+            }),
+            Work::Note(text),
+        ) = (self.queue.back_mut(), &work)
+            && *owner == key
+        {
+            held.push_str(text);
+        } else {
+            self.enqueue(Job::Work { key, work }, &mut out);
         }
         out
     }
@@ -869,6 +897,7 @@ impl Drawing {
                     out.effects
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
+                Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
                 Job::Record { run, call, record } => self.record(run, &call, *record, out),
                 Job::Reject { run, call, error } => {
                     if let Some(at) = self.open_call(run, &call) {

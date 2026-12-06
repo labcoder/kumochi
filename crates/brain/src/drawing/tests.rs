@@ -2629,6 +2629,37 @@ fn a_text_close_below_the_queue_ceiling_is_queued_closed() {
 }
 
 #[test]
+fn twenty_note_fragments_use_one_slot_behind_the_write() {
+    use kumochi_protocol::message::Work;
+
+    let (mut drawing, lookup) = queued(MAX_QUEUED_JOBS - 1);
+    for _ in 0..20 {
+        assert_eq!(
+            drawing
+                .hold_work(held_key(), Work::Note("é".into()))
+                .effects,
+            Vec::new()
+        );
+    }
+    let mut store = Store::default();
+    let pending = sent(&lookup).expect("the lookup").1;
+    let out = reply(&mut drawing, &lookup, Ok(store.answer(&pending)));
+    let out = store.settle(&mut drawing, out);
+    let work: Vec<_> = out
+        .effects
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::DrawingWork { .. }))
+        .collect();
+    assert_eq!(
+        work,
+        [Effect::DrawingWork {
+            key: held_key(),
+            work: Work::Note("é".repeat(20).into())
+        }]
+    );
+}
+
+#[test]
 fn a_full_drawing_queue_releases_a_standalone_text_close_once() {
     let (mut drawing, lookup) = queued(MAX_QUEUED_JOBS);
     let current = crate::coordinator::BuildKey {

@@ -210,6 +210,8 @@ pub enum EventKind {
     AssistantText,
     /// Repair text replayed to the model but not shown as a reply.
     Note,
+    /// The display metadata of an answered tool call.
+    ToolCall,
     /// One committed drawing step.
     SceneStep,
     /// The steps that stayed on screen when the user stopped the run, as a JSON list.
@@ -232,6 +234,7 @@ impl EventKind {
             Self::User => "user",
             Self::AssistantText => "assistant_text",
             Self::Note => "note",
+            Self::ToolCall => "tool_call",
             Self::SceneStep => "scene_step",
             Self::Revealed => "revealed",
             Self::SceneBegin => "scene_begin",
@@ -240,6 +243,20 @@ impl EventKind {
             Self::OutputItem => "output_item",
             Self::ToolResult => "tool_result",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolCallEvent {
+    pub(crate) call: u32,
+    pub(crate) tool: kumochi_protocol::message::Tool,
+    pub(crate) outcome: kumochi_protocol::message::CallOutcome,
+}
+
+impl ToolCallEvent {
+    pub(crate) fn body(self) -> String {
+        serde_json::to_string(&self).expect("fixed call metadata serializes")
     }
 }
 

@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -302,6 +302,9 @@ CREATE TRIGGER actions_task_attention_update AFTER UPDATE OF stage, approval ON 
     INSERT INTO refresh_task_attention (thread) VALUES (new.thread);
 END;
 ";
+
+/// Older page readers don't recognize the new activity row kind.
+const V18: &str = "";
 
 /// Brings the schema up to date.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {

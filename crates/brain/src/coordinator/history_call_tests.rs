@@ -133,7 +133,7 @@ fn an_expired_completion_is_a_terminal_timeout_not_a_commit() {
     let call = start_read(&mut core);
     *call.control.test.time.lock().unwrap() = Some(call.control.end);
     let effects = core
-        .handle(Input::ReadFinished(empty_result(&call)))
+        .handle_without_work(Input::ReadFinished(empty_result(&call)))
         .unwrap();
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a timeout answer: {effects:?}");
@@ -164,7 +164,7 @@ fn start_read(core: &mut Coordinator) -> crate::dispatch::ReadCall {
         },
     ] {
         assert_eq!(
-            core.handle(engine(super::super::engine_key(core, R), event)),
+            core.handle_without_work(engine(super::super::engine_key(core, R), event)),
             Ok(Vec::new())
         );
     }
@@ -222,7 +222,7 @@ fn an_async_read_commits_only_after_completion_and_answers_only_after_commit() {
         Ok(Vec::new())
     );
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: call.key,
             outcome: Committed::Done,
             then: None,
@@ -293,7 +293,7 @@ fn invalid_read_selection_cannot_be_persisted() {
         },
         vec![B],
     ));
-    let effects = core.handle(Input::ReadFinished(done)).unwrap();
+    let effects = core.handle_without_work(Input::ReadFinished(done)).unwrap();
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a refused round, not a CommitCall: {effects:?}");
     };

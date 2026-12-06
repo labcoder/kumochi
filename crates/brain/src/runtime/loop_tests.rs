@@ -146,6 +146,7 @@ async fn a_called_round_is_stored_and_the_next_round_replays_it() {
         kinds,
         [
             "user",
+            "tool_call",
             "output_item",
             "tool_result",
             "assistant_text",

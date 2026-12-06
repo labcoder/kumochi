@@ -13,7 +13,7 @@ use crate::coordinator::{
     BuildKey, ContextBuilt, Coordinator, Effect, Input, MAX_CALLS, MAX_ROUNDS, RoundItems, Stale,
     StoreOp,
 };
-use crate::dispatch::{Caller, Dispatch, Route, ToolError, ToolOutput, schemas};
+use crate::dispatch::{Caller, Committed, Dispatch, Route, ToolError, ToolOutput, schemas};
 use crate::engines::{CallId, Finish, Opaque, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd};
 
@@ -143,9 +143,120 @@ fn probed(word: &str) -> ToolOutput {
     ToolOutput::Text(format!("probed {word}"))
 }
 
+#[test]
+fn same_tool_calls_settle_in_answer_order_with_their_own_outcomes() {
+    use kumochi_protocol::message::{CallOutcome, DataToShell, Tool, Work};
+
+    let mut core = probing(&[T]);
+    for (call, args) in [(0, r#"{"word":"a"}"#), (1, r#"{"word":"b"}"#)] {
+        let [start, ready] = probe(call + 1, args);
+        let key = super::engine_key(&core, R);
+        assert_eq!(
+            core.handle(engine(key, start)),
+            Ok(vec![Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::CallStarted {
+                    call,
+                    tool: Tool::Other
+                },
+            })])
+        );
+        assert_eq!(core.handle(engine(key, ready)), Ok(Vec::new()));
+    }
+    let effects = core.handle(completed(&core)).expect("dispatch");
+    let [first, second]: [_; 2] = effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Store(StoreOp::CommitCall(call)) => Some(call.key),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("two writes");
+    let receipt = |key, outcome| Input::CallCommitted {
+        key,
+        outcome,
+        then: None,
+    };
+    let mut effects = core
+        .handle(receipt(
+            second.clone(),
+            Committed::Refused(ToolError::Invalid),
+        ))
+        .expect("second");
+    effects.extend(core.handle(receipt(first, Committed::Done)).expect("first"));
+    effects.extend(
+        core.handle(receipt(second, Committed::Done))
+            .expect("late duplicate"),
+    );
+    let ended: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::CallEnded { call, outcome },
+            }) => Some((*call, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [(1, CallOutcome::Error), (0, CallOutcome::Done)]);
+    let rows = effects
+        .iter()
+        .find_map(|effect| {
+            if let Effect::Store(StoreOp::RoundItems(round)) = effect {
+                round.text.as_ref()
+            } else {
+                None
+            }
+        })
+        .expect("round with call rows");
+    let rows: Vec<_> = rows
+        .events()
+        .into_iter()
+        .map(|event| {
+            serde_json::from_str::<crate::store::ToolCallEvent>(event.body.expect("typed body"))
+                .expect("valid metadata")
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            crate::store::ToolCallEvent {
+                call: 1,
+                tool: Tool::Other,
+                outcome: CallOutcome::Error
+            },
+            crate::store::ToolCallEvent {
+                call: 0,
+                tool: Tool::Other,
+                outcome: CallOutcome::Done
+            },
+        ]
+    );
+}
+
+#[test]
+fn stopping_before_the_result_retains_no_unanswered_call() {
+    let mut core = probing(&[T]);
+    play(&mut core, probe(1, r#"{"word":"a"}"#));
+    let receipt = commits(&mut core);
+    let effects = core
+        .handle(Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        })
+        .expect("stop");
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::EndRun { text: None, .. })))
+    );
+    assert_eq!(core.handle(receipt), Err(Stale));
+}
+
 /// The round's completion, which must send exactly one call's write; its acknowledgement.
 fn commits(core: &mut Coordinator) -> Input {
-    let effects = core.handle(completed(core)).expect("current");
+    let effects = core.handle_without_work(completed(core)).expect("current");
     let [Effect::Store(StoreOp::CommitCall(call))] = effects.as_slice() else {
         panic!("one write, not {effects:?}");
     };
@@ -160,7 +271,7 @@ fn commits(core: &mut Coordinator) -> Input {
 fn play(core: &mut Coordinator, events: impl IntoIterator<Item = TurnEvent>) {
     for event in events {
         assert_eq!(
-            core.handle(engine(super::engine_key(core, R), event)),
+            core.handle_without_work(engine(super::engine_key(core, R), event)),
             Ok(Vec::new())
         );
     }
@@ -283,7 +394,9 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
     core.handle(catalog(Effort::Medium)).unwrap();
     play(&mut core, called(1));
     assert!(matches!(
-        core.handle(completed(&core)).unwrap().as_slice(),
+        core.handle_without_work(completed(&core))
+            .unwrap()
+            .as_slice(),
         [Effect::Store(StoreOp::RoundItems(_))]
     ));
     let effects = core
@@ -330,7 +443,7 @@ fn a_round_with_calls_is_stored_with_their_results_then_the_next_round_is_built(
         ],
     );
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![round_items(
             1,
             Some("a"),
@@ -370,7 +483,7 @@ fn anthropic_unoffered_name_gets_the_shared_unknown_tool_result() {
     let mut core = started();
     play(&mut core, mapper.take());
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![round_items(1, None, Vec::new(), vec![id(1)])])
     );
 }
@@ -391,7 +504,7 @@ fn a_last_round_with_items_is_stored_before_done() {
         }],
     );
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![round_items(
             1,
             Some("bye"),
@@ -421,7 +534,7 @@ fn the_ninth_round_is_refused_before_its_build() {
     for round in 1..MAX_ROUNDS {
         play(&mut core, called(round));
         assert_eq!(
-            core.handle(completed(&core)),
+            core.handle_without_work(completed(&core)),
             Ok(vec![round_items(round, None, Vec::new(), vec![id(round)])])
         );
         assert!(starts_round(&next(&mut core, round), round + 1));
@@ -467,7 +580,7 @@ fn tuned_run_budgets_refuse_the_round_and_call_past_their_own_limits() {
     core.tuning = tuning;
     play(&mut core, called(1));
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![round_items(1, None, Vec::new(), vec![id(1)])])
     );
     assert!(starts_round(&next(&mut core, 1), 2));
@@ -500,7 +613,7 @@ fn the_seventeenth_call_fails_the_run_in_one_round_or_across_rounds() {
     let mut core = started();
     for n in 1..=MAX_CALLS {
         assert_eq!(
-            core.handle(engine(
+            core.handle_without_work(engine(
                 super::engine_key(&core, R),
                 TurnEvent::ToolCallStarted {
                     call: id(n),
@@ -548,7 +661,7 @@ fn a_round_waits_for_its_calls_write_and_stores_one_answer_per_call() {
     play(&mut core, called(2));
     let ack = commits(&mut core);
     assert_eq!(
-        core.handle(ack.clone()),
+        core.handle_without_work(ack.clone()),
         Ok(vec![answered(
             1,
             None,
@@ -574,14 +687,14 @@ fn a_later_round_replays_a_finished_id_from_the_ledger_and_refuses_other_argumen
     assert!(starts_round(&next(&mut core, 1), 2));
     play(&mut core, probe(1, r#"{ "word" : "hi" }"#));
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![answered(2, None, vec![(id(1), probed("hi"))])]),
         "the stored answer, with no second write"
     );
     assert!(starts_round(&next(&mut core, 2), 3));
     play(&mut core, probe(1, r#"{"word":"other"}"#));
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![answered(
             3,
             None,
@@ -656,7 +769,7 @@ fn a_response_from_a_build_a_delete_voided_is_dropped_and_its_round_built_again(
     play(&mut core, probe(1, r#"{"word":"hi"}"#));
     let ack = commits(&mut core);
     assert_eq!(
-        core.handle(ack),
+        core.handle_without_work(ack),
         Ok(vec![answered(1, None, vec![(id(1), probed("hi"))])]),
         "only the rebuilt round, its text and its call, and the same id runs fresh"
     );
@@ -714,7 +827,7 @@ fn a_delete_while_a_calls_write_is_pending_drops_the_round_and_the_call_never_ru
     ));
     play(&mut core, probe(1, r#"{"word":"zqxfromtaskb"}"#));
     assert_eq!(
-        core.handle(completed(&core)),
+        core.handle_without_work(completed(&core)),
         Ok(vec![answered(
             1,
             None,
@@ -744,7 +857,7 @@ fn a_round_with_two_committing_calls_is_stored_once_after_both_writes_in_call_or
     };
     let (first, second) = (ack(&first.key), ack(&second.key));
     assert_eq!(
-        core.handle(second),
+        core.handle_without_work(second),
         Ok(Vec::new()),
         "the first acknowledgement stores nothing"
     );
@@ -763,7 +876,7 @@ fn a_round_with_two_committing_calls_is_stored_once_after_both_writes_in_call_or
     );
     assert_eq!(joined, Vec::new());
     assert_eq!(
-        core.handle(first),
+        core.handle_without_work(first),
         Ok(vec![answered(
             1,
             None,
@@ -799,7 +912,7 @@ fn a_refused_focus_completes_its_round_and_the_run_goes_on() {
         then: call.then,
     };
     assert_eq!(
-        core.handle(refused),
+        core.handle_without_work(refused),
         Ok(vec![answered(
             1,
             None,
@@ -984,7 +1097,7 @@ fn steps_are_stored_before_their_rounds_items() {
     play(&mut core, called(1));
     core.handle(completed(&core)).expect("current");
     assert_eq!(
-        core.handle(ack(0, "a")),
+        core.handle_without_work(ack(0, "a")),
         Ok(vec![
             committed(0, "a"),
             round_items(1, None, Vec::new(), vec![id(1)])
@@ -1299,7 +1412,7 @@ fn a_key_rebuild_stores_only_calls_from_the_replacement_round() {
             call: fresh_call.clone(),
         }],
     );
-    let effects = core.handle(completed(&core)).expect("current");
+    let effects = core.handle_without_work(completed(&core)).expect("current");
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("expected the replacement write: {effects:?}");
     };

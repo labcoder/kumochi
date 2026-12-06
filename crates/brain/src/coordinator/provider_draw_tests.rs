@@ -8,7 +8,7 @@ const END: &str = r#",{"end":{}}]}"#;
 
 fn send(core: &mut Coordinator, event: TurnEvent) -> Vec<Effect> {
     let key = super::super::engine_key(core, R);
-    core.handle(Input::Engine { key, event })
+    core.handle_without_work(Input::Engine { key, event })
         .expect("current provider event")
 }
 
@@ -109,7 +109,7 @@ fn commit_result(
         store.commit_call(result),
         Err(crate::store::StoreError::Call)
     ));
-    core.handle(Input::CallCommitted {
+    core.handle_without_work(Input::CallCommitted {
         key: result.key.clone(),
         outcome: Committed::Done,
         then: None,
@@ -1483,7 +1483,7 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
                 .provider_registered(&id("empty"), Some(key))
         );
         assert_eq!(
-            core.handle(Input::CallCommitted {
+            core.handle_without_work(Input::CallCommitted {
                 key: result.key.clone(),
                 outcome: Committed::Done,
                 then: None,
@@ -1580,6 +1580,8 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
     reason = "fixed-refusal timing and the canonical control use the same replacement schedule"
 )]
 fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_after_ack() {
+    use kumochi_protocol::message::{CallOutcome, Work};
+
     for (first, second, ack_first) in [
         ("malformed", "malformed", false),
         ("malformed", "malformed", true),
@@ -1670,8 +1672,36 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
         } else {
             r#"{"records":["#
         };
-        assert_eq!(delta(&mut core, "fixed", bytes), Vec::new());
-        assert_eq!(ready(&mut core, "fixed", bytes), Vec::new());
+        let mut activity = Vec::new();
+        for event in [
+            TurnEvent::ToolArgsDelta {
+                call: id("fixed"),
+                delta: bytes.into(),
+            },
+            TurnEvent::ToolCallReady {
+                call: id("fixed"),
+                args: bytes.into(),
+            },
+        ] {
+            let effects = core
+                .handle(Input::Engine { key, event })
+                .expect("replacement input");
+            for effect in effects {
+                let Effect::Data(DataToShell::Work { run: R, work }) = effect else {
+                    panic!("no effect except call activity: {effect:?}");
+                };
+                activity.push(work);
+            }
+        }
+        if first == "canonical" {
+            assert_eq!(
+                activity,
+                [Work::CallEnded {
+                    call: 1,
+                    outcome: CallOutcome::Error
+                }]
+            );
+        }
         assert!(
             core.current
                 .as_ref()
@@ -1679,7 +1709,12 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
                 .tools
                 .provider_registered(&id("fixed"), Some(key))
         );
-        let completed = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        let completed = core
+            .handle(Input::Engine {
+                key,
+                event: TurnEvent::Finished(Finish::Completed),
+            })
+            .expect("replacement completes");
         if !ack_first && first != "canonical" {
             assert_eq!(
                 completed,
@@ -1711,6 +1746,14 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
             expected
         };
         assert_eq!(rounds[0].calls, [(id("fixed"), answer.clone())]);
+        if first == "canonical" {
+            let events = rounds[0].text.as_ref().expect("call metadata").events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                events[0].body,
+                Some(r#"{"call":1,"tool":"Draw","outcome":"Error"}"#)
+            );
+        }
         assert_eq!(
             call(&mut core, "fixed", &args(None)),
             (Dispatch::Answered(answer), Vec::new())
@@ -1793,7 +1836,7 @@ fn unavailable_provider_draw_verifies_before_a_durable_refusal_and_preserves_exi
             assert_eq!(core.current.as_ref().expect("run").answered.len(), answered);
             effects.extend(commit_result(&mut core, &mut store, &scratch, &result));
             assert_eq!(
-                core.handle(Input::CallCommitted {
+                core.handle_without_work(Input::CallCommitted {
                     key: result.key,
                     outcome: Committed::Done,
                     then: None,
@@ -1899,7 +1942,7 @@ fn a_streamed_inline_begin_is_refused_before_lookup_or_scene_work_and_overlay_re
         Committed::Done
     );
     let settled = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: repaired.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -2019,7 +2062,7 @@ fn key_draw_round(
         store.commit_call(&result).expect("real result INSERT"),
         Committed::Done
     );
-    core.handle(Input::CallCommitted {
+    core.handle_without_work(Input::CallCommitted {
         key: result.key.clone(),
         outcome: Committed::Done,
         then: None,
@@ -2118,7 +2161,7 @@ fn key_draw(
 
     let send = |core: &mut Coordinator, event| {
         let key = super::super::engine_key(core, run);
-        core.handle(Input::Engine { key, event })
+        core.handle_without_work(Input::Engine { key, event })
             .expect("current provider event")
     };
     let name = id(call);
@@ -2268,7 +2311,7 @@ fn pictured_key_classifies_repairs_from_live_errors_instead_of_scrubbed_results(
             );
             let commit = key_draw(&mut core, &mut store, (R, "bad"), &invalid, false);
             assert_eq!(store.commit_call(&commit).unwrap(), Committed::Done);
-            core.handle(Input::CallCommitted {
+            core.handle_without_work(Input::CallCommitted {
                 key: commit.key,
                 outcome: Committed::Done,
                 then: None,
@@ -2374,7 +2417,7 @@ fn pictured_key_storage_and_wire_are_scrubbed_but_the_live_round_gets_its_result
         r#"{"text":"Screen-derived tool result omitted."}"#
     );
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: commit.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -2619,7 +2662,7 @@ fn a_typed_key_turn_sent_a_protected_digest_stamps_what_it_authors() {
     );
     assert_eq!(store.commit_call(&commit).unwrap(), Committed::Done);
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: commit.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -2700,7 +2743,7 @@ fn end_pictured_key_run(core: &mut Coordinator, store: &mut Store, snapshot: &Ru
     let commit = pictured_key_call(core, store);
     assert_eq!(store.commit_call(&commit).unwrap(), Committed::Done);
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: commit.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -2917,7 +2960,7 @@ fn a_key_continuation_stops_when_its_first_round_screen_digest_is_cleared() {
         );
         assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
         let effects = core
-            .handle(Input::CallCommitted {
+            .handle_without_work(Input::CallCommitted {
                 key: call.key.clone(),
                 outcome: Committed::Done,
                 then: None,
@@ -3482,7 +3525,7 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
         );
         assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
         let effects = core
-            .handle(Input::CallCommitted {
+            .handle_without_work(Input::CallCommitted {
                 key: call.key.clone(),
                 outcome: Committed::Done,
                 then: None,
@@ -4169,7 +4212,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         );
         assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
         let effects = core
-            .handle(Input::CallCommitted {
+            .handle_without_work(Input::CallCommitted {
                 key: call.key.clone(),
                 outcome: Committed::Done,
                 then: None,
@@ -4654,7 +4697,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
     assert_eq!(call.output, ToolOutput::Text("drawn: [d1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()));
     assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: call.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -4708,7 +4751,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
     assert_eq!(call.output, ToolOutput::Text("drawn: [d2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()));
     assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
     let effects = core
-        .handle(Input::CallCommitted {
+        .handle_without_work(Input::CallCommitted {
             key: call.key.clone(),
             outcome: Committed::Done,
             then: None,
@@ -4833,7 +4876,7 @@ fn a_protected_step_acknowledged_after_its_run_ends_reaches_only_its_recipient()
     let (mut core, snapshot) = pictured_key();
     let send = |core: &mut Coordinator, event| {
         let key = super::super::engine_key(core, R);
-        core.handle(Input::Engine { key, event })
+        core.handle_without_work(Input::Engine { key, event })
             .expect("current provider event")
     };
     let name = id("late-draw");
