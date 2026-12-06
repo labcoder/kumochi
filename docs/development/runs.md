@@ -571,6 +571,11 @@ turns the held text and the rest of that response into a note. If the response e
 call, the text goes through the ordinary reply path with its paragraph breaks. A replacement
 attempt drops the old attempt's held text, and a stop or deletion drops it too. A failed run
 keeps held text as an unsaid partial reply; notes never prove the run retained a partial answer.
+On ChatGPT a message item can carry the provider's `phase` label, which sorts a response after an
+error as the item opens: `commentary` turns the held text and the rest of the response into a
+note, as a call does, and `final_answer` releases the held text as reply and passes the rest
+straight through. An item without a label, or whose id the engine didn't keep, leaves the rule above
+unchanged. Labels don't change a response that follows no error.
 
 ```mermaid
 flowchart LR
