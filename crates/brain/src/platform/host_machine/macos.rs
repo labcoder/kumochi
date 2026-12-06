@@ -186,6 +186,8 @@ fn volume_uuid(file: &File) -> Option<[u8; 16]> {
             0,
         )
     };
-    (result == 0 && volume.length as usize == size_of::<VolumeId>() && volume.uuid != [0; 16])
+    (result == 0
+        && usize::try_from(volume.length).ok() == Some(size_of::<VolumeId>())
+        && volume.uuid != [0; 16])
         .then_some(volume.uuid)
 }
