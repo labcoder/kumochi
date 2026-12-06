@@ -41,6 +41,18 @@ fn a_mark_at_the_end_of_a_delta_waits_for_the_next_character() {
 }
 
 #[test]
+fn a_line_break_ends_the_segment_and_blank_lines_only_advance_bytes() {
+    assert_eq!(
+        segments(&["Líst one\r", "\nnext\n\nlast"]),
+        [
+            (0..11, "Líst one\r\n".to_owned()),
+            (11..16, "next\n".to_owned()),
+            (16..21, "\nlast".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn a_clause_ends_a_segment_only_past_120_characters() {
     let at_120 = format!("{}, rest", "a".repeat(119));
     assert_eq!(texts(&[&at_120]), [at_120.as_str()]);

@@ -1324,6 +1324,22 @@ pub enum DataToShell {
         /// The work, without tool arguments or results.
         work: Work,
     },
+    /// A display hint: whether this run's reply text is spoken from here on.
+    ReplySpeech {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// False once no more reply ranges will be announced.
+        spoken: bool,
+    },
+    /// A display hint, not an audio announcement.
+    ReplySegment {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// The plain text segment announced next.
+        segment: SegmentId,
+        /// Exclusive end in bytes of the reply text already sent.
+        text_end: u32,
+    },
 }
 
 #[cfg(test)]

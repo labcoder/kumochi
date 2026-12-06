@@ -170,8 +170,8 @@ impl DockPosition {
     }
 }
 
-/// First-run onboarding's steps, in order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// First-run onboarding steps. Wire positions are append-only; see [`OnboardingStep::progress`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingStep {
     /// The welcome, with the assistant's name.
@@ -181,8 +181,14 @@ pub enum OnboardingStep {
     YourName,
     /// Connecting accounts.
     Accounts,
-    /// The shortcut, which finishes onboarding.
+    /// The shortcut.
     Shortcut,
+    /// The `NativeShell` finish page.
+    Ready,
+    /// The language page, used when recording that the person left it.
+    Language,
+    /// The `NativeShell` introduction after choosing a language.
+    Greeting,
 }
 
 impl OnboardingStep {
@@ -190,10 +196,25 @@ impl OnboardingStep {
     #[must_use]
     pub fn next(self) -> Option<Self> {
         match self {
-            Self::Welcome => Some(Self::YourName),
+            Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
             Self::Accounts => Some(Self::Shortcut),
-            Self::Shortcut => None,
+            Self::Shortcut => Some(Self::Ready),
+            Self::Ready => None,
+            Self::Language => Some(Self::Greeting),
+        }
+    }
+
+    /// Progress order, independent of the append-only wire positions.
+    #[must_use]
+    pub const fn progress(self) -> u8 {
+        match self {
+            Self::Welcome | Self::Language => 0,
+            Self::Greeting => 1,
+            Self::YourName => 2,
+            Self::Accounts => 3,
+            Self::Shortcut => 4,
+            Self::Ready => 5,
         }
     }
 }
@@ -655,7 +676,7 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 4]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 7]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
@@ -672,6 +693,9 @@ mod tests {
             ([13, 1], OnboardingStep::YourName),
             ([13, 2], OnboardingStep::Accounts),
             ([13, 3], OnboardingStep::Shortcut),
+            ([13, 4], OnboardingStep::Ready),
+            ([13, 5], OnboardingStep::Language),
+            ([13, 6], OnboardingStep::Greeting),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);

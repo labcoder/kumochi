@@ -10,6 +10,32 @@ use crate::message::{ControlToBrain, DataToBrain, DataToShell, GestureId, RunId}
 use crate::tap::{Direction, Record};
 use crate::voice::VoicePart;
 
+#[test]
+fn reply_speech_hint_tags_are_pinned() {
+    let run = RunId(7);
+    for (message, bytes) in [
+        (
+            DataToShell::ReplySpeech { run, spoken: true },
+            &[26, 7, 1][..],
+        ),
+        (
+            DataToShell::ReplySpeech { run, spoken: false },
+            &[26, 7, 0][..],
+        ),
+        (
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(3),
+                text_end: 258,
+            },
+            &[27, 7, 3, 0x82, 2][..],
+        ),
+    ] {
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+        assert_eq!(postcard::from_bytes::<DataToShell>(bytes), Ok(message));
+    }
+}
+
 /// The tags travel between builds, so moving a variant must fail here.
 #[test]
 fn voice_tags_are_pinned() {

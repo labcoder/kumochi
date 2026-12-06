@@ -1,7 +1,7 @@
 //! Cuts a run's streamed answer into sentences to speak. No I/O: the run's `Reply` feeds it each
 //! text delta and takes the finished cuts.
 //!
-//! A segment ends at a sentence end (`.`, `!` or `?` followed by whitespace), at a clause end
+//! A segment ends at a line break, a sentence end (`.`, `!` or `?` followed by whitespace), a clause end
 //! (`,`, `;` or `:` followed by whitespace) once it's past [`CLAUSE_CHARS`], or by a hard cut
 //! past [`MAX_CHARS`]. A punctuation mark at the end of a delta waits for the next character, so
 //! `"3."` then `"5"` stays `3.5`.
@@ -81,16 +81,21 @@ impl Segmenter {
 /// The byte length of the first complete segment of `text`, if it has one yet.
 fn cut(text: &str) -> Option<usize> {
     let mut last_space = None;
+    let mut has_text = false;
     let mut chars = text.char_indices().enumerate().peekable();
     while let Some((n, (at, ch))) = chars.next() {
         if n == MAX_CHARS {
             return Some(last_space.unwrap_or(at));
         }
         let end = at + ch.len_utf8();
+        if ch == '\n' && has_text {
+            return Some(end);
+        }
         if ch.is_whitespace() {
             last_space = Some(end);
             continue;
         }
+        has_text = true;
         let ends =
             matches!(ch, '.' | '!' | '?') || (n >= CLAUSE_CHARS && matches!(ch, ',' | ';' | ':'));
         if ends

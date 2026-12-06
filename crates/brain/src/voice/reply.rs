@@ -170,6 +170,7 @@ pub(crate) struct Reply {
     rate: u32,
     generation: OutputGeneration,
     segmenter: Segmenter,
+    unsegmented_bytes: usize,
     segments: Vec<Segment>,
     /// In-flight synthesis sample debt, independent of hearing.
     unplayed: u64,
@@ -198,6 +199,7 @@ impl Reply {
             rate,
             generation,
             segmenter: Segmenter::default(),
+            unsegmented_bytes: 0,
             segments: Vec::new(),
             unplayed: 0,
             credit: 0,
@@ -218,6 +220,24 @@ impl Reply {
     /// Whether the run's speech was revoked.
     pub(crate) fn revoked(&self) -> bool {
         self.synthesis == Synthesis::Revoked
+    }
+
+    pub(crate) fn announces_reply_ranges(&self) -> bool {
+        self.retirement.is_some()
+            && self.synthesis == Synthesis::Open
+            && self.segments.len() < max_segments()
+    }
+
+    pub(crate) fn reply_end(&self, segment: SegmentId) -> Option<usize> {
+        match &self.segments.get(index(segment))?.source {
+            Source::Text(range) => Some(range.end),
+            Source::Say(_) => None,
+        }
+    }
+
+    /// Counts reply text placed after the segmenter was flushed for an unspoken say.
+    pub(crate) fn unspoken_text(&mut self, bytes: usize) {
+        self.unsegmented_bytes += bytes;
     }
 
     /// The engine's text delta.
@@ -742,7 +762,9 @@ impl Reply {
 
     fn add_cuts(&mut self, cuts: Vec<Cut>, out: &mut Vec<Speech>) {
         for cut in cuts {
-            self.add(Source::Text(cut.range), cut.text, out);
+            let range =
+                cut.range.start + self.unsegmented_bytes..cut.range.end + self.unsegmented_bytes;
+            self.add(Source::Text(range), cut.text, out);
         }
     }
 
