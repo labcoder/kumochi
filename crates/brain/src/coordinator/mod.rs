@@ -24,6 +24,7 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+mod preview;
 mod provider_draw;
 mod run;
 mod scenes;
@@ -1043,6 +1044,7 @@ pub struct Coordinator {
     spoken: bool,
     /// The registered queued pair's narration; `None` on a Legacy pair or before registration.
     narration: Option<Narration>,
+    preview: preview::Preview,
 }
 
 impl std::fmt::Debug for Coordinator {
@@ -1120,6 +1122,7 @@ impl Coordinator {
             withdrawn: None,
             spoken: false,
             narration: None,
+            preview: preview::Preview::default(),
         }
     }
 
@@ -1348,6 +1351,7 @@ impl Coordinator {
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
             Input::ShellLost => {
+                self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
                     *end = None;
@@ -1373,6 +1377,9 @@ impl Coordinator {
                 let current = self.take(run)?;
                 let stalled = RunEnd::Interrupted(Interruption::ViewStalled);
                 self.end(current, stalled, None, Notify::Shell, &mut effects);
+            }
+            Input::Deadline { run } if self.has_preview(run) => {
+                self.revoke_preview(run, &mut effects);
             }
             Input::Deadline { run } => {
                 // The engine finished within its budget; only its last writes are being stored.
@@ -1719,7 +1726,7 @@ impl Coordinator {
             ending: None,
             reply: self
                 .output
-                .filter(|_| self.spoken)
+                .filter(|_| self.spoken && !self.preview_busy())
                 .map(|(rate, generation, mode)| {
                     crate::voice::reply::Reply::new(run, rate, generation, mode)
                 }),

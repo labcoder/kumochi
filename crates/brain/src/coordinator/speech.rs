@@ -19,7 +19,7 @@ use kumochi_protocol::message::{
 use super::{Coordinator, Effect, Input, Notify, Run, Stale};
 use crate::store::{Interruption, RunEnd};
 use crate::voice::pump::OutputMode;
-use crate::voice::reply::{Failure, Reply, ReportMode, Revoker, Speech};
+use crate::voice::reply::{Failure, Refused, Reply, ReportMode, Revoker, Speech};
 
 /// How long a draining run may go without progress before its speech is revoked [guess].
 pub const DRAIN_STALL: Duration = Duration::from_secs(5);
@@ -168,10 +168,6 @@ impl Coordinator {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one router for every speech input, a released run's decision receipt included"
-    )]
     pub(super) fn speech_input(
         &mut self,
         input: Input,
@@ -204,6 +200,12 @@ impl Coordinator {
                 return Ok(());
             }
             Input::DrainTimeout { run, epoch } => {
+                if self.has_preview(run) {
+                    if self.preview_stalled(run, epoch) {
+                        self.revoke_preview(run, effects);
+                    }
+                    return Ok(());
+                }
                 let current = self.current(run)?;
                 if !current
                     .reply
@@ -218,6 +220,10 @@ impl Coordinator {
                 return Ok(());
             }
             Input::QuietTimeout { run } => {
+                if self.has_preview(run) {
+                    effects.push(Effect::Broken("preview speech never went quiet"));
+                    return Ok(());
+                }
                 let shell = self
                     .find(run)?
                     .ending
@@ -238,6 +244,9 @@ impl Coordinator {
             Input::SpeechDecision(key, _) => key.run,
             _ => unreachable!("only speech inputs are routed here"),
         };
+        if self.has_preview(run) {
+            return self.preview_report(run, input, effects);
+        }
         // A run this connection started and already released still owes its decision receipt.
         if let Input::SpeechDecision(key, _) = input
             && self.narration == Some(Narration::Conducted)
@@ -254,35 +263,7 @@ impl Coordinator {
         let found = self.find(run)?;
         let reply = found.reply.as_mut().ok_or(Stale)?;
         let mut out = Vec::new();
-        let reported = match input {
-            Input::Tts { segment, made, .. } => {
-                match made {
-                    Synthesized::Audio(samples) => reply.pcm(segment, samples, &mut out),
-                    Synthesized::Done => reply.done(segment, &mut out),
-                    Synthesized::Failed { run } => {
-                        let failure = if run { Failure::Run } else { Failure::Segment };
-                        reply.failed(segment, failure, &mut out);
-                    }
-                }
-                Ok(())
-            }
-            Input::SpeechProgress {
-                segment, sample, ..
-            } => reply.progress(segment, sample, &mut out),
-            Input::SegmentPlayed {
-                segment, samples, ..
-            } => reply.played(segment, samples, &mut out),
-            Input::SpeechRetired(receipt) => reply.retired(receipt, &mut out),
-            Input::SpeechDecision(key, decision) => reply.decide(key, decision, &mut out),
-            Input::SpeechStopped { cursor, .. } => {
-                // A second answer, for a Stop that crossed a revoke, changes nothing.
-                if !reply.revoked() || reply.is_final() {
-                    return Err(Stale);
-                }
-                reply.stopped(cursor)
-            }
-            _ => unreachable!("matched above"),
-        };
+        let reported = report(reply, input, &mut out)?;
         carry(found, out, effects);
         if reported.is_err() {
             effects.push(Effect::Broken("a speech report that can't be true"));
@@ -290,6 +271,42 @@ impl Coordinator {
         self.release(run, effects);
         Ok(())
     }
+}
+
+pub(super) fn report(
+    reply: &mut Reply,
+    input: Input,
+    out: &mut Vec<Speech>,
+) -> Result<Result<(), Refused>, Stale> {
+    Ok(match input {
+        Input::Tts { segment, made, .. } => {
+            match made {
+                Synthesized::Audio(samples) => reply.pcm(segment, samples, out),
+                Synthesized::Done => reply.done(segment, out),
+                Synthesized::Failed { run } => {
+                    let failure = if run { Failure::Run } else { Failure::Segment };
+                    reply.failed(segment, failure, out);
+                }
+            }
+            Ok(())
+        }
+        Input::SpeechProgress {
+            segment, sample, ..
+        } => reply.progress(segment, sample, out),
+        Input::SegmentPlayed {
+            segment, samples, ..
+        } => reply.played(segment, samples, out),
+        Input::SpeechRetired(receipt) => reply.retired(receipt, out),
+        Input::SpeechDecision(key, decision) => reply.decide(key, decision, out),
+        Input::SpeechStopped { cursor, .. } => {
+            // A second answer, for a Stop that crossed a revoke, changes nothing.
+            if !reply.revoked() || reply.is_final() {
+                return Err(Stale);
+            }
+            reply.stopped(cursor)
+        }
+        _ => unreachable!("matched above"),
+    })
 }
 
 /// Stops a run's speech for good, when it has any.
@@ -324,60 +341,69 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
     let id = run.id;
     let rate = run.reply.as_ref().map_or(0, Reply::rate);
     for speech in out {
-        let effect = match speech {
-            Speech::Queued {
-                segment,
-                step,
-                start,
-                output_generation,
-            } => Effect::Data(DataToShell::SegmentQueued {
-                run: id,
-                segment,
-                step,
-                start,
-                output_generation,
-            }),
-            Speech::Pcm(pcm) => {
-                #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
-                if let (Some(samples), Some(receipt)) = (
-                    pcm.last,
-                    crate::connections::model::text_observation::Observation::drawing(),
-                ) {
-                    receipt.mark_speech(id, pcm.segment, samples, rate);
-                }
-                Effect::Data(DataToShell::SpeechPcm(pcm))
-            }
-            Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
-            Speech::Speak { segment, text } => {
-                narration(run, "sentence", Some(segment));
-                Effect::Speak {
-                    run: id,
-                    segment,
-                    rate,
-                    text: text.into(),
-                }
-            }
-            Speech::Credit(samples) => Effect::Credit { run: id, samples },
-            Speech::Cancel => Effect::CancelSpeech { run: id },
-            Speech::Revoke { tell_shell } => {
-                effects.push(Effect::RevokeSpeech { run: id });
-                if tell_shell {
-                    effects.push(Effect::Control(ControlToShell::SpeechRevoked { run: id }));
-                }
-                Effect::ArmQuiet {
-                    run: id,
-                    after: QUIET_TIMEOUT,
-                }
-            }
-            Speech::Arm { epoch } => Effect::ArmDrain {
-                run: id,
-                epoch,
-                after: DRAIN_STALL,
-            },
-        };
+        if let Speech::Speak { segment, .. } = &speech {
+            narration(run, "sentence", Some(*segment));
+        }
+        #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+        if let Speech::Pcm(pcm) = &speech
+            && let (Some(samples), Some(receipt)) = (
+                pcm.last,
+                crate::connections::model::text_observation::Observation::drawing(),
+            )
+        {
+            receipt.mark_speech(id, pcm.segment, samples, rate);
+        }
+        let effect = speech_effect(id, rate, speech, effects);
         match (effect, run.held.back_mut()) {
             (Effect::Data(frame), Some(behind)) => behind.push(frame),
             (effect, _) => effects.push(effect),
         }
+    }
+}
+
+pub(super) fn speech_effect(
+    id: RunId,
+    rate: u32,
+    speech: Speech,
+    effects: &mut Vec<Effect>,
+) -> Effect {
+    match speech {
+        Speech::Queued {
+            segment,
+            step,
+            start,
+            output_generation,
+        } => Effect::Data(DataToShell::SegmentQueued {
+            run: id,
+            segment,
+            step,
+            start,
+            output_generation,
+        }),
+        Speech::Pcm(pcm) => Effect::Data(DataToShell::SpeechPcm(pcm)),
+        Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
+        Speech::Speak { segment, text } => Effect::Speak {
+            run: id,
+            segment,
+            rate,
+            text: text.into(),
+        },
+        Speech::Credit(samples) => Effect::Credit { run: id, samples },
+        Speech::Cancel => Effect::CancelSpeech { run: id },
+        Speech::Revoke { tell_shell } => {
+            effects.push(Effect::RevokeSpeech { run: id });
+            if tell_shell {
+                effects.push(Effect::Control(ControlToShell::SpeechRevoked { run: id }));
+            }
+            Effect::ArmQuiet {
+                run: id,
+                after: QUIET_TIMEOUT,
+            }
+        }
+        Speech::Arm { epoch } => Effect::ArmDrain {
+            run: id,
+            epoch,
+            after: DRAIN_STALL,
+        },
     }
 }

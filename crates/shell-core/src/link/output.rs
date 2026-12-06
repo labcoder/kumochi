@@ -28,7 +28,9 @@ mod queued;
 )]
 pub(super) use queued::hold_input_installs;
 pub use queued::{ActiveRun, TurnBlock};
-pub(super) use queued::{NarratedReservation, PlaybackStop, Queued, RefusedTail, Speaking};
+pub(super) use queued::{
+    BindingOrigin, NarratedReservation, PlaybackStop, Queued, RefusedTail, Speaking,
+};
 
 #[cfg(test)]
 #[path = "output_tests.rs"]

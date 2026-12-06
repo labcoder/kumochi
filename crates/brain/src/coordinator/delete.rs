@@ -159,6 +159,7 @@ impl Coordinator {
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
         let refused = self.erasing.is_some()
+            || self.preview_busy()
             || thread.is_some_and(|thread| {
                 self.deleting_thread(thread)
                     || self
@@ -177,6 +178,7 @@ impl Coordinator {
     pub(crate) fn fence_erase(&mut self, key: EraseKey) -> bool {
         if self.erasing.is_some()
             || self.current.is_some()
+            || self.preview_busy()
             || !self.ending.is_empty()
             || !self.leases.is_empty()
             || self.deletes_pending()

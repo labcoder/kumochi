@@ -251,7 +251,9 @@ impl Presence {
                         tracing::info!(?update, "profile erase");
                     }
                 }
-                LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
+                LinkEvent::MainChatCleared { .. }
+                | LinkEvent::HistoryCleanupPending { .. }
+                | LinkEvent::VoicePreview { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     if let Some(restore) = self.runs.refused(turn, thread) {
                         self.restore_submitted_draft(restore, cx);
