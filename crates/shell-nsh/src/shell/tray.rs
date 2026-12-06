@@ -12,6 +12,12 @@ const SAVE_BY: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket(u64);
 
+impl Ticket {
+    pub(crate) fn serial(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
     Cancel,
@@ -23,6 +29,7 @@ pub(crate) enum Reply {
     MenuClosed(Ticket, Option<Pick>),
     Answer(Ticket, Decision),
     QuestionClosed(Ticket),
+    QuestionUnproved(Ticket),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +60,7 @@ enum Flow {
 pub(super) struct Tray {
     serial: u64,
     pending: Option<(Ticket, Flow)>,
+    unproved: bool,
 }
 
 impl Tray {
@@ -69,7 +77,7 @@ impl Tray {
     }
 
     pub(super) fn blocks_capture(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.unproved
     }
 }
 
@@ -81,7 +89,7 @@ impl Shell {
     }
 
     pub(super) fn ask_tray_quit(&mut self) {
-        if self.tray.blocks_capture() {
+        if self.tray.pending.is_some() {
             return;
         }
         if self.needs_quit_question() {
@@ -102,6 +110,11 @@ impl Shell {
             }
             (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {
                 self.tray.pending = None;
+                None
+            }
+            (Reply::QuestionUnproved(ticket), Flow::Quit(_)) if current == ticket => {
+                self.tray.pending = None;
+                self.tray.unproved = true;
                 None
             }
             (

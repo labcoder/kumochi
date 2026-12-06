@@ -1034,9 +1034,9 @@ opens centered on the primary display with Cancel focused; Escape and the close 
 checked Quit, the pump waits up to two seconds for the current connection's authoritative settings
 answer; if it cannot confirm the save, the question stays open and the user can quit without
 saving. Cancel during a save stops the quit, not a preference write the brain has already accepted.
-The question blocks capture until the adapter reads back that its native window is hidden;
-a queued question revokes capture before it opens. If the adapter cannot prove a hide, it closes
-the window without clearing the fence. Other exits do not open this question.
+The question blocks capture until the adapter reads back a native hide or destruction of that
+exact window. A queued question revokes capture before it opens. If both proofs fail, capture
+stays fenced until restart, but the tray remains usable. Other exits do not open this question.
 
 There is one way out, owned by the root: a quit, or the restart an erase asks for (below).
 There is one quit, owned by the root. Every way out asks it: the dock window's close press (the

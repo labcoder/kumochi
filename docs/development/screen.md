@@ -171,7 +171,7 @@ NativeShell's system tray menu and working-task quit question are not excludable
 requests fence new captures and revoke the current lease before asking the UI to show either
 surface. If a release was published, the pump waits for the matching capture to finish or
 its lease deadline rather than treating the lapse notification as proof of retirement. The
-menu's return or the question's native hide receipt then clears the fence.
+menu's return or the question's native hide or destruction receipt then clears the fence.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a

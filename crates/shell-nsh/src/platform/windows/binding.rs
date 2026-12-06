@@ -79,6 +79,7 @@ thread_local! {
     static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<Life>> = const { Cell::new(None) };
     static QUIT: Cell<Option<Life>> = const { Cell::new(None) };
+    static QUIT_NATIVE: Cell<Option<(u64, Option<HWND>)>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
@@ -158,8 +159,31 @@ pub(super) fn popout_hidden() -> bool {
     witnessed(Kind::Window).is_some_and(|(window, _)| !presence::shown(window))
 }
 
-pub(super) fn quit_hidden() -> bool {
-    witnessed(Kind::Quit).is_some_and(|(window, _)| !presence::shown(window))
+pub(super) fn quit_hidden(ticket: u64) -> bool {
+    QUIT_NATIVE.get().is_some_and(|(id, window)| {
+        id == ticket && window.is_none_or(|window| !presence::shown(window))
+    })
+}
+
+extern "system" fn quit_life(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        if let Some((ticket, Some(window))) = QUIT_NATIVE.get()
+            && window == hwnd
+        {
+            QUIT_NATIVE.set(Some((ticket, None)));
+        }
+        // SAFETY: Windows is destroying the window this subclass was installed on.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(quit_life), id) };
+    }
+    // SAFETY: forwarding the message as Windows gave it to this live subclass.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
 pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
@@ -491,7 +515,10 @@ impl NativeComponent for Marker {
 
     /// The first `true` pins its parent then. The panel sets this once its window has a state.
     fn set_prop(&mut self, _name: &str, value: Option<&JsonValue>) {
-        if self.0.is_none() || value != Some(&JsonValue::Bool(true)) {
+        let quit = matches!(self.1, Kind::Quit);
+        let ticket = value.and_then(JsonValue::as_u64).filter(|_| quit);
+        if self.0.is_none() || (ticket.is_none() && (quit || value != Some(&JsonValue::Bool(true))))
+        {
             return;
         }
         let Some(life) = life(self.1).get() else {
@@ -502,6 +529,18 @@ impl NativeComponent for Marker {
         };
         // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
         let parent = unsafe { GetAncestor(window, GA_PARENT) };
+        if let Some(ticket) = ticket {
+            if !owned(window, parent)
+                || [dock(), panel(), panel_like(Kind::Window)].contains(&Some(parent))
+            {
+                return;
+            }
+            // SAFETY: the quit marker names this thread's own top-level window.
+            if !unsafe { SetWindowSubclass(parent, Some(quit_life), 1, 0) }.as_bool() {
+                return;
+            }
+            QUIT_NATIVE.set(Some((ticket, Some(parent))));
+        }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
             ..life
@@ -658,6 +697,25 @@ pub(super) mod tests {
         move_under(marker.window().expect("the one marker"), parent);
         marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
         marker
+    }
+
+    #[test]
+    fn a_quit_marker_drop_is_not_its_windows_destruction() {
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+
+        let window = Window::top_level();
+        let mut marker = Marker::new(Kind::Quit);
+        move_under(marker.window().expect("the one quit marker"), window.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::from(7_u64)));
+        assert!(quit_hidden(7), "the adopted native window starts hidden");
+        // SAFETY: the fixture's own zero-area window, shown without taking focus.
+        let _was_visible = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+        assert!(!quit_hidden(7));
+        drop(marker);
+        assert!(!quit_hidden(7), "the native window is still shown");
+        drop(window);
+        assert!(quit_hidden(7), "native destruction ends this exact window");
+        assert!(!quit_hidden(8), "it says nothing about a later question");
     }
 
     /// The dock's bind and the retire behind it, as the pump asks them.

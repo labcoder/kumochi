@@ -87,7 +87,7 @@ impl QuitQuestion {
         attributes.close_on_press = Some(false);
         attributes.close_on_escape = Some(false);
         let dialog = window()
-            .id("working-quit")
+            .id(format!("working-quit-{}", ticket.serial()))
             .kind(WindowKind::Dialog)
             .attributes(attributes)
             .default_size(size(px(380.0), px(272.0)))
@@ -151,13 +151,13 @@ impl QuitQuestion {
         }
         self.set(ticket, Status::Closing);
         let Some(window) = self.window.take() else {
-            self.closed(ticket);
+            self.unproved(ticket);
             return;
         };
         window.hide();
         let this = Rc::clone(self);
         super::ask(
-            || binding::quit_hidden().then_some(()),
+            move || binding::quit_hidden(ticket.serial()).then_some(()),
             Some(Instant::now() + super::ANSWER),
             self.root,
             move |receipt| {
@@ -165,9 +165,18 @@ impl QuitQuestion {
                 if receipt == Some(Some(())) {
                     this.closed(ticket);
                 } else {
-                    drop(
-                        this.natives
-                            .try_send(NativeEvent::Noted("the quit question did not prove it hid")),
+                    let root = this.root;
+                    super::ask(
+                        move || binding::quit_hidden(ticket.serial()).then_some(()),
+                        Some(Instant::now() + super::ANSWER),
+                        root,
+                        move |receipt| {
+                            if receipt == Some(Some(())) {
+                                this.closed(ticket);
+                            } else {
+                                this.unproved(ticket);
+                            }
+                        },
                     );
                 }
             },
@@ -177,6 +186,14 @@ impl QuitQuestion {
     fn closed(&self, ticket: Ticket) {
         self.status.set(None);
         self.tell(Reply::QuestionClosed(ticket));
+    }
+
+    fn unproved(&self, ticket: Ticket) {
+        drop(self.natives.try_send(NativeEvent::Noted(
+            "the quit question did not prove it withdrew",
+        )));
+        self.status.set(None);
+        self.tell(Reply::QuestionUnproved(ticket));
     }
 
     fn tell(&self, reply: Reply) {
@@ -213,7 +230,11 @@ impl QuitQuestion {
             .child(
                 native(binding::QUIT_MARKER)
                     .prop(binding::ADOPTED, move || {
-                        JsonValue::Bool(adopted.state().is_some())
+                        if adopted.state().is_some() {
+                            JsonValue::from(ticket.serial())
+                        } else {
+                            JsonValue::Null
+                        }
                     })
                     .absolute()
                     .w(px(0.0))

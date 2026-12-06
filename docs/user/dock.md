@@ -45,8 +45,14 @@ saving an active edit as if you had left the field.
 If the taskbar or display work area changes, choose the position again to realign the dock.
 Display-scale changes currently require restarting the shell.
 
-If the background process can't be reached, the peek and tray offer Retry. Quit in the tray
-shuts down both processes. Closing a panel alone doesn't quit.
+In NativeShell, right-click the icon for the tray menu. **Open as window** opens Chat in a
+separate window, and **Settings** opens Settings there. **Retry** appears for a failed
+background connection after automatic retries end.
+
+**Quit Kumochi** shuts down the app and its background process. If a task is Working,
+NativeShell asks first; a chat reply by itself doesn't prompt. Choose **Cancel** or press Esc
+to keep working. **Don't show this again** is saved only when you choose Quit. Closing a panel
+alone doesn't quit.
 
 While you hold [the shortcut](shortcut.md), the line turns the accent colour to show it's
 listening. A double tap opens a small

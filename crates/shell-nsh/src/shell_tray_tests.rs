@@ -45,8 +45,22 @@ fn asks(shell: &mut Shell) -> Vec<Ask> {
         .collect()
 }
 
+fn choose_quit(shell: &mut Shell, now: Instant) {
+    let point = [1900, 1030];
+    shell.native(NativeEvent::TrayMenu(point), now);
+    let ordered = asks(shell);
+    let [Ask::Menu(ticket, anchor)] = ordered.as_slice() else {
+        panic!("one tray callback asks one native menu");
+    };
+    assert_eq!(*anchor, point);
+    shell.native(
+        NativeEvent::Tray(Reply::MenuClosed(*ticket, Some(Pick::Quit))),
+        now,
+    );
+}
+
 fn question(shell: &mut Shell, now: Instant) -> Ticket {
-    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    choose_quit(shell, now);
     let ordered = asks(shell);
     let [Ask::Question(ticket)] = ordered.as_slice() else {
         panic!("one Working task asks one quit question");
@@ -82,7 +96,7 @@ fn idle_and_ordinary_chat_quit_without_the_working_question() {
         if ordinary_reply {
             activity(&mut shell, ThreadId(1));
         }
-        shell.native(NativeEvent::Picked(Pick::Quit), now);
+        choose_quit(&mut shell, now);
         assert!(shell.quit);
         assert!(
             shell
@@ -150,18 +164,13 @@ fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
     assert!(!shell.quit, "an unsolicited snapshot is not an answer");
     saved_choice(&mut shell, 1, Update::Answer);
     assert!(!shell.quit, "the earlier dock write owns this answer");
-    assert!(shell.prefs.receive(Some(1), 1, opted_out(), Update::Answer));
-    let confirmed = shell
-        .prefs
-        .take_quit_warning_answer()
-        .expect("the ordered opt-out answer");
-    shell.quit_warning_answered(1, confirmed, now + Duration::from_millis(1));
+    saved_choice(&mut shell, 1, Update::Answer);
     assert!(shell.quit);
 
     let (mut relaunched, _) = connected(now);
     working(&mut relaunched);
     saved_choice(&mut relaunched, 1, Update::Unsolicited);
-    relaunched.native(NativeEvent::Picked(Pick::Quit), now);
+    choose_quit(&mut relaunched, now);
     assert!(relaunched.quit);
     assert_eq!(asks(&mut relaunched), []);
 }
@@ -228,14 +237,27 @@ fn a_refused_save_keeps_the_question_open_even_if_the_warning_is_already_off() {
         generation: 1,
         error: ErrorKey::SettingsRefused.into(),
     });
-    assert!(shell.prefs.receive(Some(1), 1, opted_out(), Update::Answer));
-    let refused = shell
-        .prefs
-        .take_quit_warning_answer()
-        .expect("the ordered refusal");
-    shell.quit_warning_answered(1, refused, now + Duration::from_millis(1));
+    saved_choice(&mut shell, 1, Update::Answer);
     assert!(!shell.quit);
     assert_eq!(asks(&mut shell), [Ask::SaveFailed(ticket)]);
     answer(&mut shell, ticket, Decision::Quit { suppress: false }, now);
     assert!(shell.quit, "the user can quit without saving");
+}
+
+#[test]
+fn an_unproved_withdrawal_keeps_capture_fenced_without_disabling_tray_quit() {
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    working(&mut shell);
+    let old = question(&mut shell, now);
+    answer(&mut shell, old, Decision::Cancel, now);
+    assert_eq!(asks(&mut shell), [Ask::Dismiss(old)]);
+    shell.native(NativeEvent::Tray(Reply::QuestionUnproved(old)), now);
+    assert!(shell.tray.blocks_capture());
+    let current = question(&mut shell, now);
+    assert_ne!(current, old);
+    shell.native(NativeEvent::Tray(Reply::QuestionClosed(old)), now);
+    assert!(shell.tray.blocks_capture());
+    answer(&mut shell, current, Decision::Quit { suppress: false }, now);
+    assert!(shell.quit);
 }
