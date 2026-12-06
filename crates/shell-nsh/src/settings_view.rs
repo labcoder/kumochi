@@ -181,7 +181,7 @@ pub(super) fn content(
 }
 
 fn section_tabs(
-    width: f32,
+    width: impl IntoReactive<nsh_core::element::Length>,
     refs: SectionRefs,
     section: impl Fn() -> Section + Copy + 'static,
     select: impl Fn(Section) + Clone + 'static,

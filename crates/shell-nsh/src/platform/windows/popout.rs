@@ -17,8 +17,8 @@ use nsh_core::element::desktop::{
     Window, WindowRef, current_window, displays, open_window, window,
 };
 use nsh_core::element::{
-    ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native, px,
-    reduce_motion, signal, size, spawn, timer, view,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, native, px, reduce_motion, signal, size, spawn, timer, view,
 };
 
 use super::surface_view::{Header, Mount, ViewPress, ViewState};
@@ -429,19 +429,7 @@ impl Popout {
         view()
             .size_full()
             .bg(|| theme().background)
-            .on_key_down(move |event: &nsh_core::KeyEvent| {
-                if event.key == "Escape"
-                    && !event.repeat
-                    && !event.default_prevented
-                    && event.modifiers == nsh_core::keymap::Modifiers::default()
-                    && let Some(Life {
-                        generation,
-                        stage: Stage::Shown,
-                    }) = keys.life.get_untracked()
-                {
-                    keys.send(WindowEvent::Escape(generation));
-                }
-            })
+            .on_key_down(move |event: &nsh_core::KeyEvent| keys.escape_sample(event))
             .child(
                 native(binding::WINDOW_MARKER)
                     .prop(binding::ADOPTED, move || {
@@ -471,6 +459,20 @@ impl Popout {
                     })
                     .child(contents),
             )
+    }
+
+    fn escape_sample(&self, event: &nsh_core::KeyEvent) {
+        if event.key == "Escape"
+            && !event.repeat
+            && !event.default_prevented
+            && event.modifiers == nsh_core::keymap::Modifiers::default()
+            && let Some(Life {
+                generation,
+                stage: Stage::Shown,
+            }) = self.life.get_untracked()
+        {
+            self.send(WindowEvent::Escape(generation));
+        }
     }
 }
 
