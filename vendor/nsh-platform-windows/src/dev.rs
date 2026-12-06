@@ -977,10 +977,13 @@ impl Hosted for ErrorOverlay {
                 let (x, y, w, h) = copy_rect(size);
                 if (x..=x + w).contains(&event.x) && (y..=y + h).contains(&event.y) {
                     let error = format!("{}\n\n{}", self.title, self.message);
-                    if !crate::system::set_clipboard_text(&error) {
+                    let copied = session(key)
+                        .and_then(|ui| ui.try_borrow().ok()?.view.upgrade())
+                        .is_some_and(|view| crate::system::set_clipboard_text(view.hwnd(), &error));
+                    if !copied {
                         log::debug!("windows: cannot set the clipboard");
                     }
-                    self.copied.set(true);
+                    self.copied.set(copied);
                     // Drawn again with its new label.
                     ui.invoke(move || {
                         if let Some(ui) = session(key) {

@@ -173,10 +173,7 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
-        let settings = Settings {
-            screen: signal(crate::platform::erase::Screen::default()),
-            appearance: crate::ui::theme::LiveAppearance::new(),
-        };
+        let settings = Settings::new();
         let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
         panel.window_life.set(Some(1));
         let field = element_ref();
@@ -241,7 +238,7 @@ impl Component for AppSettings {
             1,
             Settings {
                 screen,
-                appearance: crate::ui::theme::LiveAppearance::new(),
+                ..Settings::new()
             },
             signal(Section::Appearance),
             move |press| {

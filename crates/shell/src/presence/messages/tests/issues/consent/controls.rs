@@ -102,6 +102,7 @@ fn storage_error_preserves_cards_and_requires_fresh_manual_file_confirmation(
                 draft: DraftId(9),
             },
             LinkEvent::GitHub {
+                received_at: std::time::Instant::now(),
                 generation: 1,
                 view: connected(),
             },
@@ -461,6 +462,7 @@ fn unknown_check_again_is_get_only_and_final_unchanged_busy_or_offline_replies_r
             deliver(
                 &f,
                 vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 1,
                     view: GitHubView::SignedOut { cleanup: None },
                 }],
@@ -565,6 +567,7 @@ fn unusable_bound_drafts_offer_replacement_guidance_and_dismiss_without_retarget
     deliver(
         &f,
         vec![LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 1,
             view: GitHubView::ConnectedUnlisted {
                 login: GitHubLogin::new("octo").unwrap(),
@@ -582,6 +585,7 @@ fn unusable_bound_drafts_offer_replacement_guidance_and_dismiss_without_retarget
     deliver(
         &f,
         vec![LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 1,
             view: connected(),
         }],
@@ -599,6 +603,7 @@ fn unusable_bound_drafts_offer_replacement_guidance_and_dismiss_without_retarget
     deliver(
         &f,
         vec![LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 1,
             view,
         }],
@@ -810,6 +815,7 @@ fn reconnect_drops_feedback_and_old_session_refusals_cannot_finish_a_new_attempt
         &f,
         vec![
             LinkEvent::GitHub {
+                received_at: std::time::Instant::now(),
                 generation: 2,
                 view: connected(),
             },

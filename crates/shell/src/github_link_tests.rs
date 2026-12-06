@@ -5,6 +5,7 @@ use kumochi_protocol::message::{GitHubView, UserCode};
 fn github_event_debug_never_exposes_the_device_code() {
     let marker = "ZQX-PRIVATE-CODE";
     let event = LinkEvent::GitHub {
+        received_at: std::time::Instant::now(),
         generation: 7,
         view: GitHubView::AwaitingUser {
             user_code: UserCode::new(marker).unwrap(),
