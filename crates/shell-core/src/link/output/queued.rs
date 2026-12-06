@@ -211,6 +211,23 @@ impl Queued {
                 .is_none_or(|run| run.proof.load(Ordering::Acquire) & ended == ended)
     }
 
+    fn settle_preview(&mut self) {
+        let proof = DATA_ENDED | CONTROL_ENDED | RECEIPT_QUEUED;
+        if self
+            .preview
+            .and_then(|preview| preview.run)
+            .is_some_and(|run| {
+                self.active.as_ref().is_some_and(|active| {
+                    active.id == run && active.proof.load(Ordering::Acquire) & proof == proof
+                })
+            })
+        {
+            self.retire();
+            self.preview = None;
+            self.wake();
+        }
+    }
+
     pub(super) fn close(&mut self) {
         self.speaking.store(None);
         self.ack = None;
@@ -442,14 +459,16 @@ impl OutputOwner {
             else {
                 return false;
             };
-            if !send() {
-                return false;
-            }
+            let sent = send();
             preview.stopping = true;
             if let Some(run) = preview.run {
                 let _accepted = owner.stop(run);
             }
-            true
+            if !sent {
+                drop(state);
+                self.end(session);
+            }
+            sent
         }
     }
 
@@ -474,12 +493,49 @@ impl OutputOwner {
             active
                 .run_end_by
                 .get_or_insert(Instant::now() + HANDSHAKE_TIMEOUT);
+            let _accepted = owner.stop(run);
+            owner.settle_preview();
+            self.preview_changed.notify_one();
         } else if result != VoicePreviewState::Unavailable {
             return false;
+        } else {
+            owner.preview = None;
         }
-        owner.preview = None;
         owner.wake();
         true
+    }
+
+    /// Runs on the Plain pair's registration helper, never a reader or a UI thread.
+    pub(in crate::link) fn watch_preview_end(&self, session: u64) {
+        let mut state = self.lock();
+        while let Some((_, owner)) = state.queue(session) {
+            let deadline = owner
+                .preview
+                .and_then(|preview| preview.run)
+                .and_then(|run| {
+                    owner
+                        .active
+                        .as_ref()
+                        .filter(|active| active.id == run)
+                        .and_then(|active| active.run_end_by)
+                });
+            state = if let Some(deadline) = deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    drop(state);
+                    self.end(session);
+                    return;
+                }
+                self.preview_changed
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                self.preview_changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+        }
     }
 
     /// The run `session`'s native route is presenting, and when that evidence runs out.
@@ -1211,11 +1267,10 @@ impl OutputOwner {
                 .predecessor
                 .as_ref()
                 .is_some_and(|(.., by)| overdue(*by))
-                || owner.active.as_ref().is_some_and(|active| {
-                    (active.delivery.is_some()
-                        || active.preview && active.proof.load(Ordering::Acquire) & DATA_ENDED == 0)
-                        && overdue(active.run_end_by)
-                })
+                || owner
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.delivery.is_some() && overdue(active.run_end_by))
         })
     }
 
@@ -1231,7 +1286,13 @@ impl OutputOwner {
         if let Some(active) = owner.active.as_mut().filter(|active| active.id == run) {
             active.proof.fetch_or(DATA_ENDED, Ordering::Release);
             active.delivery = None;
-            owner.retire();
+            if active.preview {
+                let _accepted = owner.stop(run);
+                owner.settle_preview();
+                self.preview_changed.notify_one();
+            } else {
+                owner.retire();
+            }
             owner.stopped = run;
             owner.wake();
         } else if run > current && owner.early_end.replace(run).is_some() {
@@ -1323,6 +1384,10 @@ fn offer_queued_report(
     }
     if quiet {
         proof.fetch_or(RECEIPT_QUEUED, Ordering::AcqRel);
+        if owner.preview.is_some() {
+            owner.settle_preview();
+            shared.output.preview_changed.notify_one();
+        }
     }
     true
 }

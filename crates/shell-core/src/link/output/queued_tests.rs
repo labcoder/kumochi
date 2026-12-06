@@ -84,7 +84,6 @@ fn settings_modes() -> (SettingsView, SettingsView) {
 
 #[test]
 fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired() {
-    use super::{CONTROL_ENDED, DATA_ENDED};
     use kumochi_protocol::message::{
         VoicePreviewAction::{Play, Stop},
         VoicePreviewState,
@@ -113,21 +112,24 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
     assert!(!owner.preview_finished(7, 2, VoicePreviewState::Finished));
     assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
     assert!(!owner.try_preview_ready(7));
-    assert!(owner.end_queued_run(7, RunId(1)));
-    let mut state = owner.lock();
-    let (_, queued) = state.queue(7).unwrap();
-    let active = queued.active.as_ref().unwrap();
-    assert_eq!(
-        active.proof.load(Ordering::Acquire) & (CONTROL_ENDED | DATA_ENDED),
-        CONTROL_ENDED | DATA_ENDED
-    );
+    {
+        let state = owner.lock();
+        state
+            .queued
+            .as_ref()
+            .unwrap()
+            .active
+            .as_ref()
+            .unwrap()
+            .proof
+            .fetch_or(RECEIPT_QUEUED, Ordering::Release);
+    }
     assert!(
-        !queued.preview_ready(),
-        "local quiet is not a queued receipt"
+        !owner.queued_turn(7, Some(1), || true),
+        "quiet control alone cannot replace the preview before its data tail"
     );
-    active.proof.fetch_or(RECEIPT_QUEUED, Ordering::Release);
-    assert!(queued.preview_ready());
-    drop(state);
+    assert!(owner.end_queued_run(7, RunId(1)));
+    assert!(owner.try_preview_ready(7));
     assert!(
         !owner.queued_preview(7, 1, Play, || true),
         "a completed request cannot reserve the pair again"
@@ -136,6 +138,79 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
         owner.queued_preview(7, 2, Play, || true),
         "a new request can reserve it"
     );
+}
+
+#[test]
+fn voice_preview_failed_stop_fences_a_late_started_before_aborting_the_pair() {
+    use super::BindingOrigin;
+    use kumochi_protocol::message::VoicePreviewAction::{Play, Stop};
+
+    let shared = Arc::new(Shared::default());
+    let owner = &shared.output;
+    let aborted = Arc::new(AtomicBool::new(false));
+    let witness = Arc::clone(&aborted);
+    let started = owner.begin_queued(
+        7,
+        Arc::new(move || witness.store(true, Ordering::Release)),
+        Instant::now() + Duration::from_secs(2),
+        || false,
+        |deadline| {
+            let mut pair = speaking(deadline);
+            pair.talk_back = Some(false);
+            pair
+        },
+    );
+    assert!(started.is_some());
+    assert!(owner.queued_preview(7, 1, Play, || true));
+    assert!(!owner.queued_preview(7, 1, Stop, || false));
+    assert!(
+        aborted.load(Ordering::Acquire),
+        "a refused Stop must fail the pair"
+    );
+    let (out, _) = async_channel::bounded(1);
+    assert!(!owner.bind_queued(
+        7,
+        RunId(1),
+        BindingOrigin::Preview(1),
+        &out,
+        |_| {},
+        Arc::downgrade(&shared)
+    ));
+}
+
+#[test]
+fn voice_preview_local_deadline_aborts_an_idle_pair_without_data_end_or_ping() {
+    use kumochi_protocol::message::{VoicePreviewAction::Play, VoicePreviewState};
+
+    let owner = OutputOwner::default();
+    let aborted = Arc::new(AtomicBool::new(false));
+    let witness = Arc::clone(&aborted);
+    assert!(
+        owner
+            .begin_queued(
+                7,
+                Arc::new(move || witness.store(true, Ordering::Release)),
+                Instant::now() + Duration::from_secs(2),
+                || false,
+                speaking,
+            )
+            .is_some()
+    );
+    assert!(owner.queued_preview(7, 1, Play, || true));
+    {
+        let mut state = owner.lock();
+        let (_, queued) = state.queue(7).unwrap();
+        let mut active = bound(RECEIPT_QUEUED | LOCAL_QUIET);
+        active.preview = true;
+        active.delivery = None;
+        active.run_end_by = Some(Instant::now() + Duration::from_millis(10));
+        queued.preview.as_mut().unwrap().run = Some(active.id);
+        queued.active = Some(active);
+    }
+    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    owner.watch_preview_end(7);
+    assert!(aborted.load(Ordering::Acquire));
+    assert!(!owner.try_preview_ready(7));
 }
 
 #[test]

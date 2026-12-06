@@ -55,6 +55,7 @@ pub struct OutputOwner {
     /// `KeyUp` is sent while it may be held.
     pub(in crate::link) hold_released: AtomicBool,
     mic_retired: Condvar,
+    preview_changed: Condvar,
     changed: Sender<()>,
     changes: Receiver<()>,
     /// A test's contention: this many more non-waiting calls find the owner busy.
@@ -69,6 +70,7 @@ impl Default for OutputOwner {
             state: Mutex::default(),
             hold_released: AtomicBool::new(false),
             mic_retired: Condvar::new(),
+            preview_changed: Condvar::new(),
             changed: sender,
             changes,
             #[cfg(any(test, feature = "test-support"))]
@@ -532,6 +534,7 @@ impl OutputOwner {
         }
         let released = (state.commands.take(), state.abort.take());
         drop(state);
+        self.preview_changed.notify_one();
         if queued {
             self.after(released.1);
         } else {

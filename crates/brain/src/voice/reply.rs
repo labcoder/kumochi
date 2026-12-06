@@ -692,6 +692,15 @@ impl Reply {
         }
     }
 
+    /// A natural audition succeeds only if its whole source was played, not retired virtually.
+    pub(crate) fn played_entirely(&self) -> bool {
+        self.segments.iter().any(|segment| segment.played != 0)
+            && self
+                .segments
+                .iter()
+                .all(|segment| segment.end == End::Played)
+    }
+
     /// Whether the stall timer armed with `epoch` should revoke: it's the latest one, and the
     /// speech is still draining.
     pub(crate) fn stalled(&self, epoch: u32) -> bool {
