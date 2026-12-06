@@ -38,6 +38,7 @@ impl LinkEvent {
             | Self::MainChatCleared { generation, .. }
             | Self::HistoryCleanupPending { generation, .. }
             | Self::ProfileErase { generation, .. }
+            | Self::VoicePreview { generation, .. }
             | Self::TextReady { generation }
             | Self::CaptureFailed { generation, .. } => current != Some(*generation),
             _ => false,

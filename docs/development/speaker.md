@@ -28,6 +28,11 @@ eligibility: Pause keeps fractional virtual time, and Stop settles only due evid
 discarding and never admits more input. Stale open results do not settle the clock.
 
 The queued worker has a separate retirement report for the brain's synthesis window.
+The NativeShell Voice preview reserves one Plain queue on an idle pair, independent of the
+Talk-back preference. It owns a transient speech ID and cannot displace another run. The ordinary
+queued PCM, retirement, revoke and quiet receipts carry the sample. Terminal control cannot
+release the speaker until its exact data end and a queued quiet receipt. A local deadline ends
+the pair if either goes missing, even when there is no conversation watchdog traffic.
 Each segment reports cumulative retired samples and its validated final in order,
 including virtual or discarded samples. Only the contiguous heard prefix contributes
 to heard history or the Stop cursor.

@@ -1623,6 +1623,10 @@ impl Brain {
                     .is_err();
             if self.coordinator.current_run().is_none() {
                 ping_sent = None;
+            }
+            if self.deadline.is_some_and(|(run, _)| {
+                self.coordinator.current_run() != Some(run) && !self.coordinator.has_preview(run)
+            }) {
                 self.deadline = None;
             }
             let applied = self.apply(effects, Some(&mut link));

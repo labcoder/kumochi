@@ -242,10 +242,11 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
-threads. It uses `AudioSession::Legacy` and never announces an audio output, so the brain makes no
-speech for it, and it gives the empty text profile (`DrawingText::default()`); the drawing
-owner's profile (below) replaces it when drawings switch on. The event channel is
-unbounded and always drained, since a Legacy admission can poll a full receiver forever. The link
+threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
+shell's output registration, speech packets, retirement and cancellation, without synchronizing
+speech to drawing steps. The Voice Settings controls are mounted separately. The drawing owner's
+profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
+on. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 
