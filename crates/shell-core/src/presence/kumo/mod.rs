@@ -98,6 +98,9 @@ impl Told {
 pub const DONE: Duration = Duration::from_millis(1500);
 const NEEDS_YOU: Duration = Duration::from_secs(4);
 const FAILED: Duration = Duration::from_secs(5);
+/// An excited reply's two quick hops each take this long; its lift holds after them.
+const EXCITED_HOP: Duration = Duration::from_millis(350);
+const EXCITED_LIFT: f32 = 0.03;
 
 impl Facts {
     pub const READY: Self = Self {
@@ -192,6 +195,10 @@ struct Accent {
     droop: f32,
     /// How much further the right lid comes down: Thinking's asymmetry.
     skew: f32,
+    /// How much further both lids come down: a sad reply's heavy eyes.
+    lid: f32,
+    /// How much wider and taller both eyes open, 0..=1: an excited reply's.
+    wide: f32,
     /// The mouth's opening with no voice.
     mouth: f32,
     opacity: f32,
@@ -208,11 +215,37 @@ impl Accent {
         smile: 0.0,
         droop: 0.0,
         skew: 0.0,
+        lid: 0.0,
+        wide: 0.0,
         mouth: 0.0,
         opacity: 1.0,
         saturation: 1.0,
         rain: 0.0,
     };
+
+    /// What a reply's mood adds to the state it shows over, which shell-core's precedence
+    /// keeps to Ready, Quiet or Kumo speaking that reply.
+    const fn with_reply(self, mood: ReplyMood) -> Self {
+        match mood {
+            ReplyMood::Neutral => self,
+            ReplyMood::Happy => Self {
+                smile: 0.85,
+                lift: self.lift + 0.015,
+                ..self
+            },
+            ReplyMood::Sad => Self {
+                droop: 0.6,
+                lid: 0.25,
+                lift: self.lift - 0.02,
+                ..self
+            },
+            ReplyMood::Excited => Self {
+                wide: 1.0,
+                lift: self.lift + EXCITED_LIFT,
+                ..self
+            },
+        }
+    }
 
     /// A state's accent at rest.
     const fn of(state: Mood) -> Self {
@@ -257,7 +290,7 @@ impl Accent {
         }
     }
 
-    fn channels(self) -> [f32; 11] {
+    fn channels(self) -> [f32; 13] {
         [
             self.light,
             self.glow,
@@ -266,6 +299,8 @@ impl Accent {
             self.smile,
             self.droop,
             self.skew,
+            self.lid,
+            self.wide,
             self.mouth,
             self.opacity,
             self.saturation,
@@ -279,6 +314,9 @@ impl Accent {
         pose.body_lift = self.lift;
         for eye in &mut pose.eyes {
             eye.center.x += self.lean;
+            eye.half_w *= 1.0 + 0.12 * self.wide;
+            eye.half_h *= 1.0 + 0.22 * self.wide;
+            eye.lid += self.lid;
             eye.smile = self.smile;
             eye.droop = self.droop;
         }
@@ -300,6 +338,8 @@ impl Accent {
             smile,
             droop,
             skew,
+            lid,
+            wide,
             mouth,
             opacity,
             saturation,
@@ -313,6 +353,8 @@ impl Accent {
             smile,
             droop,
             skew,
+            lid,
+            wide,
             mouth,
             opacity,
             saturation,
@@ -350,6 +392,17 @@ impl Moves {
             Mood::NeedsYou => Self::Until(since + NEEDS_YOU),
             Mood::Failed => Self::Until(since + FAILED),
             Mood::Ready | Mood::Offline | Mood::Quiet => Self::Not,
+        }
+    }
+
+    /// An excited reply's hops move a state that is otherwise still, from when the reply's mood
+    /// began to show.
+    fn with_reply(self, reply: Option<(ReplyMood, Instant)>, motion: Motion) -> Self {
+        match (self, reply) {
+            (Self::Not, Some((ReplyMood::Excited, began))) if motion == Motion::Full => {
+                Self::Until(began + EXCITED_HOP * 2)
+            }
+            (moves, _) => moves,
         }
     }
 
@@ -394,6 +447,8 @@ pub struct Presenter {
     moves: Moves,
     /// The failure whose rain shows.
     rain_at: Option<Instant>,
+    /// The reply's mood that shows over the state, and when it began to.
+    reply: Option<(ReplyMood, Instant)>,
     sampled_at: Option<Instant>,
     blink_at: Option<Instant>,
     /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
@@ -415,6 +470,7 @@ impl Presenter {
             moved_until: None,
             moves: Moves::Not,
             rain_at: None,
+            reply: None,
             sampled_at: None,
             blink_at: None,
             framed: false,
@@ -456,20 +512,20 @@ impl Presenter {
             ends.sort_unstable();
             for end in ends.into_iter().flatten() {
                 let then = before.at(end);
-                if seen < end && end <= now && then.mood(end) != self.animator.mood() {
-                    self.change(then.mood(end), then.since(end), end);
+                if seen < end && end <= now && !self.shows(then.mood(end), then.reply_expression) {
+                    self.change(then.mood(end), then.reply_expression, then.since(end), end);
                 }
             }
         }
         self.told = Some(told);
         // Anything newly told came now.
-        if state != self.animator.mood() {
-            self.change(state, since, now);
+        if !self.shows(state, facts.reply_expression) {
+            self.change(state, facts.reply_expression, since, now);
         }
         if let Some(counted) = self.moved_until.replace(now) {
             self.moved += self.moves.within(counted, now);
         }
-        self.moves = Moves::of(state, since, motion);
+        self.moves = Moves::of(state, since, motion).with_reply(self.reply, motion);
         self.since = Some(since);
         self.motion = motion;
         self.animator.set_motion(motion);
@@ -492,7 +548,7 @@ impl Presenter {
         let mut pose = self
             .animator
             .step(self.moved.as_secs_f64(), dt, eased, level);
-        let target = self.target(state, now.saturating_duration_since(since), motion);
+        let target = self.target(state, now.saturating_duration_since(since), now, motion);
         if !full {
             self.accent_from = target;
         }
@@ -524,18 +580,26 @@ impl Presenter {
         }
     }
 
-    /// Changes to `state`, whose event was at `since`, at `at`: the motion clock counts the state
-    /// before up to then, and the accent eases from what that state showed then.
-    fn change(&mut self, state: Mood, since: Instant, at: Instant) {
+    /// Whether `state` with `reply`'s mood over it is what shows.
+    fn shows(&self, state: Mood, reply: Option<ReplyMood>) -> bool {
+        state == self.animator.mood() && reply == self.reply.map(|(mood, _)| mood)
+    }
+
+    /// Changes to `state`, whose event was at `since`, with `reply`'s mood over it, at `at`: the
+    /// motion clock counts what showed before up to then, and the accent eases from it.
+    fn change(&mut self, state: Mood, reply: Option<ReplyMood>, since: Instant, at: Instant) {
         if let Some(counted) = self.moved_until.replace(at) {
             self.moved += self.moves.within(counted, at);
         }
         let was = self.animator.mood();
         let age = at.saturating_duration_since(self.since.unwrap_or(at));
-        self.accent_from = self.shown(self.target(was, age, self.motion), at);
+        self.accent_from = self.shown(self.target(was, age, at, self.motion), at);
         self.animator.set_mood(state);
         self.changed_at = Some(at);
-        self.moves = Moves::of(state, since, self.motion);
+        if reply != self.reply.map(|(mood, _)| mood) {
+            self.reply = reply.map(|mood| (mood, at));
+        }
+        self.moves = Moves::of(state, since, self.motion).with_reply(self.reply, self.motion);
         self.since = Some(since);
     }
 
@@ -564,9 +628,13 @@ impl Presenter {
         self.accent_from.toward(target, k)
     }
 
-    /// `state`'s accent `age` into its event, with its own motion at the motion clock's time.
-    fn target(&self, state: Mood, age: Duration, motion: Motion) -> Accent {
-        let mut accent = Accent::of(state);
+    /// `state`'s accent `age` into its event with the reply's mood over it, at `now`, with their
+    /// own motion at the motion clock's time.
+    fn target(&self, state: Mood, age: Duration, now: Instant, motion: Motion) -> Accent {
+        let mut accent = match self.reply {
+            Some((mood, _)) => Accent::of(state).with_reply(mood),
+            None => Accent::of(state),
+        };
         if motion == Motion::Reduced {
             return accent;
         }
@@ -592,6 +660,13 @@ impl Presenter {
                 accent.lift -= (1.0 - secs / 5.0) * 0.02;
             }
             _ => {}
+        }
+        if let Some((ReplyMood::Excited, began)) = self.reply {
+            let hops =
+                now.saturating_duration_since(began).as_secs_f32() / EXCITED_HOP.as_secs_f32();
+            if hops < 2.0 {
+                accent.lift += (hops * std::f32::consts::PI).sin().abs() * 0.04;
+            }
         }
         accent
     }

@@ -8,11 +8,13 @@ use super::{
 };
 use crate::link::LinkState;
 use crate::presence::frame_rate::Focus;
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{KumoRate, ReplyMood};
 
 /// A 144 Hz display's frame, and the 48 a second the 60 cap fits to it.
 const REFRESH: Duration = Duration::from_nanos(6_944_444);
 const FRAME_48: Duration = Duration::from_nanos(20_833_333);
+/// An excited reply's two hops.
+const EXCITED_HOPS: Duration = Duration::from_millis(700);
 
 fn run(run: Run) -> Facts {
     Facts {
@@ -55,6 +57,21 @@ fn saturation(f: &FrameState) -> f32 {
 
 fn eye_height(f: &FrameState) -> f32 {
     f.eyes[0].half_h
+}
+
+fn eye_width(f: &FrameState) -> f32 {
+    f.eyes[1].half_w
+}
+
+fn lid(f: &FrameState) -> f32 {
+    f.eyes[0].lid
+}
+
+fn reply(mood: ReplyMood) -> Facts {
+    Facts {
+        reply_expression: Some(mood),
+        ..Facts::READY
+    }
 }
 
 /// The channels two frames are compared on.
@@ -117,7 +134,9 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
         ..ready
     };
     let blink = Wake::At(change + Duration::from_millis(3600));
-    let rows: [(Facts, Facts, &str, Channel, f32, f32, Wake); 11] = [
+    // Ready keeps the blink it set when first shown while a reply's mood comes over it.
+    let first_blink = Wake::At(at + Duration::from_millis(3600));
+    let rows: [(Facts, Facts, &str, Channel, f32, f32, Wake); 18] = [
         (ready, listening, "lift", lift, 0.0, 0.025, Wake::Frame),
         (listening, ready, "light", light, 0.55, 0.0, blink),
         (ready, speaking, "mouth", mouth, 0.0, 0.25, Wake::Frame),
@@ -177,9 +196,80 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             Wake::None,
         ),
         (ready, quiet, "opacity", opacity, 1.0, 0.8, Wake::None),
+        (
+            ready,
+            reply(ReplyMood::Happy),
+            "smile",
+            smile,
+            0.0,
+            0.85,
+            first_blink,
+        ),
+        (
+            ready,
+            reply(ReplyMood::Happy),
+            "lift",
+            lift,
+            0.0,
+            0.015,
+            first_blink,
+        ),
+        (
+            ready,
+            reply(ReplyMood::Sad),
+            "droop",
+            droop,
+            0.0,
+            0.6,
+            first_blink,
+        ),
+        (
+            ready,
+            reply(ReplyMood::Sad),
+            "lid",
+            lid,
+            0.0,
+            0.25,
+            first_blink,
+        ),
+        (
+            ready,
+            reply(ReplyMood::Excited),
+            "eye height",
+            eye_height,
+            0.098,
+            0.098 * 1.22,
+            first_blink,
+        ),
+        (
+            ready,
+            reply(ReplyMood::Excited),
+            "eye width",
+            eye_width,
+            0.055,
+            0.055 * 1.12,
+            first_blink,
+        ),
+        (
+            quiet,
+            Facts {
+                reply_expression: Some(ReplyMood::Sad),
+                ..quiet
+            },
+            "droop",
+            droop,
+            0.0,
+            0.6,
+            Wake::None,
+        ),
     ];
     for (from, to, name, channel, before, after, rest) in rows {
-        let what = format!("{:?} to {:?}: {name}", from.mood(at), to.mood(change));
+        let what = format!(
+            "{:?} to {:?} {:?}: {name}",
+            from.mood(at),
+            to.mood(change),
+            to.reply_expression
+        );
         let mut presenter = Presenter::new(from.mood(at), 1);
         let shown = presenter.present(Told::only(from), at, Motion::Full, 0.0);
         assert!((channel(&shown.pose) - before).abs() < 1e-6, "{what}");
@@ -539,4 +629,115 @@ fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
         0.0,
     );
     assert_eq!(later, shown);
+}
+
+#[test]
+fn a_withdrawn_reply_mood_eases_back_to_exactly_the_plain_state() {
+    let at = Instant::now();
+    let happy = reply(ReplyMood::Happy);
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    let mut shown = presenter.present(Told::only(happy), at, Motion::Full, 0.0);
+    for frame in 1..=67_u32 {
+        shown = presenter.present(Told::only(happy), at + FRAME_48 * frame, Motion::Full, 0.0);
+    }
+    assert!((smile(&shown.pose) - 0.85).abs() < 1e-6);
+    // Stop, a new run or the reply's end all tell the facts without it.
+    let gone = at + FRAME_48 * 68;
+    let first = presenter.present(Told::only(Facts::READY), gone, Motion::Full, 0.0);
+    assert_eq!((smile(&first.pose), first.next_wake), (0.85, Wake::Frame));
+    let mut last = first;
+    for frame in 1..=67_u32 {
+        last = presenter.present(
+            Told::only(Facts::READY),
+            gone + FRAME_48 * frame,
+            Motion::Full,
+            0.0,
+        );
+    }
+    let mut plain = Presenter::new(Mood::Ready, 1);
+    plain.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    let expected = plain.present(
+        Told::only(Facts::READY),
+        gone + FRAME_48 * 67,
+        Motion::Full,
+        0.0,
+    );
+    assert_eq!(last, expected);
+}
+
+#[test]
+fn reduced_motion_shows_a_reply_mood_as_its_still_pose_at_once() {
+    let at = Instant::now();
+    let excited = reply(ReplyMood::Excited);
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(Told::only(Facts::READY), at, Motion::Reduced, 0.0);
+    let shown = presenter.present(Told::only(excited), at, Motion::Reduced, 0.0);
+    assert_eq!(
+        (
+            eye_height(&shown.pose),
+            eye_width(&shown.pose),
+            lift(&shown.pose),
+            shown.next_wake
+        ),
+        (0.098 * 1.22, 0.055 * 1.12, 0.03, Wake::None)
+    );
+    let later = presenter.present(
+        Told::only(excited),
+        at + Duration::from_millis(175),
+        Motion::Reduced,
+        0.0,
+    );
+    assert_eq!(later, shown, "no hop under reduced motion");
+}
+
+#[test]
+fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
+    let at = Instant::now();
+    let excited = reply(ReplyMood::Excited);
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    let mut peak = 0.0_f32;
+    let mut last = presenter.present(Told::only(excited), at, Motion::Full, 0.0);
+    for frame in 1..=67_u32 {
+        last = presenter.present(
+            Told::only(excited),
+            at + FRAME_48 * frame,
+            Motion::Full,
+            0.0,
+        );
+        if FRAME_48 * frame < EXCITED_HOPS {
+            assert_eq!(last.next_wake, Wake::Frame, "frame {frame} is mid-hop");
+        }
+        peak = peak.max(lift(&last.pose));
+    }
+    assert!(peak > 0.05, "the hops rise above the held lift: {peak}");
+    assert!((lift(&last.pose) - 0.03).abs() < 1e-6);
+    assert_eq!(
+        last.next_wake,
+        Wake::At(at + Duration::from_millis(3600)),
+        "only Ready's blink is left"
+    );
+    // The hops count as motion, so the surface drift moved through them and now holds.
+    assert!(last.pose.time > 0.0);
+    let held = presenter.present(
+        Told::only(excited),
+        at + Duration::from_secs(3),
+        Motion::Full,
+        0.0,
+    );
+    assert_eq!(held, last);
+}
+
+#[test]
+fn presenting_a_reply_mood_frame_allocates_nothing() {
+    let at = Instant::now();
+    let excited = reply(ReplyMood::Excited);
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    presenter.present(Told::only(excited), at, Motion::Full, 0.0);
+    let (shown, [allocations, _], _) = crate::allocation::usage(|| {
+        presenter.present(Told::only(excited), at + FRAME_48, Motion::Full, 0.0)
+    });
+    assert_eq!((allocations, shown.next_wake), (0, Wake::Frame));
 }

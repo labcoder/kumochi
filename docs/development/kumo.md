@@ -517,6 +517,26 @@ presents are native rows.
 ## Reply expression facts
 
 The shared run reducer can project a reply's [expression](reply-mood.md) alongside Kumo's
-connection, voice and run facts. It is not a status, motion or audio signal. Listening,
-failures and other operational states still have their own presentation. The present
-NativeShell view does not animate the expression.
+connection, voice and run facts. It is not a status or audio signal: the state and its word stay
+what they were. Listening, failures and other operational states still have their own
+presentation, because the reducer projects an expression only over Ready, Quiet or Kumo speaking
+that same reply.
+
+The presenter draws it as one more layer of the state's accent, so it eases in and out at the
+face's rate and lands exactly, like a change of state:
+
+| Mood | Eyes | Move |
+|---|---|---|
+| Happy | Upturned arcs (smile 0.85) | A small lift |
+| Sad | Lids down a quarter and slanted down at the outer corners | Sinks a little |
+| Excited | 12% wider and 22% taller | Two quick hops in 0.7 s, then holds a small lift |
+
+Neutral adds nothing. When the facts drop the expression (the reply's Done window ends, Stop, a
+newer run or any fence the reducer applies), the eyes ease back to the plain state's. Ready keeps
+blinking under a mood. The hops are the only motion a mood adds, and they run the motion clock
+only inside their window; with reduced motion each mood shows its still pose at once. Nothing on
+this path allocates per frame, and the NativeShell view needs no new words: smile, lid, droop and
+the eye sizes already reach `kumo.wgsl`.
+
+NativeShell doesn't feed conversation runs into its reducer yet, so its facts never carry an
+expression outside a fixture; turning that on is the later host activation.
