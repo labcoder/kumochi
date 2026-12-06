@@ -317,6 +317,87 @@ fn say(core: &mut Coordinator, delta: &str) -> Vec<Effect> {
     sent(core, TurnEvent::TextDelta(delta.into()))
 }
 
+#[test]
+fn work_waits_behind_reply_at_each_drawing_wait() {
+    use kumochi_protocol::message::{Tool, Work};
+
+    for legacy in [false, true] {
+        let scratch = Scratch::new("work-waits");
+        let mut store = open(&scratch);
+        let mut core = super::started();
+        let pending = if legacy {
+            super::draw_step(&mut core, R, "step").expect("a step")
+        } else {
+            silent_step_pending(&mut core, &mut store)
+        };
+        assert!(
+            !say(&mut core, "Reply.")
+                .iter()
+                .any(|effect| matches!(effect, Effect::Data(_)))
+        );
+        let note = Work::Note("Note.".into());
+        let call = Work::CallStarted {
+            call: 3,
+            tool: Tool::Draw,
+        };
+        let mut effects = Vec::new();
+        let key = super::engine_key(&core, R);
+        core.work(key, note.clone(), &mut effects);
+        core.work(key, call.clone(), &mut effects);
+        assert!(effects.is_empty(), "legacy={legacy}");
+        let released = if legacy {
+            core.handle(super::ack(0, "step")).expect("legacy ack")
+        } else {
+            commit(&mut core, &mut store, &pending)
+        };
+        let frames: Vec<_> = released
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Data(
+                    frame @ (DataToShell::AssistantText { .. } | DataToShell::Work { .. }),
+                ) => Some(frame),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                DataToShell::AssistantText {
+                    run: R,
+                    delta: "Reply.".into()
+                },
+                DataToShell::Work { run: R, work: note },
+                DataToShell::Work { run: R, work: call },
+            ],
+            "legacy={legacy}"
+        );
+    }
+}
+
+#[test]
+fn work_note_frames_split_at_the_utf8_boundary() {
+    use kumochi_protocol::message::Work;
+
+    let mut core = super::started();
+    let key = super::engine_key(&core, R);
+    let prefix = "x".repeat(super::super::MAX_DELTA - 1);
+    let mut effects = Vec::new();
+    core.work(key, Work::Note(format!("{prefix}é!").into()), &mut effects);
+    assert_eq!(
+        effects,
+        [
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::Note(prefix.into())
+            }),
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::Note("é!".into())
+            }),
+        ]
+    );
+}
+
 /// The text frames, queued segments and speak requests among `effects`, in order.
 fn voiced(effects: &[Effect]) -> Vec<String> {
     effects

@@ -12,6 +12,46 @@ fn bytes(value: &[u8]) -> SecretBytes {
 
 const VALID: &[u8] = br#"{"token":"ghu_fake_test_only_token","refresh":"ghr_fake_test_only_token","expires_at_s":1700028800,"refresh_expires_at_s":1715897600,"refresh_sent":false,"login":"octocat","id":7}"#;
 
+#[test]
+fn copied_v5_github_disconnect_leaves_the_source_connection() {
+    use super::copied::ordinary;
+
+    let (_source, path, service, store) = setup("copied-v5-github");
+    open(&store, &service, &path)
+        .write(Kind::GitHub, &bytes(VALID), None)
+        .unwrap();
+    let (_copy, copy) = fork_dir(&path, "copy-github");
+    let mut copied = ordinary(&store, &service, &copy).unwrap();
+    assert!(matches!(
+        copied.github(Job::Remove {
+            generation: 1,
+            intent: Removal::ExplicitCleanup,
+        }),
+        Reply::Removed {
+            generation: 1,
+            result: Removed::Clean,
+        }
+    ));
+    let stamp = Stamp { generation: 2 };
+    assert!(matches!(
+        copied.github(Job::Load { stamp }),
+        Reply::Loaded {
+            result: Ok(None),
+            ..
+        }
+    ));
+    let Reply::Loaded {
+        result: Ok(Some(source)),
+        ..
+    } = ordinary(&store, &service, &path)
+        .unwrap()
+        .github(Job::Load { stamp })
+    else {
+        panic!("the original GitHub sign-in still loads");
+    };
+    assert_eq!(source.user.login.as_str(), "octocat");
+}
+
 fn open_inline(
     store: &FakeStore,
     service: &str,

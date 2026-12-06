@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::Duration;
 
+use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
@@ -68,6 +69,7 @@ pub(crate) fn on_peek(
     preset: Option<Preset>,
     reveal: Reveal,
     copy: Signal<PeekCopy>,
+    appearance: Signal<AppearanceSettings>,
     publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
@@ -136,7 +138,17 @@ pub(crate) fn on_peek(
         .into_element(),
         when(
             move || place.with(Option::is_some),
-            move || mounted(facts, place, preset, program(), reveal, copy, publish),
+            move || {
+                mounted(
+                    facts,
+                    place,
+                    preset,
+                    (program(), appearance),
+                    reveal,
+                    copy,
+                    publish,
+                )
+            },
         )
         .into_element(),
     ]
@@ -147,7 +159,7 @@ fn mounted(
     facts: Signal<Told>,
     place: Memo<Option<Place>>,
     preset: Option<Preset>,
-    program: Option<Shader>,
+    (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<u64>),
@@ -171,6 +183,10 @@ fn mounted(
     };
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
+    {
+        let stage = Rc::clone(&stage);
+        effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));
+    }
     let begun = stage.borrow_mut().step(first, start);
     let (words, mood) = (signal(begun.words), signal(begun.state));
     let show = move |next: Shown| {

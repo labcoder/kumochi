@@ -26,6 +26,7 @@ mod shortcut;
 mod threads;
 mod tuning;
 mod voice;
+mod work;
 pub use account::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Cleanup, EmailError, MANAGE_USAGE_URL,
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
@@ -60,8 +61,8 @@ pub use scenes::{
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
-    DEFAULT_SHOW_SCREEN, DockEdge, DockPosition, Look, MAX_NAME_CHARS, MaxFrameRate, NameError,
-    NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
+    DEFAULT_SHOW_SCREEN, DockEdge, DockPosition, KumoRate, Look, MAX_NAME_CHARS, MaxFrameRate,
+    NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
@@ -79,6 +80,7 @@ pub use voice::{
     SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
     check_rate,
 };
+pub use work::{CallOutcome, Tool, Work};
 
 /// The most rows one page carries [guess].
 pub const MAX_PAGE_ROWS: usize = 50;
@@ -1280,6 +1282,13 @@ pub enum DataToShell {
     EventsChanged {
         /// The thread.
         thread: ThreadId,
+    },
+    /// Work behind a reply, on the same ordered delivery path.
+    Work {
+        /// The run that observed the work.
+        run: RunId,
+        /// The work, without tool arguments or results.
+        work: Work,
     },
 }
 

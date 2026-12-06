@@ -28,6 +28,10 @@ enum Row {
         at: usize,
         text: String,
     },
+    ToolCall {
+        at: usize,
+        body: String,
+    },
 }
 
 impl ReplyText {
@@ -90,6 +94,23 @@ impl ReplyText {
         (!self.text.is_empty() || !self.rows.is_empty()).then(|| std::mem::take(self))
     }
 
+    pub(super) fn tool_call(&mut self, call: crate::store::ToolCallEvent) {
+        self.rows.push(Row::ToolCall {
+            at: self.text.len() - self.delayed,
+            body: call.body(),
+        });
+    }
+
+    pub(super) fn withdraw_work(&mut self) {
+        self.rows.retain(|row| matches!(row, Row::Narration { .. }));
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_calls(mut self) -> Option<Self> {
+        self.rows.retain(|row| !matches!(row, Row::ToolCall { .. }));
+        (!self.text.is_empty() || !self.rows.is_empty()).then_some(self)
+    }
+
     pub(crate) fn events(&self) -> Vec<NewEvent<'_>> {
         let mut events = Vec::new();
         let mut at = 0;
@@ -107,6 +128,15 @@ impl ReplyText {
                         kind: EventKind::Note,
                         text: Some(text),
                         body: None,
+                    },
+                ),
+                Row::ToolCall { at, body } => (
+                    *at,
+                    *at,
+                    NewEvent {
+                        kind: EventKind::ToolCall,
+                        text: None,
+                        body: Some(body),
                     },
                 ),
             };

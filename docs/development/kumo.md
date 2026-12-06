@@ -447,12 +447,19 @@ flowchart LR
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
   the options are `32` and `48` (the width, 64 without), `day` and `dusk`, `ambient`,
-  `uncapped`, `still` (as reduced motion), `plain` (as a machine whose shaders don't draw) and
+  `still` (as reduced motion), `plain` (as a machine whose shaders don't draw) and
   `solid` (as a person who chose the Solid backdrop, [shell-nsh.md](shell-nsh.md#the-backdrop));
   the last of a repeated kind wins. A preset normally holds its peek open. Add `bar` to show the
   same state without holding the peek; its hover behavior then stays live.
   Any other build refuses the flag as unknown. It exists for captures and measurements of states,
-  sizes and rates that nothing in this shell reaches yet.
+  sizes that nothing in this shell reaches yet. Kumo's rate always comes from the last
+  confirmed Settings view, including while a Gate preset supplies the pose.
+
+Under **Appearance → Kumo frame rate**, Balanced caps Kumo at 60 in focus or 30 when ambient;
+Uncapped steps on every display callback while an animation wants frames. Changing it
+updates the mounted stage's pacing policy without replacing or stepping its presenter. The
+Balanced interval starts at the last admitted callback, even if that callback ran uncapped.
+The existing Ready wake and reduced-motion/settled rules stay in effect.
 
 Measured on Rez (a Gate release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, under the
 measuring lock, 2026-12-03; two 38-second launches a case, the last 30 seconds counted):

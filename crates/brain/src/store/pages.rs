@@ -451,7 +451,7 @@ impl Pages<'_> {
                  t.state = 'live' AS live, min(f.rank) AS score
                  FROM events_fts f JOIN events e ON e.id = f.rowid
                  JOIN threads t ON t.id = e.thread
-                 WHERE events_fts MATCH ?1 AND e.kind <> 'note' GROUP BY t.id
+                 WHERE events_fts MATCH ?1 AND e.kind NOT IN ('note', 'tool_call') GROUP BY t.id
              ),
              anchor AS (
                  SELECT coalesce((SELECT score FROM matches WHERE id = ?2), ?3) AS score
@@ -519,7 +519,8 @@ impl Pages<'_> {
         let mut query = self
             .0
             .prepare(&format!(
-                "SELECT e.id, e.run, e.kind, substr(CAST(e.text AS BLOB), 1, ?4),
+                "SELECT e.id, e.run, e.kind,
+                 CASE WHEN e.kind <> 'tool_call' THEN substr(CAST(e.text AS BLOB), 1, ?4) END,
                  CASE WHEN e.kind = 'scene_step' THEN
                      CASE WHEN octet_length(e.body) <= ?5 THEN CASE WHEN json_valid(e.body)
                          THEN CASE WHEN json_type(e.body, '$.scene') = 'integer'
@@ -530,7 +531,10 @@ impl Pages<'_> {
                              AND b.kind = 'scene_begin' AND b.body IS NOT NULL)
                      END END END
                  END,
-                 CASE WHEN e.kind IN ('draft', 'action') THEN substr(CAST(e.body AS BLOB), 1, 33) END,
+                 CASE
+                   WHEN e.kind IN ('draft', 'action') THEN substr(CAST(e.body AS BLOB), 1, 33)
+                   WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
+                 END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
                  CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END
                  FROM events e
@@ -538,7 +542,7 @@ impl Pages<'_> {
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
              AND e.kind NOT IN ('scene_begin', 'scene_cleared', 'scene_cut', 'revealed',
-                                'output_item', 'tool_result', 'note')
+                                'output_item', 'tool_result')
              ORDER BY e.id {order} LIMIT ?3"
             ))
             .map_err(|_| StoreError::Read)?;
@@ -568,6 +572,8 @@ impl Pages<'_> {
                     let kind = match kind.as_str() {
                         "user" => user_event_kind(row)?,
                         "assistant_text" => PageEventKind::AssistantText,
+                        "note" => PageEventKind::Note,
+                        "tool_call" => tool_call_kind(row)?,
                         "scene_step" => row.get::<_, Option<i64>>(4)?.map_or(
                             PageEventKind::SceneStep,
                             |scene| PageEventKind::NoVisual {
@@ -599,6 +605,22 @@ impl Pages<'_> {
         let next = rows.last().filter(|_| more).map(|row| row.id);
         Ok((rows, next))
     }
+}
+
+fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    let bytes = row.get_ref(5)?.as_blob()?;
+    let shape: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if !shape.is_object() || !shape["tool"].is_string() || !shape["outcome"].is_string() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let call: super::ToolCallEvent =
+        serde_json::from_slice(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(PageEventKind::ToolCall {
+        call: call.call,
+        tool: call.tool,
+        outcome: call.outcome,
+    })
 }
 
 fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {

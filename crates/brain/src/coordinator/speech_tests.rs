@@ -534,7 +534,7 @@ fn a_tool_start_inside_a_text_item_splits_nothing() {
     let mut core = super::spoken();
     say(&mut core, "3.");
     assert_eq!(
-        core.handle(engine(
+        core.handle_without_work(engine(
             super::engine_key(&core, R),
             TurnEvent::ToolCallStarted {
                 call: crate::engines::CallId::new("look").expect("ASCII"),

@@ -96,14 +96,14 @@ failures, and check the exact output of every path.
 
 `cargo xtask live claude-signin` is the early Claude Code sign-in (OSC-122). The dev brain runs
 Claude Code's own login in a console the owner answers, and its sign-in file lands in Kumochi's
-Claude Code folder, under the one exception in `AGENTS.md`. `--disconnect` undoes it: the brain
-signs Claude Code out and deletes that folder.
+Claude Code folder, under the one exception in `AGENTS.md`. `--disconnect` checks local cleanup:
+the brain deletes that folder and rediscovers the installation without invoking provider logout.
 
 It reads the first Connections view and waits through both the placeholder `NotFound` and the
 authoritative `Finding` until discovery settles. If neither is replaced before the discovery
-deadline, it reports `NotFound`. It sends no `FindClaudeCode`: discovery already runs as the
-brain starts, and a Find that lands meanwhile queues a second round, during which the brain
-drops a Connect.
+deadline, it reports `NotFound`. It sends `FindClaudeCode` only for an explicit cleanup retry:
+discovery already runs as the brain starts, and a Find that lands meanwhile queues a second
+round, during which the brain drops a Connect.
 
 - **Ready:** it stops there, so a rerun never opens a console.
 - **Signed out:** it sends `ConnectClaudeCode` and waits for the view to leave `SigningIn`. It
@@ -113,8 +113,8 @@ drops a Connect.
 - **Anything else** (unsupported, turned off, in use, unavailable, a failed start, a
   cleanup pending) is printed and refused at once, with no op sent. A main that ships
   `SIGN_IN = Undecided` ends discovery at `unsupported: sign-in store`, so it stops there.
-- **`--disconnect`** sends `DisconnectClaudeCode` after discovery, so the logout has an install to
-  run. When cleanup already failed, it sends the explicit cleanup retry instead (`FindClaudeCode`
+- **`--disconnect`** sends `DisconnectClaudeCode` after discovery to mark and delete the local
+  folder. When cleanup already failed, it sends the explicit cleanup retry instead (`FindClaudeCode`
   from `CleanupPending`). Only `Disconnecting` acknowledges either request, within 10 s.
   It then waits through cleanup and any follow-up discovery. It succeeds on signed out, not
   found or turned off. `CleanupPending` after admission is failure, not another ongoing wait.
@@ -739,7 +739,7 @@ Every exit through the check's own code, including a stop or an error, runs the 
 | Claude Code's discovery | 30 s from the first view [guess]: one deadline while waiting through `NotFound` and `Finding`, for `--version` and the status call; not derived from the lane's 10 s root-run bound, since teardown and folder checks come on top | reports `NotFound` if discovery has not settled |
 | Claude Code's sign-in settling | 330 s from the answer, one deadline: the lane ends the login at 5 min, then reads the status | sends `Quitting`, which ends the login, and fails |
 | Claude Code's op answers | 10 s from the op, one deadline: Connect's answer is the first view unlike the one before it; Disconnect and its retry require `Disconnecting` | fails, naming the last view |
-| Disconnect's cleanup | 45 s from the answer [guess]: the harness's budget for the logout, the deletion and discovery again; the lane bounds root runs, not teardown or deletion | fails; the brain retries the deletion as it starts |
+| Disconnect's cleanup | 45 s from the answer [guess]: the harness's budget for local deletion and rediscovery; the lane bounds root runs, not teardown or deletion | fails; the brain retries the deletion as it starts |
 | `claude-question`'s copied harness | 12 min [guess], in place of the 8 min above | it's ended, and the run counts at most 3 questions |
 | `claude-question`'s questions | 150 s each [guess]: from the turn to the run's end, from the question's `Done` to the title, and from the turn to the stopped run's first text; the brain bounds a question at 120 s from its bind | fails the step and stops the run |
 | `claude-question`'s stop | 30 s [guess] from `Stop` to `Interrupted` and `RunEnd`, then 15 s [guess] for no `claude.exe` and no launch folder | fails the step |

@@ -20,7 +20,7 @@ fn two_steps() -> String {
 
 fn on(core: &mut Coordinator, run: RunId, event: TurnEvent) -> Vec<Effect> {
     let key = super::super::super::engine_key(core, run);
-    core.handle(Input::Engine { key, event })
+    core.handle_without_work(Input::Engine { key, event })
         .expect("current provider event")
 }
 
@@ -88,7 +88,7 @@ fn commit(core: &mut Coordinator, store: &mut Store, effects: &[Effect]) -> Vec<
         if let Effect::Store(StoreOp::CommitCall(call)) = effect {
             let outcome = store.commit_call(call).expect("durable result");
             out.extend(
-                core.handle(Input::CallCommitted {
+                core.handle_without_work(Input::CallCommitted {
                     key: call.key.clone(),
                     outcome,
                     then: None,

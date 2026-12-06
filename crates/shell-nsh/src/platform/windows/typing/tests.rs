@@ -243,31 +243,47 @@ impl Component for PanelWindow {
     }
 }
 
-struct AppSettings;
+struct AppSettings<const OFFLINE: bool = false>;
 
-impl Component for AppSettings {
+impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use kumochi_protocol::message::KumoRate;
+        use kumochi_shell_core::settings::AppearanceChange;
+
         use crate::platform::erase::{self, Page, Screen};
         let screen = signal(Screen {
             page: Page::Settings,
             opening: Some(1),
             window: 1,
-            appearance_generation: Some(1),
+            appearance_generation: (!OFFLINE).then_some(1),
             ..Screen::default()
         });
+        let settings = Settings {
+            screen,
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        if OFFLINE {
+            settings
+                .appearance
+                .saved
+                .update(|s| s.kumo_rate = KumoRate::Uncapped);
+        }
         erase::content(
             1,
-            Settings {
-                screen,
-                ..Settings::new(crate::platform::shortcut_section)
-            },
+            settings,
             signal(Section::Appearance),
             move |press| {
-                if matches!(press, erase::Press::Appearance { .. }) {
-                    screen.update(|s| s.appearance_error = true);
+                if let erase::Press::Appearance { change, .. } = press {
+                    screen.update(|s| {
+                        if matches!(change, AppearanceChange::KumoRate(_)) {
+                            s.appearance_saving.kumo_rate = true;
+                        } else {
+                            s.appearance_error = true;
+                        }
+                    });
                 }
             },
             |_, _, _| {},
@@ -280,18 +296,7 @@ impl Component for AppSettings {
 #[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
     let (mut core, items) = mount::<AppSettings>();
-    let radio = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.role == AccessibilityRole::Radio
-                    && !props.accessibility.state.selected =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        })
-        .expect("unselected Look radio");
+    let radio = appearance_radio(&items, "Dusk");
     assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
     activate_tab(&mut core, radio);
     let updated = core.commit().expect("the save refusal is shown");
@@ -300,6 +305,81 @@ fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control()
             if props.accessibility.live_region == nsh_core::LiveRegion::Polite
     )));
     assert!(core.listens(radio, EventKind::Press), "same Look control");
+}
+
+fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
+    let text = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+            _ => None,
+        })
+        .expect("radio label");
+    path_from_root(items, text)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(
+                    item, MountItem::ViewProps { id, props }
+                        if id == node && props.accessibility.role == AccessibilityRole::Radio
+                )
+            })
+        })
+        .expect("radio control")
+}
+
+fn rate_radios(items: &[MountItem]) -> (NodeId, NodeId) {
+    (
+        appearance_radio(items, "Balanced (up to 60 FPS)"),
+        appearance_radio(items, "Uncapped"),
+    )
+}
+
+#[test]
+fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
+    let (mut core, mut items) = mount::<AppSettings>();
+    let (balanced, uncapped) = rate_radios(&items);
+    let look = appearance_radio(&items, "Dusk");
+    activate_tab(&mut core, uncapped);
+    items.extend(core.commit().expect("render the pending rate save").items);
+    for (node, selected, disabled) in [
+        (balanced, true, true),
+        (uncapped, false, true),
+        (look, false, false),
+    ] {
+        let props = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => {
+                    Some(&props.accessibility.state)
+                }
+                _ => None,
+            })
+            .expect("mounted radio properties");
+        assert_eq!((props.selected, props.disabled), (selected, disabled));
+    }
+    assert!(items.iter().any(|item| matches!(
+        item, MountItem::Text { text, .. } if text.text == "Saving…"
+    )));
+}
+
+#[test]
+fn an_offline_rate_row_still_draws_its_saved_selection() {
+    let (_, items) = mount::<AppSettings<true>>();
+    let (balanced, uncapped) = rate_radios(&items);
+    let fill = |node| {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == node => Some(style.background_color),
+                _ => None,
+            })
+            .expect("mounted radio fill")
+    };
+    assert_ne!(fill(balanced), fill(uncapped), "Uncapped remains visible");
 }
 
 #[test]

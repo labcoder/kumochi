@@ -341,6 +341,10 @@ impl Coordinator {
                 self.release_reply_text(key, &text, end, effects);
                 continue;
             }
+            if let Effect::DrawingWork { key, work } = effect {
+                self.release_work(key, work, effects);
+                continue;
+            }
             if let Effect::Store(StoreOp::ClearScenes { scenes }) = &effect {
                 for scene in scenes {
                     if !self.clearing.iter().any(|(owed, _)| owed == scene) {

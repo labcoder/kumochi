@@ -51,10 +51,12 @@ available model, choose it in **Settings → General** to keep working.
 ## Sign out
 
 **Sign out…** asks first. **Cancel** or Escape leaves the account alone. Confirming stops
-account use, tries to end its session at OpenAI, and removes its saved sign-in from Windows
-Credential Manager. Tasks aren't deleted. If plan use wasn't available, sign-out also removes
-the app registration; signing in again registers the app anew. Switching to a different
-ChatGPT account isn't supported yet: an ordinary sign-out keeps the registration.
+account use and removes the saved sign-in from this profile. Kumochi only tries to end the
+OpenAI session and delete credentials it can prove belong to the profile. An older profile
+may leave credentials in Windows Credential Manager and the OpenAI session open.
+Tasks aren't deleted. If plan use wasn't available, sign-out also removes the app registration;
+signing in again registers the app anew. Switching to a different ChatGPT account isn't
+supported yet: an ordinary sign-out keeps the registration.
 
 If Credential Manager refuses part of sign-out, the account stays unused and a warning
 remains. **Retry** tries now; the app also tries at each start. If the sign-out couldn't be

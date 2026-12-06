@@ -43,6 +43,7 @@ const SHORTCUT: &str = "shortcut";
 const APPEARANCE: &str = "appearance";
 const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
+const KUMO_RATE: &str = "kumo_rate";
 const VOICE: &str = "voice";
 const TALK_BACK: &str = "talk_back";
 const STT_UNLOAD: &str = "stt_unload";
@@ -459,6 +460,12 @@ impl Config {
                     Value::try_from(backdrop).expect("a backdrop is a string"),
                 );
             }
+            SettingsOp::SetKumoRate(rate) => {
+                appearance_mut(&mut table).insert(
+                    KUMO_RATE.to_owned(),
+                    Value::try_from(rate).expect("a Kumo rate is a string"),
+                );
+            }
             SettingsOp::FinishOnboarding => {
                 table.insert(ONBOARDED.to_owned(), Value::Boolean(true));
                 table.remove(ONBOARDING_FROM);
@@ -680,7 +687,15 @@ fn appearance_of(table: &Table) -> AppearanceSettings {
         .get(BACKDROP)
         .and_then(|value| value.clone().try_into().ok())
         .unwrap_or_default();
-    AppearanceSettings { look, backdrop }
+    let kumo_rate = section
+        .get(KUMO_RATE)
+        .and_then(|value| value.clone().try_into().ok())
+        .unwrap_or_default();
+    AppearanceSettings {
+        look,
+        backdrop,
+        kumo_rate,
+    }
 }
 
 /// Adds `part` to the voice table's `key` list once, starting a list where there's none.
