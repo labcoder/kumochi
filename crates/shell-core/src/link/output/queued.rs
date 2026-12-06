@@ -459,16 +459,16 @@ impl OutputOwner {
             else {
                 return false;
             };
-            let sent = send();
+            let delivered = send();
             preview.stopping = true;
             if let Some(run) = preview.run {
                 let _accepted = owner.stop(run);
             }
-            if !sent {
+            if !delivered {
                 drop(state);
                 self.end(session);
             }
-            sent
+            delivered
         }
     }
 
