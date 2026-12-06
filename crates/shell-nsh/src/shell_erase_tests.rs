@@ -1243,7 +1243,7 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 2);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     let opening = shell.screen.opening.expect("ordinary settings opening");
     for generation in [1, 2] {
         press(
@@ -1380,7 +1380,7 @@ fn a_closed_settings_host_cannot_open_microphone_privacy() {
     let (link, _) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     let opening = shell.screen.opening.unwrap();
     let choose = |shell: &mut Shell, press_value| {
         press(
@@ -1398,7 +1398,7 @@ fn a_closed_settings_host_cannot_open_microphone_privacy() {
     let revision = shell.microphone_view().revision;
     let check = choose(&mut shell, VoicePress::MicrophonePrivacy(revision));
     close(&mut shell);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_ne!(shell.screen.opening, Some(opening));
     shell.microphone_observed(check, Observation::Blocked);
     assert_eq!(
@@ -1430,11 +1430,11 @@ fn a_replacement_settings_host_refreshes_after_an_old_observation() {
             },
         );
     };
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     refresh(&mut shell);
     let old = microphone_check_ticket(&mut shell);
     close(&mut shell);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     refresh(&mut shell);
     shell.microphone_observed(old, Observation::Blocked);
     shell.erase_screen();
@@ -1456,7 +1456,7 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     let opening = shell.screen.opening.unwrap();
     let id = MicrophoneId::new("endpoint-sentinel").unwrap();
     let found = || microphone_found(id.clone());
