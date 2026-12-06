@@ -27,6 +27,15 @@ After the first install, answers are spoken without a restart if nothing was und
 it finished. If the tab says **Restart Kumochi to hear answers**, restart Kumochi before
 expecting spoken replies.
 
+In NativeShell, open **Settings → Voice** from either the tray or the panel. Under **Kumo's voice**,
+**Play** uses the installed voice when Talking back is ready and the speaker isn't busy. It doesn't
+download anything or add to your chat. Choose **Stop** or press Escape in Settings to end it.
+
+The **Microphone** choice is saved to your profile, not applied to the Windows default.
+**System default** removes the saved override. Reopen Voice to refresh the device list. If
+Windows reports a privacy block, the page links to Windows microphone settings. NativeShell
+will use the saved device for speech input once its capture owner is available.
+
 For speech input, the tab lets you keep its model warm or unload it after 15 idle minutes or
 an idle hour. The policy takes effect only after
 its setting is saved and speech input is ready. Active decoding finishes before idle unloading;

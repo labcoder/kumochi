@@ -100,6 +100,11 @@ name! {
     UserName, MAX_NAME_CHARS
 }
 
+name! {
+    /// The saved opaque capture endpoint identifier, with content redacted from diagnostics.
+    MicrophoneId, 1024
+}
+
 /// An edge of the work area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,6 +194,8 @@ pub enum OnboardingStep {
     Language,
     /// The `NativeShell` introduction after choosing a language.
     Greeting,
+    /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
+    Voice,
 }
 
 impl OnboardingStep {
@@ -198,7 +205,8 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Shortcut),
+            Self::Accounts => Some(Self::Voice),
+            Self::Voice => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
             Self::Language => Some(Self::Greeting),
@@ -213,8 +221,9 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Shortcut => 4,
-            Self::Ready => 5,
+            Self::Voice => 4,
+            Self::Shortcut => 5,
+            Self::Ready => 6,
         }
     }
 }
@@ -313,6 +322,8 @@ pub enum SettingsOp {
     SetBackdrop(Backdrop),
     /// Choose how often `NativeShell` can step Kumo while it animates.
     SetKumoRate(KumoRate),
+    /// Choose a profile-local capture endpoint, or follow the system default.
+    SetMicrophone(Option<MicrophoneId>),
     /// Save whether quitting while work is active requires a warning.
     SetWarnOnWorkingQuit(bool),
 }
@@ -383,6 +394,8 @@ pub struct SettingsView {
     pub shortcut: ShortcutView,
     /// How `NativeShell` should look, before applying platform capability.
     pub appearance: AppearanceSettings,
+    /// The saved capture endpoint, independently of its current availability.
+    pub microphone: Option<MicrophoneId>,
     /// Whether the shell warns before quitting while work is active.
     pub warn_on_working_quit: bool,
 }
@@ -496,6 +509,7 @@ mod tests {
             show_screen: crate::message::DEFAULT_SHOW_SCREEN,
             shortcut: crate::message::ShortcutView::Default,
             appearance: crate::message::AppearanceSettings::default(),
+            microphone: None,
             warn_on_working_quit: super::DEFAULT_WARN_ON_WORKING_QUIT,
         }
     }
@@ -558,7 +572,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 0, 0, 1][..],
+                &[0, 0, 0, 0, 0, 1][..],
             ),
             (
                 SettingsView {
@@ -571,11 +585,12 @@ mod tests {
                         backdrop: super::Backdrop::Solid,
                         kumo_rate: super::KumoRate::Uncapped,
                     },
+                    microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24, 1, 1, 1, 0],
+                &[1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0],
             ),
             (
                 SettingsView {
@@ -592,7 +607,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 1],
+                &[2, 2, 0, 0, 0, 1],
             ),
             (
                 SettingsView {
@@ -600,7 +615,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0, 0, 1],
+                &[3, 0, 0, 0, 0, 1],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -634,6 +649,38 @@ mod tests {
     }
 
     #[test]
+    fn microphone_operation_is_append_only_bounded_and_redacted() {
+        use super::{MicrophoneId, NameError, SettingsOp};
+
+        let id = MicrophoneId::new("device-marker").unwrap();
+        let op = SettingsOp::SetMicrophone(Some(id));
+        assert_eq!(
+            postcard::to_allocvec(&op).unwrap(),
+            [&[21, 1, 13][..], b"device-marker"].concat()
+        );
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[21, 0]).unwrap(),
+            SettingsOp::SetMicrophone(None)
+        );
+        assert!(postcard::from_bytes::<SettingsOp>(&[21, 1, 1]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[21, 1, 0]).is_err());
+        assert_eq!(MicrophoneId::new(""), Err(NameError::Empty));
+        assert_eq!(MicrophoneId::new("a\0b"), Err(NameError::NotOneLine));
+        assert_eq!(
+            MicrophoneId::new(&"x".repeat(1024)).unwrap().as_str().len(),
+            1024
+        );
+        assert_eq!(
+            MicrophoneId::new(&"x".repeat(1025)),
+            Err(NameError::TooLong)
+        );
+        assert_eq!(
+            format!("{op:?}"),
+            "SetMicrophone(Some(MicrophoneId(len=13)))"
+        );
+    }
+
+    #[test]
     fn appearance_and_quit_warning_operations_keep_their_tags() {
         for (op, expected) in [
             (SettingsOp::SetLook(super::Look::MatchSystem), [18, 0]),
@@ -643,14 +690,14 @@ mod tests {
             (SettingsOp::SetBackdrop(super::Backdrop::Solid), [19, 1]),
             (SettingsOp::SetKumoRate(super::KumoRate::Balanced), [20, 0]),
             (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
-            (SettingsOp::SetWarnOnWorkingQuit(false), [21, 0]),
-            (SettingsOp::SetWarnOnWorkingQuit(true), [21, 1]),
+            (SettingsOp::SetWarnOnWorkingQuit(false), [22, 0]),
+            (SettingsOp::SetWarnOnWorkingQuit(true), [22, 1]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);
         }
-        assert!(postcard::from_bytes::<SettingsOp>(&[21]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[21, 2]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[22]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[22, 2]).is_err());
     }
 
     #[test]
@@ -689,7 +736,7 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 7]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 8]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
@@ -709,6 +756,7 @@ mod tests {
             ([13, 4], OnboardingStep::Ready),
             ([13, 5], OnboardingStep::Language),
             ([13, 6], OnboardingStep::Greeting),
+            ([13, 7], OnboardingStep::Voice),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);

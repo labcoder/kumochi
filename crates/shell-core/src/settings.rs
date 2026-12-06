@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::fmt;
 
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, DockPosition, ErrorKey, MaxFrameRate, ModelChoice, ModelInfo,
-    NameError, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserError, UserName, VoiceView,
+    AssistantName, ConnectionKind, DockPosition, ErrorKey, MaxFrameRate, MicrophoneId, ModelChoice,
+    ModelInfo, NameError, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserError, UserName,
+    VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -121,6 +122,7 @@ enum Slot {
     Dock(DockPosition),
     Taskbar(TaskbarChoice),
     Shortcut(ShortcutWrite),
+    Microphone,
     SttUnload(SttUnload),
     HoldToTalk(bool),
     TalkBack(bool),
@@ -145,6 +147,7 @@ impl Slot {
             | (Self::Dock(_), Self::Dock(_))
             | (Self::Taskbar(_), Self::Taskbar(_))
             | (Self::Shortcut(_), Self::Shortcut(_))
+            | (Self::Microphone, Self::Microphone)
             | (Self::SttUnload(_), Self::SttUnload(_))
             | (Self::HoldToTalk(_), Self::HoldToTalk(_))
             | (Self::TalkBack(_), Self::TalkBack(_))
@@ -165,6 +168,7 @@ impl Slot {
             | Self::Dock(_)
             | Self::Taskbar(_)
             | Self::Shortcut(_)
+            | Self::Microphone
             | Self::SttUnload(_)
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
@@ -220,6 +224,7 @@ pub struct Settings {
     voice_feedback: [VoiceFeedback; VoicePart::COUNT],
     stt_error: Option<UserError>,
     stt_send_failed: bool,
+    hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: bool,
@@ -381,6 +386,33 @@ impl Settings {
     /// A refusal for an appearance save, not an account or another settings operation.
     pub fn appearance_not_saved(&self) -> bool {
         self.appearance_send_failed || matches!(self.notice_slot, Some(Slot::Appearance(_)))
+    }
+
+    pub fn microphone_saving(&self) -> bool {
+        self.pending.iter().any(|p| p.slot == Slot::Microphone)
+    }
+
+    pub fn microphone_not_saved(&self) -> bool {
+        self.notice_slot == Some(Slot::Microphone)
+    }
+
+    fn send_microphone(
+        &mut self,
+        id: Option<MicrophoneId>,
+        send: impl FnOnce(SettingsOp) -> bool,
+    ) -> bool {
+        if self.microphone_saving() || self.view.as_ref().is_none_or(|v| v.microphone == id) {
+            return false;
+        }
+        if !send(SettingsOp::SetMicrophone(id)) {
+            return false;
+        }
+        self.pending.push_back(Pending {
+            slot: Slot::Microphone,
+            failed: false,
+            reset_draft: false,
+        });
+        true
     }
 
     pub fn appearance_saving(&self) -> AppearanceSaving {
@@ -557,6 +589,7 @@ impl Settings {
                 | Slot::Dock(_)
                 | Slot::Taskbar(_)
                 | Slot::Shortcut(_)
+                | Slot::Microphone
                 | Slot::SttUnload(_)
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
@@ -855,6 +888,7 @@ impl Settings {
         self.voice = None;
         self.voice_feedback = Default::default();
         self.stt_send_failed = false;
+        self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = false;

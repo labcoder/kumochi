@@ -88,6 +88,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Quit) => "quit",
         Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
+        Some(Act::Preview(..)) => "voice preview",
         Some(Act::Waiting) => "waiting",
         Some(Act::Retry(_)) => "retry",
     }
@@ -532,6 +533,7 @@ pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent 
             show_screen: DEFAULT_SHOW_SCREEN,
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
+            microphone: None,
             warn_on_working_quit: true,
         },
         answer: false,
@@ -685,6 +687,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
+            Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
         })
         .collect()
 }

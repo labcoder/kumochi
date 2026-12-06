@@ -14,8 +14,8 @@ use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
-    ErrorKey, MaxFrameRate, OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning,
-    ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
+    ErrorKey, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId, SettingsOp,
+    SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -46,6 +46,7 @@ const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
 const KUMO_RATE: &str = "kumo_rate";
 const VOICE: &str = "voice";
+const MICROPHONE: &str = "microphone";
 const TALK_BACK: &str = "talk_back";
 const STT_UNLOAD: &str = "stt_unload";
 const HOLD_TO_TALK: &str = "hold_to_talk";
@@ -518,6 +519,7 @@ impl Config {
             SettingsOp::SetShortcut(None) => {
                 table.remove(SHORTCUT);
             }
+            SettingsOp::SetMicrophone(id) => set_microphone(&mut table, id),
             SettingsOp::SetTalkBack(on) => {
                 voice_mut(&mut table).insert(TALK_BACK.to_owned(), Value::Boolean(on));
             }
@@ -531,12 +533,7 @@ impl Config {
                 voice_mut(&mut table).insert(SHOW_SCREEN.to_owned(), Value::Boolean(on));
             }
             SettingsOp::SetSttUnload(unload) => {
-                let name = match unload {
-                    SttUnload::Kept => "kept",
-                    SttUnload::After15Min => "15m",
-                    SttUnload::After1Hour => "1h",
-                };
-                voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), Value::String(name.to_owned()));
+                voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
             }
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
@@ -660,6 +657,17 @@ impl Config {
         self.view.shortcut = ShortcutView::Unverified;
         self.unconfirmed = true;
     }
+}
+
+fn stt_unload_value(unload: SttUnload) -> Value {
+    Value::String(
+        match unload {
+            SttUnload::Kept => "kept",
+            SttUnload::After15Min => "15m",
+            SttUnload::After1Hour => "1h",
+        }
+        .to_owned(),
+    )
 }
 
 impl Pending {
@@ -839,6 +847,7 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         show_screen,
         shortcut: shortcut_of(table),
         appearance: appearance_of(table),
+        microphone: microphone_of(table),
         warn_on_working_quit,
     }
 }
@@ -849,6 +858,19 @@ fn stored_bool<const DEFAULT: bool>(table: &Table, key: &str) -> bool {
         Some(Value::Boolean(value)) => *value,
         Some(_) => invalid(key).unwrap_or(DEFAULT),
     }
+}
+
+fn set_microphone(table: &mut Table, id: Option<MicrophoneId>) {
+    let voice = voice_mut(table);
+    if let Some(id) = id {
+        voice.insert(MICROPHONE.to_owned(), Value::String(id.into()));
+    } else {
+        voice.remove(MICROPHONE);
+    }
+}
+
+fn microphone_of(table: &Table) -> Option<MicrophoneId> {
+    MicrophoneId::new(table.get(VOICE)?.as_table()?.get(MICROPHONE)?.as_str()?).ok()
 }
 
 fn shortcut_of(table: &Table) -> ShortcutView {

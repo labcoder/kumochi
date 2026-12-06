@@ -55,6 +55,11 @@ mod tray;
 mod typing;
 #[path = "../typing.rs"]
 pub(super) mod typing_view;
+#[expect(
+    unsafe_code,
+    reason = "reads Windows audio endpoint metadata and hands a fixed privacy URI to the OS"
+)]
+pub(crate) mod voice_devices;
 mod watch;
 
 use std::cell::RefCell;
@@ -212,6 +217,14 @@ impl Component for EmptyApp {
                 link.end(&session);
                 tracing::warn!("ending the connection");
             })),
+            Act::Preview(link, session, command) => {
+                let report = natives.clone();
+                drop(blocking(move || {
+                    let _closed = report.try_send(NativeEvent::PreviewSubmitted(
+                        command.submit(&link, &session),
+                    ));
+                }));
+            }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
         };
@@ -239,6 +252,7 @@ impl Component for EmptyApp {
                     settings.connections.set(next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
+                Next::Microphone(work) => voice_devices::work(&poster, work),
                 Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {
                     shortcut::request(next.route);

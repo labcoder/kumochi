@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{
     AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, KumoRate, Look,
-    MaxFrameRate, ModelSlug, SttUnload,
+    MaxFrameRate, MicrophoneId, ModelSlug, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -27,6 +27,7 @@ pub enum Save {
     SuppressQuitWarning(u64),
     SttUnload(SttUnload),
     Voice(VoiceIntent),
+    Microphone(Option<MicrophoneId>),
     /// Save one choice without changing the other appearance settings.
     Appearance(AppearanceChange),
 }
@@ -137,6 +138,7 @@ impl Settings {
                 }
                 queued
             }
+            Save::Microphone(id) => self.send_microphone(id, send),
             Save::Voice(intent) => {
                 let queued = self.send_voice_setup(
                     intent,

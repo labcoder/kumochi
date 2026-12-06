@@ -169,6 +169,7 @@ fn view() -> ControlToShell {
             show_screen: crate::message::DEFAULT_SHOW_SCREEN,
             shortcut: crate::message::ShortcutView::Default,
             appearance: crate::message::AppearanceSettings::default(),
+            microphone: None,
             warn_on_working_quit: true,
         },
         answer: true,

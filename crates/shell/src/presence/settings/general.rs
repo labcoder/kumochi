@@ -494,6 +494,7 @@ pub(super) mod tests {
             show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
             shortcut: kumochi_protocol::message::ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
+            microphone: None,
             warn_on_working_quit: true,
         }
     }
