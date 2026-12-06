@@ -148,7 +148,7 @@ impl Component for EmptyApp {
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
-        let settings = Settings::new();
+        let settings = Settings::new(super::shortcut_section);
         let appearance = settings.appearance;
         clipboard::watch_expiry(settings, natives.clone());
         let backdrop = theme::backdrop(
@@ -826,7 +826,7 @@ mod tests {
                 0,
                 Settings {
                     screen,
-                    ..Settings::new()
+                    ..Settings::new(super::super::shortcut_section)
                 },
                 |_| {},
                 |_, _, _, _| {},

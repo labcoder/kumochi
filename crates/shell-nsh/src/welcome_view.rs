@@ -117,7 +117,7 @@ pub(super) fn welcome(
                     .into_element(),
                 Welcome::Shortcut => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                    .child(crate::platform::shortcut_section())
+                    .child((settings.shortcut)())
                     .child(
                         view()
                             .gap(|| px(length(Size::GapCard, 6.0)))

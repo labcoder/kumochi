@@ -69,12 +69,6 @@ pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
     windows::shortcut::section().into_element()
 }
 
-#[cfg(not(windows))]
-pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
-    use nsh_core::element::IntoElement as _;
-    nsh_core::element::view().into_element()
-}
-
 /// Off Windows there is no `NativeShell` backend here yet: the brain's 69 for unsupported, before
 /// anything is admitted, opened or logged.
 #[cfg(not(windows))]
