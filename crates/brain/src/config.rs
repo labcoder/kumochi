@@ -437,6 +437,10 @@ impl Config {
     ///
     /// # Errors
     /// [`ConfigError::NoHome`] or [`ConfigError::Unreadable`] when the file can't be written.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps the exhaustive settings transaction and its refusal paths together"
+    )]
     pub(crate) fn stage(&self, op: SettingsOp) -> Result<Pending, ConfigError> {
         let (path, mut table) = self.editable()?;
         match op {
@@ -778,16 +782,9 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
                 .or_else(|| invalid(DOCK_POSITION))
         })
         .unwrap_or_default();
-    let show_in_taskbar = match table.get(SHOW_IN_TASKBAR) {
-        None => false,
-        Some(Value::Boolean(shown)) => *shown,
-        Some(_) => invalid(SHOW_IN_TASKBAR).unwrap_or(false),
-    };
-    let warn_on_working_quit = match table.get(WARN_ON_WORKING_QUIT) {
-        Some(Value::Boolean(enabled)) => *enabled,
-        None => DEFAULT_WARN_ON_WORKING_QUIT,
-        Some(_) => invalid(WARN_ON_WORKING_QUIT).unwrap_or(DEFAULT_WARN_ON_WORKING_QUIT),
-    };
+    let show_in_taskbar = stored_bool::<false>(table, SHOW_IN_TASKBAR);
+    let warn_on_working_quit =
+        stored_bool::<DEFAULT_WARN_ON_WORKING_QUIT>(table, WARN_ON_WORKING_QUIT);
     let voice = match table.get(VOICE) {
         None => None,
         Some(Value::Table(voice)) => Some(voice),
@@ -843,6 +840,14 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         shortcut: shortcut_of(table),
         appearance: appearance_of(table),
         warn_on_working_quit,
+    }
+}
+
+fn stored_bool<const DEFAULT: bool>(table: &Table, key: &str) -> bool {
+    match table.get(key) {
+        None => DEFAULT,
+        Some(Value::Boolean(value)) => *value,
+        Some(_) => invalid(key).unwrap_or(DEFAULT),
     }
 }
 
