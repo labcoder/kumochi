@@ -2601,14 +2601,28 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     assert_eq!(shown(&shell), Some(ReplyMood::Happy));
     let (end, next) = shell.kumo.then.expect("the Done window ends with no event");
     assert!((before + DONE..=after + DONE).contains(&end));
-    assert_eq!(next, Facts { reply_expression: None, ..shell.kumo.facts });
+    assert_eq!(
+        next,
+        Facts {
+            reply_expression: None,
+            ..shell.kumo.facts
+        }
+    );
 
     shell.apply(state(8, Phase::Answering));
-    assert_eq!(shown(&shell), None, "a newer run ends the last reply's mood");
+    assert_eq!(
+        shown(&shell),
+        None,
+        "a newer run ends the last reply's mood"
+    );
     shell.apply(hint(8, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(hint(8, ReplyMood::Neutral));
-    assert_eq!(shown(&shell), None, "a withdrawn mood leaves the eyes plain");
+    assert_eq!(
+        shown(&shell),
+        None,
+        "a withdrawn mood leaves the eyes plain"
+    );
     shell.apply(hint(8, ReplyMood::Excited));
     assert_eq!(shown(&shell), Some(ReplyMood::Excited));
     shell.apply(state(8, Phase::Interrupted));
@@ -2626,5 +2640,9 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     assert_eq!(shown(&shell), None);
-    assert_eq!(pair.granted(), 7 * 17, "every hint on the pair was credited once");
+    assert_eq!(
+        pair.granted(),
+        7 * 17,
+        "every hint on the pair was credited once"
+    );
 }
