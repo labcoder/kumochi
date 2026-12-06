@@ -101,8 +101,9 @@ impl Coordinator {
         let limit = self.tuning.calls;
         let current = self.current(run)?;
         let held = match &event {
-            TurnEvent::ToolCallStarted { .. } => current.gate.calls_tool(),
-            TurnEvent::TextOpened(TextPhase::Commentary) => current.gate.commentary(),
+            TurnEvent::ToolCallStarted { .. } | TurnEvent::TextOpened(TextPhase::FinalAnswer) => {
+                current.gate.calls_tool()
+            }
             _ => None,
         };
         if let Some(held) = held
@@ -130,11 +131,8 @@ impl Coordinator {
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
-            TurnEvent::TextOpened(TextPhase::Commentary) => {}
-            TurnEvent::TextOpened(TextPhase::FinalAnswer) => {
-                current.gate.final_answer();
-                self.release_repair_reply(key, effects)?;
-            }
+            TurnEvent::TextOpened(TextPhase::Commentary) => current.gate.commentary(),
+            TurnEvent::TextOpened(TextPhase::FinalAnswer) => current.gate.final_answer(),
             // A draw the request didn't offer has no effect (D13-H2).
             TurnEvent::ToolCallStarted {
                 call,

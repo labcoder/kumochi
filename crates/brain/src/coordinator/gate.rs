@@ -76,17 +76,16 @@ impl ReplyGate {
         }
     }
 
-    /// A text item labelled as working text opened: after an error, the response is notes from
-    /// here, as a call makes it.
-    pub(super) fn commentary(&mut self) -> Option<Held> {
+    /// A text item labelled as working text opened: after an error, its text is held again, so a
+    /// later call or answer makes it a note and a response that ends here still answers with it.
+    pub(super) fn commentary(&mut self) {
         if self.after_error && matches!(self.response, Response::Reply) {
-            self.response = Response::Notes(super::Paragraph::default());
+            self.response = Response::Held(Held::default());
         }
-        self.calls_tool()
     }
 
-    /// A text item labelled as the answer opened: notes end, and held text is the caller's to
-    /// release as reply.
+    /// A text item labelled as the answer opened, after `calls_tool` made what it held a note:
+    /// the answer's text passes as reply.
     pub(super) fn final_answer(&mut self) {
         if matches!(self.response, Response::Notes(_)) {
             self.response = Response::Reply;

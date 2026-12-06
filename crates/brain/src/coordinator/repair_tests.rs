@@ -689,29 +689,35 @@ fn held_text_consumes_the_existing_run_budget_without_escaping_to_speech() {
     assert_eq!(output(&exceeded).1.len(), 0);
 }
 
-#[test]
-fn a_labelled_response_after_an_error_is_sorted_as_each_item_opens() {
+/// The labelled fixture's events, up to but not including its ending.
+fn labelled_response() -> Vec<TurnEvent> {
     use crate::connections::model::sse::{Progress, Reader};
     use crate::engines::responses::Round;
 
-    let mut core = after_error(probing(&[T]));
+    let (mut reader, mut round) = (Reader::default(), Round::default());
+    let read = reader.feed(
+        include_bytes!("../../fixtures/responses/phase.sse"),
+        &mut |sse| round.event(sse),
+    );
+    assert!(matches!(read, Ok(Progress::Completed)), "whole fixture read");
+    round.take()
+}
+
+fn speaking(mut core: Coordinator) -> Coordinator {
     core.current.as_mut().expect("run").reply = Some(Reply::new(
         R,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
     ));
-    let (mut reader, mut round) = (Reader::default(), Round::default());
+    core
+}
+
+#[test]
+fn after_an_error_a_final_answer_label_makes_earlier_text_a_note_and_answers_at_once() {
+    let mut core = speaking(after_error(probing(&[T])));
     let mut streamed = Vec::new();
-    let read = reader.feed(
-        include_bytes!("../../fixtures/responses/phase.sse"),
-        &mut |sse| round.event(sse),
-    );
-    assert!(
-        matches!(read, Ok(Progress::Completed)),
-        "whole fixture read"
-    );
-    for turn in round.take() {
+    for turn in labelled_response() {
         streamed.extend(event(&mut core, turn));
     }
     assert!(
@@ -719,7 +725,7 @@ fn a_labelled_response_after_an_error_is_sorted_as_each_item_opens() {
             run: R,
             work: Work::Note("The label was too long.".into()),
         })),
-        "commentary is a note as it streams"
+        "the commentary before the answer is a note"
     );
     assert_eq!(
         output(&streamed),
@@ -729,4 +735,29 @@ fn a_labelled_response_after_an_error_is_sorted_as_each_item_opens() {
         ),
         "the answer is shown and spoken before the response ends"
     );
+}
+
+#[test]
+fn labels_leave_a_response_that_follows_no_error_all_reply() {
+    let mut core = speaking(probing(&[T]));
+    let mut streamed = Vec::new();
+    for turn in labelled_response() {
+        streamed.extend(event(&mut core, turn));
+    }
+    assert_eq!(
+        output(&streamed).0,
+        "The label was too long.\n\nThe deadline is Friday."
+    );
+}
+
+#[test]
+fn after_an_error_commentary_that_ends_the_response_is_still_the_reply() {
+    let mut core = speaking(after_error(probing(&[T])));
+    assert_eq!(
+        event(&mut core, TurnEvent::TextOpened(crate::engines::TextPhase::Commentary)),
+        Vec::new()
+    );
+    assert_eq!(phrase(&mut core, "I drew it smaller."), Vec::new());
+    let ended = core.handle(completed(&core)).expect("final response");
+    assert_eq!(output(&ended).0, "I drew it smaller.");
 }
