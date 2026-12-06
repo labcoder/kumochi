@@ -403,6 +403,9 @@ impl Coordinator {
     }
 
     pub(super) fn work(&mut self, key: BuildKey, work: Work, effects: &mut Vec<Effect>) {
+        if self.current_work_attempt(key).is_none() {
+            return;
+        }
         if self.drawing.pending_for(key.run) {
             let output = self.drawing.hold_work(key, work);
             self.drawing_output(output, effects);
@@ -412,7 +415,7 @@ impl Coordinator {
     }
 
     pub(super) fn release_work(&mut self, key: BuildKey, work: Work, effects: &mut Vec<Effect>) {
-        let Some(current) = self.current_attempt(key) else {
+        let Some(current) = self.current_work_attempt(key) else {
             return;
         };
         current.retain_work(&work);
@@ -426,6 +429,14 @@ impl Coordinator {
                 effects.push(Effect::Data(frame));
             }
         }
+    }
+
+    pub(super) fn current_work_attempt(&mut self, key: BuildKey) -> Option<&mut Run> {
+        self.current(key.run).ok().filter(|run| {
+            run.build
+                .as_ref()
+                .is_some_and(|build| build.key() == key && build.work_allowed())
+        })
     }
 
     fn carry_text(current: &mut Run, delta: &str, kind: TextKind, effects: &mut Vec<Effect>) {
@@ -686,6 +697,13 @@ impl Coordinator {
 }
 
 impl Run {
+    pub(super) fn withdraw_work(&mut self) {
+        self.unstored.withdraw_work();
+        for batch in &mut self.held {
+            batch.retain(|frame| !matches!(frame, DataToShell::Work { .. }));
+        }
+    }
+
     /// Orders accepted text with the displayed or retained reply.
     fn order_reply_text(&mut self, delta: &str) -> &'static str {
         let paragraph = self.progress.paragraph.before(delta);
@@ -704,7 +722,15 @@ impl Run {
                             self.progress.paragraph.close();
                         }
                     }
-                    HeldReply::Work(work) => self.retain_work(work),
+                    HeldReply::Work(work)
+                        if self
+                            .build
+                            .as_ref()
+                            .is_some_and(admission::Build::work_allowed) =>
+                    {
+                        self.retain_work(work)
+                    }
+                    HeldReply::Work(_) => {}
                 }
             }
         }

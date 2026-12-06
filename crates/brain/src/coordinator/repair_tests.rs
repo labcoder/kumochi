@@ -245,6 +245,90 @@ fn a_draw_say_alone_does_not_make_a_rejection_a_partial_answer() {
 }
 
 #[test]
+fn deleting_a_source_withdraws_its_work_at_both_drawing_waits_and_on_live_arrival() {
+    fn drawing_wait(core: &mut Coordinator, key: BuildKey) {
+        let output = core.drawing.hold_reply_text(key, "queued text");
+        assert_eq!(output.effects, []);
+    }
+
+    for wait in ["live", "drawing", "step-ack"] {
+        let mut core = probing(&[T]);
+        play(&mut core, called(1));
+        core.handle(completed(&core)).expect("store the error");
+        next_offering(&mut core, 1, &[T, B]);
+        let key = super::super::engine_key(&core, R);
+        let note = "Held repair note.";
+        let mut effects = Vec::new();
+        if wait == "live" {
+            assert_eq!(phrase(&mut core, note), []);
+        } else {
+            if wait == "step-ack" {
+                core.current(R).expect("run").held.push_back(Vec::new());
+            } else {
+                drawing_wait(&mut core, key);
+            }
+            core.work(key, Work::Note(note.into()), &mut effects);
+            assert_eq!(effects, []);
+        }
+        core.handle(Input::Delete {
+            thread: B,
+            after_turns: 1,
+            resend: false,
+        })
+        .expect("delete accepted");
+        let effects = match wait {
+            "live" => {
+                let [start, _] = probe(2, "{}");
+                event(&mut core, start)
+            }
+            "drawing" => {
+                let queued = core
+                    .drawing
+                    .held_reply(key)
+                    .find_map(|held| match held {
+                        crate::drawing::HeldReply::Work(work) => Some(work.clone()),
+                        crate::drawing::HeldReply::Text(_, _) => None,
+                    })
+                    .expect("note entered drawing queue");
+                core.release_work(key, queued, &mut effects);
+                core.drawing_closed(R, crate::drawing::Loss::Drop, &mut effects);
+                effects
+            }
+            "step-ack" => {
+                core.current(R).expect("run").steps = 1;
+                core.handle(super::super::ack(0, "step"))
+                    .expect("step stored")
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Data(DataToShell::Work { .. }))),
+            "wait={wait:?}"
+        );
+        let ended = core
+            .handle(Input::Stop {
+                run: R,
+                revealed: Vec::new(),
+            })
+            .expect("stop");
+        let stored = ended
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::EndRun { text, .. }) => Some(text.as_ref()),
+                _ => None,
+            })
+            .expect("run is stored");
+        assert!(stored.is_none_or(|text| {
+            text.events()
+                .iter()
+                .all(|event| event.kind != EventKind::Note)
+        }));
+    }
+}
+
+#[test]
 fn a_voided_final_response_drops_held_text_and_its_replacement_still_holds() {
     let mut core = probing(&[T]);
     play(&mut core, called(1));

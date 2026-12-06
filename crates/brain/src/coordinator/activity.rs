@@ -116,7 +116,7 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> bool {
         if let Some(work) = self
-            .current_attempt(build)
+            .current_work_attempt(build)
             .and_then(|run| run.activity.start(build, key, name))
         {
             self.work(build, work, effects);
@@ -139,7 +139,7 @@ impl Coordinator {
         let Some(build) = run
             .build
             .as_ref()
-            .filter(|build| build.admitted() && build.voided(build.sources()).is_empty())
+            .filter(|build| build.work_allowed())
             .map(Build::key)
         else {
             return;
@@ -149,7 +149,7 @@ impl Coordinator {
         {
             return;
         }
-        let Some(run) = self.current_attempt(build) else {
+        let Some(run) = self.current_work_attempt(build) else {
             return;
         };
         let Some((at, event)) = run.activity.event(build, key, outcome) else {

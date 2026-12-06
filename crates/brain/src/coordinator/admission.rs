@@ -199,6 +199,14 @@ impl Build {
         &self.sources
     }
 
+    pub(super) fn work_allowed(&self) -> bool {
+        self.admitted
+            && !self
+                .sources
+                .iter()
+                .any(|source| self.exposed.contains(source))
+    }
+
     pub(super) fn private_scenes_for(
         &self,
         recipient: &PictureRecipient,
@@ -345,8 +353,13 @@ impl Coordinator {
     /// A delete was accepted: the current build may have read its thread.
     pub(super) fn expose(&mut self, thread: ThreadId) {
         self.expose_job(thread);
-        if let Some(build) = self.current.as_mut().and_then(|run| run.build.as_mut()) {
+        if let Some(run) = &mut self.current
+            && let Some(build) = &mut run.build
+        {
             build.exposed.insert(thread);
+            if !build.work_allowed() {
+                run.withdraw_work();
+            }
         }
     }
 
@@ -562,6 +575,7 @@ impl Coordinator {
             return;
         };
         current.unstored = super::ReplyText::default();
+        current.withdraw_work();
         current.gate.withdrawn();
         build.admitted = false;
         build.control.0.cancel();

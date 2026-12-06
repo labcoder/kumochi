@@ -101,6 +101,10 @@ impl ReplyText {
         });
     }
 
+    pub(super) fn withdraw_work(&mut self) {
+        self.rows.retain(|row| matches!(row, Row::Narration { .. }));
+    }
+
     #[cfg(test)]
     pub(super) fn without_calls(mut self) -> Option<Self> {
         self.rows.retain(|row| !matches!(row, Row::ToolCall { .. }));
