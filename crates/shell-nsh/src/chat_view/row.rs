@@ -2,20 +2,21 @@
 
 use kumochi_protocol::message::{DeliveryProof, RunId, ThreadId};
 use kumochi_shell_core::runs::Shown;
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Notice, Row, RowKey};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, AccessibilityState, Accessible, Element, Interactive, IntoElement,
-    IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate, View, append_text,
-    cleanup, computed, effect, element_ref, px, relative, signal, text, view, when,
+    AccessibilityRole, AccessibilityState, Accessible, Element, ElementRef, Interactive,
+    IntoElement, IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate, View,
+    append_text, cleanup, computed, effect, element_ref, px, relative, signal, text, view, when,
 };
 
 use super::{Conversation, Input, List};
 use crate::platform::settings_view::{Kind, action, length};
 use crate::ui::theme::{Size, Tone};
+use std::rc::Rc;
 
 pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl IntoElement {
     let c = list.conversation;
@@ -124,6 +125,68 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             list.active_message.set(None);
         }
     });
+    let words = message_text(writing, body, strings, speaker, current, target, row);
+    let mut bubble = view().style_with(move |style| {
+        if current.get() {
+            style
+                .ring(px(2.0))
+                .ring_color(|| theme().ring)
+                .ring_offset(px(2.0))
+        } else {
+            style
+        }
+    });
+    if mine {
+        bubble = bubble
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(|| px(length(Size::RadiusBox, 16.0)))
+            .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
+            .bg(|| {
+                let t = theme();
+                t.color(Tone::Bubble.token()).unwrap_or(t.secondary)
+            });
+    }
+    let mut content = if mine {
+        view().self_end().items_end()
+    } else {
+        view().self_start()
+    }
+    .max_w(relative(0.85))
+    .gap(|| px(length(Size::GapCard, 6.0)))
+    .child(bubble.child(words))
+    .child(cut_caption(
+        move || {
+            writing.map_or_else(
+                || body.is_some_and(|body| body.with(|(_, cut)| *cut)),
+                |live| {
+                    live.c.live.get();
+                    live.read(|shown| shown.is_some_and(|s| s.cut))
+                },
+            )
+        },
+        c,
+    ));
+    if writing.is_some() {
+        content = content.w(relative(0.85));
+    }
+    if let Some(status) = status {
+        content = content.child(caption(status));
+    }
+    view().child(content)
+}
+
+/// The message's own text: its stored body, or the live answer while it writes.
+fn message_text(
+    writing: Option<LiveText>,
+    body: Option<Memo<(SharedString, bool)>>,
+    strings: Rc<Strings>,
+    speaker: String,
+    current: Memo<bool>,
+    target: ElementRef,
+    row: Row,
+) -> impl IntoElement {
+    let mine = matches!(row, Row::Mine(_));
     let focus = signal(0_u64);
     let mut words = writing
         .map_or_else(
@@ -177,7 +240,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         }) = writing
         {
             words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
-            words = words.on_focus(move |_: &()| focus.update(|n| *n = n.wrapping_add(1)));
+            words = words.on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
         }
         words = words.child(
             view()
@@ -187,51 +250,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 .bg(|| theme().primary),
         );
     }
-    let mut bubble = view().style_with(move |style| {
-        if current.get() {
-            style
-                .ring(px(2.0))
-                .ring_color(|| theme().ring)
-                .ring_offset(px(2.0))
-        } else {
-            style
-        }
-    });
-    if mine {
-        bubble = bubble
-            .px(px(14.0))
-            .py(px(8.0))
-            .rounded(|| px(length(Size::RadiusBox, 16.0)))
-            .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
-            .bg(|| {
-                let t = theme();
-                t.color(Tone::Bubble.token()).unwrap_or(t.secondary)
-            });
-    }
-    let mut content = if mine {
-        view().self_end().items_end()
-    } else {
-        view().self_start()
-    }
-    .max_w(relative(0.85))
-    .gap(|| px(length(Size::GapCard, 6.0)))
-    .child(bubble.child(words))
-    .child(cut_caption(
-        move || {
-            writing.map_or_else(
-                || body.is_some_and(|body| body.with(|(_, cut)| *cut)),
-                |live| {
-                    live.c.live.get();
-                    live.read(|shown| shown.is_some_and(|s| s.cut))
-                },
-            )
-        },
-        c,
-    ));
-    if let Some(status) = status {
-        content = content.child(caption(status));
-    }
-    view().child(content)
+    words
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {

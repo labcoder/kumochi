@@ -812,7 +812,7 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
             .is_some_and(|name| name.ends_with(body))
     };
     assert!(named(&mounted, "First reply"));
-    let first = mounted.text[&id].clone();
+    let first = Arc::clone(&mounted.text[&id]);
     append(&mut mounted, " 🙂");
     assert_eq!(&mounted.text[&id].text, "First reply 🙂\u{fffc}");
     assert_eq!(&first.text, "First reply\u{fffc}");
@@ -829,6 +829,48 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
     );
     mounted.flush(Frames::Hold);
     assert!(named(&mounted, "First reply 🙂 immediately"));
+}
+
+#[test]
+fn a_writing_reply_keeps_one_width_while_it_grows() {
+    let mut mounted = Mounted::new(0);
+    let run = RunId(7);
+    let width = |mounted: &mut Mounted, delta: &'static str| {
+        mounted.chat.fixture_update(|_, runs| {
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: delta.into(),
+                },
+                1,
+            );
+        });
+        mounted.change(Change::Publish);
+        let id = mounted
+            .props
+            .iter()
+            .find_map(|(&id, p)| {
+                p.native_id
+                    .as_deref()
+                    .filter(|tag| tag.starts_with("nsh:append:"))
+                    .map(|_| id)
+            })
+            .expect("the live text is mounted");
+        mounted
+            .core
+            .measure(id)
+            .expect("live text frame")
+            .frame
+            .size
+            .width
+    };
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    // A retained preparation is reused only at the width it was laid out at.
+    let short = width(&mut mounted, "Hi");
+    assert_eq!(width(&mut mounted, "\n- a longer second line"), short);
 }
 
 #[test]

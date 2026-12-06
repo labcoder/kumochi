@@ -1342,8 +1342,12 @@ Each append copies only the new suffix into that node. The core keeps at most th
 attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
 mounted text immutable. Rebinding, replacement, style or attachment changes rebuild
 normally. If the platform has not released any of the snapshots, publishing makes a
-full copy rather than waiting on the platform. The text engine may reuse the last
-prepared revision; unsupported widths or shaping cases still take the full path.
+full copy rather than waiting on the platform. On Windows the text engine keeps the
+reply's settled lines and typesets again only its last few; each cut it settles is first
+checked against a standalone layout of the same text. Right-to-left text, bidi controls,
+a new width or a replacement take the full path. Reuse needs the text measured and laid
+out at one width, so while it writes the reply row is 85% of the list wide instead of
+shrinking to its text.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer.
