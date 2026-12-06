@@ -2638,21 +2638,21 @@ impl Link {
                     {
                         shared.output.end(generation);
                     } else if plain {
-                        shared.output.watch_preview_end(generation, |notice| {
-                            let event = match notice {
-                                output::PreviewNotice::Completed(request, state) => {
-                                    LinkEvent::VoicePreview {
+                        shared
+                            .output
+                            .watch_preview_end(generation, |notice| match notice {
+                                output::PreviewNotice::Completed(request, state) => events
+                                    .try_send(LinkEvent::VoicePreview {
                                         generation,
                                         request,
                                         state,
-                                    }
-                                }
-                                output::PreviewNotice::Ready => {
-                                    LinkEvent::VoicePreviewReady { generation }
-                                }
-                            };
-                            events.try_send(event).is_ok()
-                        });
+                                    })
+                                    .is_ok(),
+                                output::PreviewNotice::Ready => !matches!(
+                                    events.try_send(LinkEvent::VoicePreviewReady { generation }),
+                                    Err(async_channel::TrySendError::Closed(_))
+                                ),
+                            });
                     }
                 })?;
             }

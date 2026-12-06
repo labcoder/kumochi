@@ -144,6 +144,7 @@ pub(crate) struct PreviewCommand {
     action: VoicePreviewAction,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct PreviewReceipt {
     generation: u64,
     command: PreviewCommand,
