@@ -56,10 +56,11 @@ static NO_LABELS: [String; 9] = [const { String::new() }; 9];
 fn enabled() -> TrayMenu<'static> {
     TrayMenu {
         open: None,
+        open_window: None,
         settings: None,
         position_menu: "",
         positions: &NO_LABELS,
-        retry: "",
+        retry: Some(""),
         quit: "",
         position: 0,
         retry_enabled: true,
@@ -229,6 +230,22 @@ fn open_is_a_pick_only_when_the_menu_offers_it() {
     };
     assert_eq!(picked(&menu, 12), Some(TrayPick::Open));
     assert_eq!(picked(&menu, 13), None, "past the last command");
+}
+
+#[test]
+fn window_open_and_retry_need_their_visible_menu_items() {
+    let menu = TrayMenu {
+        open_window: Some("Open as window"),
+        retry: None,
+        ..enabled()
+    };
+    assert_eq!(
+        picked(&menu, OPEN_WINDOW_COMMAND),
+        Some(TrayPick::OpenWindow)
+    );
+    assert_eq!(picked(&enabled(), OPEN_WINDOW_COMMAND), None);
+    assert_eq!(picked(&menu, RETRY_COMMAND), None);
+    assert_eq!(picked(&enabled(), RETRY_COMMAND), Some(TrayPick::Retry));
 }
 
 #[test]

@@ -30,6 +30,45 @@ fn saved(path: &std::path::Path) -> toml::Table {
 }
 
 #[test]
+fn working_quit_warning_defaults_on_and_round_trips_both_choices() {
+    let scratch = Scratch::new("config-working-quit");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    std::fs::write(&path, "future_key = 7\n").expect("seeded");
+    let mut config = load();
+    assert!(config.view().warn_on_working_quit);
+
+    for enabled in [false, true] {
+        apply(&mut config, SettingsOp::SetWarnOnWorkingQuit(enabled));
+        assert_eq!(config.view().warn_on_working_quit, enabled);
+        assert_eq!(load().view().warn_on_working_quit, enabled);
+        let table = saved(&path);
+        assert_eq!(table["warn_on_working_quit"].as_bool(), Some(enabled));
+        assert_eq!(table["future_key"].as_integer(), Some(7));
+    }
+    std::fs::write(&path, "warn_on_working_quit = \"false\"\n").expect("seeded");
+    assert!(load().view().warn_on_working_quit);
+}
+
+#[test]
+fn an_unconfirmed_working_quit_opt_out_leaves_the_warning_on_until_restart() {
+    let scratch = Scratch::new("config-unconfirmed-working-quit");
+    let dir = dir(&scratch);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    let mut config = load();
+    let pending = config
+        .stage(SettingsOp::SetWarnOnWorkingQuit(false))
+        .expect("staged");
+    pending
+        .write()
+        .expect("a replacement can have reached disk");
+    config.unconfirmed(pending);
+    assert!(config.view().warn_on_working_quit);
+    assert!(!load().view().warn_on_working_quit);
+}
+
+#[test]
 fn shortcut_storage_is_optional_checked_and_downgrade_safe() {
     let scratch = Scratch::new("config-shortcut");
     let dir = dir(&scratch);

@@ -44,6 +44,7 @@ mod dock_view;
 mod fullscreen;
 mod keys;
 mod popout;
+mod quit_question;
 pub(super) mod shortcut;
 mod surface_view;
 #[cfg_attr(
@@ -172,6 +173,7 @@ impl Component for EmptyApp {
             shared_view,
         );
         let popout = popout::Popout::new(root, natives.clone(), shared_view, mood, settings);
+        let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -249,6 +251,7 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();

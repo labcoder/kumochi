@@ -13,9 +13,9 @@ use crate::platform::{SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AppearanceSettings, AssistantName, DockPosition, ErrorKey, MaxFrameRate,
-    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
+    ErrorKey, MaxFrameRate, OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning,
+    ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -39,6 +39,7 @@ const DEFAULT_ACCOUNT: &str = "default_account";
 const DEFAULT_REPO: &str = "default_repo";
 const DOCK_POSITION: &str = "dock_position";
 const SHOW_IN_TASKBAR: &str = "show_in_taskbar";
+const WARN_ON_WORKING_QUIT: &str = "warn_on_working_quit";
 const SHORTCUT: &str = "shortcut";
 const APPEARANCE: &str = "appearance";
 const LOOK: &str = "look";
@@ -502,6 +503,9 @@ impl Config {
             SettingsOp::SetTaskbar(shown) => {
                 table.insert(SHOW_IN_TASKBAR.to_owned(), Value::Boolean(shown));
             }
+            SettingsOp::SetWarnOnWorkingQuit(enabled) => {
+                table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
+            }
             SettingsOp::SetShortcut(Some(chord)) => {
                 let value =
                     Value::try_from(chord).expect("a shortcut is a table of small integers");
@@ -639,12 +643,14 @@ impl Config {
     }
 
     /// A write whose outcome isn't known: its change may be what the file now holds, so it's
-    /// taken, with the screen kept off and appearance unchanged, and nothing more is written
-    /// until a restart.
+    /// taken, with the screen kept off and appearance and quit warning unchanged. Nothing more
+    /// is written until a restart.
     pub(crate) fn unconfirmed(&mut self, pending: Pending) {
-        let confirmed = self.view.appearance;
+        let appearance = self.view.appearance;
+        let warn_on_working_quit = self.view.warn_on_working_quit;
         self.commit(pending);
-        self.view.appearance = confirmed;
+        self.view.appearance = appearance;
+        self.view.warn_on_working_quit = warn_on_working_quit;
         self.view.screen_holds = false;
         self.view.show_screen = false;
         self.view.shortcut = ShortcutView::Unverified;
@@ -777,6 +783,11 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         Some(Value::Boolean(shown)) => *shown,
         Some(_) => invalid(SHOW_IN_TASKBAR).unwrap_or(false),
     };
+    let warn_on_working_quit = match table.get(WARN_ON_WORKING_QUIT) {
+        Some(Value::Boolean(enabled)) => *enabled,
+        None => DEFAULT_WARN_ON_WORKING_QUIT,
+        Some(_) => invalid(WARN_ON_WORKING_QUIT).unwrap_or(DEFAULT_WARN_ON_WORKING_QUIT),
+    };
     let voice = match table.get(VOICE) {
         None => None,
         Some(Value::Table(voice)) => Some(voice),
@@ -831,6 +842,7 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         show_screen,
         shortcut: shortcut_of(table),
         appearance: appearance_of(table),
+        warn_on_working_quit,
     }
 }
 

@@ -411,6 +411,7 @@ pub(super) fn settings_view() -> kumochi_protocol::message::SettingsView {
         show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
+        warn_on_working_quit: true,
     }
 }
 

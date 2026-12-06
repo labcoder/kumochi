@@ -7,7 +7,8 @@ use kumochi_protocol::message::{
 use kumochi_protocol::voice::VoicePart;
 
 use super::{
-    Field, Settings, SettingsOp, SettingsView, TaskbarChoice, Update, VoiceAction, VoiceIntent,
+    Field, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update, VoiceAction,
+    VoiceIntent,
 };
 use crate::link::{LinkHandle, Session, output::Denied};
 use crate::strings::Text;
@@ -23,6 +24,7 @@ pub enum Save {
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
+    SuppressQuitWarning(u64),
     SttUnload(SttUnload),
     Voice(VoiceIntent),
     /// Save one choice without changing the other appearance settings.
@@ -124,6 +126,17 @@ impl Settings {
                 self.send_show_screen(on, send)
             }
             Save::SttUnload(policy) => self.send_stt_unload(policy, send),
+            Save::SuppressQuitWarning(request) => {
+                let queued = send(SettingsOp::SetWarnOnWorkingQuit(false));
+                if queued {
+                    self.pending.push_back(Pending {
+                        slot: Slot::QuitWarning(request),
+                        failed: false,
+                        reset_draft: false,
+                    });
+                }
+                queued
+            }
             Save::Voice(intent) => {
                 let queued = self.send_voice_setup(
                     intent,

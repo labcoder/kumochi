@@ -186,7 +186,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         });
         assert_eq!(shell.screen.welcome.notice, expected);
         let welcome_window = shell.screen.window;
-        pick(&mut shell, Pick::Settings);
+        open_app_settings(&mut shell);
         shell.apply(LinkEvent::State(LinkState::Reconnecting));
         welcome_input(&mut shell, 2, WelcomeInput::Continue);
         assert_eq!(shell.screen.welcome.notice, expected);
@@ -519,6 +519,11 @@ fn unshown(shell: &mut Shell) {
     press(shell, Press::Unshown { window });
 }
 
+fn open_app_settings(shell: &mut Shell) {
+    shell.open_settings(None);
+    shell.erase_screen();
+}
+
 fn pick(shell: &mut Shell, pick: Pick) {
     shell.native(NativeEvent::Picked(pick), Instant::now());
     shell.erase_screen();
@@ -564,7 +569,7 @@ fn erase_is_off_in_the_shipped_shell() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(shell.screen.page, Page::Settings);
     assert!(!shell.screen.offered, "the final button shows disabled");
     sent(&heard);
@@ -585,7 +590,7 @@ fn one_confirmation_per_opening_with_its_choice() {
     let mut shell = Shell::new(link);
     shell.consent = Consent::On;
     connect(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(shell.screen.opening, Some(1));
     press(&mut shell, confirm(1, true));
     assert_eq!(shell.screen.opening, Some(2), "spent, though not sent");
@@ -597,7 +602,7 @@ fn one_confirmation_per_opening_with_its_choice() {
     assert_eq!(sent(&heard), [], "that opening's press was spent");
     close(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(shell.screen.opening, Some(3));
     press(&mut shell, confirm(2, true));
     assert_eq!(sent(&heard), [], "a press from before the close");
@@ -666,7 +671,7 @@ fn restarting_tells_the_window_before_it_ends() {
     let (link, _heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     shell.owed.clear();
     assert!(
         shell
@@ -698,7 +703,7 @@ fn placed_with_settings(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     )
     .expect("desktop fits");
     shell.native(NativeEvent::DockPlaced(Some(geometry)), now);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     shell.owed.clear();
     (shell, heard)
 }
@@ -1002,7 +1007,7 @@ fn a_page_no_window_shows_never_waits() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     unshown(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
     assert_eq!(shell.opening, None);
@@ -1034,10 +1039,10 @@ fn a_page_no_window_shows_never_waits() {
 fn a_press_about_an_earlier_window_changes_nothing() {
     let mut shell = Shell::new(LinkHandle::detached());
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(shell.screen.window, 1);
     close(&mut shell);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(shell.screen.window, 2);
     let opening = shell.screen.opening;
     press(&mut shell, Press::Unshown { window: 1 });
@@ -1162,7 +1167,7 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     let opening = shell.screen.opening.unwrap();
     press(
         &mut shell,
@@ -1234,7 +1239,7 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     let opening = shell.screen.opening.unwrap();
     shell.owed.clear();
     press(
@@ -1307,7 +1312,7 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         "a maintenance connection's settings place no dock"
     );
     close(&mut shell);
-    pick(&mut shell, Pick::Settings);
+    open_app_settings(&mut shell);
     assert_eq!(
         shell.screen.page,
         Page::Maintenance,

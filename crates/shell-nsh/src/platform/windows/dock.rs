@@ -23,6 +23,7 @@ use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
+use crate::platform::shell::tray::{Reply as TrayReply, Ticket as TrayTicket};
 use crate::platform::shell::{DockGeometry, DockPicture, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
@@ -101,7 +102,7 @@ impl DockUi {
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
-            let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
+            let (tray, keys) = (Rc::clone(&tray), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
                 display.message(message);
                 if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
@@ -119,7 +120,7 @@ impl DockUi {
                 if message == WM_NCDESTROY {
                     binding::tell(NativeEvent::Destroyed(surface));
                 }
-                tray.on_message(message, wparam, lparam, &destroyed)
+                tray.on_message(message, wparam, lparam)
             })
         };
         let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages, move |failure| {
@@ -584,6 +585,19 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
         .is_some_and(|ui| ui.tray.offer(id) && !ui.destroyed.get());
     DOCK.set(held);
     Some(shown)
+}
+
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> Option<TrayReply> {
+    if busy() {
+        return None;
+    }
+    let held = DOCK.take();
+    let menu = held
+        .as_ref()
+        .map(|ui| (Rc::clone(&ui.tray), Rc::clone(&ui.destroyed)));
+    DOCK.set(held);
+    let pick = menu.and_then(|(tray, destroyed)| tray.show_menu(at, &destroyed));
+    Some(TrayReply::MenuClosed(ticket, pick))
 }
 
 /// The marker's window went, and the dock with it: its proxy goes too, now or as the open turn

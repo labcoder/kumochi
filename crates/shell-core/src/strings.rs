@@ -46,6 +46,12 @@ texts! {
     Retry => "action-retry",
     Stop => "action-stop",
     Quit => "action-quit",
+    QuitApp => "action-quit-app",
+    QuitQuestion => "quit-question",
+    QuitWorking => "quit-working",
+    QuitSuppress => "quit-suppress",
+    QuitCancel => "quit-cancel",
+    QuitSaveFailed => "quit-save-failed",
     OpenApp => "action-open-app",
     Chat => "action-chat",
 

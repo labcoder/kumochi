@@ -691,6 +691,10 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  `SettingsOp::SetWarnOnWorkingQuit` appends tag 21. The confirmed preference follows appearance
+  in `SettingsView`, before the existing `Settings.answer` bit in that envelope. The positional
+  view travels only between matching builds. The settings-family recording entries remain
+  name and length only, so old KTAP v2 recordings need no payload conversion.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

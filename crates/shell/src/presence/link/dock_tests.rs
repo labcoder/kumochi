@@ -48,6 +48,7 @@ fn dock_refusal_replaces_its_placement_before_the_link_drops(cx: &mut TestAppCon
                             show_screen: DEFAULT_SHOW_SCREEN,
                             shortcut: kumochi_protocol::message::ShortcutView::Default,
                             appearance: kumochi_protocol::message::AppearanceSettings::default(),
+                            warn_on_working_quit: true,
                         },
                         answer: false,
                     }]),

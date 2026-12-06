@@ -39,6 +39,7 @@ pub(super) const MARKER: &str = "shell/marker";
 /// The typing panel's marker, which its content mounts.
 pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
 pub(super) const WINDOW_MARKER: &str = "shell/window-marker";
+pub(super) const QUIT_MARKER: &str = "shell/quit-marker";
 
 /// The panel marker's one prop: `true` once its parent is the panel.
 pub(super) const ADOPTED: &str = "adopted";
@@ -69,6 +70,7 @@ pub(super) enum Kind {
     Dock,
     Panel,
     Window,
+    Quit,
 }
 
 thread_local! {
@@ -76,12 +78,14 @@ thread_local! {
     /// The typing panel's marker, from its making until its Rust owner drops.
     static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<Life>> = const { Cell::new(None) };
+    static QUIT: Cell<Option<Life>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
     /// Each marker's destruction witness, a new one for each marker.
     static DOCK_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
     static WINDOW_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+    static QUIT_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
 /// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
@@ -93,6 +97,7 @@ fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
         Kind::Dock => &DOCK_GONE,
         Kind::Panel => &PANEL_GONE,
         Kind::Window => &WINDOW_GONE,
+        Kind::Quit => &QUIT_GONE,
     }
 }
 
@@ -103,6 +108,8 @@ pub(super) fn witnessed(kind: Kind) -> Option<(HWND, Rc<Cell<bool>>)> {
         Kind::Dock => dock(),
         Kind::Panel => panel(),
         Kind::Window => panel_like(Kind::Window).filter(|window| Some(*window) != panel()),
+        Kind::Quit => panel_like(Kind::Quit)
+            .filter(|&window| Some(window) != panel() && Some(window) != panel_like(Kind::Window)),
     }?;
     Some((window, witness(kind).with_borrow(Rc::clone)))
 }
@@ -113,15 +120,17 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
         Kind::Dock => &LIFE,
         Kind::Panel => &PANEL,
         Kind::Window => &WINDOW,
+        Kind::Quit => &QUIT,
     }
 }
 
-/// Registers both markers with the app's native components.
+/// Registers the window markers with the app's native components.
 pub(super) fn register(components: &Components) {
     for (name, kind) in [
         (MARKER, Kind::Dock),
         (PANEL_MARKER, Kind::Panel),
         (WINDOW_MARKER, Kind::Window),
+        (QUIT_MARKER, Kind::Quit),
     ] {
         components.register(name, Rc::new(move |_| Box::new(Marker::new(kind))));
     }
@@ -147,6 +156,10 @@ pub(super) fn panel() -> Option<HWND> {
 
 pub(super) fn popout_hidden() -> bool {
     witnessed(Kind::Window).is_some_and(|(window, _)| !presence::shown(window))
+}
+
+pub(super) fn quit_hidden() -> bool {
+    witnessed(Kind::Quit).is_some_and(|(window, _)| !presence::shown(window))
 }
 
 pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
@@ -536,7 +549,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         }));
     }
     if message == WM_NCDESTROY {
-        for kind in [Kind::Panel, Kind::Window] {
+        for kind in [Kind::Panel, Kind::Window, Kind::Quit] {
             let current = life(kind);
             if let Some(life) = current.get().filter(|entry| entry.window == Some(hwnd)) {
                 witness(kind).with_borrow(|gone| gone.set(true));
