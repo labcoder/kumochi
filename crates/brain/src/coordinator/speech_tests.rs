@@ -1,6 +1,8 @@
 //! A spoken run through the coordinator: draining to `Done`, the stall timer, revokes and the
 //! quiet barrier.
 
+use std::collections::BTreeSet;
+
 use kumochi_protocol::message::{
     ControlToShell, Cursor, DataToShell, Narration, OutputGeneration, Phase, RunId, SegmentId,
     SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, StepRef,
@@ -141,9 +143,14 @@ fn reply_frames(effects: Vec<Effect>) -> Vec<DataToShell> {
         .collect()
 }
 
-fn speech_hint(spoken: bool) -> DataToShell {
-    DataToShell::ReplySpeech { run: R, spoken }
-}
+const START_HINT: DataToShell = DataToShell::ReplySpeech {
+    run: R,
+    spoken: true,
+};
+const STOP_HINT: DataToShell = DataToShell::ReplySpeech {
+    run: R,
+    spoken: false,
+};
 
 fn range_hint(segment: u32, text_end: u32) -> DataToShell {
     DataToShell::ReplySegment {
@@ -160,7 +167,7 @@ fn speech_hints_order_multibyte_text_and_a_held_paragraph_before_its_segment() {
     assert_eq!(
         first,
         [
-            speech_hint(true),
+            START_HINT,
             DataToShell::AssistantText {
                 run: R,
                 delta: "Élan. ".into()
@@ -205,7 +212,7 @@ fn run_synthesis_failure_ends_hints_without_dropping_the_audio_final() {
     core.handle(tts(Synthesized::Audio(vec![3; 5]))).unwrap();
     let effects = core.handle(tts(Synthesized::Failed { run: true })).unwrap();
     assert!(effects.contains(&pcm(1, 0, Some(5))));
-    assert_eq!(reply_frames(effects), [speech_hint(false)]);
+    assert_eq!(reply_frames(effects), [STOP_HINT]);
     assert_eq!(
         reply_frames(say(&mut core, "Later. ")),
         [DataToShell::AssistantText {
@@ -221,7 +228,7 @@ fn reaching_the_segment_cap_ends_hints_after_the_last_queued_range() {
     let body = "Hi. ".repeat(257);
     let frames = reply_frames(say(&mut core, &body));
     assert_eq!(frames.len(), 515);
-    assert_eq!(frames[0], speech_hint(true));
+    assert_eq!(frames[0], START_HINT);
     assert_eq!(
         frames[1],
         DataToShell::AssistantText {
@@ -230,7 +237,7 @@ fn reaching_the_segment_cap_ends_hints_after_the_last_queued_range() {
         }
     );
     assert_eq!(frames[512], range_hint(255, 1023));
-    assert_eq!(frames[514], speech_hint(false));
+    assert_eq!(frames[514], STOP_HINT);
     assert_eq!(
         reply_frames(say(&mut core, "Still text. ")),
         [DataToShell::AssistantText {
@@ -253,7 +260,8 @@ fn a_withdrawn_delivered_prefix_keeps_live_ranges_but_not_the_stored_heard_point
             core.current(R).unwrap().unstored.accept(prefix);
         }
         let mut effects = Vec::new();
-        core.rebuild(key, &Default::default(), &Default::default(), &mut effects);
+        let none = BTreeSet::new();
+        core.rebuild(key, &none, &none, &mut effects);
         let build = effects
             .iter()
             .find_map(|effect| match effect {
