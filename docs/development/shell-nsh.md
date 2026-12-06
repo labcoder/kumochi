@@ -766,6 +766,10 @@ nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates from either host update the shared view without moving the foreground.
 
+`surface_view::Mount` composes the typing view and owns its per-mount focus targets. The
+panel supplies the draft and accepts actions for its current activated opening; the shared
+view does not own native placement or foreground admission.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the

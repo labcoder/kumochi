@@ -25,7 +25,7 @@ use nsh_core::element::{
     element_ref, native, point, px, signal, size, stored, view,
 };
 
-use super::{binding, dock, typing_view};
+use super::{binding, dock, surface_view::Header, typing_view};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
@@ -47,7 +47,6 @@ mod shape;
 mod transient;
 
 use fit::{Fit, Fitted};
-use header::Header;
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
 use serving::{Location, confirm_field, departure, ensure_shape, frame, hide, show};
 
@@ -383,7 +382,9 @@ impl Panel {
     fn discard(&self) {
         self.window_life.set(None);
         self.field.set(None);
-        self.header.set(None);
+        if let Some(header) = self.header.take() {
+            header.admitted.set(false);
+        }
         self.window.take().iter().for_each(WindowRef::close);
     }
 
