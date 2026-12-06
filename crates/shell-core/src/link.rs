@@ -180,6 +180,9 @@ pub enum LinkEvent {
         request: u32,
         state: VoicePreviewState,
     },
+    VoicePreviewReady {
+        generation: u64,
+    },
     Connections {
         generation: u64,
         view: ConnectionsView,
@@ -1724,8 +1727,14 @@ impl LinkHandle {
     }
 
     /// Whether the ordinary queued output can admit a Settings audition without cutting other work.
-    pub fn voice_preview_available(&self, session: &Session) -> bool {
-        session.open() && self.shared.output.try_preview_ready(session.generation)
+    ///
+    /// # Errors
+    /// `Busy` while another owner holds the snapshot lock.
+    pub fn voice_preview_available(&self, session: &Session) -> Result<bool, output::Denied> {
+        if !session.open() {
+            return Ok(false);
+        }
+        self.shared.output.try_preview_ready(session.generation)
     }
 
     /// Offers the preference without interrupting a queued pair's work.
@@ -2623,6 +2632,7 @@ impl Link {
             if let Some((started, deadline)) = registration {
                 let shared = Arc::clone(&self.shared);
                 let plain = !self.shared.narrated;
+                let events = events.clone();
                 spawn_helper("queued-start-deadline", &mut helpers, move || {
                     if started
                         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -2630,7 +2640,21 @@ impl Link {
                     {
                         shared.output.end(generation);
                     } else if plain {
-                        shared.output.watch_preview_end(generation);
+                        shared
+                            .output
+                            .watch_preview_end(generation, |notice| match notice {
+                                output::PreviewNotice::Completed(request, state) => events
+                                    .try_send(LinkEvent::VoicePreview {
+                                        generation,
+                                        request,
+                                        state,
+                                    })
+                                    .is_ok(),
+                                output::PreviewNotice::Ready => !matches!(
+                                    events.try_send(LinkEvent::VoicePreviewReady { generation }),
+                                    Err(async_channel::TrySendError::Closed(_))
+                                ),
+                            });
                     }
                 })?;
             }
@@ -2882,11 +2906,11 @@ fn watch(
                 let Some(credit) = queued else {
                     return;
                 };
-                let accepted = match state {
+                match state {
                     VoicePreviewState::Started(run) => {
                         let credit = Arc::clone(credit);
-                        run.0 > 0
-                            && shared.output.bind_queued(
+                        if run.0 == 0
+                            || !shared.output.bind_queued(
                                 generation,
                                 run,
                                 output::BindingOrigin::Preview(request),
@@ -2894,21 +2918,22 @@ fn watch(
                                 move |bytes| credit.grant(bytes),
                                 Arc::downgrade(shared),
                             )
+                            || events
+                                .send_blocking(LinkEvent::VoicePreview {
+                                    generation,
+                                    request,
+                                    state,
+                                })
+                                .is_err()
+                        {
+                            return;
+                        }
                     }
                     VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
-                        shared.output.preview_finished(generation, request, state)
+                        if !shared.output.preview_finished(generation, request, state) {
+                            return;
+                        }
                     }
-                };
-                if !accepted
-                    || events
-                        .send_blocking(LinkEvent::VoicePreview {
-                            generation,
-                            request,
-                            state,
-                        })
-                        .is_err()
-                {
-                    return;
                 }
             }
             Ok(Some(ControlToShell::RunState {

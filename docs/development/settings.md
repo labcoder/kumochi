@@ -5,6 +5,10 @@ in the roaming application data root (`Kumochi Dev` for debug builds, so a dev b
 touches an install).
 The shell shows them and asks for changes; it never reads the file.
 
+The optional `[voice] microphone` is the profile's last confirmed capture-endpoint ID.
+An absent key follows the system default; removing the override leaves other Voice
+preferences intact. Endpoint inventory, permission state and playback are not saved.
+
 On Windows, `platform::config_dir` asks the shared resolver for the roaming root. A release
 build reads `APPDATA` and requires an absolute path, just as the local data folder requires an
 absolute `LOCALAPPDATA`; missing, empty or relative roots never fall back to the working
@@ -376,7 +380,7 @@ than growing the window with the text. The existing Settings content region owns
 | `assistant_name` | 1–24 characters | `Kumo` |
 | `user_name` | 1–24 characters, or absent | absent (unset) |
 | `onboarded` | boolean | absent: `true` for a profile in use at start, else `false`; a known fresh profile records `false` before ordinary use |
-| `onboarding_from` | `welcome`, `greeting`, `your_name`, `accounts`, `shortcut` or `ready` | absent or invalid: `welcome` |
+| `onboarding_from` | `welcome`, `greeting`, `your_name`, `accounts`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
@@ -405,8 +409,8 @@ the next successful settings write. Without a successful write, another launch m
 remember it after use. An unconfirmed write freezes settings writes until restart.
 `FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
-only when that is further than the stored one; completing `shortcut` records Ready without
-finishing onboarding.
+only when that is further than the stored one; completing `accounts` records Voice, `voice` records
+Shortcut and `shortcut` records Ready, without finishing onboarding.
 
 **Voice settings** live in a `[voice]` table. `SetTalkBack`, `SetSttUnload` and `SetHoldToTalk` save
 `talk_back`, `stt_unload` and `hold_to_talk` through the same queue and atomic save as every other change, and

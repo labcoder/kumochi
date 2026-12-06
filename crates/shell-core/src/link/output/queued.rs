@@ -97,6 +97,8 @@ pub(in crate::link) struct Queued {
     pending: Option<u32>,
     last_preview: u32,
     preview: Option<Preview>,
+    preview_completion: Option<(u32, VoicePreviewState)>,
+    preview_ready_notice: bool,
     active: Option<Active>,
 }
 
@@ -105,6 +107,13 @@ struct Preview {
     request: u32,
     run: Option<RunId>,
     stopping: bool,
+    terminal: Option<VoicePreviewState>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::link) enum PreviewNotice {
+    Completed(u32, VoicePreviewState),
+    Ready,
 }
 
 pub(in crate::link) enum BindingOrigin {
@@ -182,6 +191,8 @@ impl Queued {
             pending: None,
             last_preview: 0,
             preview: None,
+            preview_completion: None,
+            preview_ready_notice: false,
             active: None,
         }
     }
@@ -203,6 +214,7 @@ impl Queued {
             && self.ready()
             && self.pending.is_none()
             && self.preview.is_none()
+            && self.preview_completion.is_none()
             && self.predecessor.is_none()
             && !self.owes_proof(RECEIPT_QUEUED)
             && self
@@ -213,17 +225,15 @@ impl Queued {
 
     fn settle_preview(&mut self) {
         let proof = DATA_ENDED | CONTROL_ENDED | RECEIPT_QUEUED;
-        if self
-            .preview
-            .and_then(|preview| preview.run)
-            .is_some_and(|run| {
-                self.active.as_ref().is_some_and(|active| {
-                    active.id == run && active.proof.load(Ordering::Acquire) & proof == proof
-                })
+        if let Some(preview) = self.preview
+            && let (Some(run), Some(terminal)) = (preview.run, preview.terminal)
+            && self.active.as_ref().is_some_and(|active| {
+                active.id == run && active.proof.load(Ordering::Acquire) & proof == proof
             })
         {
             self.retire();
             self.preview = None;
+            self.preview_completion = Some((preview.request, terminal));
             self.wake();
         }
     }
@@ -419,8 +429,8 @@ impl State {
 }
 
 impl OutputOwner {
-    pub(in crate::link) fn try_preview_ready(&self, session: u64) -> bool {
-        self.try_lock().is_ok_and(|mut state| {
+    pub(in crate::link) fn try_preview_ready(&self, session: u64) -> Result<bool, Denied> {
+        self.try_lock().map(|mut state| {
             state.inhibit.is_none()
                 && state
                     .queue(session)
@@ -449,6 +459,7 @@ impl OutputOwner {
                 request,
                 run: None,
                 stopping: false,
+                terminal: None,
             });
             true
         } else {
@@ -482,33 +493,59 @@ impl OutputOwner {
         let Some((_, owner)) = state.queue(session) else {
             return false;
         };
-        let Some(preview) = owner.preview.filter(|preview| preview.request == request) else {
+        let Some(preview) = owner
+            .preview
+            .as_mut()
+            .filter(|preview| preview.request == request && preview.terminal.is_none())
+        else {
             return false;
         };
         if let Some(run) = preview.run {
             let Some(active) = owner.active.as_mut().filter(|active| active.id == run) else {
                 return false;
             };
+            preview.terminal = Some(result);
             active.proof.fetch_or(CONTROL_ENDED, Ordering::Release);
             active
                 .run_end_by
                 .get_or_insert(Instant::now() + HANDSHAKE_TIMEOUT);
             let _accepted = owner.stop(run);
             owner.settle_preview();
-            self.preview_changed.notify_one();
         } else if result != VoicePreviewState::Unavailable {
             return false;
         } else {
             owner.preview = None;
+            owner.preview_completion = Some((request, result));
         }
+        self.preview_changed.notify_one();
         owner.wake();
         true
     }
 
     /// Runs on the Plain pair's registration helper, never a reader or a UI thread.
-    pub(in crate::link) fn watch_preview_end(&self, session: u64) {
+    pub(in crate::link) fn watch_preview_end(
+        &self,
+        session: u64,
+        mut notify: impl FnMut(PreviewNotice) -> bool,
+    ) {
         let mut state = self.lock();
         while let Some((_, owner)) = state.queue(session) {
+            let notice = owner
+                .preview_completion
+                .take()
+                .map(|(request, terminal)| PreviewNotice::Completed(request, terminal))
+                .or_else(|| {
+                    std::mem::take(&mut owner.preview_ready_notice).then_some(PreviewNotice::Ready)
+                });
+            if let Some(notice) = notice {
+                drop(state);
+                if !notify(notice) {
+                    self.end(session);
+                    return;
+                }
+                state = self.lock();
+                continue;
+            }
             let deadline = owner
                 .preview
                 .and_then(|preview| preview.run)
@@ -1386,6 +1423,9 @@ fn offer_queued_report(
         proof.fetch_or(RECEIPT_QUEUED, Ordering::AcqRel);
         if owner.preview.is_some() {
             owner.settle_preview();
+            shared.output.preview_changed.notify_one();
+        } else if owner.preview_ready() {
+            owner.preview_ready_notice = true;
             shared.output.preview_changed.notify_one();
         }
     }

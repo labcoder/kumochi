@@ -324,6 +324,7 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::Greeting, Welcome::Greeting),
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
+        (OnboardingStep::Voice, Welcome::Voice),
         (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Ready, Welcome::Ready),
     ] {
@@ -406,7 +407,8 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
         (OnboardingStep::Language, Welcome::Greeting),
         (OnboardingStep::Greeting, Welcome::YourName),
         (OnboardingStep::YourName, Welcome::Connect),
-        (OnboardingStep::Accounts, Welcome::Shortcut),
+        (OnboardingStep::Accounts, Welcome::Voice),
+        (OnboardingStep::Voice, Welcome::Shortcut),
         (OnboardingStep::Shortcut, Welcome::Ready),
     ] {
         welcome_input(&mut shell, 1, WelcomeInput::Continue);
@@ -1227,6 +1229,331 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
             Backdrop::Blurred
         ))]
     );
+}
+
+#[test]
+fn voice_choices_from_an_older_settings_generation_are_not_sent() {
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 2);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.expect("ordinary settings opening");
+    for generation in [1, 2] {
+        press(
+            &mut shell,
+            Press::Voice {
+                opening,
+                generation,
+                press: VoicePress::UseVoice(false),
+            },
+        );
+    }
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
+fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
+    use kumochi_protocol::message::{OnboardingStep, PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceHost;
+
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+        },
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    sent(&heard);
+    let section = shell.prefs.voice_section(VoiceHost::default());
+    let install = section.hearing_you.setup.expect("speech input installs");
+    let remove = section.talking_back.remove.expect("spoken replies remove");
+    let window = shell.screen.window;
+    for choice in [
+        VoicePress::Model(install),
+        VoicePress::Model(remove),
+        VoicePress::UseVoice(false),
+    ] {
+        press(
+            &mut shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    }
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
+fn leaving_welcome_voice_retires_its_microphone_check() {
+    use kumochi_protocol::message::OnboardingStep;
+
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.erase_screen();
+    let window = shell.screen.window;
+    let voice = |shell: &mut Shell, choice| {
+        press(
+            shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    };
+    voice(&mut shell, VoicePress::RefreshMicrophone);
+    let refresh = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(refresh, Observation::Blocked);
+    let revision = shell.microphone_view().revision;
+    voice(&mut shell, VoicePress::MicrophonePrivacy(revision));
+    let privacy = microphone_check_ticket(&mut shell);
+
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Shortcut));
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    shell.owed.clear();
+    shell.microphone_observed(privacy, Observation::Blocked);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Microphone(Work::Privacy(_)))))
+    );
+}
+
+fn microphone_check_ticket(shell: &mut Shell) -> u64 {
+    use super::voice_settings::Work;
+    shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(ticket),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_closed_settings_host_cannot_open_microphone_privacy() {
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    let choose = |shell: &mut Shell, press_value| {
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: press_value,
+            },
+        );
+        microphone_check_ticket(shell)
+    };
+    let initial = choose(&mut shell, VoicePress::RefreshMicrophone);
+    shell.microphone_observed(initial, Observation::Blocked);
+    let revision = shell.microphone_view().revision;
+    let check = choose(&mut shell, VoicePress::MicrophonePrivacy(revision));
+    close(&mut shell);
+    pick(&mut shell, Pick::Settings);
+    assert_ne!(shell.screen.opening, Some(opening));
+    shell.microphone_observed(check, Observation::Blocked);
+    assert_eq!(
+        shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::Microphone(Work::Privacy(ticket))) => Some(*ticket),
+            _ => None,
+        }),
+        None
+    );
+    assert!(!shell.microphone_view().busy);
+}
+
+#[test]
+fn a_replacement_settings_host_refreshes_after_an_old_observation() {
+    use super::voice_settings::Observation;
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    let refresh = |shell: &mut Shell| {
+        let opening = shell.screen.opening.unwrap();
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: VoicePress::RefreshMicrophone,
+            },
+        );
+    };
+    pick(&mut shell, Pick::Settings);
+    refresh(&mut shell);
+    let old = microphone_check_ticket(&mut shell);
+    close(&mut shell);
+    pick(&mut shell, Pick::Settings);
+    refresh(&mut shell);
+    shell.microphone_observed(old, Observation::Blocked);
+    shell.erase_screen();
+    assert_eq!(shell.microphone_view().observed, Observation::Unknown);
+    let current = microphone_check_ticket(&mut shell);
+    assert_eq!(current, old + 1);
+    shell.microphone_observed(current, Observation::Unavailable);
+    shell.erase_screen();
+    assert_eq!(shell.microphone_view().observed, Observation::Unavailable);
+    assert!(!shell.microphone_view().busy);
+}
+
+#[test]
+fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
+    use super::voice_settings::Observation;
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::MicrophoneId;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    let id = MicrophoneId::new("endpoint-sentinel").unwrap();
+    let found = || microphone_found(id.clone());
+    let choose = |shell: &mut Shell, intent| {
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: intent,
+            },
+        );
+    };
+    choose(&mut shell, VoicePress::RefreshMicrophone);
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(ticket, found()),
+        Instant::now(),
+    );
+    let old = shell.microphone_view().revision;
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision: old,
+            item: Some(0),
+        },
+    );
+    let recheck = microphone_check_ticket(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(recheck, Observation::Unavailable),
+        Instant::now(),
+    );
+    assert_eq!(shell.microphone_view().observed, Observation::Unavailable);
+    assert_eq!(sent(&heard), []);
+    assert!(shell.microphone_view().failed);
+
+    choose(&mut shell, VoicePress::RefreshMicrophone);
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(ticket, found()),
+        Instant::now(),
+    );
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision: old,
+            item: Some(0),
+        },
+    );
+    assert!(!shell.microphone_view().busy);
+    let revision = shell.microphone_view().revision;
+    choose(
+        &mut shell,
+        VoicePress::Microphone {
+            revision,
+            item: Some(0),
+        },
+    );
+    let recheck = microphone_check_ticket(&mut shell);
+    shell.native(
+        NativeEvent::MicrophoneObserved(recheck, found()),
+        Instant::now(),
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetMicrophone(Some(
+            id.clone()
+        )))]
+    );
+    assert_eq!(shell.microphone_view().selected, None);
+    assert!(shell.microphone_view().busy);
+    let mut answer = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings {
+        answer: reply,
+        view,
+        ..
+    } = &mut answer
+    else {
+        unreachable!("the fixture sends settings")
+    };
+    *reply = true;
+    view.microphone = Some(id.clone());
+    shell.apply(answer);
+    let view = shell.microphone_view();
+    assert_eq!(view.selected, Some(id));
+    assert!(!view.busy);
+    let diagnostics = format!("{shell:?}");
+    assert!(!diagnostics.contains("endpoint-sentinel"));
+    assert!(!diagnostics.contains("friendly-sentinel"));
+}
+
+fn microphone_found(
+    id: kumochi_protocol::message::MicrophoneId,
+) -> super::voice_settings::Observation {
+    super::voice_settings::Observation::Available {
+        devices: vec![kumochi_shell_core::settings::MicrophoneDevice {
+            id,
+            name: "friendly-sentinel".into(),
+        }]
+        .into(),
+        access_unverified: true,
+    }
 }
 
 #[test]
