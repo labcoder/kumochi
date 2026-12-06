@@ -106,6 +106,7 @@ fn fixture(cx: &mut TestAppContext, state: ActionState, body: &str) -> Fixture {
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 1,
                         view: connected(),
                     },
@@ -282,10 +283,12 @@ fn a_batched_scope_loss_and_same_return_rejects_focused_confirm_before_observers
                 .link_events(
                     Batch::Plain(vec![
                         LinkEvent::GitHub {
+                            received_at: std::time::Instant::now(),
                             generation: 1,
                             view: GitHubView::SignedOut { cleanup: None },
                         },
                         LinkEvent::GitHub {
+                            received_at: std::time::Instant::now(),
                             generation: 1,
                             view: connected(),
                         },
@@ -323,6 +326,7 @@ fn an_unverified_saved_login_rejects_focused_consent_and_cannot_open_a_new_confi
             owner
                 .link_events(
                     Batch::Plain(vec![LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 1,
                         view: GitHubView::NotVerified {
                             login: GitHubLogin::new("octo").unwrap(),
@@ -572,6 +576,7 @@ fn unavailable_unknown_loading_and_wrong_scope_never_open_a_confirmation(cx: &mu
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 1,
                     view: wrong,
                 }]),
@@ -624,6 +629,7 @@ fn queue_refusal_is_not_replayed_by_later_valid_input(cx: &mut TestAppContext) {
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 1,
                     view: connected(),
                 }]),
@@ -650,6 +656,7 @@ fn queue_refusal_is_not_replayed_by_later_valid_input(cx: &mut TestAppContext) {
         &f,
         vec![
             LinkEvent::GitHub {
+                received_at: std::time::Instant::now(),
                 generation: 2,
                 view: connected(),
             },
@@ -781,6 +788,7 @@ fn loading_missing_broken_session_and_wrong_login_fail_closed(cx: &mut TestAppCo
                 owner
                     .link_events(
                         Batch::Plain(vec![LinkEvent::GitHub {
+                            received_at: std::time::Instant::now(),
                             generation: 1,
                             view,
                         }]),

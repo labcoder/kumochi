@@ -14,7 +14,8 @@ use nsh_core::keymap::Modifiers;
 
 use super::{Panel, typing_view};
 use crate::platform::settings_view;
-use crate::platform::shell::{SettingsPress, TypingEvent};
+use crate::platform::shell::connections::Host;
+use crate::platform::shell::{NativeEvent, SettingsPress, TypingEvent};
 
 /// What the header shows for the window life that made it, reset by every opening.
 #[derive(Clone, Copy)]
@@ -76,17 +77,18 @@ impl Panel {
         let changed = Rc::clone(self);
         let focused = Rc::clone(self);
         let escaped = Rc::clone(self);
-        let settings = self.settings.map(|settings| {
+        let shared_settings = self.settings;
+        let settings = shared_settings.map(|settings| {
             let select = Rc::clone(self);
             let save = Rc::clone(self);
             let delete = Rc::clone(self);
+            let connect = Rc::clone(self);
             body(move || inactive(Tab::Settings))
                 .p(px(16.0))
                 .child(settings_view::content(
                     settings,
                     move || navigation.get().section(),
                     (136.0, targets.sections),
-                    move || confirmed.get() && !inactive(Tab::Settings),
                     move |section| {
                         select
                             .navigate(life, |n| n.settings(Some(SettingsTarget::Section(section))));
@@ -98,6 +100,19 @@ impl Panel {
                         );
                     },
                     move || delete.settings_pressed(life, SettingsPress::OpenPrivacy),
+                    (
+                        move || confirmed.get() && !inactive(Tab::Settings),
+                        move |input| {
+                            if connect.admitted_header(life).is_some()
+                                && let Some(opening) = connect.opening.get()
+                            {
+                                connect
+                                    .natives
+                                    .try_send(NativeEvent::Connections(Host::Panel(opening), input))
+                                    .ok();
+                            }
+                        },
+                    ),
                 ))
         });
         view()
@@ -108,6 +123,10 @@ impl Panel {
                 confirmed,
                 targets.tabs,
                 word,
+                move || {
+                    shared_settings
+                        .is_some_and(|settings| settings.connections.with(|p| p.needs_you))
+                },
                 choose,
             ))
             .child(

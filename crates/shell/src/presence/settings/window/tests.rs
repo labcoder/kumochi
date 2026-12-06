@@ -424,6 +424,7 @@ fn receive_github(owner: &Entity<Presence>, view: GitHubView, cx: &mut TestAppCo
         owner
             .link_events(
                 Batch::Plain(vec![LinkEvent::GitHub {
+                    received_at: std::time::Instant::now(),
                     generation: 7,
                     view,
                 }]),
@@ -703,10 +704,12 @@ fn a_renewal_before_repository_listing_acknowledgment_still_serves_the_open_visi
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: GitHubView::Requesting,
                     },
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: unlisted(false),
                     },
@@ -754,6 +757,7 @@ fn terminal_batches_retire_interactive_provenance_before_background_work(cx: &mu
     let login = GitHubLogin::new("saved-owner").unwrap();
     let terminals = vec![
         LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 7,
             view: GitHubView::Connected {
                 login: login.clone(),
@@ -763,22 +767,26 @@ fn terminal_batches_retire_interactive_provenance_before_background_work(cx: &mu
             },
         },
         LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 7,
             view: GitHubView::SignedOut { cleanup: None },
         },
         LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 7,
             view: GitHubView::NeedsSignIn {
                 login: login.clone(),
             },
         },
         LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 7,
             view: GitHubView::NotInstalled {
                 login: login.clone(),
             },
         },
         LinkEvent::GitHub {
+            received_at: std::time::Instant::now(),
             generation: 7,
             view: GitHubView::NotVerified { login },
         },
@@ -799,6 +807,7 @@ fn terminal_batches_retire_interactive_provenance_before_background_work(cx: &mu
                     Batch::Plain(vec![
                         terminal,
                         LinkEvent::GitHub {
+                            received_at: std::time::Instant::now(),
                             generation: 7,
                             view: GitHubView::Requesting,
                         },
@@ -839,6 +848,7 @@ fn a_fresh_connect_keeps_interactive_provenance_after_terminal_delivery(cx: &mut
             owner
                 .link_events(
                     Batch::Plain(vec![LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: terminal.clone(),
                     }]),
@@ -849,6 +859,7 @@ fn a_fresh_connect_keeps_interactive_provenance_after_terminal_delivery(cx: &mut
             owner
                 .link_events(
                     Batch::Plain(vec![LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 7,
                         view: terminal,
                     }]),
@@ -896,6 +907,7 @@ fn old_session_terminals_cannot_clear_current_interactive_provenance(cx: &mut Te
             .link_events(
                 Batch::Plain(vec![
                     LinkEvent::GitHub {
+                        received_at: std::time::Instant::now(),
                         generation: 6,
                         view: GitHubView::SignedOut { cleanup: None },
                     },

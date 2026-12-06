@@ -336,6 +336,7 @@ fn possible_post_handoff_storage_failure_never_invites_another_file(cx: &mut Tes
         vec![
             reply(1, card),
             LinkEvent::GitHub {
+                received_at: std::time::Instant::now(),
                 generation: 1,
                 view: connected(),
             },

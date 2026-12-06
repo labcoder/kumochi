@@ -1,5 +1,7 @@
 //! Shared Settings sections. Hosts choose the destination, authenticate saves and handle Delete.
 
+use std::time::Instant;
+
 use kumochi_protocol::message::{Backdrop, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::settings::AppearanceChange;
@@ -14,23 +16,43 @@ use nsh_core::element::{
 use nsh_core::geometry::Axis;
 
 use super::erase::{Screen, row};
+use super::shell::connections::{Input, Projection};
 use crate::ui::theme::{LiveAppearance, Size};
+
+#[path = "connections_view.rs"]
+mod connections_view;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
     pub(crate) appearance: LiveAppearance,
     pub(crate) shortcut: fn() -> AnyElement,
+    pub(crate) connections: Signal<Projection>,
+    pub(crate) copy_failed: Signal<Option<Instant>>,
 }
 
-const SECTIONS: [(Section, Text); 4] = [
+impl Settings {
+    pub(crate) fn new(shortcut: fn() -> AnyElement) -> Self {
+        use nsh_core::element::signal;
+        Self {
+            screen: signal(Screen::default()),
+            appearance: LiveAppearance::new(),
+            shortcut,
+            connections: signal(Projection::default()),
+            copy_failed: signal(None),
+        }
+    }
+}
+
+pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
+
+const SECTIONS: [(Section, Text); 5] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
+    (Section::Connections, Text::Connections),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
 ];
-
-pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
 pub(super) fn section_refs() -> SectionRefs {
     SECTIONS.map(|_| element_ref())
@@ -50,18 +72,25 @@ pub(super) fn content(
     settings: Settings,
     section: impl Fn() -> Section + Copy + 'static,
     sidebar: (f32, SectionRefs),
-    active: impl Fn() -> bool + Copy + 'static,
     select: impl Fn(Section) + Clone + 'static,
     save: impl Fn(u64, AppearanceChange) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
+    (visible, connect): (
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn(Input) + Clone + 'static,
+    ),
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
     let Settings {
         screen,
         appearance,
         shortcut,
+        ..
     } = settings;
     let selected_section = computed(section);
+    let active = move || visible() && section() == Section::Connections;
+    let connections = connections_view::Mount::new(active, connect.clone());
+    let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let strings = Strings::english();
     let sides = SECTIONS.into_iter().zip(refs).fold(
@@ -138,11 +167,15 @@ pub(super) fn content(
                             })
                             .into_element()
                         }
-                        Section::Shortcut => when(active, shortcut).into_element(),
+                        Section::Connections => connections
+                            .section(settings, active, connect.clone())
+                            .into_element(),
+                        Section::Shortcut => when(visible, shortcut).into_element(),
                         Section::Privacy => privacy(screen, delete.clone()).into_element(),
                     }
                 }))),
         )
+        .child(confirmation)
 }
 
 pub(super) fn length(size: Size, fallback: f32) -> f32 {
