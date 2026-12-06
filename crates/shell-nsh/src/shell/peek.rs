@@ -156,12 +156,21 @@ impl Default for Peek {
 }
 
 impl Peek {
-    fn request_picture(&mut self, welcome: bool) -> Option<Presentation> {
+    fn owns_input(&self, event: Event) -> bool {
+        let pixels = self.mask.as_ref().and_then(|mask| mask.confirmed);
+        match event {
+            Event::PeekClicked => pixels == Some(Visibility::Open),
+            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped) => pixels.is_some(),
+            _ => true,
+        }
+    }
+
+    fn request_picture(&mut self, page: Page) -> Option<Presentation> {
         let mask = self.mask.as_mut()?;
         let peek = self.surfaces.wanted().peek;
         let want = Presentation {
             panel: self.surfaces.panel().map(|p| p.opening.id()),
-            peek: if welcome {
+            peek: if matches!(page, Page::Welcome(_)) {
                 peek.map(|_| Visibility::Rest)
             } else {
                 peek
@@ -275,20 +284,14 @@ impl Shell {
         lease: Option<super::ShortcutLease>,
     ) {
         if matches!(event, Event::OpenWindow(_) | Event::BackToDock(_))
-            && self.capture.has_published_capture()
+            && self.capture.has_published_capture(now)
         {
-            self.capture.revoke();
             return;
         }
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
-        let pixels = peek.mask.as_ref().and_then(|mask| mask.confirmed);
-        match event {
-            Event::PeekClicked if pixels != Some(Visibility::Open) => return,
-            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped) if pixels.is_none() => {
-                return;
-            }
-            _ => {}
+        if !peek.owns_input(event) {
+            return;
         }
         if matches!(
             event,
@@ -305,7 +308,7 @@ impl Shell {
         }
         if !self.quit
             && !self.dock.settled()
-            && let Some(want) = peek.request_picture(matches!(self.page, Page::Welcome(_)))
+            && let Some(want) = peek.request_picture(self.page)
         {
             self.owed.push(Owed::Next(Next::Present(want)));
         }

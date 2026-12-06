@@ -784,6 +784,7 @@ the panel reports `Activated`. A refused panel leaves the window open. Close hid
 without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
 the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
 tab. A shortcut restore rechecks the paired session and binding at the native focus boundary.
+Only confirmed native focus grants its tab request; a refusal leaves later manual focus alone.
 An OS restore keeps its current tab and shows its contents even without foreground focus.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
@@ -913,8 +914,9 @@ receipt. Every other slot answers that it has no window.
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
 - Typing open and placement revoke the lease before requesting new surfaces. A pop-out or Back
-  also refuses to create an arriving surface until any published capture has completed: queuing
-  `ExclusionLapsed` is not confirmation that the brain has retired the capture.
+  refuses the handoff while a published capture can still take a frame, without removing the
+  existing exclusion. A matching capture end or the original lease deadline releases the fence:
+  before that deadline, a reconnect or a queued `ExclusionLapsed` is not proof of retirement.
 - The pop-out's pinned marker identifies the same HWND even while minimized. The exclusion
   adapter can read back affinity on that HWND; this does not prove uninterrupted exclusion
   through a real minimize and restore. Until that proof, image capture refuses while the pop-out

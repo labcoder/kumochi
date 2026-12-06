@@ -1324,7 +1324,7 @@ impl Shell {
                 watch.changed.set();
                 self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
             }
-            if self.capture.stand() == Stand::Granted {
+            if self.capture.stand() == Stand::Granted && !self.capture.has_published_capture(now) {
                 self.capture.revoke();
             }
         }
@@ -1337,12 +1337,18 @@ impl Shell {
         while let Some((ask, held)) = self.capture.next() {
             self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
         }
+        let lapse = self.capture.lapsed(now);
         if let Some(at) = self.capture.wake() {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
-        // shortcut: a link event that ends the connection revokes after the session is gone, so
-        // its lapse is never sent; bind the lapse to that session once a release can publish.
-        let (Some(lease), Some(session)) = (self.capture.lapsed(), &self.session) else {
+        let Some((generation, lease)) = lapse else {
+            return;
+        };
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.generation() == generation)
+        else {
             return;
         };
         if self
@@ -1383,7 +1389,9 @@ impl Shell {
     pub(crate) fn apply(&mut self, event: LinkEvent) -> Option<Act> {
         // Capture bookkeeping runs before the event is handled: ask whether a new event needs it.
         match &event {
-            LinkEvent::State(_) => self.capture.revoke(),
+            LinkEvent::State(_) if !self.capture.has_published_capture(Instant::now()) => {
+                self.capture.revoke();
+            }
             LinkEvent::CaptureDone {
                 generation,
                 capture_for,

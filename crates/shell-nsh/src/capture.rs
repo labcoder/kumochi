@@ -66,7 +66,7 @@ pub(crate) struct Capture {
     exclusion: Exclusion<Held>,
     /// The lease begun last, whose lifetime the pump's tick ends.
     key: Option<Key>,
-    /// The lease a written `ScreenRelease` named, until its capture ends or it lapses.
+    /// The lease a written `ScreenRelease` named, until the brain can no longer use it.
     published: Option<Published>,
     /// The instant the pump was last asked to tick at.
     woken: Option<Instant>,
@@ -79,6 +79,7 @@ struct Published {
     session: u64,
     input: CaptureFor,
     lapse: Option<LeaseGeneration>,
+    until: Option<Instant>,
 }
 
 impl fmt::Debug for Capture {
@@ -103,7 +104,7 @@ impl Capture {
         if self.lost {
             return Err(Refusal::RouteLost);
         }
-        if self.has_published_capture() {
+        if self.has_published_capture(now) {
             return Err(Refusal::Busy);
         }
         let session = session.ok_or(Refusal::NoSession)?;
@@ -173,7 +174,13 @@ impl Capture {
     /// When the pump must next tick, once for each instant: the acquire's bound while it is out,
     /// else the lease's end.
     pub(crate) fn wake(&mut self) -> Option<Instant> {
-        let due = self.exclusion.bound().or_else(|| self.exclusion.deadline());
+        let due = self
+            .exclusion
+            .bound()
+            .or_else(|| self.exclusion.deadline())
+            .into_iter()
+            .chain(self.published.as_ref().and_then(|capture| capture.until))
+            .min();
         (due != std::mem::replace(&mut self.woken, due))
             .then_some(due)
             .flatten()
@@ -194,18 +201,26 @@ impl Capture {
     }
 
     /// The published lease that stopped protecting capture before its capture ended, once.
-    pub(crate) fn lapsed(&mut self) -> Option<LeaseGeneration> {
-        self.published
-            .as_mut()?
+    pub(crate) fn lapsed(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
+        let capture = self.published.as_mut()?;
+        let lapse = capture
             .lapse
             .take_if(|lease| !self.exclusion.live(*lease))
+            .map(|lease| (capture.session, lease));
+        if capture.until.is_some_and(|until| now >= until) {
+            self.published = None;
+        }
+        lapse
     }
 
-    pub(crate) fn has_published_capture(&self) -> bool {
-        self.published.is_some()
+    pub(crate) fn has_published_capture(&self, now: Instant) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|capture| capture.until.is_none_or(|until| now < until))
     }
 
-    /// Notes that a written `ScreenRelease` named `lease`.
+    /// Notes a written `ScreenRelease`. The release stamp precedes lease acquisition; the
+    /// brain's latest start plus its capture deadline cannot extend past this lease's end.
     #[cfg_attr(
         not(test),
         expect(
@@ -218,6 +233,10 @@ impl Capture {
             session,
             input,
             lapse: Some(lease),
+            until: self
+                .exclusion
+                .deadline()
+                .filter(|_| self.exclusion.matches(session, input) && self.exclusion.live(lease)),
         });
     }
 

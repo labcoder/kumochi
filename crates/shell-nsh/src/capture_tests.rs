@@ -691,6 +691,14 @@ fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     assert_eq!(shell.popout(), None);
     tick(&mut shell, now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert!(
+        asks(&mut shell).is_empty(),
+        "the old surface stays excluded"
+    );
+    assert!(sent(&heard).is_empty(), "a refused move is not a lapse");
+    shell.capture.revoke();
+    tick(&mut shell, now);
     assert_eq!(
         sent(&heard),
         [ControlToBrain::ExclusionLapsed {
@@ -709,6 +717,37 @@ fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
     shell.apply(done(1, HOLD));
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     assert!(shell.popout().is_some_and(|window| !window.shown));
+}
+
+#[test]
+fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    shell.apply(done(2, HOLD));
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert!(asks(&mut shell).is_empty());
+    let until = now + LIFETIME;
+    let before = until - Duration::from_millis(1);
+    tick(&mut shell, before);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), before);
+    assert_eq!(shell.popout(), None);
+    assert!(asks(&mut shell).is_empty());
+    tick(&mut shell, until);
+    let restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    land(&mut shell, restores, until);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), until);
+    assert!(shell.popout().is_some_and(|window| !window.shown));
+    assert!(
+        !sent(&heard)
+            .iter()
+            .any(|message| matches!(message, ControlToBrain::ExclusionLapsed { .. })),
+        "the new connection does not hear the old lease lapse"
+    );
 }
 
 #[test]

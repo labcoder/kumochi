@@ -49,9 +49,9 @@ fn a_queued_window_restore_loses_authority_when_the_session_retires() {
     assert_eq!((admitted, retired), (true, false));
 }
 
-struct BackgroundRestore;
+struct BackgroundRestore<const REFUSED_SHORTCUT: bool>;
 
-impl Component for BackgroundRestore {
+impl<const REFUSED_SHORTCUT: bool> Component for BackgroundRestore<REFUSED_SHORTCUT> {
     type Props = ();
     type Event = NoEvent;
 
@@ -76,6 +76,9 @@ impl Component for BackgroundRestore {
             field: element_ref(),
             writer: Cell::default(),
         })));
+        if REFUSED_SHORTCUT {
+            refuse_shortcut(&popout);
+        }
         let bounds = rect(100.0, 80.0, 920.0, 720.0);
         let restored = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
         popout.report_state(Some(restored));
@@ -97,10 +100,47 @@ impl Component for BackgroundRestore {
     }
 }
 
+fn refuse_shortcut(popout: &Popout) {
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+
+    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
+    let request = ShortcutRestore {
+        lease: PairedLease(
+            Lease {
+                serial: u64::MAX,
+                epoch: 41,
+            },
+            Session::detached(3, Incarnation(1)),
+        ),
+        retired: Arc::default(),
+        tab: Tab::Chat,
+    };
+    let serial = REQUESTED.swap(u64::MAX, Ordering::SeqCst);
+    let active = ACTIVE.swap(41, Ordering::SeqCst);
+    let live = request.current();
+    popout.shortcut.replace(Some(request.clone()));
+    popout.finish_shortcut(&request, Some(Some(false)));
+    ACTIVE.store(active, Ordering::SeqCst);
+    REQUESTED.store(serial, Ordering::SeqCst);
+    assert!(live, "only the native failure can retire this attempt");
+    assert!(popout.shortcut.borrow().is_none());
+}
+
 #[test]
 fn a_minimized_window_restores_in_the_background_without_selecting_a_tab() {
+    mount_restore::<false>();
+}
+
+#[test]
+fn a_failed_shortcut_cannot_select_a_tab_on_later_manual_focus() {
+    mount_restore::<true>();
+}
+
+fn mount_restore<const REFUSED_SHORTCUT: bool>() {
     let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
-    core.mount_root(&Root::new::<BackgroundRestore>(|| ()));
+    core.mount_root(&Root::new::<BackgroundRestore<REFUSED_SHORTCUT>>(|| ()));
     let batch = core.commit().expect("the restored window fixture mounted");
     assert!(batch.items.iter().any(|item| matches!(item,
         MountItem::Text { text, .. } if text.text == "restored"

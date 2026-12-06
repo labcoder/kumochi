@@ -18,7 +18,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native, px,
-    reduce_motion, run_on_main_thread, signal, size, spawn, timer, view,
+    reduce_motion, signal, size, spawn, timer, view,
 };
 
 use super::surface_view::{Header, Mount, ViewPress, ViewState};
@@ -207,11 +207,39 @@ impl Popout {
             tab,
         };
         self.shortcut.replace(Some(request.clone()));
-        drop(run_on_main_thread(move || {
-            binding::restore_popout(|| request.current());
-        }));
-        if let Some(window) = self.window.borrow().as_ref() {
-            self.report_state(window.state());
+        let native = request.clone();
+        let this = Rc::clone(self);
+        super::ask(
+            move || Some(binding::restore_popout(|| native.current())),
+            Some(Instant::now() + super::ANSWER),
+            self.root,
+            move |receipt| this.finish_shortcut(&request, receipt),
+        );
+    }
+
+    fn finish_shortcut(&self, request: &ShortcutRestore, receipt: Option<Option<bool>>) {
+        let Some(request) = self
+            .shortcut
+            .borrow_mut()
+            .take_if(|pending| Arc::ptr_eq(&pending.retired, &request.retired))
+        else {
+            return;
+        };
+        let restored = receipt == Some(Some(true)) && request.current();
+        request.retired.store(true, Ordering::Release);
+        if !restored {
+            return;
+        }
+        let mounted = self.mounted.borrow().clone();
+        if let (Some(life), Some(mounted)) = (self.life.get_untracked(), mounted) {
+            if life.stage == Stage::Minimized {
+                self.admit(life, &mounted);
+            }
+            mounted
+                .header
+                .navigate(Some(mounted.field), self.view, |n| {
+                    n.choose(request.tab, Intent::Activated)
+                });
         }
     }
 
@@ -286,6 +314,18 @@ impl Popout {
         drop(self.natives.try_send(NativeEvent::Window(event)));
     }
 
+    fn admit(&self, life: Life, mounted: &Mounted) {
+        if life.stage == Stage::Opening {
+            mounted.writer.set(Some(self.view.claim()));
+        }
+        self.life.set(Some(Life {
+            stage: Stage::Shown,
+            ..life
+        }));
+        mounted.header.admitted.set(true);
+        self.report(life.generation, WindowReport::Shown);
+    }
+
     fn report_state(self: &Rc<Self>, state: Option<WindowState>) {
         let Some(life) = self.life.get_untracked() else {
             return;
@@ -311,23 +351,10 @@ impl Popout {
             self.report(life.generation, WindowReport::Minimized);
         } else if state.visible {
             if life.stage == Stage::Minimized || life.stage == Stage::Opening && state.focused {
-                if life.stage == Stage::Opening {
-                    mounted.writer.set(Some(self.view.claim()));
-                }
-                self.life.set(Some(Life {
-                    stage: Stage::Shown,
-                    ..life
-                }));
-                header.admitted.set(true);
-                self.report(life.generation, WindowReport::Shown);
+                self.admit(life, &mounted);
             }
             if state.focused
-                && let Some(tab) = self.focus_tab.take().or_else(|| {
-                    let request = self.shortcut.take()?;
-                    let tab = request.current().then_some(request.tab);
-                    request.retired.store(true, Ordering::Release);
-                    tab
-                })
+                && let Some(tab) = self.focus_tab.take()
             {
                 header.navigate(Some(field), self.view, |n| n.choose(tab, Intent::Activated));
             }

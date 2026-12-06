@@ -149,21 +149,29 @@ pub(super) fn popout_hidden() -> bool {
     witnessed(Kind::Window).is_some_and(|(window, _)| !presence::shown(window))
 }
 
-pub(super) fn restore_popout(current: impl Fn() -> bool) {
+pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
     let Some((window, alive)) = witnessed(Kind::Window) else {
-        return;
+        return false;
     };
     if !current() || alive.get() || !presence::shown(window) {
-        return;
+        return false;
     }
     // SAFETY: the marker names this thread's live, visible taskbar window.
     if unsafe { IsIconic(window) }.as_bool() {
         // SAFETY: the guard and witness admit only this thread's live pop-out.
         let _was_visible = unsafe { ShowWindow(window, SW_RESTORE) };
     }
-    if current() && !alive.get() && focus::foreground() != window {
+    if !current() || alive.get() {
+        return false;
+    }
+    if focus::foreground() != window {
         focus::activate(window).ok();
     }
+    if !current() || alive.get() || focus::foreground() != window || !presence::shown(window) {
+        return false;
+    }
+    // SAFETY: the witness is still live and names this thread's foreground window.
+    !unsafe { IsIconic(window) }.as_bool()
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {
