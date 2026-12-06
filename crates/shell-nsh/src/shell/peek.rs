@@ -8,7 +8,7 @@ use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibili
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
-    Surfaces, Tab, WindowReport, WindowStatus,
+    Surfaces, WindowReport, WindowStatus,
 };
 
 use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent};
@@ -443,6 +443,8 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use kumochi_shell_core::presence::wanted::Tab;
+
     use super::*;
 
     #[test]
