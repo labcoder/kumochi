@@ -245,9 +245,13 @@ and connection again before sending a save. The microphone inventory and the aud
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
 device rechecks it before sending the profile save. A pending or refused save does not change the
 confirmed selection.
+An endpoint recheck belongs to the Settings opening that requested it as well as the connection;
+a worker reply after that opening closes cannot save a choice or launch Windows Settings.
 
 The output owner only accepts Play when it can start an audio-only run without replacing any
 other work. Stop or Escape revokes that sample through the same quiet path as ordinary speech.
+The UI receives a terminal sample event only after the shared output owner has terminal control,
+the exact data end and queued local quiet. It does not poll the speaker to re-enable Play.
 The Settings section never opens a capture stream. NativeShell will consume the saved microphone
 selection for capture when OSC-953 gives it a voice owner.
 

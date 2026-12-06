@@ -525,12 +525,7 @@ impl Config {
                 voice_mut(&mut table).insert(SHOW_SCREEN.to_owned(), Value::Boolean(on));
             }
             SettingsOp::SetSttUnload(unload) => {
-                let name = match unload {
-                    SttUnload::Kept => "kept",
-                    SttUnload::After15Min => "15m",
-                    SttUnload::After1Hour => "1h",
-                };
-                voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), Value::String(name.to_owned()));
+                voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
             }
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
@@ -652,6 +647,17 @@ impl Config {
         self.view.shortcut = ShortcutView::Unverified;
         self.unconfirmed = true;
     }
+}
+
+fn stt_unload_value(unload: SttUnload) -> Value {
+    Value::String(
+        match unload {
+            SttUnload::Kept => "kept",
+            SttUnload::After15Min => "15m",
+            SttUnload::After1Hour => "1h",
+        }
+        .to_owned(),
+    )
 }
 
 impl Pending {

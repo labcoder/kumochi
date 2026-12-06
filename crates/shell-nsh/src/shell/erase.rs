@@ -192,11 +192,11 @@ impl Shell {
                 opening,
                 generation,
                 press,
-            } => {
-                if self.page == Page::Settings && self.opening == Some(opening) {
-                    self.voice_settings_pressed(generation, press);
-                }
-            }
+            } => self.voice_settings_pressed(
+                super::voice_settings::SettingsHost::App(opening),
+                generation,
+                press,
+            ),
             Press::Close { window } if window == self.window => match self.page {
                 Page::Settings => {
                     self.page = Page::Hidden;
@@ -294,7 +294,7 @@ impl Shell {
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let microphone = self.microphone_view();
-        let voice = Some(VoiceDisplay::new(
+        let voice = VoiceDisplay::new(
             self.prefs.voice_section(VoiceHost {
                 microphone: microphone.current(),
                 sample_available: self.sample_available(),
@@ -302,7 +302,7 @@ impl Shell {
             }),
             microphone.clone(),
             self.sample_view(),
-        ));
+        );
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -316,7 +316,7 @@ impl Shell {
             && old.appearance_generation == appearance_generation
             && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
-            && old.voice == voice
+            && old.voice.as_deref() == Some(&voice)
         {
             return;
         }
@@ -334,28 +334,34 @@ impl Shell {
             appearance_generation,
             appearance_saving,
             appearance_error,
-            voice,
+            voice: Some(std::sync::Arc::new(voice)),
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));
     }
 
-    pub(super) fn voice_settings_pressed(&mut self, generation: u64, press: VoicePress) {
-        if self.inert() || self.prefs.view_generation() != Some(generation) {
+    pub(super) fn voice_settings_pressed(
+        &mut self,
+        host: super::voice_settings::SettingsHost,
+        generation: u64,
+        press: VoicePress,
+    ) {
+        use super::voice_settings::{Admission, MicPress};
+        let admission = Admission { host, generation };
+        if !self.voice_admitted(admission) {
             return;
         }
-        use super::voice_settings::MicPress;
         match press {
             VoicePress::RefreshMicrophone => {
-                self.microphone_pressed(generation, MicPress::Refresh);
+                self.microphone_pressed(admission, MicPress::Refresh);
                 return;
             }
             VoicePress::Microphone { revision, item } => {
-                self.microphone_pressed(generation, MicPress::Select { revision, item });
+                self.microphone_pressed(admission, MicPress::Select { revision, item });
                 return;
             }
             VoicePress::MicrophonePrivacy(revision) => {
-                self.microphone_pressed(generation, MicPress::Privacy(revision));
+                self.microphone_pressed(admission, MicPress::Privacy(revision));
                 return;
             }
             VoicePress::PlaySample => {

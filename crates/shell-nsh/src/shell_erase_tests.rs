@@ -1221,9 +1221,60 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     );
 }
 
+fn microphone_check_ticket(shell: &mut Shell) -> u64 {
+    use super::voice_settings::Work;
+    shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(ticket),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_closed_settings_host_cannot_open_microphone_privacy() {
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.unwrap();
+    let choose = |shell: &mut Shell, press_value| {
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: press_value,
+            },
+        );
+        microphone_check_ticket(shell)
+    };
+    let initial = choose(&mut shell, VoicePress::RefreshMicrophone);
+    shell.microphone_observed(initial, Observation::Blocked);
+    let revision = shell.microphone_view().revision;
+    let check = choose(&mut shell, VoicePress::MicrophonePrivacy(revision));
+    close(&mut shell);
+    pick(&mut shell, Pick::Settings);
+    assert_ne!(shell.screen.opening, Some(opening));
+    shell.microphone_observed(check, Observation::Blocked);
+    assert_eq!(
+        shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::Microphone(Work::Privacy(ticket))) => Some(*ticket),
+            _ => None,
+        }),
+        None
+    );
+    assert!(!shell.microphone_view().busy);
+}
+
 #[test]
 fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
-    use super::voice_settings::{Observation, Work};
+    use super::voice_settings::Observation;
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::MicrophoneId;
     use kumochi_shell_core::settings::MicrophoneDevice;
@@ -1250,20 +1301,10 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
                 generation: 1,
                 press: intent,
             },
-        )
-    };
-    let latest_check = |shell: &mut Shell| {
-        shell
-            .owed
-            .drain(..)
-            .find_map(|owed| match owed {
-                Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(ticket),
-                _ => None,
-            })
-            .unwrap()
+        );
     };
     choose(&mut shell, VoicePress::RefreshMicrophone);
-    let ticket = latest_check(&mut shell);
+    let ticket = microphone_check_ticket(&mut shell);
     shell.native(
         NativeEvent::MicrophoneObserved(ticket, found()),
         Instant::now(),
@@ -1276,17 +1317,17 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
             item: Some(0),
         },
     );
-    let recheck = latest_check(&mut shell);
+    let recheck = microphone_check_ticket(&mut shell);
     shell.native(
         NativeEvent::MicrophoneObserved(recheck, Observation::Unavailable),
         Instant::now(),
     );
     assert_eq!(shell.microphone_view().observed, Observation::Unavailable);
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard), []);
     assert!(shell.microphone_view().failed);
 
     choose(&mut shell, VoicePress::RefreshMicrophone);
-    let ticket = latest_check(&mut shell);
+    let ticket = microphone_check_ticket(&mut shell);
     shell.native(
         NativeEvent::MicrophoneObserved(ticket, found()),
         Instant::now(),
@@ -1307,7 +1348,7 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
             item: Some(0),
         },
     );
-    let recheck = latest_check(&mut shell);
+    let recheck = microphone_check_ticket(&mut shell);
     shell.native(
         NativeEvent::MicrophoneObserved(recheck, found()),
         Instant::now(),

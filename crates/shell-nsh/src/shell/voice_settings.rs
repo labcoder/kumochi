@@ -11,6 +11,7 @@ use kumochi_shell_core::settings::{
 };
 
 use super::{Next, Owed, Shell};
+use crate::platform::erase::Page;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) enum Observation {
@@ -72,6 +73,13 @@ pub(crate) enum Work {
     Privacy(u64),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PrivacyLaunch {
+    Opened,
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum MicPress {
     Refresh,
     Select { revision: u64, item: Option<usize> },
@@ -86,8 +94,20 @@ enum Action {
 
 struct Check {
     ticket: u64,
-    generation: u64,
+    admission: Admission,
     action: Action,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SettingsHost {
+    App(u64),
+    Panel(u64),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Admission {
+    pub(super) host: SettingsHost,
+    pub(super) generation: u64,
 }
 
 #[derive(Default)]
@@ -96,7 +116,7 @@ pub(super) struct Devices {
     ticket: u64,
     revision: u64,
     pending: Option<Check>,
-    launching: Option<u64>,
+    launching: Option<(u64, Admission)>,
     failed: bool,
 }
 
@@ -123,15 +143,29 @@ impl fmt::Debug for Devices {
 }
 
 impl Shell {
+    pub(super) fn voice_admitted(&self, admission: Admission) -> bool {
+        !self.quit
+            && !self.inert()
+            && self.prefs.view_generation() == Some(admission.generation)
+            && match admission.host {
+                SettingsHost::App(opening) => {
+                    self.page == Page::Settings && self.opening == Some(opening)
+                }
+                SettingsHost::Panel(opening) => self
+                    .panel()
+                    .is_some_and(|panel| panel.activated && panel.opening.id() == opening),
+            }
+    }
+
     pub(super) fn sample_view(&self) -> SampleView {
         self.sample.view
     }
 
     pub(super) fn sample_available(&self) -> bool {
         !self.sample.view.active
+            && self.runs.stoppable().is_none()
             && self.session.as_ref().is_some_and(|session| {
-                self.prefs.view_generation() == Some(session.generation())
-                    && self.link.voice_preview_available(session)
+                session.open() && self.prefs.view_generation() == Some(session.generation())
             })
     }
 
@@ -218,7 +252,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn microphone_pressed(&mut self, generation: u64, press: MicPress) {
+    pub(super) fn microphone_pressed(&mut self, admission: Admission, press: MicPress) {
         let view = self.microphone_view();
         if view.busy {
             return;
@@ -252,7 +286,7 @@ impl Shell {
         let ticket = self.devices.ticket;
         self.devices.pending = Some(Check {
             ticket,
-            generation,
+            admission,
             action,
         });
         self.devices.failed = false;
@@ -272,19 +306,19 @@ impl Shell {
         let Some(check) = self.devices.pending.take() else {
             return;
         };
-        if self.devices.observed != observed {
-            self.devices.observed = observed;
-            self.devices.revision += 1;
+        if !self.voice_admitted(check.admission) {
+            return;
         }
         let Some(session) = self
             .session
             .as_ref()
-            .filter(|session| session.open() && session.generation() == check.generation)
+            .filter(|session| session.open() && session.generation() == check.admission.generation)
         else {
             return;
         };
-        if self.inert() || self.prefs.view_generation() != Some(check.generation) {
-            return;
+        if self.devices.observed != observed {
+            self.devices.observed = observed;
+            self.devices.revision += 1;
         }
         let view = self.microphone_view();
         let section = self
@@ -313,7 +347,7 @@ impl Shell {
                     .platform_action(VoicePlatformAction::OpenMicrophonePrivacy)
                     .is_some()
                 {
-                    self.devices.launching = Some(ticket);
+                    self.devices.launching = Some((ticket, check.admission));
                     self.owed
                         .push(Owed::Next(Next::Microphone(Work::Privacy(ticket))));
                 } else {
@@ -323,10 +357,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn microphone_privacy_result(&mut self, ticket: u64, opened: bool) {
-        if self.devices.launching == Some(ticket) {
+    pub(super) fn microphone_privacy_result(&mut self, ticket: u64, result: PrivacyLaunch) {
+        if let Some((_, admission)) = self.devices.launching.filter(|(id, _)| *id == ticket) {
             self.devices.launching = None;
-            self.devices.failed = !opened;
+            if self.voice_admitted(admission) {
+                self.devices.failed = matches!(result, PrivacyLaunch::Unavailable);
+            }
         }
     }
 }

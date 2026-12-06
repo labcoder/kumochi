@@ -2621,6 +2621,7 @@ impl Link {
             if let Some((started, deadline)) = registration {
                 let shared = Arc::clone(&self.shared);
                 let plain = !self.shared.narrated;
+                let events = events.clone();
                 spawn_helper("queued-start-deadline", &mut helpers, move || {
                     if started
                         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -2628,7 +2629,17 @@ impl Link {
                     {
                         shared.output.end(generation);
                     } else if plain {
-                        shared.output.watch_preview_end(generation);
+                        shared
+                            .output
+                            .watch_preview_end(generation, |request, state| {
+                                events
+                                    .try_send(LinkEvent::VoicePreview {
+                                        generation,
+                                        request,
+                                        state,
+                                    })
+                                    .is_ok()
+                            });
                     }
                 })?;
             }
@@ -2880,11 +2891,11 @@ fn watch(
                 let Some(credit) = queued else {
                     return;
                 };
-                let accepted = match state {
+                match state {
                     VoicePreviewState::Started(run) => {
                         let credit = Arc::clone(credit);
-                        run.0 > 0
-                            && shared.output.bind_queued(
+                        if run.0 == 0
+                            || !shared.output.bind_queued(
                                 generation,
                                 run,
                                 output::BindingOrigin::Preview(request),
@@ -2892,21 +2903,22 @@ fn watch(
                                 move |bytes| credit.grant(bytes),
                                 Arc::downgrade(shared),
                             )
+                            || events
+                                .send_blocking(LinkEvent::VoicePreview {
+                                    generation,
+                                    request,
+                                    state,
+                                })
+                                .is_err()
+                        {
+                            return;
+                        }
                     }
                     VoicePreviewState::Finished | VoicePreviewState::Unavailable => {
-                        shared.output.preview_finished(generation, request, state)
+                        if !shared.output.preview_finished(generation, request, state) {
+                            return;
+                        }
                     }
-                };
-                if !accepted
-                    || events
-                        .send_blocking(LinkEvent::VoicePreview {
-                            generation,
-                            request,
-                            state,
-                        })
-                        .is_err()
-                {
-                    return;
                 }
             }
             Ok(Some(ControlToShell::RunState {

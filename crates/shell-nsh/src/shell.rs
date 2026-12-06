@@ -164,7 +164,7 @@ pub(crate) enum NativeEvent {
     Erase(Press),
     Connections(connections::Host, connections::Input),
     MicrophoneObserved(u64, voice_settings::Observation),
-    MicrophonePrivacy(u64, bool),
+    MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     Welcome {
         window: u64,
         generation: u64,
@@ -716,8 +716,8 @@ impl Shell {
                 self.microphone_observed(ticket, observation);
                 None
             }
-            NativeEvent::MicrophonePrivacy(ticket, opened) => {
-                self.microphone_privacy_result(ticket, opened);
+            NativeEvent::MicrophonePrivacy(ticket, result) => {
+                self.microphone_privacy_result(ticket, result);
                 None
             }
             NativeEvent::Shortcut(event) => {
@@ -1504,7 +1504,14 @@ impl Shell {
                 );
                 None
             }
-            LinkEvent::VoicePreview { request, state, .. } => {
+            LinkEvent::VoicePreview {
+                generation,
+                request,
+                state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.open() && session.generation() == generation) => {
                 self.sample_heard(request, state);
                 None
             }

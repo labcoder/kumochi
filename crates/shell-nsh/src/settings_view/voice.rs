@@ -142,8 +142,7 @@ pub(super) fn content(
                 screen.with(|s| {
                     s.voice
                         .as_ref()
-                        .map(|v| v.use_voice.clone())
-                        .unwrap_or_default()
+                        .map_or_else(Preference::default, |v| v.use_voice.clone())
                 })
             },
             move |on| listen(VoicePress::UseVoice(on)),
@@ -162,8 +161,7 @@ pub(super) fn content(
                 screen.with(|s| {
                     s.voice
                         .as_ref()
-                        .map(|v| v.speak_answers.clone())
-                        .unwrap_or_default()
+                        .map_or_else(Preference::default, |v| v.speak_answers.clone())
                 })
             },
             move |on| speak(VoicePress::SpeakAnswers(on)),
@@ -195,8 +193,7 @@ fn preview(
         screen.with(|s| {
             s.voice
                 .as_ref()
-                .map(|v| (v.sample, v.can_play))
-                .unwrap_or_default()
+                .map_or_else(<(SampleView, bool)>::default, |v| (v.sample, v.can_play))
         })
     };
     let disabled = move || {
@@ -233,7 +230,7 @@ fn preview(
                                 VoicePress::StopSample
                             } else {
                                 VoicePress::PlaySample
-                            })
+                            });
                         })
                         .child(
                             text(move || {
@@ -317,7 +314,7 @@ fn microphone(
                                 }
                             })
                             .on_change(move |_: &bool| {
-                                press(VoicePress::Microphone { revision, item })
+                                press(VoicePress::Microphone { revision, item });
                             })
                             .child(text(label).text_color(move || {
                                 if checked_text() {
@@ -468,8 +465,13 @@ fn percent(state: Option<PartState>) -> f32 {
 }
 
 fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) -> impl IntoElement {
-    let read =
-        move || screen.with(|s| s.voice.as_ref().map(|v| v.idle.clone()).unwrap_or_default());
+    let read = move || {
+        screen.with(|s| {
+            s.voice
+                .as_ref()
+                .map_or_else(Preference::default, |v| v.idle.clone())
+        })
+    };
     let label = local(Text::VoiceFreeMemory);
     view()
         .gap(px(6.0))

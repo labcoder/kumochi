@@ -321,7 +321,11 @@ impl Shell {
                             self.appearance_pressed(generation, change);
                         }
                         SettingsPress::Voice { generation, press } => {
-                            self.voice_settings_pressed(generation, press);
+                            self.voice_settings_pressed(
+                                super::voice_settings::SettingsHost::Panel(id),
+                                generation,
+                                press,
+                            );
                         }
                         SettingsPress::OpenPrivacy => {
                             self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));

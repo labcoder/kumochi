@@ -2,7 +2,7 @@
 //! confirmation, and the maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
@@ -60,7 +60,7 @@ pub(crate) struct Screen {
     pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_saving: AppearanceSaving,
     pub(crate) appearance_error: bool,
-    pub(crate) voice: Option<VoiceDisplay>,
+    pub(crate) voice: Option<Arc<VoiceDisplay>>,
 }
 
 impl Default for Screen {
@@ -320,32 +320,10 @@ pub(crate) fn content(
     // The opening the shown confirmation was made under; a new one from the pump closes it.
     let consent = signal(None::<u64>);
     let tell_page = tell.clone();
-    let stop_sample = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
-        .on_key_down(move |event: &nsh_core::KeyEvent| {
-            if event.key == "Escape"
-                && !event.repeat
-                && !event.default_prevented
-                && event.modifiers == nsh_core::keymap::Modifiers::default()
-                && page.get_untracked() == Page::Settings
-                && consent.get_untracked().is_none()
-                && let Some((opening, generation)) = screen.with_untracked(|s| {
-                    if s.voice.as_ref().is_some_and(VoiceDisplay::sample_active) {
-                        s.opening.zip(s.appearance_generation)
-                    } else {
-                        None
-                    }
-                })
-            {
-                stop_sample(Press::Voice {
-                    opening,
-                    generation,
-                    press: VoicePress::StopSample,
-                });
-            }
-        })
+        .on_key_down(stop_sample_key(window, screen, consent, tell.clone()))
         .child(dynamic(move || {
             let tell = tell_page.clone();
             match page.get() {
@@ -433,6 +411,40 @@ pub(crate) fn content(
             },
             move || confirmation(screen, consent, tell.clone()),
         ))
+}
+
+fn stop_sample_key(
+    window: u64,
+    screen: Signal<Screen>,
+    consent: Signal<Option<u64>>,
+    tell: impl Fn(Press),
+) -> impl Fn(&nsh_core::KeyEvent) {
+    move |event| {
+        if event.key != "Escape"
+            || event.repeat
+            || event.default_prevented
+            || event.modifiers != nsh_core::keymap::Modifiers::default()
+            || consent.get_untracked().is_some()
+        {
+            return;
+        }
+        if let Some((opening, generation)) = screen.with_untracked(|screen| {
+            (screen.window == window
+                && screen.page == Page::Settings
+                && screen
+                    .voice
+                    .as_deref()
+                    .is_some_and(VoiceDisplay::sample_active))
+            .then(|| screen.opening.zip(screen.appearance_generation))
+            .flatten()
+        }) {
+            tell(Press::Voice {
+                opening,
+                generation,
+                press: VoicePress::StopSample,
+            });
+        }
+    }
 }
 
 fn confirmation(

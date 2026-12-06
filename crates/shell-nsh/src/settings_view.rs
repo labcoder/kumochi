@@ -116,51 +116,17 @@ pub(super) fn content(
         }
     });
     let strings = Strings::english();
-    let sides = SECTIONS.into_iter().zip(refs).fold(
-        tabs()
-            .orientation(Some(Axis::Vertical))
-            .accessibility_label(Some(strings.get(Text::Settings).into()))
-            .flex_col()
-            .flex_shrink_0()
-            .w(px(width))
-            .p(px(4.0))
-            .gap(px(4.0)),
-        |list, ((target, label), control)| {
-            let label = strings.get(label);
-            let select = select.clone();
-            let selected = move || selected_section.get() == target;
-            list.child(
-                tab()
-                    .element_ref(&control)
-                    .accessibility_label(Some(label.clone().into()))
-                    .selected(selected)
-                    .focusable(selected)
-                    .on_press(move || select(target))
-                    .focus_visible(focus_ring)
-                    .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .bg(move || {
-                        if selected() {
-                            theme().secondary
-                        } else {
-                            theme().background.opacity(0.0)
-                        }
-                    })
-                    .child(
-                        view()
-                            .accessibility_elements_hidden(true)
-                            .child(body(label)),
-                    ),
-            )
-        },
-    );
     view()
         .flex_1()
         .min_h(px(0.0))
         .flex_row()
         .gap(px(12.0))
-        .child(sides)
+        .child(section_tabs(
+            width,
+            refs,
+            move || selected_section.get(),
+            select,
+        ))
         .child(
             scroll()
                 .flex_1()
@@ -212,6 +178,54 @@ pub(super) fn content(
                 }))),
         )
         .child(confirmation)
+}
+
+fn section_tabs(
+    width: f32,
+    refs: SectionRefs,
+    section: impl Fn() -> Section + Copy + 'static,
+    select: impl Fn(Section) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    SECTIONS.into_iter().zip(refs).fold(
+        tabs()
+            .orientation(Some(Axis::Vertical))
+            .accessibility_label(Some(strings.get(Text::Settings).into()))
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(width))
+            .p(px(4.0))
+            .gap(px(4.0)),
+        |list, ((target, label), control)| {
+            let label = strings.get(label);
+            let select = select.clone();
+            let selected = move || section() == target;
+            list.child(
+                tab()
+                    .element_ref(&control)
+                    .accessibility_label(Some(label.clone().into()))
+                    .selected(selected)
+                    .focusable(selected)
+                    .on_press(move || select(target))
+                    .focus_visible(focus_ring)
+                    .rounded(|| px(length(Size::RadiusSm, 8.0)))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .bg(move || {
+                        if selected() {
+                            theme().secondary
+                        } else {
+                            theme().background.opacity(0.0)
+                        }
+                    })
+                    .child(
+                        view()
+                            .accessibility_elements_hidden(true)
+                            .child(body(label)),
+                    ),
+            )
+        },
+    )
 }
 
 pub(super) fn welcome_connections(

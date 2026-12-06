@@ -26,7 +26,7 @@ use windows::core::{BSTR, HSTRING, PWSTR, w};
 
 use crate::platform::shell::{
     NativeEvent,
-    voice_settings::{Observation as Report, Work},
+    voice_settings::{Observation as Report, PrivacyLaunch, Work},
 };
 
 /// A local capture endpoint. The ID is opaque and tied to the device installation.
@@ -158,14 +158,23 @@ pub(super) fn work(natives: &Sender<NativeEvent>, work: Work) {
                     };
                     NativeEvent::MicrophoneObserved(ticket, observed)
                 }
-                Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(ticket, open_privacy()),
+                Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(
+                    ticket,
+                    if open_privacy() {
+                        PrivacyLaunch::Opened
+                    } else {
+                        PrivacyLaunch::Unavailable
+                    },
+                ),
             };
             let _closed = report.try_send(result);
         });
     if started.is_err() {
         let _closed = natives.try_send(match work {
             Work::Observe(ticket) => NativeEvent::MicrophoneObserved(ticket, Report::Unknown),
-            Work::Privacy(ticket) => NativeEvent::MicrophonePrivacy(ticket, false),
+            Work::Privacy(ticket) => {
+                NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable)
+            }
         });
     }
 }
