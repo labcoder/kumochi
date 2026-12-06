@@ -699,7 +699,10 @@ fn labelled_response() -> Vec<TurnEvent> {
         include_bytes!("../../fixtures/responses/phase.sse"),
         &mut |sse| round.event(sse),
     );
-    assert!(matches!(read, Ok(Progress::Completed)), "whole fixture read");
+    assert!(
+        matches!(read, Ok(Progress::Completed)),
+        "whole fixture read"
+    );
     round.take()
 }
 
@@ -754,7 +757,10 @@ fn labels_leave_a_response_that_follows_no_error_all_reply() {
 fn after_an_error_commentary_that_ends_the_response_is_still_the_reply() {
     let mut core = speaking(after_error(probing(&[T])));
     assert_eq!(
-        event(&mut core, TurnEvent::TextOpened(crate::engines::TextPhase::Commentary)),
+        event(
+            &mut core,
+            TurnEvent::TextOpened(crate::engines::TextPhase::Commentary)
+        ),
         Vec::new()
     );
     assert_eq!(phrase(&mut core, "I drew it smaller."), Vec::new());
