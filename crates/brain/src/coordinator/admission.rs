@@ -575,12 +575,12 @@ impl Coordinator {
             return;
         };
         current.unstored = super::ReplyText::default();
-        current.withdraw_work();
         current.gate.withdrawn();
         build.admitted = false;
         build.control.0.cancel();
         build.blocked = voided & pending;
         let ready = build.blocked.is_empty();
+        current.withdraw_work();
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);
         if let Ok(current) = self.current(key.run) {
