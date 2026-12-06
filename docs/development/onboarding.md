@@ -6,7 +6,7 @@ dock, then asks for the user's name, an account connection and the shortcut.
 
 ## NativeShell: Welcome
 
-An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
+An accepted ordinary `SettingsView` with `onboarded: false` opens the 440 × 620-point Welcome window
 on the first incomplete page: Language, Greeting, Your name, Connect, Shortcut, then Ready.
 English is the only language choice. Both name fields use the validated settings save.
 Continue waits for a pending name save and leaves a refused edit on its page. Connect uses

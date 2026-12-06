@@ -385,7 +385,7 @@ fn show_app(
         attributes.min_size = Some(Some(nsh_core::element::size(px(360.0), px(320.0))));
     }
     let (width, height) = if welcome {
-        (440.0, 500.0)
+        (440.0, 620.0)
     } else {
         (640.0, 600.0)
     };
