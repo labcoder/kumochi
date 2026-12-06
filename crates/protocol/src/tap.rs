@@ -90,6 +90,7 @@ impl Tapped for ControlToBrain {
             Self::TaskHoldRecognized { .. } => "TaskHoldRecognized",
             Self::ClearMainChat { .. } => "ClearMainChat",
             Self::EraseProfile { .. } => "EraseProfile",
+            Self::VoicePreview { .. } => "VoicePreview",
         }
     }
 
@@ -174,6 +175,7 @@ impl Tapped for ControlToShell {
             Self::MainChatCleared { .. } => "MainChatCleared",
             Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
             Self::ProfileErase { .. } => "ProfileErase",
+            Self::VoicePreview { .. } => "VoicePreview",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",

@@ -85,8 +85,9 @@ use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
 };
 use nsh_core::element::{
-    Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    effect, element_ref, global, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
+    Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Scope, Signal,
+    blocking, effect, element_ref, global, native, px, run_on_main_thread, signal, spawn, timer,
+    timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -99,7 +100,7 @@ use super::shortcut::Section as ShortcutSection;
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
-use crate::ui::kumo::Preset;
+use crate::ui::kumo::{Preset, view::displayed_facts};
 use crate::ui::theme;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
@@ -162,7 +163,9 @@ impl Component for EmptyApp {
             },
             appearance.drawable,
         );
-        let (kumo, mood) = bar_status(natives.clone());
+        let kumo = signal(shell::Told::UNLINKED);
+        let facts = displayed_facts(kumo, reveal, preset);
+        let mood = bar_status(facts, preset, natives.clone());
         let shared_view = surface_view::ViewState::new();
         let panel = typing::Panel::new_with_reveal(
             natives.clone(),
@@ -246,7 +249,11 @@ impl Component for EmptyApp {
                 Next::Announce(said) => announce::post(&speech, said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
-                Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
+                Next::SettleBar(id) => {
+                    drop(run_on_main_thread(move || {
+                        dock::preview(dock::Preview::Settle(id));
+                    }));
+                }
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
@@ -280,7 +287,7 @@ impl Component for EmptyApp {
                 dock_view::content(
                     marker,
                     geometry,
-                    kumo,
+                    facts,
                     preset,
                     mood,
                     copy,
@@ -581,9 +588,12 @@ fn scheduled_typing(natives: &Sender<NativeEvent>) {
     }
 }
 
-fn bar_status(route: Sender<NativeEvent>) -> (Signal<shell::Told>, Signal<Mood>) {
-    let facts = signal(shell::Told::UNLINKED);
-    let mood = dock_view::mood(facts, KUMO.get().copied(), move || {
+fn bar_status(
+    facts: Memo<shell::Told>,
+    preset: Option<Preset>,
+    route: Sender<NativeEvent>,
+) -> Signal<Mood> {
+    let mood = dock_view::mood(facts, preset, move || {
         route.try_send(NativeEvent::Tick).ok();
     });
     let strings = kumochi_shell_core::strings::Strings::english();
@@ -591,7 +601,7 @@ fn bar_status(route: Sender<NativeEvent>) -> (Signal<shell::Told>, Signal<Mood>)
         let tip = strings.dock_tooltip(mood.get().word());
         drop(run_on_main_thread(move || tray::tooltip(&tip)));
     });
-    (facts, mood)
+    mood
 }
 
 /// Unless it names the bar, a preset holds the peek open at each placement.

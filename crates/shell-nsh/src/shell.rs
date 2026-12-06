@@ -1568,6 +1568,7 @@ impl Shell {
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::TextReady { .. }
+            | LinkEvent::VoicePreview { .. }
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
@@ -1997,14 +1998,14 @@ pub(crate) async fn retired<B: Future>(
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
-/// Starts the scene dropper, then the link on `Legacy` with no audio output announced, so the
-/// brain makes no speech for it. `None` when either can't start, and the pump asks for quit;
+/// Starts the scene dropper, then the link with the ordinary queued speaker.
+/// `None` when either can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started() -> (Option<LinkHandle>, Receiver<LinkEvent>) {
-    // Unbounded and always drained: a Legacy admission can poll a full receiver forever.
+    // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| link::prepare(sender, AudioSession::Legacy, Narration::Plain))
+        .and_then(|()| link::prepare(sender, AudioSession::QueuedRequired, Narration::Plain))
         .and_then(|(link, start)| start.spawn(|_| DrawingText::default()).map(|()| link))
         .ok();
     (link, events)

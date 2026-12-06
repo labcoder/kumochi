@@ -8,15 +8,16 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use kumochi_protocol::message::{
-    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoiceView,
+    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoicePreviewAction, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::controls::Registration;
 use super::settings::{BRAIN, Change, Queued, VoiceWrite};
-use super::{Brain, Full, Input, Link};
+use super::{Brain, Ended, Full, Input, Link};
 use crate::platform::{self, Untrusted};
 use crate::voice::LoadReport;
 use crate::voice::download::{DownloadError, Fetch, FetchPhase, Progress};
@@ -607,6 +608,35 @@ impl Brain {
             voice.spoken = loaded;
             self.offline(Input::SpokenReplies { loaded });
         }
+    }
+
+    pub(super) fn voice_preview(
+        &mut self,
+        request: u32,
+        action: VoicePreviewAction,
+        link: &mut Link<'_, '_>,
+    ) -> Result<(), Ended> {
+        let sentence = (action == VoicePreviewAction::Play
+            && !self.erase_fenced()
+            && link.registration.is_some_and(|registration| {
+                matches!(registration.get(), Registration::Applied(_))
+            }))
+        .then(|| self.preview_sentence())
+        .flatten();
+        let effects = self.coordinator.preview_request(request, action, sentence);
+        self.apply(effects, Some(link))
+    }
+
+    fn preview_sentence(&self) -> Option<String> {
+        if self.pump.is_none()
+            || !self
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.installer.ready(VoicePart::SpokenReplies))
+        {
+            return None;
+        }
+        crate::context::localized_line("voice-preview", None)
     }
 
     /// A connection's voice view, after the reports that came while no shell was connected, then

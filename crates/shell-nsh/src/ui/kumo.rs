@@ -280,7 +280,7 @@ fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {
 /// yet, or a pace and drawing no setting picks yet. The peek stays open unless it names the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Preset {
-    pub(crate) told: Told,
+    state: PresetState,
     pub(crate) width: Size,
     pub(crate) look: Option<Look>,
     pub(crate) focus: Focus,
@@ -294,44 +294,49 @@ pub(crate) struct Preset {
     pub(crate) backdrop: Option<Backdrop>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresetState {
+    Fixed(Facts),
+    Done,
+    NeedsYou,
+    Failed,
+}
+
 impl Preset {
     /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `still`,
     /// `plain`, `bar` and `solid`, joined by colons, the last of a repeated kind winning.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
-        let now = nsh_core::time::now();
         let ready = Facts::READY;
-        let run = |run| Facts { run, ..ready };
-        let facts = match parts.next()? {
-            "ready" => ready,
-            "listening" => Facts {
+        let fixed = PresetState::Fixed;
+        let run = |run| fixed(Facts { run, ..ready });
+        let state = match parts.next()? {
+            "ready" => fixed(ready),
+            "listening" => fixed(Facts {
                 listening: true,
                 ..ready
-            },
-            "speaking" => Facts {
+            }),
+            "speaking" => fixed(Facts {
                 voice: Voice::Speaking,
                 ..ready
-            },
+            }),
             "thinking" => run(Run::Thinking),
             "working" => run(Run::Working),
-            "done" => run(Run::Done(now)),
-            "needs-you" => run(Run::NeedsYou(now)),
-            "failed" => run(Run::Failed(now)),
-            "offline" => Facts {
+            "done" => PresetState::Done,
+            "needs-you" => PresetState::NeedsYou,
+            "failed" => PresetState::Failed,
+            "offline" => fixed(Facts {
                 link: LinkState::Reconnecting,
                 ..ready
-            },
-            "quiet" => Facts {
+            }),
+            "quiet" => fixed(Facts {
                 voice: Voice::Off,
                 ..ready
-            },
+            }),
             _ => return None,
         };
         let mut preset = Self {
-            told: Told {
-                facts,
-                then: matches!(facts.run, Run::Done(_)).then(|| (now + DONE, ready)),
-            },
+            state,
             width: Size::KumoPeek,
             look: None,
             focus: Focus::Main,
@@ -356,6 +361,22 @@ impl Preset {
         }
         Some(preset)
     }
+
+    pub(crate) fn facts_at_mount(self, at: Instant) -> Told {
+        let run = match self.state {
+            PresetState::Fixed(facts) => return Told::only(facts),
+            PresetState::Done => Run::Done(at),
+            PresetState::NeedsYou => Run::NeedsYou(at),
+            PresetState::Failed => Run::Failed(at),
+        };
+        Told {
+            facts: Facts {
+                run,
+                ..Facts::READY
+            },
+            then: (self.state == PresetState::Done).then(|| (at + DONE, Facts::READY)),
+        }
+    }
 }
 
 /// What one step reads.
@@ -369,8 +390,7 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    /// The pump's facts, the system's reduced motion and whether shaders draw, or a preset and
-    /// its facts over them.
+    /// The displayed facts and presentation preferences, with Gate's drawing overrides.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "reduced motion and whether shaders draw, as the platform reports them"
@@ -378,7 +398,7 @@ impl Input {
     pub(crate) fn new(preset: Option<Preset>, told: Told, reduced: bool, shader: bool) -> Self {
         let still = reduced || preset.is_some_and(|preset| preset.still);
         Self {
-            told: preset.map_or(told, |preset| preset.told),
+            told,
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
