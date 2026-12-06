@@ -438,10 +438,6 @@ impl Config {
     ///
     /// # Errors
     /// [`ConfigError::NoHome`] or [`ConfigError::Unreadable`] when the file can't be written.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keeps the exhaustive settings transaction and its refusal paths together"
-    )]
     pub(crate) fn stage(&self, op: SettingsOp) -> Result<Pending, ConfigError> {
         let (path, mut table) = self.editable()?;
         match op {
