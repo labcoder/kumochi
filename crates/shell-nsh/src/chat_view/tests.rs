@@ -5,7 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
@@ -769,6 +769,66 @@ fn paging_from_either_mounted_edge_evicts_the_opposite_edge_without_moving_the_r
     m.change(Change::Publish);
     assert_eq!(m.window(), (51, 250));
     m.assert_at(at);
+}
+
+#[test]
+fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_clock() {
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    let run = RunId(7);
+    let append = |mounted: &mut Mounted, delta: &'static str| {
+        mounted.chat.fixture_update(|_, runs| {
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: delta.into(),
+                },
+                1,
+            );
+        });
+        mounted.change(Change::Publish);
+    };
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    append(&mut mounted, "First reply");
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let named = |m: &Mounted, body: &str| {
+        m.props[&id]
+            .accessibility
+            .label
+            .as_deref()
+            .is_some_and(|name| name.ends_with(body))
+    };
+    assert!(named(&mounted, "First reply"));
+    let first = mounted.text[&id].clone();
+    append(&mut mounted, " 🙂");
+    assert_eq!(&mounted.text[&id].text, "First reply 🙂\u{fffc}");
+    assert_eq!(&first.text, "First reply\u{fffc}");
+    assert!(named(&mounted, "First reply"));
+    clock.advance_to(clock.now() + Duration::from_millis(500));
+    mounted.flush(Frames::Hold);
+    assert!(named(&mounted, "First reply 🙂"));
+    append(&mut mounted, " immediately");
+    assert!(named(&mounted, "First reply 🙂"));
+    assert!(
+        mounted
+            .core
+            .component_event(id, EventKind::Focus, &EventPayload::None)
+    );
+    mounted.flush(Frames::Hold);
+    assert!(named(&mounted, "First reply 🙂 immediately"));
 }
 
 #[test]
