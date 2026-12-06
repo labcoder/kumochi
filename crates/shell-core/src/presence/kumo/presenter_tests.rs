@@ -788,7 +788,11 @@ fn a_mood_kept_through_a_state_change_keeps_its_hops_from_when_it_began() {
     // speech ended.
     assert!((last.pose.time - 0.7).abs() < 1e-6, "{}", last.pose.time);
     assert!((lift(&last.pose) - 0.05).abs() < 1e-6);
-    assert_ne!(last.next_wake, Wake::Frame);
+    assert_eq!(
+        last.next_wake,
+        Wake::At(at + FRAME_48 * 9 + Duration::from_millis(3600)),
+        "only Ready's first blink is left"
+    );
 }
 
 #[test]
