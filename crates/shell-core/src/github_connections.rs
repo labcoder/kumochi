@@ -452,6 +452,19 @@ impl GitHubConnections {
     }
 
     pub fn code(&self, current: Option<u64>, now: Instant) -> Option<(&UserCode, u64)> {
+        let (code, until) = self.active_challenge(current, now)?;
+        let remaining = until.duration_since(now);
+        Some((
+            code,
+            remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
+        ))
+    }
+
+    pub(crate) fn active_challenge(
+        &self,
+        current: Option<u64>,
+        now: Instant,
+    ) -> Option<(&UserCode, Instant)> {
         if current.is_none() || current != self.generation || self.error.is_some() {
             return None;
         }
@@ -460,11 +473,7 @@ impl GitHubConnections {
         };
         let code = self.challenge.as_ref()?;
         let until = self.challenge_until?;
-        let remaining = until.saturating_duration_since(now);
-        (code == user_code && !remaining.is_zero()).then_some((
-            code,
-            remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
-        ))
+        (code == user_code && now < until).then_some((code, until))
     }
 
     pub fn is_current(

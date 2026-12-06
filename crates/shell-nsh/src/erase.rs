@@ -23,6 +23,7 @@ use super::settings_view::{
     self, Kind, Settings, action, body, focus_ring, heading, length, muted,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
+use crate::platform::shell::connections;
 use crate::ui::theme::Size;
 
 /// The app window's page; `Hidden` closes the window.
@@ -99,12 +100,16 @@ impl fmt::Debug for Screen {
 }
 
 /// What the user did in the app window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum Press {
     /// An appearance choice from the current ordinary Settings opening.
     Appearance {
         opening: u64,
         change: AppearanceChange,
+    },
+    Connections {
+        window: u64,
+        input: connections::Input,
     },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
     Confirm { opening: u64, remove_models: bool },
@@ -321,6 +326,7 @@ pub(crate) fn content(
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
                     let refs = settings_view::section_refs();
+                    let connect = tell.clone();
                     let save = move |generation, change| {
                         let opening = screen.with_untracked(|s| {
                             s.opening.filter(|_| {
@@ -356,6 +362,10 @@ pub(crate) fn content(
                                     }),
                                 );
                             },
+                            (
+                                move || page.get() == Page::Settings,
+                                move |input| connect(Press::Connections { window, input }),
+                            ),
                         ))
                         .into_element()
                 }

@@ -26,6 +26,7 @@ mod binding;
     )
 )]
 mod capture;
+pub(super) mod clipboard;
 #[cfg_attr(
     test,
     expect(
@@ -50,7 +51,7 @@ pub(super) mod shortcut;
 mod tray;
 mod typing;
 #[path = "../typing.rs"]
-mod typing_view;
+pub(super) mod typing_view;
 mod watch;
 
 use std::cell::RefCell;
@@ -147,11 +148,9 @@ impl Component for EmptyApp {
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
-        let appearance = theme::LiveAppearance::new();
-        let settings = Settings {
-            screen: signal(Screen::default()),
-            appearance,
-        };
+        let settings = Settings::new();
+        let appearance = settings.appearance;
+        clipboard::watch_expiry(settings, natives.clone());
         let backdrop = theme::backdrop(
             move || {
                 preset
@@ -214,6 +213,16 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
+                Next::Connections(next) => {
+                    if settings
+                        .connections
+                        .with_untracked(|old| old.challenge != next.challenge)
+                    {
+                        settings.copy_failed.set(None);
+                    }
+                    settings.connections.set(next);
+                }
+                Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
                 Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {
                     shortcut::request(next.route);
@@ -742,13 +751,14 @@ fn dock_window_attributes() -> WindowAttributes {
     attributes
 }
 
-fn app_capabilities() -> Capabilities {
+pub(super) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
     windows.max = Some(3);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
+    capabilities.clipboard = true;
     capabilities.windows = Some(windows);
     capabilities
 }

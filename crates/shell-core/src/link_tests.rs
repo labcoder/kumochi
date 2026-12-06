@@ -1390,7 +1390,10 @@ fn staged_issue_controls_keep_the_link_and_cards_return_exact_credit() {
         frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control).expect("read"),
         Some(ControlToBrain::Pong)
     );
-    let LinkEvent::GitHub { generation, view } = next(&events) else {
+    let LinkEvent::GitHub {
+        generation, view, ..
+    } = next(&events)
+    else {
         panic!("GitHub view reaches its session-fenced consumer");
     };
     assert_eq!(generation, session.generation());

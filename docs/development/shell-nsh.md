@@ -755,7 +755,8 @@ composition and an open overlay take their own Escape first. Only `Dismiss` reac
 to close the panel and apply the opening's foreground-restore policy.
 Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
 the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
-panel. There is no task count or connection dot: neither has a source on this shell yet.
+panel. There is no task count yet. The Settings tab marks connection attention, including when
+another tab or Settings section is selected; its accessible name carries the same information.
 
 The panel's 136-point Settings sidebar and the app window render the same section views.
 Either host can save Appearance through the profile settings authority. A panel save carries
@@ -764,6 +765,26 @@ Delete… in panel Privacy only opens or raises the app window on Privacy; it ne
 nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates from either host update the shared view without moving the foreground.
+
+### Connections
+
+Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
+portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
+while either host shows Connections. A saved but unlisted GitHub account gets one repository
+listing request on that visit; loading a different Settings section doesn't list repositories.
+There are no sign-in controls here, and Claude Code has no standalone Check.
+
+Each press belongs to its window and section visit and carries the displayed row's action.
+Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
+retiring the link invalidates the confirmation instead of applying it to a newer account state.
+Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
+asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
+the remaining lifetime, so a delay in the Settings event queue does not extend it. The deadline
+also removes the code and its Copy button from the view. Connections never reads the clipboard or
+copies automatically.
+The vendored Windows text writer supplies its own window to Win32's clipboard API: opening with
+no window leaves `EmptyClipboard` with no owner to accept `SetClipboardData`. It also prepares the
+replacement text before clearing the clipboard.
 
 A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
 can take foreground before it requests the context menu, so the adapter distinguishes that press

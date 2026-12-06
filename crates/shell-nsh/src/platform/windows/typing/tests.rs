@@ -173,10 +173,7 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
-        let settings = Settings {
-            screen: signal(crate::platform::erase::Screen::default()),
-            appearance: crate::ui::theme::LiveAppearance::new(),
-        };
+        let settings = Settings::new();
         let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
         panel.window_life.set(Some(1));
         let field = element_ref();
@@ -240,15 +237,19 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
             appearance_generation: (!OFFLINE).then_some(1),
             ..Screen::default()
         });
-        let appearance = crate::ui::theme::LiveAppearance::new();
+        let settings = Settings {
+            screen,
+            ..Settings::new()
+        };
         if OFFLINE {
-            appearance
+            settings
+                .appearance
                 .saved
                 .update(|s| s.kumo_rate = KumoRate::Uncapped);
         }
         erase::content(
             1,
-            Settings { screen, appearance },
+            settings,
             signal(Section::Appearance),
             move |press| {
                 if let erase::Press::Appearance { change, .. } = press {

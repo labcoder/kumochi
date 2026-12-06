@@ -180,6 +180,8 @@ pub enum LinkEvent {
     GitHub {
         generation: u64,
         view: GitHubView,
+        // Relative device-code lifetimes must not include time in the shell's event queue.
+        received_at: Instant,
     },
     GitHubError {
         generation: u64,
@@ -3126,7 +3128,11 @@ fn watch(
             }
             Ok(Some(ControlToShell::GitHub(view))) => {
                 if events
-                    .send_blocking(LinkEvent::GitHub { generation, view })
+                    .send_blocking(LinkEvent::GitHub {
+                        generation,
+                        view,
+                        received_at: Instant::now(),
+                    })
                     .is_err()
                 {
                     return;
