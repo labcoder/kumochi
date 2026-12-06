@@ -169,6 +169,7 @@ impl Slot {
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
             | Self::ShowScreen(_)
+            | Self::QuitWarning(_)
             | Self::Voice(..)
             | Self::Model
             | Self::Onboarding
@@ -560,6 +561,7 @@ impl Settings {
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
                 | Slot::ShowScreen(_)
+                | Slot::QuitWarning(_)
                 | Slot::Voice(..)
                 | Slot::Model
                 | Slot::Onboarding
