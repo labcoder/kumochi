@@ -165,8 +165,8 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
-            Press::Connections { window, input } => {
-                self.connections_input(super::connections::Host::App(window), input, now);
+            Press::Connections { host, input } => {
+                self.connections_input(host, input, now);
             }
             Press::Appearance { opening, change } => {
                 if self.page == Page::Settings
@@ -249,13 +249,20 @@ impl Shell {
                     generation: self.prefs.view_generation(),
                     ..Detail::default()
                 };
-                match step {
-                    Welcome::Language => detail.notice = self.runs.erase_notice(),
-                    Welcome::Greeting => {
-                        let name = self.prefs.field(Field::Assistant);
-                        detail.saving = name.saving;
-                        detail.error.clone_from(&name.error);
-                    }
+                if step == Welcome::Language {
+                    detail.notice = self.runs.erase_notice();
+                }
+                if let Some(field) = step.field() {
+                    let name = self.prefs.field(field);
+                    detail.saving = name.saving;
+                    detail.error.clone_from(&name.error);
+                    self.prefs.value(field).clone_into(&mut detail.name);
+                }
+                if step == Welcome::Ready {
+                    detail.saving = self.prefs.finishing();
+                    detail.finish_error = self.welcome_finish
+                        == super::welcome::FinishOffer::Unsent
+                        || self.prefs.finish_refusal().is_some();
                 }
                 detail
             }

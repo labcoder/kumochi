@@ -365,10 +365,11 @@ fn show_app(
     };
     let onboard = {
         let natives = natives.clone();
-        move |window, generation, input| {
+        move |window, generation, step, input| {
             drop(natives.try_send(NativeEvent::Welcome {
                 window,
                 generation,
+                step,
                 input,
             }));
         }
@@ -820,7 +821,16 @@ mod tests {
                 assistant: "Kumo".to_owned(),
                 ..Screen::default()
             });
-            super::super::welcome_view::welcome(Welcome::Greeting, 0, screen, |_| {}, |_, _, _| {})
+            super::super::welcome_view::welcome(
+                Welcome::Greeting,
+                0,
+                Settings {
+                    screen,
+                    ..Settings::new()
+                },
+                |_| {},
+                |_, _, _, _| {},
+            )
         }
     }
 

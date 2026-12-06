@@ -2,18 +2,23 @@
 
 The brain decides whether onboarding is owed and remembers which steps were completed (see
 [settings](settings.md)); the shell keeps nothing durable. GPUI opens the welcome under the
-dock, then asks for the user's name, an account connection and the shortcut. NativeShell
-currently mounts only the start of that flow.
+dock, then asks for the user's name, an account connection and the shortcut.
 
-## NativeShell: Language and greeting
+## NativeShell: Welcome
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440-point Welcome window
-on Language. English is the only choice. Continue opens the greeting, where Enter or leaving
-the assistant-name field uses the same validated settings save. The field is read-only
-until the save is answered. Back returns to Language.
-There is no Continue to an unbuilt page and neither page records completion. Finish later, Escape and window Close
-put onboarding off for this shell process; a new launch returns to Language. Existing
-recorded GPUI progress is left intact.
+on the first incomplete page: Language, Greeting, Your name, Connect, Shortcut, then Ready.
+English is the only language choice. Both name fields use the validated settings save and
+are read-only while a save is in flight. Connect uses the Settings rows, with no Disconnect
+authority and no new sign-in flow. Shortcut shares the focused editor and practice control;
+its screen notice does not enable capture in a build that cannot send it. Voice will go
+between Connect and Shortcut once its Settings section is available.
+
+Continue records progress through the brain's ordered settings queue; Back does not rewind
+the saved marker. A refused progress save may show the same step on the next launch. Finish
+later, Escape and window Close defer this process only, without marking onboarding finished.
+Only the Ready page sends Finish, and only an accepted `onboarded: true` view ends that flow.
+An existing installation with `onboarded: true` bypasses it.
 
 While Welcome owns the window, the peek, typing and Settings don't open over it. The dock can
 open the peek and Chat again after deferral. A stopped link still offers tray Retry but cannot

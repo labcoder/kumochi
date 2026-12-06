@@ -48,10 +48,12 @@ impl Step {
     /// Where a launch resumes: the first step not yet completed.
     fn resume(from: OnboardingStep) -> Self {
         match from {
-            OnboardingStep::Welcome => Self::Welcome,
+            OnboardingStep::Welcome | OnboardingStep::Language | OnboardingStep::Greeting => {
+                Self::Welcome
+            }
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Accounts,
-            OnboardingStep::Shortcut => Self::Shortcut,
+            OnboardingStep::Shortcut | OnboardingStep::Ready => Self::Shortcut,
         }
     }
 }
@@ -94,33 +96,72 @@ impl ThisRun {
     }
 }
 
-/// The first two pages the `NativeShell` host can show. Neither records progress until the rest
-/// of the flow can resume it; the GPUI window keeps its existing recordable steps.
+/// First-run pages in the `NativeShell` window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Welcome {
     Language,
     Greeting,
+    YourName,
+    Connect,
+    Shortcut,
+    Ready,
 }
 
 impl Welcome {
     pub fn begin(view: &SettingsView, run: ThisRun) -> Option<Self> {
-        run.owes(view).then_some(Self::Language)
+        run.owes(view).then_some(match view.onboarding_from {
+            OnboardingStep::Welcome | OnboardingStep::Language => Self::Language,
+            OnboardingStep::Greeting => Self::Greeting,
+            OnboardingStep::YourName => Self::YourName,
+            OnboardingStep::Accounts => Self::Connect,
+            OnboardingStep::Shortcut => Self::Shortcut,
+            OnboardingStep::Ready => Self::Ready,
+        })
     }
 
     pub fn next(self) -> Option<Self> {
-        (self == Self::Language).then_some(Self::Greeting)
+        match self {
+            Self::Language => Some(Self::Greeting),
+            Self::Greeting => Some(Self::YourName),
+            Self::YourName => Some(Self::Connect),
+            Self::Connect => Some(Self::Shortcut),
+            Self::Shortcut => Some(Self::Ready),
+            Self::Ready => None,
+        }
     }
 
     pub fn previous(self) -> Option<Self> {
-        (self == Self::Greeting).then_some(Self::Language)
+        match self {
+            Self::Language => None,
+            Self::Greeting => Some(Self::Language),
+            Self::YourName => Some(Self::Greeting),
+            Self::Connect => Some(Self::YourName),
+            Self::Shortcut => Some(Self::Connect),
+            Self::Ready => Some(Self::Shortcut),
+        }
+    }
+
+    pub fn recorded(self) -> OnboardingStep {
+        match self {
+            Self::Language => OnboardingStep::Language,
+            Self::Greeting => OnboardingStep::Greeting,
+            Self::YourName => OnboardingStep::YourName,
+            Self::Connect => OnboardingStep::Accounts,
+            Self::Shortcut => OnboardingStep::Shortcut,
+            Self::Ready => OnboardingStep::Ready,
+        }
+    }
+
+    pub fn field(self) -> Option<Field> {
+        match self {
+            Self::Greeting => Some(Field::Assistant),
+            Self::YourName => Some(Field::User),
+            _ => None,
+        }
     }
 
     pub fn leave(self, exit: Exit, settings: &Settings) -> Vec<Leave> {
-        leave(
-            (self == Self::Greeting).then_some(Field::Assistant),
-            exit,
-            settings,
-        )
+        leave(self.field(), exit, settings)
     }
 }
 

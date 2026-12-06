@@ -464,7 +464,10 @@ impl Config {
                 table.remove(ONBOARDING_FROM);
             }
             SettingsOp::CompleteOnboardingStep(step) => {
-                if let Some(next) = step.next().filter(|next| *next > onboarding_from(&table)) {
+                if let Some(next) = step
+                    .next()
+                    .filter(|next| next.progress() > onboarding_from(&table).progress())
+                {
                     let value = Value::try_from(next).expect("an onboarding step is a string");
                     table.insert(ONBOARDING_FROM.to_owned(), value);
                 }

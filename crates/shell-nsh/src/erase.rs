@@ -105,7 +105,7 @@ pub(crate) enum Press {
         change: AppearanceChange,
     },
     Connections {
-        window: u64,
+        host: connections::Host,
         input: connections::Input,
     },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
@@ -277,7 +277,7 @@ pub(crate) fn content(
     settings: Settings,
     section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
-    onboard: impl Fn(u64, u64, WelcomeInput) + Clone + 'static,
+    onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
@@ -310,15 +310,10 @@ pub(crate) fn content(
                         retry.clone(),
                     )))
                     .into_element(),
-                Page::Welcome(step) => scroll()
+                Page::Welcome(step) => view()
                     .size_full()
-                    .child(view().p(pad).child(welcome(
-                        step,
-                        window,
-                        screen,
-                        tell,
-                        onboard.clone(),
-                    )))
+                    .p(pad)
+                    .child(welcome(step, window, settings, tell, onboard.clone()))
                     .into_element(),
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
@@ -361,7 +356,12 @@ pub(crate) fn content(
                             },
                             (
                                 move || page.get() == Page::Settings,
-                                move |input| connect(Press::Connections { window, input }),
+                                move |input| {
+                                    connect(Press::Connections {
+                                        host: connections::Host::App(window),
+                                        input,
+                                    });
+                                },
                             ),
                         ))
                         .into_element()

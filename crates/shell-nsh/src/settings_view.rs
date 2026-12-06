@@ -161,13 +161,31 @@ pub(super) fn content(
                             .into_element()
                         }
                         Section::Connections => connections
-                            .section(settings, active, connect.clone())
+                            .section(
+                                settings,
+                                active,
+                                connect.clone(),
+                                connections_view::Mode::Settings,
+                            )
                             .into_element(),
                         Section::Privacy => privacy(screen, delete.clone()).into_element(),
                     }
                 }))),
         )
         .child(confirmation)
+}
+
+pub(super) fn welcome_connections(
+    settings: Settings,
+    active: impl Fn() -> bool + Copy + 'static,
+    send: impl Fn(Input) + Clone + 'static,
+) -> impl IntoElement {
+    connections_view::Mount::new(active, send.clone()).section(
+        settings,
+        active,
+        send,
+        connections_view::Mode::Welcome,
+    )
 }
 
 pub(super) fn length(size: Size, fallback: f32) -> f32 {

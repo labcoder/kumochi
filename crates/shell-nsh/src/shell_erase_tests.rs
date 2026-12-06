@@ -126,10 +126,14 @@ fn only_a_current_fresh_profile_opens_the_first_run_window() {
 }
 
 fn welcome_input(shell: &mut Shell, generation: u64, input: WelcomeInput) {
+    let Page::Welcome(step) = shell.screen.page else {
+        panic!("the welcome must be shown");
+    };
     shell.native(
         NativeEvent::Welcome {
             window: shell.screen.window,
             generation,
+            step,
             input,
         },
         Instant::now(),
@@ -239,7 +243,7 @@ fn finish_later_while_offline_spends_the_receipt_without_finishing() {
 }
 
 #[test]
-fn greeting_saves_a_name_but_not_onboarding_progress() {
+fn greeting_saves_a_name_without_advancing_until_continue() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     connect(&mut shell, 1);
@@ -247,10 +251,25 @@ fn greeting_saves_a_name_but_not_onboarding_progress() {
     shell.erase_screen();
     sent(&heard);
     welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(kumochi_protocol::message::OnboardingStep::Language)
+        )]
+    );
+    let LinkEvent::Settings { view, .. } = fresh(1) else {
+        unreachable!("fixture settings");
+    };
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: true,
+    });
     let sentinel = "SENTINEL-NAME";
     let event = NativeEvent::Welcome {
         window: shell.screen.window,
         generation: 1,
+        step: Welcome::Greeting,
         input: WelcomeInput::Name(sentinel.to_owned()),
     };
     let printed = format!("{event:?}");
@@ -289,7 +308,95 @@ fn greeting_saves_a_name_but_not_onboarding_progress() {
     assert_eq!(shell.screen.assistant, sentinel);
     close(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
-    assert_eq!(sent(&heard), []);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(kumochi_protocol::message::OnboardingStep::Language)
+        )]
+    );
+}
+
+#[test]
+fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
+    use kumochi_protocol::message::OnboardingStep;
+
+    for (from, step) in [
+        (OnboardingStep::Greeting, Welcome::Greeting),
+        (OnboardingStep::YourName, Welcome::YourName),
+        (OnboardingStep::Accounts, Welcome::Connect),
+        (OnboardingStep::Shortcut, Welcome::Shortcut),
+        (OnboardingStep::Ready, Welcome::Ready),
+    ] {
+        let (link, heard) = recording();
+        let mut shell = Shell::new(link);
+        connect(&mut shell, 1);
+        let mut event = fresh(1);
+        let LinkEvent::Settings { view, .. } = &mut event else {
+            unreachable!("fixture settings");
+        };
+        view.onboarding_from = from;
+        shell.apply(event);
+        shell.erase_screen();
+        sent(&heard);
+        assert_eq!(shell.screen.page, Page::Welcome(step));
+        welcome_input(&mut shell, 1, WelcomeInput::Finish);
+        if step == Welcome::Ready {
+            welcome_input(&mut shell, 1, WelcomeInput::Finish);
+            assert_eq!(
+                sent(&heard),
+                [ControlToBrain::Settings(SettingsOp::FinishOnboarding)]
+            );
+            assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+            assert!(shell.screen.welcome.saving);
+            let LinkEvent::Settings { mut view, .. } = fresh(1) else {
+                unreachable!("fixture settings");
+            };
+            view.onboarded = true;
+            shell.apply(LinkEvent::Settings {
+                generation: 1,
+                view,
+                answer: true,
+            });
+            shell.erase_screen();
+            assert_eq!(shell.screen.page, Page::Hidden);
+        } else {
+            assert_eq!(sent(&heard), []);
+            close(&mut shell);
+            assert_eq!(shell.screen.page, Page::Hidden);
+            assert_eq!(sent(&heard), []);
+        }
+    }
+}
+
+#[test]
+fn continue_records_each_step_without_requiring_an_account_or_name() {
+    use kumochi_protocol::message::OnboardingStep;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    let window = shell.screen.window;
+    sent(&heard);
+
+    for (recorded, next) in [
+        (OnboardingStep::Language, Welcome::Greeting),
+        (OnboardingStep::Greeting, Welcome::YourName),
+        (OnboardingStep::YourName, Welcome::Connect),
+        (OnboardingStep::Accounts, Welcome::Shortcut),
+        (OnboardingStep::Shortcut, Welcome::Ready),
+    ] {
+        welcome_input(&mut shell, 1, WelcomeInput::Continue);
+        assert_eq!(shell.screen.page, Page::Welcome(next));
+        assert_eq!(shell.screen.window, window);
+        assert_eq!(
+            sent(&heard),
+            [ControlToBrain::Settings(
+                SettingsOp::CompleteOnboardingStep(recorded)
+            )]
+        );
+    }
 }
 
 fn press(shell: &mut Shell, press: Press) {

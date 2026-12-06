@@ -246,7 +246,7 @@ impl Component for AppSettings {
                     screen.update(|s| s.appearance_error = true);
                 }
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
             || {},
             |_| {},
         )

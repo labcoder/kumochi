@@ -1031,7 +1031,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
 maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
 opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
-The same host opens the narrower [Welcome window](onboarding.md#nativeshell-language-and-greeting)
+The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
