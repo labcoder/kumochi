@@ -165,6 +165,21 @@ pub(super) fn quit_hidden(ticket: u64) -> bool {
     })
 }
 
+/// Asks Windows to give the shown question `ticket` the front, since the tray menu's owner may
+/// have handed it back to another app first; whether one was there to ask.
+pub(super) fn activate_quit(ticket: u64) -> bool {
+    let Some((id, Some(window))) = QUIT_NATIVE.get() else {
+        return false;
+    };
+    if id != ticket || !presence::shown(window) {
+        return false;
+    }
+    if focus::foreground() != window {
+        focus::activate(window).ok();
+    }
+    true
+}
+
 extern "system" fn quit_life(
     hwnd: HWND,
     message: u32,
