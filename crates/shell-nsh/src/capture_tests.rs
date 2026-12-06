@@ -254,6 +254,33 @@ fn a_new_display_stops_a_listening_watch_before_restoring_its_surfaces() {
     assert_eq!(sent(&heard).len(), 0);
 }
 
+#[test]
+fn a_new_display_cancels_written_capture_without_uncovering_its_windows() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (lease, _) = starting(&mut shell, 0, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: true,
+        },
+        now,
+    );
+    assert!(shell.ready_to_release(lease, now));
+    shell.capture.publish(lease, 1, HOLD);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    assert!(!shell.ready_to_release(lease, now));
+    assert!(matches!(
+        shell.owed.first(),
+        Some(Owed::Next(Next::Watch(WatchAsk::Stop)))
+    ));
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(asks(&mut shell), []);
+    assert_eq!(sent(&heard), [ControlToBrain::ExclusionLapsed { lease }]);
+    shell.apply(done(1, HOLD));
+    assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
+}
+
 /// What the shell sent; a `ScreenRelease` among it fails the test.
 fn sent(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
     let sent: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
@@ -530,7 +557,7 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     granted(&mut shell, 0, now);
-    shell.capture.publish(LeaseGeneration(1));
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     tick(&mut shell, now + LIFETIME);
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     tick(&mut shell, now + LIFETIME);
@@ -542,8 +569,9 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
     );
     let restores = asks(&mut shell);
     land(&mut shell, restores, now + LIFETIME);
+    shell.apply(done(1, HOLD));
     granted(&mut shell, 10, now);
-    shell.capture.publish(LeaseGeneration(2));
+    shell.capture.publish(LeaseGeneration(2), 1, HOLD);
     assert!(shell.apply(done(1, HOLD)).is_none());
     let restores = asks(&mut shell);
     land(&mut shell, restores, now);
@@ -639,6 +667,121 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
 }
 
 #[test]
+fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    let generation = shell.popout().expect("window requested").generation;
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::TypingChanging)
+    );
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::WindowUnproved)
+    );
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::WindowUnproved)
+    );
+    {
+        let state = WindowReport::Closed;
+        shell.window_event(WindowEvent::Report(generation, state), now);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+        let mut snapshots = asks(&mut shell);
+        let window = snapshots
+            .iter()
+            .position(|(ask, _)| ask.slot == Slot::Threads)
+            .expect("window snapshot");
+        reply(&mut shell, snapshots.remove(window), Reply::Read(None), now);
+        read(&mut shell, snapshots, 0, now);
+        assert_eq!(shell.capture.stand(), Stand::Idle, "{state:?}");
+        assert!(
+            asks(&mut shell).is_empty(),
+            "late valid replies cannot grant"
+        );
+    }
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(shell.popout(), None);
+    tick(&mut shell, now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert!(
+        asks(&mut shell).is_empty(),
+        "the old surface stays excluded"
+    );
+    assert!(sent(&heard).is_empty(), "a refused move is not a lapse");
+    shell.capture.revoke();
+    tick(&mut shell, now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1)
+        }]
+    );
+    assert_eq!(asks(&mut shell), []);
+    shell.apply(done(1, CaptureFor::Gesture(GestureId(9))));
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(
+        shell.popout(),
+        None,
+        "lapse and an unrelated completion are not proof"
+    );
+    shell.apply(done(1, HOLD));
+    let restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    land(&mut shell, restores, now);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert!(shell.popout().is_some_and(|window| !window.shown));
+}
+
+#[test]
+fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
+    shell.apply(done(2, HOLD));
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(asks(&mut shell), []);
+    let until = now + LIFETIME;
+    let before = until
+        .checked_sub(Duration::from_millis(1))
+        .expect("one tick before the lease ends");
+    tick(&mut shell, before);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), before);
+    assert_eq!(shell.popout(), None);
+    assert_eq!(asks(&mut shell), []);
+    tick(&mut shell, until);
+    let restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    land(&mut shell, restores, until);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), until);
+    assert!(shell.popout().is_some_and(|window| !window.shown));
+    assert!(
+        !sent(&heard)
+            .iter()
+            .any(|message| matches!(message, ControlToBrain::ExclusionLapsed { .. })),
+        "the new connection does not hear the old lease lapse"
+    );
+}
+
+#[test]
 fn a_lost_answer_to_a_stale_ask_revokes_a_granted_lease_once() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
@@ -664,7 +807,7 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     granted(&mut shell, 0, now);
-    shell.capture.publish(LeaseGeneration(1));
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.session.as_ref().expect("connected").close();
     tick(&mut shell, now + LIFETIME);
     assert!(shell.session.is_none(), "its connection ends");

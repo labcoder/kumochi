@@ -283,16 +283,24 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
 }
 
 pub(crate) fn welcome_face() -> View {
-    let place = computed(|| {
+    quiet_face(64.0)
+}
+
+pub(crate) fn header_face() -> View {
+    quiet_face(40.0)
+}
+
+fn quiet_face(size: f32) -> View {
+    let place = computed(move || {
         Some(Place {
-            k: [32.0, 49.0, 28.0, 0.0],
+            k: [size * 0.5, size * (49.0 / 64.0), size * (28.0 / 64.0), 0.0],
             ..Place::default()
         })
     });
     let words = signal(super::words(&super::FrameState::IDLE));
     view()
         .items_center()
-        .child(view().size(px(64.0)).child(plain(place, words)))
+        .child(view().size(px(size)).child(plain(place, words)))
 }
 
 /// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
