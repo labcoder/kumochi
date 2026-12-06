@@ -5,8 +5,9 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
-use kumochi_shell_core::presence::frame_rate::{Focus, KumoRate};
+use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
@@ -329,14 +330,15 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
     let refresh = Some(Duration::from_secs_f64(1.0 / 144.0));
     let now = Instant::now();
     let working = run(Run::Working);
-    for (preset, steps) in [
-        ("working", 96),
-        ("working:ambient", 58),
-        ("working:uncapped", 288),
+    for (preset, rate, steps) in [
+        ("working", KumoRate::Balanced, 96),
+        ("working:ambient", KumoRate::Balanced, 58),
+        ("working", KumoRate::Uncapped, 288),
     ] {
         let preset = Preset::parse(preset).expect(preset);
         let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
         let mut stage = Stage::new(working, now);
+        stage.rate = rate;
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
         // Two seconds of a 144 Hz display's frames: 48 a second in focus, 28.8 ambient.
         let stepped = (1..=288_u32)
@@ -349,14 +351,14 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
                 admitted
             })
             .count();
-        assert_eq!(stepped, steps, "{preset:?}");
+        assert_eq!(stepped, steps, "{preset:?}, {rate:?}");
     }
 }
 
 #[test]
 fn a_preset_names_a_state_and_its_options_and_nothing_else() {
-    let preset = Preset::parse("thinking:48:day:ambient:uncapped:still:plain:bar:solid")
-        .expect("every option");
+    let preset =
+        Preset::parse("thinking:48:day:ambient:still:plain:bar:solid").expect("every option");
     assert_eq!(
         (
             preset.told.facts.mood(Instant::now()),
@@ -366,8 +368,8 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         (Mood::Thinking, Size::KumoCarried, Some(Look::Day))
     );
     assert_eq!(
-        (preset.rate, preset.focus, preset.still, preset.plain),
-        (KumoRate::Uncapped, Focus::Ambient, true, true)
+        (preset.focus, preset.still, preset.plain),
+        (Focus::Ambient, true, true)
     );
     let plain = Preset::parse("ready").expect("a state alone");
     assert!(preset.bar && !plain.bar);
@@ -376,8 +378,8 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         (Some(Backdrop::Solid), None)
     );
     assert_eq!(
-        (plain.width, plain.look, plain.rate, plain.focus),
-        (Size::KumoPeek, None, KumoRate::Balanced, Focus::Main)
+        (plain.width, plain.look, plain.focus),
+        (Size::KumoPeek, None, Focus::Main)
     );
     assert_eq!(
         Preset::parse("ready:32:dusk").map(|p| (p.width, p.look)),
@@ -396,6 +398,7 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         "ready:Day",
         ":day",
         "ready,day",
+        "ready:uncapped",
     ] {
         assert_eq!(Preset::parse(refused), None, "{refused:?}");
     }
@@ -403,31 +406,13 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
     let facts = preset.told.facts;
     let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
     assert_eq!(
-        (
-            input.told,
-            input.motion,
-            input.shader,
-            input.rate,
-            input.focus
-        ),
-        (
-            Told::only(facts),
-            Motion::Reduced,
-            false,
-            KumoRate::Uncapped,
-            Focus::Ambient
-        )
+        (input.told, input.motion, input.shader, input.focus),
+        (Told::only(facts), Motion::Reduced, false, Focus::Ambient)
     );
     let live = Input::new(None, Told::only(Facts::READY), false, true);
     assert_eq!(
-        (live.told, live.motion, live.shader, live.rate, live.focus),
-        (
-            Told::only(Facts::READY),
-            Motion::Full,
-            true,
-            KumoRate::Balanced,
-            Focus::Main
-        )
+        (live.told, live.motion, live.shader, live.focus),
+        (Told::only(Facts::READY), Motion::Full, true, Focus::Main)
     );
 }
 

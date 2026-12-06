@@ -1,8 +1,8 @@
 //! Settings save dispatch and the native work that surrounds a save.
 
 use kumochi_protocol::message::{
-    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, Look, MaxFrameRate,
-    ModelSlug, SttUnload,
+    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, KumoRate, Look,
+    MaxFrameRate, ModelSlug, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -36,6 +36,8 @@ pub enum AppearanceChange {
     Look(Look),
     /// Set the requested material.
     Backdrop(Backdrop),
+    /// Set the frame pacing policy for Kumo.
+    KumoRate(KumoRate),
 }
 
 impl AppearanceChange {

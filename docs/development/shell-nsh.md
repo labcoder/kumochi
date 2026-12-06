@@ -148,6 +148,8 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking. Gate capture presets can override display,
 but never write the choices to disk.
+The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
+without remounting, restarting the animation, or waking a settled pose.
 
 ### The backdrop
 

@@ -60,8 +60,8 @@ pub use scenes::{
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
-    DEFAULT_SHOW_SCREEN, DockEdge, DockPosition, Look, MAX_NAME_CHARS, MaxFrameRate, NameError,
-    NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
+    DEFAULT_SHOW_SCREEN, DockEdge, DockPosition, KumoRate, Look, MAX_NAME_CHARS, MaxFrameRate,
+    NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
