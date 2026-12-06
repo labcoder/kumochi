@@ -280,6 +280,9 @@ impl Coordinator {
             self.release_repair_reply(key, effects)?;
         }
         let current = self.current(run)?;
+        if let Some(key) = key {
+            super::reply_mood::closed(current, key, effects);
+        }
         if calling && round >= rounds && !current.tools.draws_only() {
             return self.fail(run, Failure::Budget, effects);
         }

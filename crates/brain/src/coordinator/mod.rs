@@ -25,6 +25,7 @@ mod job;
 mod lease;
 mod model_choice;
 mod provider_draw;
+mod reply_mood;
 mod run;
 mod scenes;
 mod speech;
@@ -844,6 +845,7 @@ struct TurnProgress {
     delivered_bytes: usize,
     withdrawn_reply: bool,
     speech_hints: speech::Hints,
+    mood: reply_mood::Opening,
     wrote_reply: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.

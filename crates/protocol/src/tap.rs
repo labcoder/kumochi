@@ -282,6 +282,7 @@ impl Tapped for DataToShell {
             Self::Work { .. } => "Work",
             Self::ReplySpeech { .. } => "ReplySpeech",
             Self::ReplySegment { .. } => "ReplySegment",
+            Self::ReplyMood { .. } => "ReplyMood",
         }
     }
 

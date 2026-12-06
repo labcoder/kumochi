@@ -1039,6 +1039,7 @@ async fn read_pages_and_text(
             | DataToShell::EventsChanged { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyMood { .. }
             | DataToShell::Work { .. }) => {
                 panic!("unexpected {other:?}")
             }

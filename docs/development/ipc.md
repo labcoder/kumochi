@@ -778,6 +778,14 @@ them. A pacing consumer must drop pacing for that run if the segment or byte off
 advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
 control bootstrap are unchanged.
 
+### Reply expression
+
+`ReplyMood { run, mood }` appends data tag 28. The four wire values are Neutral, Happy,
+Sad and Excited; no frame means Neutral. An expressive reply sends one run-owned hint.
+A withdrawal can send Neutral before a replacement hint on the same FIFO. The frame carries
+no message text, is credited like reply data, and affects neither speech nor reply success.
+The pipe tap records only the operation and length. See [Reply mood](reply-mood.md).
+
 ## Thread ops
 
 The ordered store writer publishes one standing task mark, with Needs you ahead of
