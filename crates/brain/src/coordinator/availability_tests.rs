@@ -454,13 +454,13 @@ fn a_draw_the_request_didnt_offer_commits_nothing() {
         },
     ] {
         assert_eq!(
-            core.handle(super::engine(super::engine_key(&core, R), event)),
+            core.handle_without_work(super::engine(super::engine_key(&core, R), event)),
             Ok(Vec::new()),
             "no draw state is kept, so no step follows"
         );
     }
     assert_eq!(
-        core.handle(super::engine(
+        core.handle_without_work(super::engine(
             super::engine_key(&core, R),
             TurnEvent::Finished(Finish::Completed)
         )),
@@ -489,7 +489,7 @@ fn a_draw_the_request_didnt_offer_commits_nothing() {
     core.handle(built(Some("m"), vec![draw_tool()]))
         .expect("current");
     assert_eq!(
-        core.handle(super::engine(super::engine_key(&core, R), draw_call())),
+        core.handle_without_work(super::engine(super::engine_key(&core, R), draw_call())),
         Ok(Vec::new())
     );
     let args = r#"{"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"diagram"}},{"step":{"id":"s1"}},{"end":{}}]}"#;

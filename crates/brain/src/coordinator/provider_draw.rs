@@ -206,7 +206,7 @@ impl Coordinator {
             tail: Tail::Open,
         });
         if let Dispatch::Answered(output) = dispatch {
-            run.tools.answer(call, output);
+            self.model_answer(build.run, call, output, effects)?;
         }
         Ok(())
     }
@@ -393,7 +393,7 @@ impl Coordinator {
                     let caller = self.current(run)?.model_caller(call.clone());
                     let answer = self.tool_call(caller, ToolName::Draw, args.as_bytes(), effects);
                     if let Dispatch::Answered(output) = answer {
-                        self.current(run)?.tools.answer(call, output);
+                        self.model_answer(run, call, output, effects)?;
                     }
                 }
             }
@@ -449,9 +449,8 @@ impl Coordinator {
             if !self.is_provider(run, call) {
                 return Ok(());
             }
-            let current = self.current(run)?;
             if let Dispatch::Answered(output) = dispatch {
-                current.tools.answer(call, output);
+                self.model_answer(run, call, output, effects)?;
             }
             return Ok(());
         };

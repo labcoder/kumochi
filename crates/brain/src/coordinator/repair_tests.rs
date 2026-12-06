@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
-    OutputGeneration, SegmentId,
+    OutputGeneration, SegmentId, Tool, Work,
 };
 
 use super::*;
@@ -112,15 +112,39 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     next_offering(&mut core, 2, &[T]);
 
     assert_eq!(phrase(&mut core, "I need to fix it."), Vec::new());
-    play(&mut core, probe(4, r#"{"word":"c"}"#));
-    assert_eq!(phrase(&mut core, "I'll check again."), Vec::new());
+    let [start, ready] = probe(4, r#"{"word":"c"}"#);
+    assert_eq!(
+        event(&mut core, start),
+        [
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::Note("I need to fix it.".into()),
+            }),
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::CallStarted {
+                    call: 3,
+                    tool: Tool::Other
+                },
+            }),
+        ]
+    );
+    assert_eq!(event(&mut core, ready), []);
+    assert_eq!(
+        phrase(&mut core, "I'll check again."),
+        [Effect::Data(DataToShell::Work {
+            run: R,
+            work: Work::Note("\n\nI'll check again.".into()),
+        })]
+    );
     let ack = commits(&mut core);
     let retry = core.handle(ack).expect("stored retry");
     assert_eq!(output(&retry), (String::new(), Vec::new()));
     let note = round(&retry).text.as_ref().expect("stored note");
     assert_eq!(&**note, "");
     let notes = note.events();
-    assert_eq!(notes.len(), 1);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1].kind, EventKind::ToolCall);
     assert_eq!(notes[0].kind, EventKind::Note);
     assert_eq!(
         notes[0].text,
@@ -234,6 +258,191 @@ fn a_draw_say_alone_does_not_make_a_rejection_a_partial_answer() {
             .expect("stored failure");
         assert_eq!(*end, RunEnd::Failed(Failure::Engine));
         assert_eq!(text.as_deref(), (!stored).then_some("I'll mark it."));
+    }
+}
+
+#[test]
+fn deleting_a_source_withdraws_its_work_at_both_drawing_waits_and_on_live_arrival() {
+    fn drawing_wait(core: &mut Coordinator, key: BuildKey) {
+        let output = core.drawing.hold_reply_text(key, "queued text");
+        assert_eq!(output.effects, []);
+    }
+
+    for wait in ["live", "drawing", "step-ack"] {
+        let mut core = probing(&[T]);
+        play(&mut core, called(1));
+        core.handle(completed(&core)).expect("store the error");
+        next_offering(&mut core, 1, &[T, B]);
+        let key = super::super::engine_key(&core, R);
+        let note = "Held repair note.";
+        let mut effects = Vec::new();
+        if wait == "live" {
+            assert_eq!(phrase(&mut core, note), []);
+        } else {
+            if wait == "step-ack" {
+                core.current(R).expect("run").held.push_back(Vec::new());
+            } else {
+                drawing_wait(&mut core, key);
+            }
+            core.work(key, Work::Note(note.into()), &mut effects);
+            assert_eq!(effects, []);
+        }
+        core.handle(Input::Delete {
+            thread: B,
+            after_turns: 1,
+            resend: false,
+        })
+        .expect("delete accepted");
+        let effects = match wait {
+            "live" => {
+                let [start, _] = probe(2, "{}");
+                event(&mut core, start)
+            }
+            "drawing" => {
+                let queued = core
+                    .drawing
+                    .held_reply(key)
+                    .find_map(|held| match held {
+                        crate::drawing::HeldReply::Work(work) => Some(work.clone()),
+                        crate::drawing::HeldReply::Text(_, _) => None,
+                    })
+                    .expect("note entered drawing queue");
+                core.release_work(key, queued, &mut effects);
+                core.drawing_closed(R, crate::drawing::Loss::Drop, &mut effects);
+                effects
+            }
+            "step-ack" => {
+                core.current(R).expect("run").steps = 1;
+                core.handle(super::super::ack(0, "step"))
+                    .expect("step stored")
+            }
+            _ => unreachable!(),
+        };
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Data(DataToShell::Work { .. }))),
+            "wait={wait:?}"
+        );
+        let ended = core
+            .handle(Input::Stop {
+                run: R,
+                revealed: Vec::new(),
+            })
+            .expect("stop");
+        let stored = ended
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::EndRun { text, .. }) => Some(text.as_ref()),
+                _ => None,
+            })
+            .expect("run is stored");
+        assert!(stored.is_none_or(|text| {
+            text.events()
+                .iter()
+                .all(|event| event.kind != EventKind::Note)
+        }));
+    }
+}
+
+#[test]
+fn deleting_a_source_withdraws_work_from_a_step_not_yet_issued() {
+    let mut core = probing(&[T, B]);
+    let key = super::super::engine_key(&core, R);
+    super::super::draw_step(&mut core, R, "first").expect("first write");
+    phrase(&mut core, "Keep reply.");
+    let mut effects = Vec::new();
+    core.work(key, Work::Note("Withdraw work.".into()), &mut effects);
+    assert_eq!(effects, []);
+    assert_eq!(
+        super::super::draw_step(&mut core, R, "next"),
+        Ok(Vec::new())
+    );
+    core.handle(Input::Delete {
+        thread: B,
+        after_turns: 1,
+        resend: false,
+    })
+    .expect("delete");
+    let effects = core
+        .handle(super::super::ack(0, "first"))
+        .expect("scene assigned");
+    let rows = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::CommitStep {
+                text: Some(text),
+                index: 1,
+                ..
+            }) => Some(text.events()),
+            _ => None,
+        })
+        .expect("second step keeps its reply");
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.kind, row.text))
+            .collect::<Vec<_>>(),
+        [(EventKind::AssistantText, Some("Keep reply.")),]
+    );
+}
+
+#[test]
+fn deleting_a_carried_source_before_key_failure_discards_its_private_work() {
+    for queued in [false, true] {
+        let mut core = admitted_key_round(vec![T, B]);
+        let first = super::super::engine_key(&core, R);
+        assert!(
+            core.handle(Input::SendReady {
+                key: crate::coordinator::SendKey::Build(first),
+                hold: None,
+            })
+            .expect("send admitted")
+            .iter()
+            .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+        play(&mut core, called(1));
+        core.handle(completed(&core)).expect("store error");
+        let effects = core
+            .handle(Input::RoundStored { run: R, round: 1 })
+            .expect("read next round");
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("continuation build");
+        };
+        let key = build.key;
+        core.handle(offering(key, &[T, B]))
+            .expect("continuation admitted");
+        let current = core
+            .current(R)
+            .expect("continuation")
+            .build
+            .as_mut()
+            .expect("build");
+        current.admit(vec![T]);
+        if queued {
+            let output = core.drawing.hold_reply_text(key, "");
+            assert_eq!(output.effects, []);
+            let mut effects = Vec::new();
+            core.work(key, Work::Note("Retained repair.".into()), &mut effects);
+            assert_eq!(effects, []);
+        } else {
+            assert_eq!(phrase(&mut core, "Retained repair."), []);
+        }
+        let effects = core
+            .handle(Input::Delete {
+                thread: B,
+                after_turns: 1,
+                resend: false,
+            })
+            .expect("delete");
+        assert_eq!(output(&effects), (String::new(), Vec::new()));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                text: None,
+                end: RunEnd::Failed(Failure::Engine),
+                ..
+            })
+        )));
     }
 }
 

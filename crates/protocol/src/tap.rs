@@ -279,6 +279,7 @@ impl Tapped for DataToShell {
             Self::HoldWords { .. } => "HoldWords",
             Self::HoldStored { .. } => "HoldStored",
             Self::EventsChanged { .. } => "EventsChanged",
+            Self::Work { .. } => "Work",
         }
     }
 

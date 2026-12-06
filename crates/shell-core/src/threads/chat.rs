@@ -363,12 +363,14 @@ fn project(
     let note = threads.visible_screen_note();
     let mut days = HashSet::new();
     for event in threads.history_rows() {
-        if preview.is_none_or(|answer| !answers(event, answer.run)) {
+        if preview.is_none_or(|answer| !answers(event, answer.run))
+            && let Some(row) = project_event(event, &facts)
+        {
             let day = day_at(event.created_ms);
             if days.insert(day) {
                 rows.push((RowKey::Day(day), Row::Day));
             }
-            rows.push(project_event(event, &facts));
+            rows.push(row);
         }
         if note.is_some_and(|note| note.after == Some(event.id)) {
             rows.push((RowKey::Notice(Notice::Screen, Some(event.id)), Row::Notice));
@@ -399,7 +401,10 @@ fn project(
     rows
 }
 
-fn project_event(event: &PageEvent, facts: &impl Fn(EventId) -> MineFacts) -> (RowKey, Row) {
+fn project_event(
+    event: &PageEvent,
+    facts: &impl Fn(EventId) -> MineFacts,
+) -> Option<(RowKey, Row)> {
     let (delivery, cause) = match event.kind {
         PageEventKind::User | PageEventKind::HeldTurn { .. } => (Delivery::Sent, None),
         PageEventKind::FailedUser | PageEventKind::FailedHeldTurn { .. } => {
@@ -410,26 +415,27 @@ fn project_event(event: &PageEvent, facts: &impl Fn(EventId) -> MineFacts) -> (R
             Some(failure.cause),
         ),
         PageEventKind::AssistantText => {
-            return (RowKey::Event(event.id), Row::Kumo(Answer::Stored));
+            return Some((RowKey::Event(event.id), Row::Kumo(Answer::Stored)));
         }
         PageEventKind::SceneStep | PageEventKind::NoVisual { .. } => {
-            return (RowKey::Notice(Notice::Drawing, Some(event.id)), Row::Notice);
+            return Some((RowKey::Notice(Notice::Drawing, Some(event.id)), Row::Notice));
         }
         PageEventKind::Issue { .. } => {
-            return (RowKey::Notice(Notice::Issue, Some(event.id)), Row::Notice);
+            return Some((RowKey::Notice(Notice::Issue, Some(event.id)), Row::Notice));
         }
         PageEventKind::TaskDeleted => {
-            return (
+            return Some((
                 RowKey::Notice(Notice::TaskDeleted, Some(event.id)),
                 Row::Notice,
-            );
+            ));
         }
+        PageEventKind::Note | PageEventKind::ToolCall { .. } => return None,
     };
     let MineFacts {
         screenshot_left,
         repeat,
     } = facts(event.id);
-    (
+    Some((
         RowKey::Event(event.id),
         Row::Mine(Mine {
             delivery,
@@ -437,7 +443,7 @@ fn project_event(event: &PageEvent, facts: &impl Fn(EventId) -> MineFacts) -> (R
             screenshot_left,
             repeat,
         }),
-    )
+    ))
 }
 
 #[cfg(test)]

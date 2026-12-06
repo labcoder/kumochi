@@ -9,6 +9,7 @@
 //! store until its outcome is written, so a failed write is still reported. The streaming half,
 //! which turns an engine round's events into text frames, steps and the run's end, is in `run`.
 
+mod activity;
 mod admission;
 mod ask;
 mod availability;
@@ -539,6 +540,13 @@ pub enum Effect {
         /// Whether the provider closed its text after it.
         end: crate::drawing::TextEnd,
     },
+    /// Work ordered behind an in-flight drawing operation, handled by the coordinator.
+    DrawingWork {
+        /// The originating attempt.
+        key: BuildKey,
+        /// Work to release.
+        work: kumochi_protocol::message::Work,
+    },
     /// Tell the shell a held recognition's turn is stored, only on the hold's own connection.
     HoldStored(HoldKey),
     /// Tell the shell `thread`'s stored events changed, only on the hold's own connection.
@@ -812,6 +820,7 @@ struct Run {
     error: Option<UserError>,
     /// The run's tool calls, one entry per key.
     ledger: crate::dispatch::Ledger,
+    activity: activity::Activity,
     /// The Claude Code launch authorized for the current build's calls: set once the brain
     /// authorizes the launch it seeds, and cleared when it's revoked.
     mcp: Option<crate::bridge::LaunchId>,
@@ -1701,6 +1710,7 @@ impl Coordinator {
             provider_calls: Vec::new(),
             error: None,
             ledger: crate::dispatch::Ledger::default(),
+            activity: activity::Activity::default(),
             mcp: None,
             mcp_authority: None,
             answered: Vec::new(),

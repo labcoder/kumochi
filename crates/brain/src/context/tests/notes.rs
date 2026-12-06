@@ -166,7 +166,7 @@ fn a_reopened_note_is_not_a_reply_search_hit_recall_event_or_summary_input() {
         panic!("four stored rows");
     };
     let pages = world.store.pages();
-    let (page, next) = pages.events_page(thread, None, 3).expect("page");
+    let (page, next) = pages.events_page(thread, None, 4).expect("page");
     assert_eq!(next, None);
     assert_eq!(
         page.iter()
@@ -174,6 +174,7 @@ fn a_reopened_note_is_not_a_reply_search_hit_recall_event_or_summary_input() {
             .collect::<Vec<_>>(),
         [
             (PageEventKind::AssistantText, "Answer."),
+            (PageEventKind::Note, NOTE),
             (PageEventKind::AssistantText, "Opening."),
             (PageEventKind::User, "Ask"),
         ]

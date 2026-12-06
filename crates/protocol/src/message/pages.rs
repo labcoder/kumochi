@@ -236,6 +236,17 @@ pub enum PageEventKind {
         /// The original held-screen status, if this was a screen hold.
         screen: Option<super::HeldScreen>,
     },
+    /// A repair note, separate from the reply.
+    Note,
+    /// A settled tool call, without arguments or results.
+    ToolCall {
+        /// The run-local call number.
+        call: u32,
+        /// The known tool kind.
+        tool: super::Tool,
+        /// What the caller was told.
+        outcome: super::CallOutcome,
+    },
 }
 
 /// An event as the thread panel reads it.

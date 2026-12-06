@@ -46,6 +46,75 @@ fn renaming(thread: ThreadId, run: RunId, call: &str) -> CommitCall {
     }
 }
 
+#[test]
+fn tool_call_page_reads_only_bounded_typed_metadata() {
+    use crate::store::{EventKind, NewEvent};
+    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool};
+
+    let scratch = Scratch::new("activity-page-bound");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run) = task(&mut store);
+    let mut body = format!("{:96}", r#"{"call":0,"tool":"Draw","outcome":"Done"}"#);
+    let append = |store: &mut Store, body: &str| {
+        store
+            .append(
+                thread,
+                run,
+                &[NewEvent {
+                    kind: EventKind::ToolCall,
+                    text: Some("not a tool-call field"),
+                    body: Some(body),
+                }],
+            )
+            .expect("test row");
+    };
+    append(&mut store, &body);
+    let (events, _) = store
+        .pages()
+        .events_page(thread, None, 1)
+        .expect("bounded body");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        (&*events[0].text, events[0].kind),
+        (
+            "",
+            PageEventKind::ToolCall {
+                call: 0,
+                tool: Tool::Draw,
+                outcome: CallOutcome::Done,
+            }
+        )
+    );
+    assert_eq!(
+        store
+            .pages()
+            .search_ids("not a tool-call field")
+            .expect("search"),
+        []
+    );
+    body.push(' ');
+    append(&mut store, &body);
+    assert!(matches!(
+        store.pages().events_page(thread, None, 1),
+        Err(StoreError::Read)
+    ));
+    for bad in [
+        "",
+        r#"{"call":0,"tool":"Draw","outcome":"Done""#,
+        r#"[0,"Draw","Done"]"#,
+        r#"{"call":0,"tool":{"Draw":null},"outcome":"Done"}"#,
+        r#"{"call":0,"tool":"Draw","outcome":{"Done":null}}"#,
+        r#"{"call":0,"call":1,"tool":"Draw","outcome":"Done"}"#,
+        r#"{"call":0,"tool":"Draw","outcome":"Done","result":"not metadata"}"#,
+    ] {
+        append(&mut store, bad);
+        assert!(matches!(
+            store.pages().events_page(thread, None, 1),
+            Err(StoreError::Read)
+        ));
+    }
+}
+
 fn title(conn: &Connection, thread: ThreadId) -> String {
     conn.query_row(
         "SELECT title FROM threads WHERE id = ?1",

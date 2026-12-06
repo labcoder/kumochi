@@ -8,11 +8,24 @@ use crate::coordinator::{Effect, Input, draft_launch};
 use crate::dispatch::{Committed, Then, ToolError};
 use crate::engines::ToolName;
 use crate::runtime::claude::Wake;
-use kumochi_protocol::message::{DraftId, GitHubOp};
+use kumochi_protocol::message::{CallOutcome, DataToShell, DraftId, GitHubOp, RunId, Work};
 use tokio::sync::{mpsc, oneshot, watch};
 
 const ARGS: &[u8] = r#"{"title":"  Local café  ","body":"first\r\n\tcafé\r\n"}"#.as_bytes();
 const SAVED: &str = "Saved a local issue draft for user review. Nothing was filed on GitHub.";
+
+fn draft_acked(call: u32) -> [Effect; 2] {
+    [
+        Effect::Control(ControlToShell::ThreadsChanged),
+        Effect::Data(DataToShell::Work {
+            run: RunId(10),
+            work: Work::CallEnded {
+                call,
+                outcome: CallOutcome::Done,
+            },
+        }),
+    ]
+}
 
 async fn expect_reply(reply: oneshot::Receiver<McpReply>, expected: (&str, bool)) {
     let reply = timeout(PATIENCE, reply).await.unwrap().unwrap();
@@ -65,7 +78,13 @@ fn call_draft(brain: &mut Brain, origin: McpOrigin) -> oneshot::Receiver<McpRepl
     receiver
 }
 
-async fn save_draft(brain: &mut Brain, origin: McpOrigin, file: &Scratch, id: u64) -> Action {
+async fn save_draft(
+    brain: &mut Brain,
+    origin: McpOrigin,
+    file: &Scratch,
+    id: u64,
+    call: u32,
+) -> Action {
     let answer = call_draft(brain, origin);
     let ack = timeout(PATIENCE, brain.inputs.recv())
         .await
@@ -78,10 +97,7 @@ async fn save_draft(brain: &mut Brain, origin: McpOrigin, file: &Scratch, id: u6
             ..
         }
     ));
-    assert_eq!(
-        brain.handle(ack).unwrap(),
-        [Effect::Control(ControlToShell::ThreadsChanged)]
-    );
+    assert_eq!(brain.handle(ack).unwrap(), draft_acked(call));
     expect_reply(answer, (SAVED, false)).await;
     assert_eq!(brain.filing.review_counts(), (0, 0));
     Store::open(&file.db())
@@ -190,7 +206,7 @@ async fn mcp_draft_defaults_need_the_same_verified_account_and_complete_list() {
             launch,
             key: CallKey("m:n:1".to_owned()),
         };
-        let action = save_draft(&mut brain, origin, &scratch, before.draft.0 + 1).await;
+        let action = save_draft(&mut brain, origin, &scratch, before.draft.0 + 1, 0).await;
         assert_eq!(action.repo.as_ref().map(RepoName::as_str), repo, "{case}");
         assert_eq!(
             action.account.as_ref().map(|user| user.id),
@@ -238,7 +254,7 @@ async fn mcp_draft_binds_a_new_default_only_after_the_settings_commit() {
         brain.config.github_default().unwrap().repo.as_str(),
         "owner/repo"
     );
-    let a = save_draft(&mut brain, origin(1), &scratch, before.draft.0 + 1).await;
+    let a = save_draft(&mut brain, origin(1), &scratch, before.draft.0 + 1, 0).await;
     assert_eq!(a.repo.as_ref().map(RepoName::as_str), Some("owner/repo"));
     let done = timeout(PATIENCE, settings::written(&mut brain.config_write))
         .await
@@ -249,7 +265,7 @@ async fn mcp_draft_binds_a_new_default_only_after_the_settings_commit() {
         Store::open(&scratch.db()).unwrap().action(a.draft).unwrap(),
         Some(a.clone())
     );
-    let b = save_draft(&mut brain, origin(2), &scratch, a.draft.0 + 1).await;
+    let b = save_draft(&mut brain, origin(2), &scratch, a.draft.0 + 1, 1).await;
     assert_eq!(b.repo, Some(next));
     assert_eq!(b.account.as_ref().map(|user| user.id), Some(7));
     assert_eq!(draft_totals(&scratch), (3, 3, 3, 2));
@@ -366,10 +382,7 @@ async fn mcp_draft_raw_stdio_uses_only_the_bound_inventory_and_waits_for_ack() {
                     written.try_recv(),
                     Err(mpsc::error::TryRecvError::Empty)
                 ));
-                assert_eq!(
-                    brain.handle(ack).unwrap(),
-                    [Effect::Control(ControlToShell::ThreadsChanged)]
-                );
+                assert_eq!(brain.handle(ack).unwrap(), draft_acked(3));
                 assert_eq!(
                     bridge_reply(&mut written).await,
                     reply_at(5, (SAVED, false))
@@ -504,10 +517,7 @@ async fn mcp_draft_ack_is_durable_but_only_reviewed_consent_can_file() {
     assert_eq!(action.version, StateVersion(1));
     assert_eq!(action.approval, Some(ApprovalRev(3)));
     assert_eq!(action.consumed, None);
-    assert_eq!(
-        brain.handle(ack).unwrap(),
-        [Effect::Control(ControlToShell::ThreadsChanged)],
-    );
+    assert_eq!(brain.handle(ack).unwrap(), draft_acked(0),);
     expect_reply(first, (SAVED, false)).await;
     expect_reply(retry, (SAVED, false)).await;
     expect_reply(send(&mut brain, ARGS), (SAVED, false)).await;
