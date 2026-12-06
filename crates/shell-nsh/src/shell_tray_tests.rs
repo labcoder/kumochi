@@ -47,7 +47,8 @@ fn asks(shell: &mut Shell) -> Vec<Ask> {
 
 fn question(shell: &mut Shell, now: Instant) -> Ticket {
     shell.native(NativeEvent::Picked(Pick::Quit), now);
-    let [Ask::Question(ticket)] = asks(shell).as_slice() else {
+    let ordered = asks(shell);
+    let [Ask::Question(ticket)] = ordered.as_slice() else {
         panic!("one Working task asks one quit question");
     };
     *ticket
