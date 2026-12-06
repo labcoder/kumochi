@@ -1553,6 +1553,7 @@ pub trait TextEngine {
 
 /// A shared engine, e.g. one the core lays text out with and canvas
 /// `measureText` measures with.
+// Forward every method, defaulted ones included: a default here silently replaces `T`'s own.
 impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
     type Prepared = T::Prepared;
 
@@ -1575,6 +1576,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
         options: &TextOptions,
     ) -> Self::Prepared {
         (**self).prepare_with(text, alignments, options)
+    }
+
+    fn prepare_append(
+        &self,
+        previous: Option<Self::Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &AttachmentAlignments,
+        options: &TextOptions,
+        unchanged_utf8: usize,
+    ) -> Self::Prepared {
+        (**self).prepare_append(previous, text, alignments, options, unchanged_utf8)
     }
 
     fn breaks_lines_greedily(&self) -> bool {

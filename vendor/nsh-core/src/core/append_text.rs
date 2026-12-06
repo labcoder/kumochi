@@ -171,7 +171,11 @@ impl<P> TextContext<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ApproxTextEngine, Op, ROOT_ID, Size, Tag, geometry::px};
+    use crate::{
+        ApproxPrepared, ApproxTextEngine, AttachmentAlignments, Op, ROOT_ID, Size, Tag, TextLayout,
+        TextOptions, geometry::Points, geometry::px,
+    };
+    use std::cell::RefCell;
 
     #[test]
     fn held_unicode_snapshots_keep_their_caret_and_a_released_slot_can_catch_up() {
@@ -208,6 +212,74 @@ mod tests {
         assert_eq!(retained.slots.len(), SLOTS);
         assert_eq!(&*third.text, "é🙂字1\u{fffc}");
         assert_eq!(&*fourth.text, "é🙂字12\u{fffc}");
+    }
+
+    /// Records the unchanged prefix of each append that continues a chain.
+    #[derive(Default)]
+    struct Chained(RefCell<Vec<usize>>);
+
+    impl TextEngine for Chained {
+        type Prepared = ApproxPrepared;
+
+        fn prepare(&self, text: &AttributedText) -> ApproxPrepared {
+            ApproxTextEngine.prepare(text)
+        }
+
+        fn prepare_append(
+            &self,
+            previous: Option<ApproxPrepared>,
+            text: &Arc<AttributedText>,
+            alignments: &AttachmentAlignments,
+            options: &TextOptions,
+            unchanged_utf8: usize,
+        ) -> ApproxPrepared {
+            if previous.is_some() {
+                self.0.borrow_mut().push(unchanged_utf8);
+            }
+            ApproxTextEngine.prepare_with(text, alignments, options)
+        }
+
+        fn measure(&self, prepared: &ApproxPrepared, max_width: Option<Points>) -> Size<Points> {
+            ApproxTextEngine.measure(prepared, max_width)
+        }
+
+        fn layout(&self, prepared: &ApproxPrepared, size: Size<Points>) -> TextLayout {
+            ApproxTextEngine.layout(prepared, size)
+        }
+    }
+
+    #[test]
+    fn an_append_reaches_the_engine_with_its_previous_preparation() {
+        let mut core = Core::new(Chained::default(), Size::new(px(300.0), px(300.0)));
+        for op in [
+            Op::Create {
+                id: 2,
+                tag: Tag::Text,
+            },
+            Op::CreateText {
+                id: 4,
+                text: "old".into(),
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 2,
+                before: None,
+            },
+            Op::Insert {
+                parent: 2,
+                child: 4,
+                before: None,
+            },
+        ] {
+            core.apply(op).unwrap();
+        }
+        core.retain_raw_text(4, true);
+        core.commit();
+        assert!(core.append_raw_text(4, 3, " new"));
+        core.commit();
+        assert!(core.append_raw_text(4, 7, "er"));
+        core.commit();
+        assert_eq!(*core.text_engine.0.borrow(), [3, 7]);
     }
 
     #[test]
