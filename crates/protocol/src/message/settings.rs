@@ -194,6 +194,8 @@ pub enum OnboardingStep {
     Language,
     /// The `NativeShell` introduction after choosing a language.
     Greeting,
+    /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
+    Voice,
 }
 
 impl OnboardingStep {
@@ -203,7 +205,8 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Shortcut),
+            Self::Accounts => Some(Self::Voice),
+            Self::Voice => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
             Self::Language => Some(Self::Greeting),
@@ -218,8 +221,9 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Shortcut => 4,
-            Self::Ready => 5,
+            Self::Voice => 4,
+            Self::Shortcut => 5,
+            Self::Ready => 6,
         }
     }
 }
@@ -719,7 +723,7 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 7]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 8]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
@@ -739,6 +743,7 @@ mod tests {
             ([13, 4], OnboardingStep::Ready),
             ([13, 5], OnboardingStep::Language),
             ([13, 6], OnboardingStep::Greeting),
+            ([13, 7], OnboardingStep::Voice),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);

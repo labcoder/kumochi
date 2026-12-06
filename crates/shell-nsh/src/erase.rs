@@ -117,6 +117,12 @@ pub(crate) enum Press {
         generation: u64,
         press: VoicePress,
     },
+    /// A Voice press from the Welcome window's Voice page.
+    WelcomeVoice {
+        window: u64,
+        generation: u64,
+        press: VoicePress,
+    },
     Connections {
         host: connections::Host,
         input: connections::Input,

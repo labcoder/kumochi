@@ -324,6 +324,7 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::Greeting, Welcome::Greeting),
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
+        (OnboardingStep::Voice, Welcome::Voice),
         (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Ready, Welcome::Ready),
     ] {
@@ -406,7 +407,8 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
         (OnboardingStep::Language, Welcome::Greeting),
         (OnboardingStep::Greeting, Welcome::YourName),
         (OnboardingStep::YourName, Welcome::Connect),
-        (OnboardingStep::Accounts, Welcome::Shortcut),
+        (OnboardingStep::Accounts, Welcome::Voice),
+        (OnboardingStep::Voice, Welcome::Shortcut),
         (OnboardingStep::Shortcut, Welcome::Ready),
     ] {
         welcome_input(&mut shell, 1, WelcomeInput::Continue);
@@ -1251,6 +1253,105 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     assert_eq!(
         sent(&heard),
         [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
+fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
+    use kumochi_protocol::message::{OnboardingStep, PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceHost;
+
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+        },
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    sent(&heard);
+    let section = shell.prefs.voice_section(VoiceHost::default());
+    let install = section.hearing_you.setup.expect("speech input installs");
+    let remove = section.talking_back.remove.expect("spoken replies remove");
+    let window = shell.screen.window;
+    for choice in [
+        VoicePress::Model(install),
+        VoicePress::Model(remove),
+        VoicePress::UseVoice(false),
+    ] {
+        press(
+            &mut shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    }
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
+fn leaving_welcome_voice_retires_its_microphone_check() {
+    use kumochi_protocol::message::OnboardingStep;
+
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.erase_screen();
+    let window = shell.screen.window;
+    let voice = |shell: &mut Shell, choice| {
+        press(
+            shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    };
+    voice(&mut shell, VoicePress::RefreshMicrophone);
+    let refresh = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(refresh, Observation::Blocked);
+    let revision = shell.microphone_view().revision;
+    voice(&mut shell, VoicePress::MicrophonePrivacy(revision));
+    let privacy = microphone_check_ticket(&mut shell);
+
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Shortcut));
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    shell.owed.clear();
+    shell.microphone_observed(privacy, Observation::Blocked);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Microphone(Work::Privacy(_)))))
     );
 }
 

@@ -67,6 +67,7 @@ pub(super) fn welcome(
         }
     };
     let connect = tell.clone();
+    let voice = tell.clone();
     let finish_later = move || tell(Press::FinishLater { window });
     let escape = finish_later.clone();
     let field_escape = escape.clone();
@@ -127,6 +128,9 @@ pub(super) fn welcome(
                             .child(muted(strings.get(Text::OnboardingScreenUnavailable))),
                     )
                     .into_element(),
+                Welcome::Voice => {
+                    voice_page(Rc::clone(&strings), screen, window, voice).into_element()
+                }
                 Welcome::Ready => view()
                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                     .child(body(strings.get(Text::OnboardingReadyHelp)))
@@ -151,6 +155,37 @@ pub(super) fn welcome(
         ))
 }
 
+fn voice_page(
+    strings: Rc<Strings>,
+    screen: Signal<Screen>,
+    window: u64,
+    tell: impl Fn(Press) + Clone + 'static,
+) -> impl IntoElement {
+    let shown = move |s: &Screen| {
+        s.window == window && s.page == super::erase::Page::Welcome(Welcome::Voice)
+    };
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(dynamic(move || {
+            muted(screen.with(|s| strings.with_names(Text::OnboardingVoiceHelp, &s.assistant)))
+        }))
+        .child(super::settings_view::welcome_voice(
+            screen,
+            move || screen.with(shown),
+            move |press| {
+                if let Some(generation) =
+                    screen.with_untracked(|s| shown(s).then_some(s.welcome.generation).flatten())
+                {
+                    tell(Press::WelcomeVoice {
+                        window,
+                        generation,
+                        press,
+                    });
+                }
+            },
+        ))
+}
+
 fn title(step: Welcome, screen: Signal<Screen>, strings: Rc<Strings>) -> impl IntoElement {
     dynamic(move || {
         let title = match step {
@@ -160,6 +195,7 @@ fn title(step: Welcome, screen: Signal<Screen>, strings: Rc<Strings>) -> impl In
             Welcome::YourName => strings.get(Text::OnboardingYourName),
             Welcome::Connect => strings.get(Text::OnboardingConnect),
             Welcome::Shortcut => strings.get(Text::OnboardingShortcut),
+            Welcome::Voice => strings.get(Text::OnboardingVoice),
             Welcome::Ready => strings.get(Text::OnboardingReady),
         };
         heading(title, Size::TextDisplay, Size::LeadingDisplay)

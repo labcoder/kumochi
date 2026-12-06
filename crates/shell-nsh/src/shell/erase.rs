@@ -142,6 +142,9 @@ impl Shell {
     pub(super) fn show(&mut self, page: Page) {
         if self.page != page {
             self.welcome_name_advance = NameAdvance::default();
+            if self.page == Page::Welcome(Welcome::Voice) {
+                self.left_welcome_voice();
+            }
         }
         if page != Page::Hidden
             && (self.page == Page::Hidden
@@ -172,6 +175,15 @@ impl Shell {
             Press::Connections { host, input } => {
                 self.connections_input(host, input, now);
             }
+            Press::WelcomeVoice {
+                window,
+                generation,
+                press,
+            } => self.voice_settings_pressed(
+                super::voice_settings::SettingsHost::Welcome(window),
+                generation,
+                press,
+            ),
             Press::FinishLater { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
@@ -387,13 +399,14 @@ impl Shell {
                 Save::SttUnload(policy)
             }
             VoicePress::Model(intent)
-                if [
-                    section.hearing_you.setup,
-                    section.hearing_you.remove,
-                    section.talking_back.setup,
-                    section.talking_back.remove,
-                ]
-                .contains(&Some(intent)) =>
+                if host.offers(intent.action)
+                    && [
+                        section.hearing_you.setup,
+                        section.hearing_you.remove,
+                        section.talking_back.setup,
+                        section.talking_back.remove,
+                    ]
+                    .contains(&Some(intent)) =>
             {
                 Save::Voice(intent)
             }

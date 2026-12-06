@@ -694,7 +694,7 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
-  Greeting at 4–6. Progress order is separate from tag order. The existing build check
+  Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
   an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain

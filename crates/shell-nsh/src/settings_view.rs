@@ -160,14 +160,18 @@ pub(super) fn content(
                         Section::Voice => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
-                            voice::content(screen, move |press| {
-                                if visible()
-                                    && section() == Section::Voice
-                                    && let Some(generation) = generation
-                                {
-                                    preference(generation, PreferencePress::Voice(press));
-                                }
-                            })
+                            voice::content(
+                                screen,
+                                move |press| {
+                                    if visible()
+                                        && section() == Section::Voice
+                                        && let Some(generation) = generation
+                                    {
+                                        preference(generation, PreferencePress::Voice(press));
+                                    }
+                                },
+                                Mode::Settings,
+                            )
                             .into_element()
                         }
                         Section::Connections => connections
@@ -240,6 +244,27 @@ pub(super) fn welcome_connections(
         send,
         Mode::Welcome,
     )
+}
+
+/// Welcome's Voice page: the shared rows without model setup or removal, checking the microphone
+/// whenever it shows on a new settings view.
+pub(super) fn welcome_voice(
+    screen: Signal<Screen>,
+    active: impl Fn() -> bool + 'static,
+    press: impl Fn(VoicePress) + Clone + 'static,
+) -> impl IntoElement {
+    let shown = computed(move || {
+        active()
+            .then(|| screen.with(|s| s.welcome.generation))
+            .flatten()
+    });
+    let recheck = press.clone();
+    effect(move || {
+        if shown.get().is_some() {
+            recheck(VoicePress::RefreshMicrophone);
+        }
+    });
+    voice::content(screen, press, Mode::Welcome)
 }
 
 pub(super) fn length(size: Size, fallback: f32) -> f32 {
