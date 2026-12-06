@@ -8,10 +8,10 @@ use std::time::{Duration, SystemTime};
 use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use kumochi_shell_core::presence::kumo::Facts;
+use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, signal, spawn, timer,
-    view,
+    Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
+    timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
@@ -32,6 +32,7 @@ thread_local! {
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
+    static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
 }
 
 /// A later change to what the ground is asked for.
@@ -85,9 +86,13 @@ impl Component for Peek {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let open = open();
-        let geometry = signal(Some(open));
-        for (after, placed) in PLACEMENTS.take() {
+        let changes = PLACEMENTS.take();
+        let (initial, later) = match changes.split_first() {
+            Some((&(0, initial), later)) => (initial, later),
+            _ => (Some(open()), changes.as_slice()),
+        };
+        let geometry = signal(initial);
+        for &(after, placed) in later {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
                 geometry.set(placed);
@@ -105,8 +110,11 @@ impl Component for Peek {
             });
         }
         let preset = PRESET.take();
-        let facts = displayed_facts(live, geometry, preset);
         let reveal = Reveal::new(geometry, preset);
+        let facts = displayed_facts(live, reveal, preset);
+        if preset.is_some_and(|p| p.bar) {
+            effect(move || BAR_FACTS.set(facts.get()));
+        }
         let copy = signal(PeekCopy {
             first: "Test failure".into(),
             state_end: None,
@@ -461,6 +469,39 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
     );
     assert_eq!(peek.core.next_task_timer(), Some(end));
     assert_eq!(texts(&peek.step_by(Duration::from_millis(1))), ["Ready"]);
+}
+
+#[test]
+fn a_bar_preset_waits_for_the_pill_and_preserves_its_epoch_on_return() {
+    let peek = open();
+    let bar = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..peek
+    };
+    let (mut mounted, _) = mount_placed(
+        "done:bar:still",
+        vec![
+            (0, None),
+            (1700, Some(peek)),
+            (2000, Some(bar)),
+            (2300, Some(peek)),
+            (4000, Some(bar)),
+        ],
+    );
+    mounted.step_by(Duration::ZERO);
+    assert_eq!(BAR_FACTS.get(), Told::UNLINKED);
+    mounted.step_by(Duration::from_millis(1700));
+    assert_eq!(BAR_FACTS.get(), Told::UNLINKED);
+    mounted.step_by(Duration::from_millis(300));
+    let done = BAR_FACTS.get();
+    let start = mounted.at;
+    let end = start + Duration::from_millis(1500);
+    assert_eq!(done.facts.run, Run::Done(start));
+    assert_eq!(done.then, Some((end, Facts::READY)));
+    mounted.step_by(Duration::from_millis(300));
+    mounted.step_by(Duration::from_millis(1700));
+    assert_eq!(BAR_FACTS.get(), done);
+    assert_eq!(done.at(mounted.at).mood(mounted.at), Mood::Ready);
 }
 
 #[test]

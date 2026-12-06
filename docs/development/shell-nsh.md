@@ -619,10 +619,11 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, and the standing notice. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
-placement. A Gate preset starts its clock once, when its requested pill or peek is first
-placed, not while the app starts. The bar, tray, and peek read that same epoch, including
-after reflow or reopening. The root tracks the mood independently: a completion schedules one wake to restore
-the standing notice in the light, tooltip and card. The second row reports voice configuration
+placement. A Gate preset starts its clock once on the first confirmed placement of its
+requested form: the resting pill or the open peek, not the panel. The bar, tray, and peek
+read that same epoch after reflow or reopening. The root tracks the mood independently:
+a completion schedules one wake to restore the standing notice in the light, tooltip and card.
+The second row reports voice configuration
 and the saved default model only when known. A failed shortcut or connection has its own
 wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
 

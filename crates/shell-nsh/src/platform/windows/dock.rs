@@ -904,30 +904,11 @@ pub(super) mod tests {
 
     fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>) {
         use pointer::native::{OWNER, TIMER};
-        use windows::Win32::Foundation::{LPARAM, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 
-        let (notices, told) = async_channel::unbounded();
-        binding::watch(notices);
-        with_peek(|_, _, _| {
-            while told.try_recv().is_ok() {}
-            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
-            let send = |message, x: isize, y: isize| {
-                // SAFETY: an integer-only message to this thread's hidden test proxy.
-                unsafe {
-                    SendMessageW(
-                        proxy,
-                        message,
-                        Some(WPARAM(usize::from(message != WM_LBUTTONUP))),
-                        Some(LPARAM(x | (y << 16))),
-                    )
-                };
-            };
-            send(WM_LBUTTONDOWN, 202, 40);
-            assert!(TIMER.get().is_some(), "capture began");
-            send(WM_MOUSEMOVE, 209, 40);
+        with_bound_drag(|_, proxy, told| {
             refuse.set(true);
-            send(WM_LBUTTONUP, 209, 40);
+            drag_message(proxy, WM_LBUTTONUP, 209);
             OWNER.set(HWND::default());
             assert!(!alive(proxy), "refused cleanup must retire its proxy");
             assert_eq!(TIMER.get(), None);
@@ -943,6 +924,57 @@ pub(super) mod tests {
                     .any(|event| matches!(event, NativeEvent::BarReleased { .. }))
             );
         });
+    }
+
+    #[test]
+    fn capture_transferred_to_another_window_cancels_without_retiring_the_dock() {
+        use pointer::native::{OWNER, TIMER};
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CAPTURECHANGED, WM_LBUTTONUP};
+
+        with_bound_drag(|window, proxy, told| {
+            OWNER.set(window);
+            drag_message(proxy, WM_CAPTURECHANGED, 209);
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            assert_eq!(OWNER.replace(HWND::default()), window);
+            assert_eq!(TIMER.get(), None);
+            assert!(alive(proxy));
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok()).all(|event| !matches!(
+                    event,
+                    NativeEvent::BarReleased { .. } | NativeEvent::Destroyed(_)
+                ))
+            );
+        });
+    }
+
+    fn with_bound_drag(check: impl FnOnce(HWND, HWND, &async_channel::Receiver<NativeEvent>)) {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_MOUSEMOVE};
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|window, _, _| {
+            while told.try_recv().is_ok() {}
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            assert!(pointer::native::TIMER.get().is_some(), "capture began");
+            drag_message(proxy, WM_MOUSEMOVE, 209);
+            check(window, proxy, &told);
+        });
+    }
+
+    fn drag_message(proxy: HWND, message: u32, x: isize) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        // SAFETY: an integer-only message to this thread's hidden test proxy.
+        unsafe {
+            SendMessageW(
+                proxy,
+                message,
+                Some(WPARAM(usize::from(message != WM_LBUTTONUP))),
+                Some(LPARAM(x | (40 << 16))),
+            )
+        };
     }
 
     #[test]

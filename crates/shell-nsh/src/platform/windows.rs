@@ -162,7 +162,7 @@ impl Component for EmptyApp {
             appearance.drawable,
         );
         let kumo = signal(shell::Told::UNLINKED);
-        let facts = displayed_facts(kumo, geometry, preset);
+        let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal, mood, settings);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));

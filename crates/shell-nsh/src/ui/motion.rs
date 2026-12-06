@@ -292,6 +292,15 @@ impl Reveal {
         self.target.get() == Target::Peek
     }
 
+    pub(crate) fn preset_placed(self, preset: Preset) -> bool {
+        self.target.get()
+            == if preset.bar {
+                Target::Rest
+            } else {
+                Target::Peek
+            }
+    }
+
     pub(crate) fn panel_requested(self) -> bool {
         self.target.get() == Target::Panel
     }

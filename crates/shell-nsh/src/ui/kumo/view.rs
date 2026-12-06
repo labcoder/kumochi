@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -34,7 +33,7 @@ const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
 /// One Gate epoch for both the status light and the peek, after its requested form can show.
 pub(crate) fn displayed_facts(
     live: Signal<Told>,
-    geometry: Signal<Option<DockGeometry>>,
+    reveal: Reveal,
     preset: Option<Preset>,
 ) -> Memo<Told> {
     let mounted = OnceCell::new();
@@ -45,13 +44,7 @@ pub(crate) fn displayed_facts(
         if let Some(told) = mounted.get() {
             return *told;
         }
-        if geometry.with(|placed| {
-            placed.is_some_and(|g| {
-                g.preview.is_none()
-                    && g.visibility
-                        .is_some_and(|form| preset.bar || form == Visibility::Open)
-            })
-        }) {
+        if reveal.preset_placed(preset) {
             return *mounted.get_or_init(|| preset.facts_at_mount(now()));
         }
         Told::UNLINKED
