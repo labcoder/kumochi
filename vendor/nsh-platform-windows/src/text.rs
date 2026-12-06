@@ -97,7 +97,7 @@ use crate::{
 
 #[path = "text_append.rs"]
 mod append;
-pub use append::Prepared;
+use append::Prepared;
 
 /// The line pitch DirectWrite lays lines out on, and the baseline in each
 /// line: any constant works, since lines are stacked again from their
