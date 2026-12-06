@@ -841,6 +841,9 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
+    delivered_bytes: usize,
+    withdrawn_reply: bool,
+    speech_hints: speech::Hints,
     wrote_reply: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
@@ -1562,6 +1565,7 @@ impl Coordinator {
         // shortcut: a run whose store write failed keeps no heard point, since its stored text
         // may lack what was heard; track the committed text prefix if that point is ever wanted.
         if !ending.failed
+            && !done.progress.withdrawn_reply
             && let Some(heard) = done
                 .reply
                 .as_ref()
