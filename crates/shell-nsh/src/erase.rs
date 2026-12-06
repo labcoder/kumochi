@@ -386,10 +386,7 @@ pub(crate) fn content(
             }
         }))
         .child(when(
-            move || {
-                let opening = screen.with(|screen| screen.opening);
-                consent.get().is_some() && consent.get() == opening && page.get() == Page::Settings
-            },
+            move || screen.with(|screen| confirms_erase(window, screen, consent.get())),
             move || confirmation(screen, consent, tell.clone()),
         ))
 }
@@ -420,6 +417,27 @@ fn preference_at(
     }
 }
 
+fn confirms_erase(window: u64, screen: &Screen, consent: Option<u64>) -> bool {
+    screen.window == window
+        && screen.page == Page::Settings
+        && consent.is_some()
+        && consent == screen.opening
+}
+
+#[test]
+fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
+    let screen = Screen {
+        window: 2,
+        page: Page::Settings,
+        opening: Some(3),
+        ..Screen::default()
+    };
+    assert!(confirms_erase(2, &screen, Some(3)));
+    assert!(!confirms_erase(2, &screen, Some(1)));
+    assert!(!confirms_erase(1, &screen, Some(3)));
+    assert!(!confirms_erase(2, &screen, None));
+}
+
 fn stop_sample_key(
     window: u64,
     screen: Signal<Screen>,
@@ -431,13 +449,13 @@ fn stop_sample_key(
             || event.repeat
             || event.default_prevented
             || event.modifiers != nsh_core::keymap::Modifiers::default()
-            || consent.get_untracked().is_some()
         {
             return;
         }
         if let Some((opening, generation)) = screen.with_untracked(|screen| {
             (screen.window == window
                 && screen.page == Page::Settings
+                && !confirms_erase(window, screen, consent.get_untracked())
                 && screen
                     .voice
                     .as_deref()

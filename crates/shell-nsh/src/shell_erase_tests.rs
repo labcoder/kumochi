@@ -1273,6 +1273,42 @@ fn a_closed_settings_host_cannot_open_microphone_privacy() {
 }
 
 #[test]
+fn a_replacement_settings_host_refreshes_after_an_old_observation() {
+    use super::voice_settings::Observation;
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    let refresh = |shell: &mut Shell| {
+        let opening = shell.screen.opening.unwrap();
+        press(
+            shell,
+            Press::Voice {
+                opening,
+                generation: 1,
+                press: VoicePress::RefreshMicrophone,
+            },
+        );
+    };
+    pick(&mut shell, Pick::Settings);
+    refresh(&mut shell);
+    let old = microphone_check_ticket(&mut shell);
+    close(&mut shell);
+    pick(&mut shell, Pick::Settings);
+    refresh(&mut shell);
+    shell.microphone_observed(old, Observation::Blocked);
+    shell.erase_screen();
+    assert_eq!(shell.microphone_view().observed, Observation::Unknown);
+    let current = microphone_check_ticket(&mut shell);
+    assert_eq!(current, old + 1);
+    shell.microphone_observed(current, Observation::Unavailable);
+    shell.erase_screen();
+    assert_eq!(shell.microphone_view().observed, Observation::Unavailable);
+    assert!(!shell.microphone_view().busy);
+}
+
+#[test]
 fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     use super::voice_settings::Observation;
     use crate::platform::settings_view::VoicePress;

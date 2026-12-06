@@ -116,6 +116,7 @@ pub(super) struct Devices {
     ticket: u64,
     revision: u64,
     pending: Option<Check>,
+    refresh: Option<Admission>,
     launching: Option<(u64, Admission)>,
     failed: bool,
 }
@@ -245,20 +246,39 @@ impl Shell {
             observed: self.devices.observed.clone(),
             revision: self.devices.revision,
             selected: self.prefs.view().and_then(|view| view.microphone.clone()),
-            busy: self.devices.pending.is_some()
-                || self.devices.launching.is_some()
-                || self.prefs.microphone_saving(),
+            busy: self.microphone_busy(),
             failed: self.devices.failed || self.prefs.microphone_not_saved(),
         }
     }
 
+    fn microphone_busy(&self) -> bool {
+        self.devices.pending.is_some()
+            || self.devices.launching.is_some()
+            || self.prefs.microphone_saving()
+    }
+
+    pub(super) fn settle_microphone(&mut self) {
+        if !self.microphone_busy()
+            && let Some(admission) = self.devices.refresh.take()
+            && self.voice_admitted(admission)
+        {
+            self.microphone_pressed(admission, MicPress::Refresh);
+        }
+    }
+
     pub(super) fn microphone_pressed(&mut self, admission: Admission, press: MicPress) {
-        let view = self.microphone_view();
-        if view.busy {
+        if self.microphone_busy() {
+            if matches!(press, MicPress::Refresh) {
+                self.devices.refresh = Some(admission);
+            }
             return;
         }
+        let view = self.microphone_view();
         let action = match press {
-            MicPress::Refresh => Action::Refresh,
+            MicPress::Refresh => {
+                self.devices.refresh = None;
+                Action::Refresh
+            }
             MicPress::Privacy(revision)
                 if revision == view.revision && view.observed == Observation::Blocked =>
             {

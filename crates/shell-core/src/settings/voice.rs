@@ -109,10 +109,11 @@ impl Settings {
         reason = "the checkbox and wire setter carry this boolean unchanged"
     )]
     pub fn send_hold_to_talk(&mut self, on: bool, send: impl FnOnce(SettingsOp) -> bool) -> bool {
-        if self.hold_to_talk_pending()
-            || self.hold_to_talk_choice().is_none_or(|old| old == on)
-            || !send(SettingsOp::SetHoldToTalk(on))
-        {
+        if self.hold_to_talk_pending() || self.hold_to_talk_choice().is_none_or(|old| old == on) {
+            return false;
+        }
+        self.hold_to_talk_send_failed = !send(SettingsOp::SetHoldToTalk(on));
+        if self.hold_to_talk_send_failed {
             return false;
         }
         self.pending.push_back(Pending {

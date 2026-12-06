@@ -256,6 +256,7 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         });
+        self.settle_microphone();
         if self.page == Page::Hidden && self.screen.page == Page::Hidden && self.panel().is_none() {
             return;
         }

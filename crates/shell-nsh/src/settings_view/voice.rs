@@ -443,13 +443,17 @@ fn model(
                 }))
         }))
         .child(line(move || {
+            read_model()?
+                .pending
+                .then(|| local(Text::VoiceRequestPending))
+        }))
+        .child(line(move || {
             read_model().and_then(|m| {
                 m.request_error
                     .as_ref()
                     .or(m.failure.as_ref())
                     .map(|error| Strings::english().error(error))
                     .or_else(|| m.notice.map(local))
-                    .or_else(|| m.pending.then(|| local(Text::VoiceRequestPending)))
             })
         }))
 }

@@ -213,6 +213,7 @@ pub struct Settings {
     voice_feedback: [VoiceFeedback; VoicePart::COUNT],
     stt_error: Option<UserError>,
     stt_send_failed: bool,
+    hold_to_talk_send_failed: bool,
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: bool,
@@ -864,6 +865,7 @@ impl Settings {
         self.voice = None;
         self.voice_feedback = Default::default();
         self.stt_send_failed = false;
+        self.hold_to_talk_send_failed = false;
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = false;

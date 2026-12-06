@@ -135,14 +135,17 @@ impl Settings {
         let can_play = host.sample_available
             && connected
             && talking_back.state == Some(PartState::Ready)
-            && !talking_back.pending;
+            && !talking_back.pending
+            && !self.talk_back_pending();
         VoiceSection {
             link_notice: (!connected).then_some(Text::SettingsOffline),
             use_voice: VoicePreference {
                 choice: self.hold_to_talk_choice(),
                 pending: self.hold_to_talk_pending(),
                 error: self.hold_to_talk_error(),
-                send_error: None,
+                send_error: self
+                    .hold_to_talk_send_failed
+                    .then_some(Text::SettingsUnavailable),
             },
             hearing_you,
             microphone: host.microphone,

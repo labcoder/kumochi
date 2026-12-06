@@ -247,11 +247,13 @@ device rechecks it before sending the profile save. A pending or refused save do
 confirmed selection.
 An endpoint recheck belongs to the Settings opening that requested it as well as the connection;
 a worker reply after that opening closes cannot save a choice or launch Windows Settings.
+If a previous check is still running, only the latest current opening's refresh waits for it.
 
 The output owner only accepts Play when it can start an audio-only run without replacing any
 other work. Stop or Escape revokes that sample through the same quiet path as ordinary speech.
 The UI receives a terminal sample event only after the shared output owner has terminal control,
 the exact data end and queued local quiet. It does not poll the speaker to re-enable Play.
+Play is not offered during a pending spoken-reply mode switch; the queue rechecks admission at dispatch.
 The Settings section never opens a capture stream. NativeShell will consume the saved microphone
 selection for capture when OSC-953 gives it a voice owner.
 

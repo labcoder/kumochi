@@ -360,6 +360,47 @@ fn sample_playback_needs_a_ready_model_and_a_host_that_can_play() {
 }
 
 #[test]
+fn sample_playback_waits_for_the_queued_spoken_reply_mode_change() {
+    let mut state = connected();
+    let play = VoicePlatformAction::PlayKumoVoice;
+    let host = VoiceHost {
+        sample_available: true,
+        ..OFFLINE
+    };
+    receive(&mut state, SpokenReplies, PartState::Ready);
+    assert!(matches!(
+        state.voice_section(host).platform_action(play),
+        Some(VoicePlatformAction::PlayKumoVoice)
+    ));
+    assert!(state.send_talk_back(true, || Ok(())));
+    assert!(state.voice_section(host).platform_action(play).is_none());
+    let mut confirmed = saved(SttUnload::Kept);
+    confirmed.talk_back = true;
+    state.set_view(confirmed, Update::Answer);
+    assert!(matches!(
+        state.voice_section(host).platform_action(play),
+        Some(VoicePlatformAction::PlayKumoVoice)
+    ));
+}
+
+#[test]
+fn a_refused_use_voice_offer_keeps_its_confirmed_choice_and_a_row_error() {
+    let mut state = connected();
+    assert!(!state.send_hold_to_talk(false, |_| false));
+    let row = state.voice_section(OFFLINE).use_voice;
+    assert_eq!(
+        (row.choice, row.pending, row.send_error),
+        (Some(true), false, Some(Text::SettingsUnavailable))
+    );
+    assert!(state.send_hold_to_talk(false, |_| true));
+    let row = state.voice_section(OFFLINE).use_voice;
+    assert_eq!(
+        (row.choice, row.pending, row.send_error),
+        (Some(false), true, None)
+    );
+}
+
+#[test]
 fn pending_preferences_stay_with_the_ordered_settings_saves() {
     let mut state = connected();
     let authoritative = saved(SttUnload::Kept);
