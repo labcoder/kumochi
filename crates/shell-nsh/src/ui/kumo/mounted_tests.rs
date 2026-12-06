@@ -457,7 +457,7 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
     let end = peek.at + Duration::from_millis(1500);
     assert_eq!(
         texts(&peek.step_by(Duration::from_millis(1499))),
-        [] as [&str; 0]
+        Vec::<&str>::new()
     );
     assert_eq!(peek.core.next_task_timer(), Some(end));
     assert_eq!(texts(&peek.step_by(Duration::from_millis(1))), ["Ready"]);
