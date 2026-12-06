@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{ModelChoice, RunId, ThreadId, ThreadKind};
 
 /// One stored event, ordered within a thread by its id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EventId(pub u64);
 
 /// The last thread sent: in descending updated-time and id order, or for a search, in rank

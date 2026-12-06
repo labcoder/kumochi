@@ -44,7 +44,7 @@ fn controls(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
 fn data(generation: u64, bytes: u32) -> LinkEvent {
     LinkEvent::Data {
         generation,
-        message: DataToShell::RunEnd { run: RunId(5) },
+        message: DataToShell::PageFailed { request: 5 },
         bytes,
     }
 }
@@ -684,6 +684,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
+            Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
         })
@@ -1470,6 +1471,266 @@ fn active(shell: &mut Shell, opening: u64) {
     assert_eq!(typed(shell, events).len(), 0);
 }
 
+fn newest_chat_request(reads: &Receiver<kumochi_protocol::message::DataToBrain>) -> Option<u32> {
+    use kumochi_protocol::message::{DataToBrain, PageOf};
+
+    match reads.try_recv() {
+        Ok(DataToBrain::PageRequest {
+            request,
+            page:
+                PageOf::Events {
+                    thread: ThreadId(1),
+                    before: None,
+                },
+        }) => Some(request),
+        Err(TryRecvError::Empty) => None,
+        _ => panic!("chat asks only for the newest page of its thread"),
+    }
+}
+
+fn fail_chat_read(shell: &mut Shell, request: u32) {
+    use kumochi_shell_core::threads::HistoryEdge;
+    use kumochi_shell_core::threads::chat::{Notice, Row, RowKey};
+
+    let fail = |shell: &mut Shell, request, bytes| {
+        let _ = shell.apply(LinkEvent::Data {
+            generation: 1,
+            bytes,
+            message: DataToShell::PageFailed { request },
+        });
+    };
+    let version = shell.chat.version();
+    fail(shell, u32::MAX, 5);
+    assert_eq!(
+        shell.chat.version(),
+        version,
+        "an unowned answer is discarded"
+    );
+    fail(shell, request, 11);
+    shell.chat.read(|_, rows, _| {
+        assert_eq!(
+            rows.rows(),
+            &[(
+                RowKey::Notice(Notice::ReadFailed(HistoryEdge::Inside), None),
+                Row::Notice
+            )]
+        );
+    });
+}
+
+#[test]
+fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
+    use kumochi_protocol::message::{EventId, PageEvent, PageEventKind};
+    use kumochi_shell_core::threads::chat::RowKey;
+
+    let (link, reads) = LinkHandle::recording();
+    let now = Instant::now();
+    let (mut shell, _) = placed(link, now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let pair = session(1);
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.typed(TypingEvent::Shown(1), now);
+    shell.typed(TypingEvent::Activated(1), now);
+    let input = |shell: &mut Shell, visit: &chat::Visit, input| {
+        shell.native(NativeEvent::Chat(visit.clone(), input), Instant::now());
+        shell.chat_settle(Instant::now());
+    };
+    let page_request = || newest_chat_request(&reads);
+    let refused = |shell: &mut Shell, visit: &chat::Visit, reason| {
+        input(shell, visit, chat::Input::Retry);
+        assert_eq!(page_request(), None, "{reason}");
+    };
+    let panel = chat::Visit::new(chat::Host::Panel(1));
+    let stale_panel = chat::Visit::new(chat::Host::Panel(2));
+    input(&mut shell, &stale_panel, chat::Input::Enter);
+    assert!(reads.is_empty(), "a stale opening must not start any read");
+    input(&mut shell, &panel, chat::Input::Enter);
+    let failed = page_request().expect("opening reads the newest page");
+    fail_chat_read(&mut shell, failed);
+    shell.window_event(WindowEvent::Open(1, Tab::Chat), now);
+    let generation = shell
+        .popout()
+        .expect("the destination was asked")
+        .generation;
+    let first_window = chat::Visit::new(chat::Host::Window(generation));
+    input(&mut shell, &first_window, chat::Input::Enter);
+    refused(&mut shell, &first_window, "an arriving host cannot read");
+
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    refused(&mut shell, &panel, "the source has handed over");
+    input(&mut shell, &first_window, chat::Input::Enter);
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    refused(&mut shell, &first_window, "minimizing retires the visit");
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    let window = chat::Visit::new(chat::Host::Window(generation));
+    input(&mut shell, &window, chat::Input::Enter);
+    refused(
+        &mut shell,
+        &first_window,
+        "a retired visit can't read again",
+    );
+    input(&mut shell, &panel, chat::Input::Leave);
+    input(&mut shell, &first_window, chat::Input::Leave);
+    input(&mut shell, &window, chat::Input::Retry);
+    let retry = page_request().expect("a failed page can be requested again");
+    assert_ne!(retry, failed);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        bytes: 23,
+        message: DataToShell::Page {
+            request: retry,
+            thread: ThreadId(1),
+            next: None,
+            events: vec![PageEvent {
+                id: EventId(9),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::User,
+                text: "first".into(),
+                cut: false,
+            }],
+        },
+    });
+    let assert_page = |shell: &Shell| {
+        shell.chat.read(|threads, rows, _| {
+            assert_eq!(rows.rows()[1].0, RowKey::Event(EventId(9)));
+            assert_eq!(threads.events[0].text, "first");
+        });
+    };
+    assert_page(&shell);
+    assert_eq!(pair.granted(), 39);
+    shell.window_event(WindowEvent::Back(generation, Tab::Chat), now);
+    let back = shell.panel().expect("the dock was asked").opening.id();
+    shell.typed(TypingEvent::Shown(back), now);
+    shell.typed(TypingEvent::Activated(back), now);
+    let returned = chat::Visit::new(chat::Host::Panel(back));
+    input(&mut shell, &returned, chat::Input::Enter);
+    input(&mut shell, &window, chat::Input::Leave);
+    assert_page(&shell);
+    assert_eq!(page_request(), None, "a host change keeps the loaded page");
+}
+
+#[test]
+fn a_refused_chat_read_closes_its_pair_and_withdraws_history_immediately() {
+    use kumochi_shell_core::threads::chat::{Notice, Row, RowKey};
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    let pair = session(1);
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.chat_input(chat::Visit::new(chat::Host::Panel(1)), chat::Input::Enter);
+    shell.chat_settle(Instant::now());
+    assert!(!pair.open());
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|o| matches!(o, Owed::Act(Act::End(_, s)) if s.generation() == 1))
+    );
+    shell.chat.read(|_, rows, _| {
+        assert_eq!(
+            rows.rows(),
+            &[(RowKey::Notice(Notice::Unavailable, None), Row::Notice)]
+        );
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn contended_chat_reads_leave_the_pair_and_slots_available_for_one_retry() {
+    use kumochi_shell_core::link::fixture::{attended, connected, next, patient, with_outbox_held};
+
+    let pipe = attended("chat-read-retry");
+    let pair = connected(next(&patient(pipe.events.clone())));
+    let now = Instant::now();
+    let (mut shell, _) = placed(pipe.handle.clone(), now);
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(pair.generation(), DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.chat_input(chat::Visit::new(chat::Host::Panel(1)), chat::Input::Enter);
+    let wakes = |shell: &Shell| {
+        shell
+            .owed
+            .iter()
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Wake(at)) => Some(*at),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    with_outbox_held(&pipe.handle, &pair, || {
+        shell.chat_settle(now);
+        shell.chat_settle(now);
+        assert!(pair.open(), "contention is not a failed send");
+        shell
+            .chat
+            .read(|threads, _, _| assert!(!threads.owns_request(1)));
+    });
+    let [retry]: [Instant; 1] = wakes(&shell).try_into().expect("only one retry wake");
+    assert!(retry > now);
+    shell.chat_settle(retry);
+    shell.chat.read(|threads, _, _| {
+        assert!(
+            threads.owns_request(1),
+            "the retry claimed the first request slot"
+        );
+    });
+    pipe.handle.end(&pair);
+    assert!(pipe.link.join().expect("the ended pair joins"));
+}
+
+#[test]
+fn chat_classifies_early_stream_credit_and_does_not_remap_on_text_growth() {
+    use kumochi_protocol::message::Content;
+    let mut shell = Shell::new(LinkHandle::detached());
+    let pair = session(1);
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let delta = |generation, word: &str, bytes| LinkEvent::Data {
+        generation,
+        message: DataToShell::AssistantText {
+            run: RunId(7),
+            delta: Content::from(word),
+        },
+        bytes,
+    };
+    let _ = shell.apply(delta(1, "one", 7));
+    assert_eq!(pair.granted(), 0);
+    let state = |generation, phase| LinkEvent::RunState {
+        generation,
+        run: RunId(7),
+        thread: ThreadId(1),
+        phase,
+        origin: None,
+        error: None,
+    };
+    let _ = shell.apply(state(2, Phase::Answering));
+    assert_eq!(pair.granted(), 0);
+    let _ = shell.apply(state(1, Phase::Answering));
+    assert_eq!(pair.granted(), 7);
+    assert!(shell.chat.writing());
+    let version = shell.chat.version();
+    let _ = shell.apply(delta(1, " two", 9));
+    assert_eq!(pair.granted(), 16);
+    assert_eq!(shell.chat.version(), version);
+    shell
+        .chat
+        .read(|_, _, shown| assert_eq!(shown.expect("visible run").text, "one two"));
+    let _ = shell.apply(state(1, Phase::Interrupted));
+    assert!(!shell.chat.writing());
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let _ = shell.apply(delta(1, " stale", 12));
+    assert_eq!(pair.granted(), 16);
+    shell.chat.read(|_, _, shown| assert_eq!(shown, None));
+}
+
 #[test]
 fn only_the_explicit_request_opens_the_panel() {
     let now = Instant::now();
@@ -1622,6 +1883,28 @@ fn only_a_dismissal_gives_the_foreground_back() {
     assert_eq!(
         typed(&mut shell, [TypingEvent::Escape(2)]),
         ["Hide { opening: 2, restore: true }"]
+    );
+}
+
+#[test]
+fn escape_dismisses_the_panel_while_a_read_only_answer_is_streaming() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Escape(1)]),
+        ["Hide { opening: 1, restore: true }"]
     );
 }
 

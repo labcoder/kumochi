@@ -5178,6 +5178,14 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         std::mem::replace(&mut outbox.as_mut().unwrap().data, full)
     };
     assert!(!link.handle.send_data(&session, queued_text(1, "full")));
+    let (_, mut history) = crate::threads::Threads::bounded_pair();
+    history.connected();
+    history.show_for(Some(ThreadId(1)));
+    assert_eq!(
+        link.handle.try_send_pages(&session, &mut history),
+        super::PageSend::Refused,
+        "a full queue can't serve its claimed page slots; it isn't mutex contention"
+    );
     assert!(matches!(blocked.try_recv(), Ok(DataOut::Credit)));
     assert!(matches!(
         blocked.try_recv(),

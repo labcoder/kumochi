@@ -619,6 +619,68 @@ fn only_the_first_terminal_state_can_mark_a_live_answer_committed() {
 }
 
 #[test]
+fn history_preview_keeps_one_stable_utf8_prefix_through_interruption() {
+    use kumochi_protocol::message::MAX_PAGE_BYTES;
+
+    for (prefix, last, exact) in [
+        ("x".repeat(MAX_PAGE_BYTES - 2), "é", true),
+        ("x".repeat(MAX_PAGE_BYTES - 1), "é", false),
+    ] {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        data(&mut runs, text(1, &prefix));
+        data(&mut runs, text(1, last));
+        let mut expected = prefix;
+        if exact {
+            expected.push_str(last);
+        }
+        let shown = runs.shown().unwrap();
+        assert_eq!(
+            (shown.text.as_str(), shown.cut),
+            (expected.as_str(), !exact)
+        );
+        data(&mut runs, text(1, "!"));
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Interrupted, None);
+        let shown = runs.shown().unwrap();
+        assert_eq!(
+            (shown.text.as_str(), shown.cut, shown.done),
+            (expected.as_str(), true, false)
+        );
+    }
+}
+
+#[test]
+fn a_new_incarnation_can_reuse_the_number_of_an_unclassified_retired_run() {
+    let mut runs = Runs::for_chat_history();
+    runs.met(Incarnation(1));
+    assert_eq!(data(&mut runs, text(4, "old held text")), 0);
+    runs.met(Incarnation(2));
+    let applied = runs.apply_state(RunId(4), ThreadId(1), Phase::Answering, None);
+    assert!(applied.visible);
+    assert_eq!(applied.credit, 0, "the new pair cannot repay the old one");
+    assert_eq!(data(&mut runs, text(4, "new incarnation")), BYTES);
+    assert_eq!(runs.shown().unwrap().text, "new incarnation");
+}
+
+#[test]
+fn history_preview_drops_the_owned_answer_on_disconnect_or_brain_replacement() {
+    for disconnect in [false, true] {
+        let mut runs = Runs::for_chat_history();
+        runs.met(Incarnation(1));
+        runs.connected(1);
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        data(&mut runs, text(1, "private-preview-sentinel"));
+        assert_eq!(runs.shown().unwrap().text, "private-preview-sentinel");
+        if disconnect {
+            runs.disconnected();
+        } else {
+            runs.met(Incarnation(2));
+        }
+        assert_eq!(runs.shown(), None);
+    }
+}
+
+#[test]
 fn streamed_cut_is_explicit_and_connection_changes_remove_live_thread_ownership() {
     let mut runs = Runs::default();
     runs.met(Incarnation(1));

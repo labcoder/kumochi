@@ -9,7 +9,7 @@ use nsh_core::keymap::Modifiers;
 
 use super::Panel;
 use crate::platform::shell::connections::Host;
-use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent};
+use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent, chat};
 use crate::platform::windows::surface_view::{Mount, ViewPress};
 
 impl Panel {
@@ -22,6 +22,21 @@ impl Panel {
         if self.window_life.get() == Some(life) {
             self.header.set(Some(header));
         }
+        let chat = self.view.chat.map(|conversation| {
+            let panel = Rc::clone(self);
+            header.chat_mount(
+                conversation,
+                move || {
+                    if panel.window_life.get() != Some(life)
+                        || !panel.view.owns(panel.draft_writer.get())
+                    {
+                        return None;
+                    }
+                    panel.opening.get().map(chat::Host::Panel)
+                },
+                self.natives.clone(),
+            )
+        });
         let (pressed, focused, escaped) = (Rc::clone(self), Rc::clone(self), Rc::clone(self));
         let edited = Rc::clone(self);
         Mount {
@@ -31,6 +46,7 @@ impl Panel {
             mood: self.mood,
             settings: self.settings,
             window: None,
+            chat,
         }
         .bodies(
             move |press| {
