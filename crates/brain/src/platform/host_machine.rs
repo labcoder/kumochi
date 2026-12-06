@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-#[cfg(any(windows, all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 use std::{
     fs::File,
     io::{self, Read as _},
@@ -11,14 +11,19 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
+#[cfg(target_os = "macos")]
+#[path = "host_machine/macos.rs"]
+mod native;
 #[cfg(windows)]
 #[path = "host_machine/windows.rs"]
 mod native;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod unix;
 
 /// Whether a native local anchor and custody adapter ships on this platform.
-pub(crate) const SUPPORTED: bool = cfg!(windows);
+pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
-#[cfg(any(windows, all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 const ANCHOR: &str = "host.anchor";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,7 +36,7 @@ pub(crate) enum Access {
 pub(crate) struct Machine {
     anchor: Option<[u8; 32]>,
     custody: [u8; 32],
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     held: Option<native::Held>,
 }
 
@@ -58,7 +63,7 @@ impl Machine {
 
     /// Rechecks both held objects and their names before granting cleanup authority.
     pub(crate) fn cleanup_custody(&self) -> Option<[u8; 32]> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(held) = &self.held {
             return (held.custody()? == self.custody).then_some(self.custody);
         }
@@ -71,7 +76,7 @@ impl Machine {
         Self {
             anchor: Some([id; 32]),
             custody: [custody; 32],
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             held: None,
         }
     }
@@ -79,24 +84,24 @@ impl Machine {
 
 /// Takes custody of an existing authority. Ordinary startup requires a valid anchor and may
 /// create it at a missing canonical name. Maintenance never creates it and can hold custody alone.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
 pub(crate) fn current(authority_path: &Path, access: Access) -> Option<Machine> {
     native::in_root(authority_path, &native::local_root()?, access)
 }
 
 /// Unit-test startup never touches an installed anchor; native filesystem tests use scratch.
-#[cfg(all(windows, test))]
+#[cfg(all(any(windows, target_os = "macos"), test))]
 pub(crate) fn current(authority_path: &Path, _: Access) -> Option<Machine> {
     authority_path.is_absolute().then_some(Machine::test(1, 1))
 }
 
 /// Unsupported platforms don't configure an inline host.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn current(_: &Path, _: Access) -> Option<Machine> {
     None
 }
 
-#[cfg(any(windows, all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 fn load_anchor(
     access: Access,
     open: impl Fn() -> io::Result<File>,
@@ -127,14 +132,14 @@ fn load_anchor(
     Ok(bytes)
 }
 
-#[cfg(any(windows, all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| io::ErrorKind::Other)?;
     Ok(bytes)
 }
 
-#[cfg(any(windows, all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 fn stage_name() -> io::Result<String> {
     Ok(format!(
         "{:032x}.part",
