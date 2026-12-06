@@ -797,8 +797,8 @@ fn dock_window_attributes() -> WindowAttributes {
 pub(super) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
-    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(4);
+    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
+    windows.max = Some(5);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -956,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_grant_admits_the_click_through_dock_and_its_typing_panel() {
+    fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_question() {
         let access = nsh_core::access::Access {
             declared: app_capabilities(),
             granted: None,
@@ -978,6 +978,11 @@ mod tests {
             access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
             Ok(()),
             "the pop-out has a separate normal window slot"
+        );
+        assert_eq!(
+            access.check_window(WindowKind::Dialog, &quit_question::attributes(), 4),
+            Ok(()),
+            "the quit question opens over every other window"
         );
         assert!(access.allows_application(), "the root owns explicit quit");
     }

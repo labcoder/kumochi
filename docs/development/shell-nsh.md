@@ -87,10 +87,10 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
-The root grants NativeShell app lifecycle and four windows, including the overlay capability
+The root grants NativeShell app lifecycle and five windows, including the overlay capability
 required for the dock's click-through. The other windows are the typing panel,
-the [pop-out](#open-as-window), and the setup and maintenance host
-([Delete everything](#delete-everything)).
+the [pop-out](#open-as-window), the setup and maintenance host
+([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's

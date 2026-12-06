@@ -30,6 +30,17 @@ enum Status {
     Closing,
 }
 
+/// The question's frame: fixed in size, its close press and Escape answered as Cancel.
+pub(super) fn attributes() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
+    attributes.resizable = Some(false);
+    attributes.minimizable = Some(false);
+    attributes.close_on_press = Some(false);
+    attributes.close_on_escape = Some(false);
+    attributes
+}
+
 pub(super) struct QuitQuestion {
     root: Owner,
     natives: Sender<NativeEvent>,
@@ -70,16 +81,10 @@ impl QuitQuestion {
         }
         self.suppress.set(false);
         self.status.set(Some((ticket, Status::Opening)));
-        let mut attributes = WindowAttributes::default();
-        attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
-        attributes.resizable = Some(false);
-        attributes.minimizable = Some(false);
-        attributes.close_on_press = Some(false);
-        attributes.close_on_escape = Some(false);
         let dialog = window()
             .id(format!("working-quit-{}", ticket.serial()))
             .kind(WindowKind::Dialog)
-            .attributes(attributes)
+            .attributes(attributes())
             .default_size(size(px(380.0), px(272.0)))
             .default_position(WindowPosition::Center);
         let dialog = if let Some(primary) = displays().into_iter().find(|display| display.primary) {
