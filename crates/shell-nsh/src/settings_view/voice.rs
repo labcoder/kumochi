@@ -13,8 +13,10 @@ use nsh_core::element::{
 use nsh_core::geometry::Axis;
 
 use super::super::erase::Screen;
-use super::super::shell::voice_settings::{MicrophoneView, Observation, SampleView};
-use super::{Kind, action, body, focus_ring, heading, length, muted};
+use super::super::shell::voice_settings::{
+    MicrophoneView, Observation, SampleView, welcome_offers,
+};
+use super::{Kind, Mode, action, body, focus_ring, heading, length, muted};
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +120,7 @@ impl VoiceDisplay {
 pub(super) fn content(
     screen: Signal<Screen>,
     press: impl Fn(VoicePress) + Clone + 'static,
+    mode: Mode,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let listen = press.clone();
@@ -128,11 +131,13 @@ pub(super) fn content(
     let sample = press.clone();
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(heading(
-            strings.get(Text::Voice),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
+        .children((mode == Mode::Settings).then(|| {
+            heading(
+                strings.get(Text::Voice),
+                Size::TextTitle,
+                Size::LeadingTitle,
+            )
+        }))
         .child(line(move || {
             screen.with(|s| s.voice.as_ref().and_then(|v| v.link_notice).map(local))
         }))
@@ -153,6 +158,7 @@ pub(super) fn content(
             screen,
             |v| &v.hearing_you,
             hearing,
+            mode,
         ))
         .child(microphone(screen, mic))
         .child(toggle(
@@ -180,6 +186,7 @@ pub(super) fn content(
             screen,
             |v| &v.talking_back,
             talking,
+            mode,
         ))
         .child(preview(screen, sample))
         .child(idle(screen, press))
@@ -406,12 +413,18 @@ fn model(
     screen: Signal<Screen>,
     read: fn(&VoiceDisplay) -> &Model,
     press: impl Fn(VoicePress) + Clone + 'static,
+    mode: Mode,
 ) -> impl IntoElement {
     let read_model = move || screen.with(|s| s.voice.as_ref().map(|v| read(v).clone()));
     let downloading = computed(move || {
         read_model().is_some_and(|m| matches!(m.state, Some(PartState::Downloading { .. })))
     });
-    let intents = computed(move || read_model().map_or([None, None], |m| [m.setup, m.remove]));
+    let intents = computed(move || {
+        read_model().map_or([None, None], |m| {
+            [m.setup, m.remove]
+                .map(|i| i.filter(|i| mode == Mode::Settings || welcome_offers(i.action)))
+        })
+    });
     view()
         .gap(px(6.0))
         .child(heading(local(label), Size::TextBody, Size::LeadingBody))

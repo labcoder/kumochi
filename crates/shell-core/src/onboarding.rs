@@ -53,7 +53,9 @@ impl Step {
             }
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Accounts,
-            OnboardingStep::Shortcut | OnboardingStep::Ready => Self::Shortcut,
+            OnboardingStep::Shortcut | OnboardingStep::Voice | OnboardingStep::Ready => {
+                Self::Shortcut
+            }
         }
     }
 }
@@ -104,6 +106,7 @@ pub enum Welcome {
     YourName,
     Connect,
     Shortcut,
+    Voice,
     Ready,
 }
 
@@ -115,6 +118,7 @@ impl Welcome {
             OnboardingStep::YourName => Self::YourName,
             OnboardingStep::Accounts => Self::Connect,
             OnboardingStep::Shortcut => Self::Shortcut,
+            OnboardingStep::Voice => Self::Voice,
             OnboardingStep::Ready => Self::Ready,
         })
     }
@@ -125,7 +129,8 @@ impl Welcome {
             Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Connect),
             Self::Connect => Some(Self::Shortcut),
-            Self::Shortcut => Some(Self::Ready),
+            Self::Shortcut => Some(Self::Voice),
+            Self::Voice => Some(Self::Ready),
             Self::Ready => None,
         }
     }
@@ -137,7 +142,8 @@ impl Welcome {
             Self::YourName => Some(Self::Greeting),
             Self::Connect => Some(Self::YourName),
             Self::Shortcut => Some(Self::Connect),
-            Self::Ready => Some(Self::Shortcut),
+            Self::Voice => Some(Self::Shortcut),
+            Self::Ready => Some(Self::Voice),
         }
     }
 
@@ -148,6 +154,7 @@ impl Welcome {
             Self::YourName => OnboardingStep::YourName,
             Self::Connect => OnboardingStep::Accounts,
             Self::Shortcut => OnboardingStep::Shortcut,
+            Self::Voice => OnboardingStep::Voice,
             Self::Ready => OnboardingStep::Ready,
         }
     }

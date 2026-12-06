@@ -325,6 +325,7 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
         (OnboardingStep::Shortcut, Welcome::Shortcut),
+        (OnboardingStep::Voice, Welcome::Voice),
         (OnboardingStep::Ready, Welcome::Ready),
     ] {
         let (link, heard) = recording();
@@ -407,7 +408,8 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
         (OnboardingStep::Greeting, Welcome::YourName),
         (OnboardingStep::YourName, Welcome::Connect),
         (OnboardingStep::Accounts, Welcome::Shortcut),
-        (OnboardingStep::Shortcut, Welcome::Ready),
+        (OnboardingStep::Shortcut, Welcome::Voice),
+        (OnboardingStep::Voice, Welcome::Ready),
     ] {
         welcome_input(&mut shell, 1, WelcomeInput::Continue);
         assert_eq!(shell.screen.page, Page::Welcome(next));
@@ -1245,6 +1247,56 @@ fn voice_choices_from_an_older_settings_generation_are_not_sent() {
                 opening,
                 generation,
                 press: VoicePress::UseVoice(false),
+            },
+        );
+    }
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
+fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
+    use kumochi_protocol::message::{OnboardingStep, PartState, VoiceView};
+    use kumochi_shell_core::settings::VoiceHost;
+
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+        },
+    });
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    sent(&heard);
+    let section = shell.prefs.voice_section(VoiceHost::default());
+    let install = section.hearing_you.setup.expect("speech input installs");
+    let remove = section.talking_back.remove.expect("spoken replies remove");
+    let window = shell.screen.window;
+    for choice in [
+        VoicePress::Model(install),
+        VoicePress::Model(remove),
+        VoicePress::UseVoice(false),
+    ] {
+        press(
+            &mut shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
             },
         );
     }

@@ -472,6 +472,8 @@ texts! {
     OnboardingConnect => "onboarding-connect",
     OnboardingConnectHelp => "onboarding-connect-help",
     OnboardingShortcut => "onboarding-shortcut-title",
+    OnboardingVoice => "onboarding-voice",
+    OnboardingVoiceHelp => "onboarding-voice-help",
     OnboardingReady => "onboarding-ready",
     OnboardingReadyHelp => "onboarding-ready-help",
     OnboardingProgress => "onboarding-progress",

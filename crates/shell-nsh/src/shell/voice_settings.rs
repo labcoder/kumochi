@@ -6,9 +6,10 @@ use std::sync::Arc;
 use kumochi_protocol::message::{
     ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
 };
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::settings::{
-    Microphone, MicrophoneDevice, Save, VoiceHost, VoicePlatformAction,
+    Microphone, MicrophoneDevice, Save, VoiceAction, VoiceHost, VoicePlatformAction,
 };
 
 use super::{Act, Next, Owed, Shell};
@@ -105,6 +106,18 @@ pub(super) enum SettingsHost {
     App(u64),
     Panel(u64),
     Window(Generation),
+    Welcome(u64),
+}
+
+impl SettingsHost {
+    pub(super) fn offers(self, action: VoiceAction) -> bool {
+        !matches!(self, Self::Welcome(_)) || welcome_offers(action)
+    }
+}
+
+/// Welcome neither fetches nor deletes model files: setup, retry and removal stay in Settings.
+pub(crate) fn welcome_offers(action: VoiceAction) -> bool {
+    matches!(action, VoiceAction::Reload | VoiceAction::Cancel)
 }
 
 #[derive(Clone, Copy)]
@@ -189,6 +202,9 @@ impl Shell {
                     .panel()
                     .is_some_and(|panel| panel.activated && panel.opening.id() == opening),
                 SettingsHost::Window(generation) => self.window_admitted(generation),
+                SettingsHost::Welcome(window) => {
+                    self.page == Page::Welcome(Welcome::Voice) && self.window == window
+                }
             }
     }
 

@@ -7,13 +7,20 @@ dock, then asks for the user's name, an account connection and the shortcut.
 ## NativeShell: Welcome
 
 An accepted ordinary `SettingsView` with `onboarded: false` opens the 440 × 620-point Welcome window
-on the first incomplete page: Language, Greeting, Your name, Connect, Shortcut, then Ready.
+on the first incomplete page: Language, Greeting, Your name, Connect, Shortcut, Voice, then Ready.
 English is the only language choice. Both name fields use the validated settings save.
 Continue waits for a pending name save and leaves a refused edit on its page. Connect uses
 the Settings rows, with no Disconnect
 authority and no new sign-in flow. Shortcut shares the focused editor and practice control;
-its screen notice does not enable capture in a build that cannot send it. Voice will go
-between Connect and Shortcut once its Settings section is available.
+its screen notice does not enable capture in a build that cannot send it. Voice uses the
+Settings Voice rows in Welcome mode: the choices, microphone and sample stay, but no model
+Install, Retry or Remove is offered, so Welcome never starts a download or deletes a model; Load
+model and Cancel voice setup remain. The shell refuses those intents from the Welcome host as well
+(`SettingsHost::offers`), whatever the page sends.
+
+`OnboardingStep::Voice` is appended at wire position 7 and ordered between Shortcut and Ready by
+`progress()`, so a profile saved at Voice reopens on Voice. GPUI has no Voice page and resumes a
+Voice or Ready marker at its Shortcut step.
 
 Continue records progress through the brain's ordered settings queue; Back does not rewind
 the saved marker. A refused progress save may show the same step on the next launch. Finish
