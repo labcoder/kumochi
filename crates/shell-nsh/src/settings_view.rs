@@ -11,7 +11,7 @@ use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
     IntoElement, IntoReactive, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic,
-    element_ref, px, scroll, text, view, when,
+    effect, element_ref, px, scroll, text, view, when,
 };
 use nsh_core::geometry::Axis;
 
@@ -21,7 +21,17 @@ use crate::ui::theme::{LiveAppearance, Size};
 
 #[path = "connections_view.rs"]
 mod connections_view;
+#[path = "settings_view/voice.rs"]
+mod voice;
+
 use connections_view::Mode;
+pub(crate) use voice::{VoiceDisplay, VoicePress};
+
+#[derive(Clone, Copy)]
+pub(super) enum PreferencePress {
+    Appearance(AppearanceChange),
+    Voice(VoicePress),
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
@@ -47,9 +57,10 @@ impl Settings {
 
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
-const SECTIONS: [(Section, Text); 5] = [
+const SECTIONS: [(Section, Text); 6] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
+    (Section::Voice, Text::Voice),
     (Section::Connections, Text::Connections),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
@@ -74,7 +85,7 @@ pub(super) fn content(
     section: impl Fn() -> Section + Copy + 'static,
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
-    save: impl Fn(u64, AppearanceChange) + Clone + 'static,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
@@ -93,8 +104,91 @@ pub(super) fn content(
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    let recheck_microphone = preference.clone();
+    effect(move || {
+        if visible()
+            && section() == Section::Voice
+            && let Some(generation) = displayed_generation.get()
+        {
+            recheck_microphone(
+                generation,
+                PreferencePress::Voice(VoicePress::RefreshMicrophone),
+            );
+        }
+    });
     let strings = Strings::english();
-    let sides = SECTIONS.into_iter().zip(refs).fold(
+    view()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex_row()
+        .gap(px(12.0))
+        .child(section_tabs(
+            width,
+            refs,
+            move || selected_section.get(),
+            select,
+        ))
+        .child(
+            scroll()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
+                    match selected_section.get() {
+                        Section::General => {
+                            let assistant = screen.with(|s| s.assistant.clone());
+                            view()
+                                .gap(px(8.0))
+                                .child(heading(
+                                    strings.get(Text::General),
+                                    Size::TextTitle,
+                                    Size::LeadingTitle,
+                                ))
+                                .child(muted(strings.get(Text::AssistantName)))
+                                .child(body(assistant))
+                                .into_element()
+                        }
+                        Section::Appearance => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            appearance_section(screen, appearance, move |change| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Appearance(change));
+                                }
+                            })
+                            .into_element()
+                        }
+                        Section::Voice => {
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            voice::content(screen, move |press| {
+                                if visible()
+                                    && section() == Section::Voice
+                                    && let Some(generation) = generation
+                                {
+                                    preference(generation, PreferencePress::Voice(press));
+                                }
+                            })
+                            .into_element()
+                        }
+                        Section::Connections => connections
+                            .section(settings, active, connect.clone(), Mode::Settings)
+                            .into_element(),
+                        Section::Shortcut => when(visible, shortcut).into_element(),
+                        Section::Privacy => privacy(screen, delete.clone()).into_element(),
+                    }
+                }))),
+        )
+        .child(confirmation)
+}
+
+fn section_tabs(
+    width: impl IntoReactive<nsh_core::element::Length>,
+    refs: SectionRefs,
+    section: impl Fn() -> Section + Copy + 'static,
+    select: impl Fn(Section) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
             .accessibility_label(Some(strings.get(Text::Settings).into()))
@@ -106,7 +200,7 @@ pub(super) fn content(
         |list, ((target, label), control)| {
             let label = strings.get(label);
             let select = select.clone();
-            let selected = move || selected_section.get() == target;
+            let selected = move || section() == target;
             list.child(
                 tab()
                     .element_ref(&control)
@@ -132,51 +226,7 @@ pub(super) fn content(
                     ),
             )
         },
-    );
-    view()
-        .flex_1()
-        .min_h(px(0.0))
-        .flex_row()
-        .gap(px(12.0))
-        .child(sides)
-        .child(
-            scroll()
-                .flex_1()
-                .min_w(px(0.0))
-                .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
-                    match selected_section.get() {
-                        Section::General => {
-                            let assistant = screen.with(|s| s.assistant.clone());
-                            view()
-                                .gap(px(8.0))
-                                .child(heading(
-                                    strings.get(Text::General),
-                                    Size::TextTitle,
-                                    Size::LeadingTitle,
-                                ))
-                                .child(muted(strings.get(Text::AssistantName)))
-                                .child(body(assistant))
-                                .into_element()
-                        }
-                        Section::Appearance => {
-                            let generation = displayed_generation.get();
-                            let save = save.clone();
-                            appearance_section(screen, appearance, move |change| {
-                                if let Some(generation) = generation {
-                                    save(generation, change);
-                                }
-                            })
-                            .into_element()
-                        }
-                        Section::Connections => connections
-                            .section(settings, active, connect.clone(), Mode::Settings)
-                            .into_element(),
-                        Section::Shortcut => when(visible, shortcut).into_element(),
-                        Section::Privacy => privacy(screen, delete.clone()).into_element(),
-                    }
-                }))),
-        )
-        .child(confirmation)
+    )
 }
 
 pub(super) fn welcome_connections(

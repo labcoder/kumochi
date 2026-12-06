@@ -86,6 +86,7 @@ pub(crate) enum Act {
     /// The mailbox refused a scene refusal, so the connection is sealed here: end it off the
     /// engine thread, and the link reconnects.
     End(LinkHandle, Session),
+    Preview(LinkHandle, Session, voice_settings::PreviewCommand),
     /// The tray shows Retry for the failed link, so the attempt limit waits for the user.
     Waiting,
     /// The user picked Retry: ask the link off the engine thread, since a retry already pending
@@ -114,6 +115,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/peek.rs"]
 mod peek;
+#[path = "shell/voice_settings.rs"]
+pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
 pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
@@ -161,6 +164,9 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
+    MicrophoneObserved(u64, voice_settings::Observation),
+    MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
+    PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
         generation: u64,
@@ -225,6 +231,9 @@ impl fmt::Debug for NativeEvent {
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
+            Self::MicrophoneObserved(..) => "MicrophoneObserved",
+            Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
+            Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
@@ -293,6 +302,10 @@ pub(crate) enum SettingsPress {
         generation: u64,
         change: AppearanceChange,
     },
+    Voice {
+        generation: u64,
+        press: crate::platform::settings_view::VoicePress,
+    },
     OpenPrivacy,
 }
 
@@ -301,6 +314,7 @@ pub(crate) enum WindowEvent {
     Open(u64, Tab),
     Back(Generation, Tab),
     Settings(Generation, SettingsPress),
+    Escape(Generation),
     Report(Generation, WindowReport),
 }
 
@@ -420,6 +434,7 @@ pub(crate) enum Next {
     Screen(Screen),
     Connections(connections::Projection),
     CopyConnectionCode(connections::Challenge),
+    Microphone(voice_settings::Work),
     RaiseApp {
         window: u64,
         target: Option<SettingsTarget>,
@@ -510,6 +525,8 @@ pub(crate) struct Shell {
     copy: copy::Key<'static>,
     /// Whether the view's peek is open, so each opening is announced once.
     voice: announce::PeekVoice,
+    devices: voice_settings::Devices,
+    sample: voice_settings::Sample,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -564,6 +581,8 @@ impl Shell {
             attention: Attention::default(),
             copy: copy::Key::default(),
             voice: announce::PeekVoice::default(),
+            devices: voice_settings::Devices::default(),
+            sample: voice_settings::Sample::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             offer: Offer::None,
@@ -725,6 +744,18 @@ impl Shell {
             }
             NativeEvent::Connections(host, input) => {
                 self.connections_input(host, input, now);
+                None
+            }
+            NativeEvent::MicrophoneObserved(ticket, observation) => {
+                self.microphone_observed(ticket, observation);
+                None
+            }
+            NativeEvent::MicrophonePrivacy(ticket, result) => {
+                self.microphone_privacy_result(ticket, result);
+                None
+            }
+            NativeEvent::PreviewSubmitted(receipt) => {
+                self.preview_submitted(receipt);
                 None
             }
             NativeEvent::Shortcut(event) => {
@@ -1426,6 +1457,7 @@ impl Shell {
         }
         let act = match event {
             LinkEvent::Connected(session) => {
+                self.sample_disconnected();
                 self.welcome_name_advance = NameAdvance::default();
                 if let Scenes::Refused(refuser) = &mut self.scenes {
                     refuser.connected(session.generation());
@@ -1440,6 +1472,7 @@ impl Shell {
                 open.then_some(Act::Opened)
             }
             LinkEvent::State(state) => {
+                self.sample_disconnected();
                 self.welcome_name_advance = NameAdvance::default();
                 self.session = None;
                 self.forget_scenes();
@@ -1530,6 +1563,17 @@ impl Shell {
                 );
                 None
             }
+            LinkEvent::VoicePreview {
+                generation,
+                request,
+                state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.open() && session.generation() == generation) => {
+                self.sample_heard(request, state);
+                None
+            }
             // The capture pass above settled these.
             LinkEvent::CaptureDone { .. }
             | LinkEvent::CaptureFailed { .. }
@@ -1552,6 +1596,7 @@ impl Shell {
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::TextReady { .. }
             | LinkEvent::VoicePreview { .. }
+            | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }

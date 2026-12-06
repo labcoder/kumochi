@@ -100,6 +100,11 @@ name! {
     UserName, MAX_NAME_CHARS
 }
 
+name! {
+    /// The saved opaque capture endpoint identifier, with content redacted from diagnostics.
+    MicrophoneId, 1024
+}
+
 /// An edge of the work area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -313,6 +318,8 @@ pub enum SettingsOp {
     SetBackdrop(Backdrop),
     /// Choose how often `NativeShell` can step Kumo while it animates.
     SetKumoRate(KumoRate),
+    /// Choose a profile-local capture endpoint, or follow the system default.
+    SetMicrophone(Option<MicrophoneId>),
 }
 
 /// The initial held-speech choice, also used by older settings files without the key.
@@ -378,6 +385,8 @@ pub struct SettingsView {
     pub shortcut: ShortcutView,
     /// How `NativeShell` should look, before applying platform capability.
     pub appearance: AppearanceSettings,
+    /// The saved capture endpoint, independently of its current availability.
+    pub microphone: Option<MicrophoneId>,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -489,6 +498,7 @@ mod tests {
             show_screen: crate::message::DEFAULT_SHOW_SCREEN,
             shortcut: crate::message::ShortcutView::Default,
             appearance: crate::message::AppearanceSettings::default(),
+            microphone: None,
         }
     }
 
@@ -540,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_notices_append_appearance_after_shortcut_before_the_reply_flag() {
+    fn settings_and_notices_append_microphone_after_appearance_before_the_reply_flag() {
         use super::{ShortcutChord, ShortcutView};
         use crate::frame::{self, Pipe};
         use crate::message::ControlToShell;
@@ -550,7 +560,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 0, 0][..],
+                &[0, 0, 0, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -563,10 +573,11 @@ mod tests {
                         backdrop: super::Backdrop::Solid,
                         kumo_rate: super::KumoRate::Uncapped,
                     },
+                    microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24, 1, 1, 1],
+                &[1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}'],
             ),
             (
                 SettingsView {
@@ -583,7 +594,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0],
+                &[2, 2, 0, 0, 0],
             ),
             (
                 SettingsView {
@@ -591,7 +602,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0, 0],
+                &[3, 0, 0, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -622,6 +633,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn microphone_operation_is_append_only_bounded_and_redacted() {
+        use super::{MicrophoneId, NameError, SettingsOp};
+
+        let id = MicrophoneId::new("device-marker").unwrap();
+        let op = SettingsOp::SetMicrophone(Some(id));
+        assert_eq!(
+            postcard::to_allocvec(&op).unwrap(),
+            [&[21, 1, 13][..], b"device-marker"].concat()
+        );
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[21, 0]).unwrap(),
+            SettingsOp::SetMicrophone(None)
+        );
+        assert!(postcard::from_bytes::<SettingsOp>(&[21, 1, 1]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[21, 1, 0]).is_err());
+        assert_eq!(MicrophoneId::new(""), Err(NameError::Empty));
+        assert_eq!(MicrophoneId::new("a\0b"), Err(NameError::NotOneLine));
+        assert_eq!(
+            MicrophoneId::new(&"x".repeat(1024)).unwrap().as_str().len(),
+            1024
+        );
+        assert_eq!(
+            MicrophoneId::new(&"x".repeat(1025)),
+            Err(NameError::TooLong)
+        );
+        assert_eq!(
+            format!("{op:?}"),
+            "SetMicrophone(Some(MicrophoneId(len=13)))"
+        );
     }
 
     #[test]

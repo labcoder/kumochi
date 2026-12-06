@@ -238,13 +238,37 @@ peek or Chat is open, and this process under 0.2% of a core and 0.03 points of i
 Solid costs nothing measurable. Not measured: presents and missed refreshes (PresentMon needs
 rights the measuring session lacked), DWM's CPU, and the allocations above.
 
+## Voice settings
+
+Tray Settings, the typing panel and the pop-out mount the same Voice rows. `Settings::voice_section`
+projects the current model status, progress and available operations; the pump checks the opening
+and connection again before sending a save. The microphone inventory and the audition are shared
+across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
+device rechecks it before sending the profile save. A pending or refused save does not change the
+confirmed selection.
+An endpoint recheck belongs to the Settings opening that requested it as well as the connection;
+a worker reply after that opening closes cannot save a choice or launch Windows Settings.
+If a previous check is still running, only the latest current opening's refresh waits for it.
+
+The output owner only accepts Play when it can start an audio-only run without replacing any
+other work. Stop or Escape revokes that sample through the same quiet path as ordinary speech.
+Play and Stop submit to the link on the blocking pool. A Stop pressed during Play submission is
+retained by the pump and sent only after Play is admitted.
+The UI receives a terminal sample event only after the shared output owner has terminal control,
+the exact data end and queued local quiet. It does not poll the speaker to re-enable Play.
+Play reflects the queue's nonblocking availability check, including a pending spoken-reply mode
+switch. The output sends a wake if an ordinary reply goes quiet after its other terminal events;
+a contended snapshot does not pin the control disabled. The queue rechecks admission at dispatch.
+The Settings section never opens a capture stream. NativeShell will consume the saved microphone
+selection for capture when OSC-953 gives it a voice owner.
+
 ## The link and the pump
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
-speech to drawing steps. The Voice Settings controls are mounted separately. The drawing owner's
+speech to drawing steps. The drawing owner's
 profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
 on. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or

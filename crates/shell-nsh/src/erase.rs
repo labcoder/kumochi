@@ -2,7 +2,7 @@
 //! confirmation, and the maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
@@ -15,12 +15,13 @@ use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll,
-    signal, text, view, when, window,
+    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic,
+    element_ref, px, scroll, signal, text, view, when, window,
 };
 
 use super::settings_view::{
-    self, Kind, Settings, action, body, focus_ring, heading, length, muted,
+    self, Kind, Settings, VoiceDisplay, VoicePress, action, body, focus_ring, heading, length,
+    muted,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
@@ -59,6 +60,7 @@ pub(crate) struct Screen {
     pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_saving: AppearanceSaving,
     pub(crate) appearance_error: bool,
+    pub(crate) voice: Option<Arc<VoiceDisplay>>,
 }
 
 impl Default for Screen {
@@ -77,6 +79,7 @@ impl Default for Screen {
             appearance_generation: None,
             appearance_saving: AppearanceSaving::default(),
             appearance_error: false,
+            voice: None,
         }
     }
 }
@@ -108,6 +111,11 @@ pub(crate) enum Press {
     Appearance {
         opening: u64,
         change: AppearanceChange,
+    },
+    Voice {
+        opening: u64,
+        generation: u64,
+        press: VoicePress,
     },
     Connections {
         host: connections::Host,
@@ -315,6 +323,7 @@ pub(crate) fn content(
     view()
         .size_full()
         .bg(|| theme().background)
+        .on_key_down(stop_sample_key(window, screen, consent, tell.clone()))
         .child(dynamic(move || {
             let tell = tell_page.clone();
             match page.get() {
@@ -337,16 +346,6 @@ pub(crate) fn content(
                 Page::Settings => {
                     let refs = settings_view::section_refs();
                     let connect = tell.clone();
-                    let save = move |generation, change| {
-                        let opening = screen.with_untracked(|s| {
-                            s.opening.filter(|_| {
-                                s.window == window && s.appearance_generation == Some(generation)
-                            })
-                        });
-                        if let Some(opening) = opening {
-                            tell(Press::Appearance { opening, change });
-                        }
-                    };
                     view()
                         .size_full()
                         .p(pad)
@@ -364,7 +363,7 @@ pub(crate) fn content(
                                 section.set(target);
                                 settings_view::focus_section(refs, target);
                             },
-                            save,
+                            preference_at(window, screen, tell),
                             move || {
                                 consent.set(
                                     screen.with_untracked(|s| {
@@ -387,12 +386,90 @@ pub(crate) fn content(
             }
         }))
         .child(when(
-            move || {
-                let opening = screen.with(|screen| screen.opening);
-                consent.get().is_some() && consent.get() == opening && page.get() == Page::Settings
-            },
+            move || screen.with(|screen| confirms_erase(window, screen, consent.get())),
             move || confirmation(screen, consent, tell.clone()),
         ))
+}
+
+fn preference_at(
+    window: u64,
+    screen: Signal<Screen>,
+    tell: impl Fn(Press) + Clone,
+) -> impl Fn(u64, settings_view::PreferencePress) + Clone {
+    move |generation, press| {
+        let opening = screen.with_untracked(|screen| {
+            screen.opening.filter(|_| {
+                screen.window == window && screen.appearance_generation == Some(generation)
+            })
+        });
+        if let Some(opening) = opening {
+            tell(match press {
+                settings_view::PreferencePress::Appearance(change) => {
+                    Press::Appearance { opening, change }
+                }
+                settings_view::PreferencePress::Voice(press) => Press::Voice {
+                    opening,
+                    generation,
+                    press,
+                },
+            });
+        }
+    }
+}
+
+fn confirms_erase(window: u64, screen: &Screen, consent: Option<u64>) -> bool {
+    screen.window == window
+        && screen.page == Page::Settings
+        && consent.is_some()
+        && consent == screen.opening
+}
+
+#[test]
+fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
+    let screen = Screen {
+        window: 2,
+        page: Page::Settings,
+        opening: Some(3),
+        ..Screen::default()
+    };
+    assert!(confirms_erase(2, &screen, Some(3)));
+    assert!(!confirms_erase(2, &screen, Some(1)));
+    assert!(!confirms_erase(1, &screen, Some(3)));
+    assert!(!confirms_erase(2, &screen, None));
+}
+
+fn stop_sample_key(
+    window: u64,
+    screen: Signal<Screen>,
+    consent: Signal<Option<u64>>,
+    tell: impl Fn(Press),
+) -> impl Fn(&nsh_core::KeyEvent) {
+    move |event| {
+        if event.key != "Escape"
+            || event.repeat
+            || event.default_prevented
+            || event.modifiers != nsh_core::keymap::Modifiers::default()
+        {
+            return;
+        }
+        if let Some((opening, generation)) = screen.with_untracked(|screen| {
+            (screen.window == window
+                && screen.page == Page::Settings
+                && !confirms_erase(window, screen, consent.get_untracked())
+                && screen
+                    .voice
+                    .as_deref()
+                    .is_some_and(VoiceDisplay::sample_active))
+            .then(|| screen.opening.zip(screen.appearance_generation))
+            .flatten()
+        }) {
+            tell(Press::Voice {
+                opening,
+                generation,
+                press: VoicePress::StopSample,
+            });
+        }
+    }
 }
 
 fn confirmation(

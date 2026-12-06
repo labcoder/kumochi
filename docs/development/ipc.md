@@ -691,6 +691,8 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
+  Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

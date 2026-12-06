@@ -256,12 +256,9 @@ impl Mount {
                             n.settings(Some(SettingsTarget::Section(section)))
                         });
                     },
-                    move |generation, change| {
+                    move |generation, press| {
                         if accepts() {
-                            save(ViewPress::Settings(SettingsPress::Appearance {
-                                generation,
-                                change,
-                            }));
+                            save(preference(generation, press));
                         }
                     },
                     move || {
@@ -301,6 +298,15 @@ impl Mount {
                     .children(settings_panel),
             )
     }
+}
+
+fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPress {
+    ViewPress::Settings(match press {
+        settings_view::PreferencePress::Appearance(change) => {
+            SettingsPress::Appearance { generation, change }
+        }
+        settings_view::PreferencePress::Voice(press) => SettingsPress::Voice { generation, press },
+    })
 }
 
 #[cfg(test)]

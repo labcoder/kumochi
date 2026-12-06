@@ -30,6 +30,31 @@ fn saved(path: &std::path::Path) -> toml::Table {
 }
 
 #[test]
+fn microphone_choice_survives_restart_and_default_only_removes_the_choice() {
+    use kumochi_protocol::message::MicrophoneId;
+
+    let scratch = Scratch::new("config-microphone");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    std::fs::write(&path, "[voice]\ntalk_back = true\n").unwrap();
+    let mut config = load();
+    assert_eq!(config.view().microphone, None);
+    let id = MicrophoneId::new("{TEST-MIC-ENDPOINT}").unwrap();
+    apply(&mut config, SettingsOp::SetMicrophone(Some(id.clone())));
+    assert_eq!(load().view().microphone, Some(id));
+    apply(&mut config, SettingsOp::SetMicrophone(None));
+    assert_eq!(load().view().microphone, None);
+    assert_eq!(saved(&path)["voice"]["talk_back"].as_bool(), Some(true));
+    assert!(
+        !saved(&path)["voice"]
+            .as_table()
+            .unwrap()
+            .contains_key("microphone")
+    );
+}
+
+#[test]
 fn shortcut_storage_is_optional_checked_and_downgrade_safe() {
     let scratch = Scratch::new("config-shortcut");
     let dir = dir(&scratch);

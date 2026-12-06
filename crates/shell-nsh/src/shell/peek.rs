@@ -11,6 +11,7 @@ use kumochi_shell_core::presence::wanted::{
     Surfaces, WindowReport, WindowStatus,
 };
 
+use super::voice_settings::SettingsHost;
 use super::{Next, Owed, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent};
 use crate::platform::erase::Page;
 
@@ -256,7 +257,11 @@ impl Shell {
                 Event::BackToDock(tab)
             }
             WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
-                self.surface_settings(press);
+                self.surface_settings(SettingsHost::Window(generation), press);
+                return;
+            }
+            WindowEvent::Escape(generation) if self.window_admitted(generation) => {
+                self.stop_sample();
                 return;
             }
             WindowEvent::Report(generation, report) => {
@@ -397,6 +402,10 @@ impl Shell {
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
+                if self.panel().is_some_and(|panel| panel.opening.id() == id) && self.stop_sample()
+                {
+                    return;
+                }
                 let activity = Activity {
                     working: self.runs.stoppable().is_some(),
                     ..Activity::default()
@@ -412,7 +421,7 @@ impl Shell {
                         .panel()
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
-                    self.surface_settings(press);
+                    self.surface_settings(SettingsHost::Panel(id), press);
                 }
                 return;
             }
@@ -422,10 +431,13 @@ impl Shell {
         }
     }
 
-    fn surface_settings(&mut self, press: SettingsPress) {
+    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress) {
         match press {
             SettingsPress::Appearance { generation, change } => {
                 self.appearance_pressed(generation, change);
+            }
+            SettingsPress::Voice { generation, press } => {
+                self.voice_settings_pressed(host, generation, press);
             }
             SettingsPress::OpenPrivacy => {
                 self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));

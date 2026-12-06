@@ -59,6 +59,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::Quit => "quit",
         Act::Restart => "restart",
         Act::End(..) => "end",
+        Act::Preview(..) => "voice preview",
         Act::Waiting => "waiting",
         Act::Retry(_) => "retry",
     }
@@ -94,6 +95,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::RaiseApp { .. } => "raise app",
         Next::Shortcut(_) => "shortcut",
         Next::Appearance(_) => "appearance",
+        Next::Microphone(_) => "microphone settings",
     }
 }
 

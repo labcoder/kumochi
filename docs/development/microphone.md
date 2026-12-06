@@ -5,6 +5,17 @@ input adapter. There is no screen, playback, transcript, resampler, device watch
 or automatic reopen here. Brain admission and the connection-local hold identity
 remain the caller's responsibility.
 
+## Settings observation
+
+On Windows, NativeShell lists active capture endpoints through Core Audio's metadata interfaces.
+No endpoint is activated for this list. Explicit denial from `AppCapability::CheckAccess` offers
+the fixed microphone privacy Settings URI; the worker checks again before opening it. If that
+API cannot establish access for the desktop app, endpoint names can still be listed but do not
+imply capture permission. The profile stores the chosen opaque endpoint ID, not its name, and
+never changes the Windows default. Selecting System default removes the override. The view
+neither opens capture nor claims that a microphone streams; the capture owner will apply the
+saved choice once NativeShell's held input is wired.
+
 ## Handoff
 
 `CollectionGate::arm(GestureId) -> Result<Generation, MicError>` accepts a checked,

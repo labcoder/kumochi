@@ -8,10 +8,11 @@ use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
+use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::settings_view::{VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
@@ -187,6 +188,15 @@ impl Shell {
                     self.appearance_pressed(generation, change);
                 }
             }
+            Press::Voice {
+                opening,
+                generation,
+                press,
+            } => self.voice_settings_pressed(
+                super::voice_settings::SettingsHost::App(opening),
+                generation,
+                press,
+            ),
             Press::Close { window } if window == self.window => match self.page {
                 Page::Settings => {
                     self.page = Page::Hidden;
@@ -246,6 +256,7 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         });
+        self.settle_microphone();
         if self.page == Page::Hidden
             && self.screen.page == Page::Hidden
             && self.panel().is_none()
@@ -287,6 +298,16 @@ impl Shell {
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
+        let microphone = self.microphone_view();
+        let voice = VoiceDisplay::new(
+            self.prefs.voice_section(VoiceHost {
+                microphone: microphone.current(),
+                sample_available: self.sample_available(),
+                ..Default::default()
+            }),
+            microphone.clone(),
+            self.sample_view(),
+        );
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -300,6 +321,7 @@ impl Shell {
             && old.appearance_generation == appearance_generation
             && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
+            && old.voice.as_deref() == Some(&voice)
         {
             return;
         }
@@ -317,8 +339,67 @@ impl Shell {
             appearance_generation,
             appearance_saving,
             appearance_error,
+            voice: Some(std::sync::Arc::new(voice)),
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));
+    }
+
+    pub(super) fn voice_settings_pressed(
+        &mut self,
+        host: super::voice_settings::SettingsHost,
+        generation: u64,
+        press: VoicePress,
+    ) {
+        use super::voice_settings::{Admission, MicPress};
+        let admission = Admission { host, generation };
+        if !self.voice_admitted(admission) {
+            return;
+        }
+        match press {
+            VoicePress::RefreshMicrophone => {
+                self.microphone_pressed(admission, MicPress::Refresh);
+                return;
+            }
+            VoicePress::Microphone { revision, item } => {
+                self.microphone_pressed(admission, MicPress::Select { revision, item });
+                return;
+            }
+            VoicePress::MicrophonePrivacy(revision) => {
+                self.microphone_pressed(admission, MicPress::Privacy(revision));
+                return;
+            }
+            VoicePress::PlaySample => {
+                self.play_sample();
+                return;
+            }
+            VoicePress::StopSample => {
+                self.stop_sample();
+                return;
+            }
+            _ => {}
+        }
+        let section = self.prefs.voice_section(VoiceHost::default());
+        let save = match press {
+            VoicePress::UseVoice(on) if !section.use_voice.pending => Save::HoldToTalk(on),
+            VoicePress::SpeakAnswers(on) if !section.speak_answers.pending => Save::TalkBack(on),
+            VoicePress::Idle(policy) if !section.free_memory_when_idle.pending => {
+                Save::SttUnload(policy)
+            }
+            VoicePress::Model(intent)
+                if [
+                    section.hearing_you.setup,
+                    section.hearing_you.remove,
+                    section.talking_back.setup,
+                    section.talking_back.remove,
+                ]
+                .contains(&Some(intent)) =>
+            {
+                Save::Voice(intent)
+            }
+            _ => return,
+        };
+        let pair = self.session.as_ref().map(|session| (&self.link, session));
+        self.prefs.apply_save(save, pair);
     }
 }

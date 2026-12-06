@@ -1755,6 +1755,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
+        microphone: None,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),
