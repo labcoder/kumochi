@@ -76,6 +76,22 @@ impl ReplyGate {
         }
     }
 
+    /// A text item labelled as working text opened: after an error, its text is held again, so a
+    /// later call or answer makes it a note and a response that ends here still answers with it.
+    pub(super) fn commentary(&mut self) {
+        if self.after_error && matches!(self.response, Response::Reply) {
+            self.response = Response::Held(Held::default());
+        }
+    }
+
+    /// A text item labelled as the answer opened, after `calls_tool` made what it held a note:
+    /// the answer's text passes as reply.
+    pub(super) fn final_answer(&mut self) {
+        if matches!(self.response, Response::Notes(_)) {
+            self.response = Response::Reply;
+        }
+    }
+
     pub(super) fn take_held(&mut self) -> Option<Held> {
         if self.holding()
             && let Response::Held(held) = std::mem::take(&mut self.response)
