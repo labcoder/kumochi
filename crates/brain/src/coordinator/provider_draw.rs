@@ -71,11 +71,7 @@ impl ProviderDraw {
 
     /// The malformed byte at `at` is the quote opening a string `records` value.
     fn opens_string(&self, at: usize) -> bool {
-        self.raw.get(at) == Some(&b'"')
-            && self.raw[..at]
-                .iter()
-                .filter(|byte| !byte.is_ascii_whitespace())
-                .eq(br#"{"records":"#)
+        self.raw.get(at) == Some(&b'"') && crate::dispatch::opens_string_records(&self.raw[..=at])
     }
 }
 

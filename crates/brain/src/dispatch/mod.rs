@@ -27,7 +27,9 @@ use crate::context::{HistoryRef, Origin, ToolSchema};
 use crate::engines::{CallId, ToolName};
 
 pub use draw::DrawRecords;
-pub(crate) use draw::{record as validate_draw_record, string_records, validate as validate_draw};
+pub(crate) use draw::{
+    opens_string_records, record as validate_draw_record, string_records, validate as validate_draw,
+};
 pub use history::{ReadCall, ReadFinished};
 pub(crate) use ledger::{DrawEnd, Drawn, Ledger};
 
