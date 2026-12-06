@@ -5109,18 +5109,24 @@ fn the_streamed_and_complete_paths_repair_the_same_string_records_spellings() {
         (r#"{"\u0072ecords":""#, false),
     ] {
         let args = QUOTED.replacen(r#"{"records":""#, opening, 1);
-        let complete = crate::dispatch::validate_draw(args.as_bytes()).is_ok();
+        let complete = crate::dispatch::validate_draw(args.as_bytes()).err();
         let (_scratch, store, effects) = quoted_call(&[&args], &args);
-        let drawn = if repaired {
+        let (refused, drawn) = if repaired {
             assert_prefix(&store, &["main", "returns"]);
-            "drawn: [main, returns]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".to_owned()
+            (None,
+            "drawn: [main, returns]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".to_owned())
         } else {
             assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
-            format!("drawn: []; stopped: malformed drawing at byte 16{RETRY}")
+            (
+                Some(crate::drawing::CallError::Token(
+                    kumochi_scene::TokenError::Malformed { at: 16 },
+                )),
+                format!("drawn: []; stopped: malformed drawing at byte 16{RETRY}"),
+            )
         };
         assert_eq!(
             (complete, result(&effects).output),
-            (repaired, ToolOutput::Text(drawn)),
+            (refused, ToolOutput::Text(drawn)),
             "{opening}"
         );
     }
@@ -5169,12 +5175,28 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
         .expect("stop while quoted"),
     );
     let effects = drain(&mut core, &mut store, effects);
+    let stored: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Store(op) => Some(op),
+            _ => None,
+        })
+        .collect();
     assert!(
-        !effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Data(DataToShell::SceneStepCommit { .. })
-                | Effect::Store(StoreOp::RoundItems(_))
-        )),
+        matches!(
+            stored.as_slice(),
+            [StoreOp::EndRun {
+                text: None,
+                end: crate::store::RunEnd::Interrupted(crate::store::Interruption::Stop),
+                ..
+            }]
+        ),
+        "only the stopped run's end is stored: {stored:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Data(DataToShell::SceneStepCommit { .. }))),
         "{effects:?}"
     );
     for event in [
