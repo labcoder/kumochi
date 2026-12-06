@@ -417,7 +417,9 @@ impl Shell {
     }
 
     pub(super) fn expects_window_binding(&self) -> bool {
-        self.peek.as_ref().is_some_and(|p| p.window_binding_expected)
+        self.peek
+            .as_ref()
+            .is_some_and(|p| p.window_binding_expected)
     }
 
     /// Ends the host once; late receipts and requests cannot revive it.
