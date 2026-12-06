@@ -2,6 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
@@ -15,7 +18,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native, px,
-    reduce_motion, signal, size, spawn, timer, view,
+    reduce_motion, run_on_main_thread, signal, size, spawn, timer, view,
 };
 
 use super::surface_view::{Header, Mount, ViewPress, ViewState};
@@ -23,6 +26,7 @@ use super::{APP_SHOWN_BY, app_window_attributes, binding};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
 use crate::platform::shell::{NativeEvent, WindowAsk, WindowEvent};
+use crate::platform::shortcut::PairedLease;
 
 fn declaration() -> Window {
     let declared = window()
@@ -53,13 +57,33 @@ struct Life {
     stage: Stage,
 }
 
+#[derive(Clone)]
+struct ShortcutRestore {
+    lease: PairedLease,
+    retired: Arc<AtomicBool>,
+    tab: Tab,
+}
+
+impl ShortcutRestore {
+    fn current(&self) -> bool {
+        !self.retired.load(Ordering::Acquire) && self.lease.current()
+    }
+}
+
+struct Mounted {
+    header: Header,
+    field: ElementRef,
+    writer: Cell<Option<u64>>,
+}
+
 pub(super) struct Popout {
     root: Owner,
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
     life: Signal<Option<Life>>,
     focus_tab: Cell<Option<Tab>>,
-    mounted: Cell<Option<(Header, ElementRef)>>,
+    shortcut: RefCell<Option<ShortcutRestore>>,
+    mounted: RefCell<Option<Rc<Mounted>>>,
     view: ViewState,
     mood: Signal<Mood>,
     settings: Settings,
@@ -79,6 +103,7 @@ impl Popout {
             window: RefCell::default(),
             life: signal(None),
             focus_tab: Cell::default(),
+            shortcut: RefCell::default(),
             mounted: Cell::default(),
             view,
             mood,
@@ -89,11 +114,19 @@ impl Popout {
     pub(super) fn ask(self: &Rc<Self>, ask: WindowAsk) {
         match ask {
             WindowAsk::Show { generation, tab } => self.show(generation, tab),
+            WindowAsk::RestoreShortcut {
+                generation,
+                tab,
+                lease,
+            } => {
+                self.restore_shortcut(generation, tab, lease);
+            }
             WindowAsk::Hide(generation) => self.hide(generation),
         }
     }
 
     fn show(self: &Rc<Self>, generation: Generation, tab: Tab) {
+        self.cancel_shortcut();
         let current = self.life.get_untracked();
         if current.is_some_and(|life| life.stage == Stage::Hiding) {
             self.report(generation, WindowReport::Closed);
@@ -113,9 +146,9 @@ impl Popout {
                 if let Some(state) = window.state() {
                     window.set_placement(state.placement);
                 }
-                if let Some((header, _)) = self.mounted.get() {
-                    header.admitted.set(false);
-                    header.navigation.set(self.view.selected(tab));
+                if let Some(mounted) = self.mounted.borrow().as_ref() {
+                    mounted.header.admitted.set(false);
+                    mounted.header.navigation.set(self.view.selected(tab));
                 }
             }
             window.focus();
@@ -157,11 +190,42 @@ impl Popout {
         }
     }
 
-    fn hide(&self, generation: Generation) {
+    fn restore_shortcut(&self, generation: Generation, tab: Tab, lease: PairedLease) {
+        if !lease.current()
+            || !self.life.get_untracked().is_some_and(|life| {
+                life.generation == generation
+                    && matches!(life.stage, Stage::Shown | Stage::Minimized)
+            })
+        {
+            return;
+        }
+        self.cancel_shortcut();
+        self.focus_tab.set(None);
+        let request = ShortcutRestore {
+            lease,
+            retired: Arc::default(),
+            tab,
+        };
+        self.shortcut.replace(Some(request.clone()));
+        drop(run_on_main_thread(move || {
+            binding::restore_popout(|| request.current());
+        }));
+        if let Some(window) = self.window.borrow().as_ref() {
+            self.report_state(window.state());
+        }
+    }
+
+    fn cancel_shortcut(&self) {
+        if let Some(request) = self.shortcut.take() {
+            request.retired.store(true, Ordering::Release);
+        }
+    }
+
+    fn hide(self: &Rc<Self>, generation: Generation) {
         if self
             .life
             .get_untracked()
-            .is_none_or(|life| life.generation != generation)
+            .is_none_or(|life| life.generation != generation || life.stage == Stage::Hiding)
         {
             return;
         }
@@ -170,21 +234,43 @@ impl Popout {
             stage: Stage::Hiding,
         }));
         self.focus_tab.set(None);
-        if let Some((header, _)) = self.mounted.get() {
-            header.admitted.set(false);
+        self.cancel_shortcut();
+        if let Some(mounted) = self.mounted.borrow().as_ref() {
+            mounted.header.admitted.set(false);
         }
         let window = self.window.borrow().clone();
         if let Some(window) = window {
-            if window.state().is_none() {
-                self.window.take();
-                self.mounted.set(None);
-                window.close();
-                self.closed(generation);
-                return;
-            }
             window.hide();
-            self.report_state(window.state());
+            let this = Rc::clone(self);
+            super::ask(
+                || binding::popout_hidden().then_some(()),
+                Some(Instant::now() + super::ANSWER),
+                self.root,
+                move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
+            );
+        } else {
+            self.finish_hide(generation, false);
         }
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native visibility readback"
+    )]
+    fn finish_hide(&self, generation: Generation, hidden: bool) {
+        if self.life.get_untracked()
+            != Some(Life {
+                generation,
+                stage: Stage::Hiding,
+            })
+        {
+            return;
+        }
+        if !hidden && let Some(window) = self.window.take() {
+            self.mounted.take();
+            window.close();
+        }
+        self.closed(generation);
     }
 
     fn closed(&self, generation: Generation) {
@@ -205,15 +291,13 @@ impl Popout {
             return;
         };
         if life.stage == Stage::Hiding {
-            if state.is_none_or(|s| !s.visible) {
-                self.closed(life.generation);
-            }
             return;
         }
         let Some(state) = state else { return };
-        let Some((header, field)) = self.mounted.get() else {
+        let Some(mounted) = self.mounted.borrow().clone() else {
             return;
         };
+        let Mounted { header, field, .. } = *mounted;
         if state.minimized && life.stage != Stage::Minimized {
             header.admitted.set(false);
             self.life.set(Some(Life {
@@ -221,20 +305,26 @@ impl Popout {
                 ..life
             }));
             self.report(life.generation, WindowReport::Minimized);
-        } else if state.visible && state.focused {
-            if life.stage != Stage::Shown {
+        } else if state.visible {
+            if life.stage == Stage::Minimized || life.stage == Stage::Opening && state.focused {
+                if life.stage == Stage::Opening {
+                    mounted.writer.set(Some(self.view.claim()));
+                }
                 self.life.set(Some(Life {
                     stage: Stage::Shown,
                     ..life
                 }));
                 header.admitted.set(true);
                 self.report(life.generation, WindowReport::Shown);
-                let tab = self
-                    .focus_tab
-                    .take()
-                    .unwrap_or_else(|| header.navigation.get_untracked().tab());
-                header.navigate(Some(field), self.view, |n| n.choose(tab, Intent::Activated));
-            } else if let Some(tab) = self.focus_tab.take() {
+            }
+            if state.focused
+                && let Some(tab) = self.focus_tab.take().or_else(|| {
+                    let request = self.shortcut.take()?;
+                    let tab = request.current().then_some(request.tab);
+                    request.retired.store(true, Ordering::Release);
+                    tab
+                })
+            {
                 header.navigate(Some(field), self.view, |n| n.choose(tab, Intent::Activated));
             }
         }
@@ -245,13 +335,26 @@ impl Popout {
         let field = element_ref();
         let tab = self.focus_tab.get().unwrap_or(Tab::Chat);
         let header = Header::mounted(self.view.selected(tab));
-        self.mounted.set(Some((header, field)));
+        let mounted = Rc::new(Mounted {
+            header,
+            field,
+            writer: Cell::default(),
+        });
+        self.mounted.replace(Some(Rc::clone(&mounted)));
         let watched = window.clone();
         let this = Rc::clone(self);
+        let identity = Rc::clone(&mounted);
         effect(move || {
             let state = watched.state();
             this.life.get();
-            this.report_state(state);
+            let current = this
+                .mounted
+                .borrow()
+                .as_ref()
+                .is_some_and(|mount| Rc::ptr_eq(mount, &identity));
+            if current {
+                this.report_state(state);
+            }
         });
         let adopted = window.clone();
         let this = Rc::clone(self);
@@ -284,8 +387,8 @@ impl Popout {
         .bodies(
             press,
             move |text| {
-                if header.admitted.get_untracked() {
-                    state.edit(text);
+                if let Some(stamp) = mounted.writer.get() {
+                    state.edit(stamp, text);
                 }
             },
             || {},

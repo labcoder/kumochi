@@ -27,6 +27,8 @@ use super::settings_view::{self, Kind, focus_ring};
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ACTIVE: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static TEST_BINDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// One fresh neutral on a particular installed binding, not just the Settings serial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

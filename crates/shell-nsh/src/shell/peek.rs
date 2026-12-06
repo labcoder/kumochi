@@ -156,6 +156,24 @@ impl Default for Peek {
 }
 
 impl Peek {
+    fn request_picture(&mut self, welcome: bool) -> Option<Presentation> {
+        let mask = self.mask.as_mut()?;
+        let peek = self.surfaces.wanted().peek;
+        let want = Presentation {
+            panel: self.surfaces.panel().map(|p| p.opening.id()),
+            peek: if welcome {
+                peek.map(|_| Visibility::Rest)
+            } else {
+                peek
+            },
+        };
+        if mask.requested == want {
+            return None;
+        }
+        mask.requested = want;
+        Some(want)
+    }
+
     pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) -> Event {
         let Some(g) = geometry else {
             self.mask = None;
@@ -256,6 +274,12 @@ impl Shell {
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
+        if matches!(event, Event::OpenWindow(_) | Event::BackToDock(_))
+            && self.capture.has_published_capture()
+        {
+            self.capture.revoke();
+            return;
+        }
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         let pixels = peek.mask.as_ref().and_then(|mask| mask.confirmed);
@@ -281,21 +305,9 @@ impl Shell {
         }
         if !self.quit
             && !self.dock.settled()
-            && let Some(mask) = &mut peek.mask
+            && let Some(want) = peek.request_picture(matches!(self.page, Page::Welcome(_)))
         {
-            let visibility = peek.surfaces.wanted().peek;
-            let want = Presentation {
-                panel: peek.surfaces.panel().map(|p| p.opening.id()),
-                peek: if matches!(self.page, Page::Welcome(_)) {
-                    visibility.map(|_| Visibility::Rest)
-                } else {
-                    visibility
-                },
-            };
-            if mask.requested != want {
-                mask.requested = want;
-                self.owed.push(Owed::Next(Next::Present(want)));
-            }
+            self.owed.push(Owed::Next(Next::Present(want)));
         }
         for effect in [native, waited].into_iter().flatten() {
             self.capture.revoke();
@@ -336,7 +348,18 @@ impl Shell {
                 }
                 Effect::ShowWindow { generation, tab } => {
                     peek.window_binding_expected = true;
-                    Next::Window(WindowAsk::Show { generation, tab })
+                    Next::Window(if let Some(shortcut) = lease {
+                        let Some(pair) = self.session.clone() else {
+                            continue;
+                        };
+                        WindowAsk::RestoreShortcut {
+                            generation,
+                            tab,
+                            lease: super::PairedLease(shortcut, pair),
+                        }
+                    } else {
+                        WindowAsk::Show { generation, tab }
+                    })
                 }
                 Effect::HideWindow(generation) => {
                     peek.window_hiding = Some(generation);

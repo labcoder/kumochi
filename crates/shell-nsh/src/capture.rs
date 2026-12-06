@@ -48,6 +48,8 @@ pub(crate) enum Refusal {
     NoWatch,
     /// The panel is arriving or a retiring window has not confirmed its hide.
     TypingChanging,
+    /// The open window's exclusion has not been proved across native restore.
+    WindowUnproved,
     /// The UI thread stopped answering: final.
     RouteLost,
     /// No open connection.
@@ -65,11 +67,18 @@ pub(crate) struct Capture {
     /// The lease begun last, whose lifetime the pump's tick ends.
     key: Option<Key>,
     /// The lease a written `ScreenRelease` named, until its capture ends or it lapses.
-    published: Option<LeaseGeneration>,
+    published: Option<Published>,
     /// The instant the pump was last asked to tick at.
     woken: Option<Instant>,
     /// The UI thread stopped answering: final.
     lost: bool,
+}
+
+#[derive(Debug)]
+struct Published {
+    session: u64,
+    input: CaptureFor,
+    lapse: Option<LeaseGeneration>,
 }
 
 impl fmt::Debug for Capture {
@@ -93,6 +102,9 @@ impl Capture {
     ) -> Result<LeaseGeneration, Refusal> {
         if self.lost {
             return Err(Refusal::RouteLost);
+        }
+        if self.has_published_capture() {
+            return Err(Refusal::Busy);
         }
         let session = session.ok_or(Refusal::NoSession)?;
         let key = self
@@ -169,8 +181,9 @@ impl Capture {
 
     /// `input`'s capture on `session` ended: its lease goes back, and that is no lapse.
     pub(crate) fn finished(&mut self, session: u64, input: CaptureFor) {
+        self.published
+            .take_if(|published| published.session == session && published.input == input);
         if self.exclusion.matches(session, input) {
-            self.published = None;
             self.exclusion.revoke();
         }
     }
@@ -182,7 +195,14 @@ impl Capture {
 
     /// The published lease that stopped protecting capture before its capture ended, once.
     pub(crate) fn lapsed(&mut self) -> Option<LeaseGeneration> {
-        self.published.take_if(|lease| !self.exclusion.live(*lease))
+        self.published
+            .as_mut()?
+            .lapse
+            .take_if(|lease| !self.exclusion.live(*lease))
+    }
+
+    pub(crate) fn has_published_capture(&self) -> bool {
+        self.published.is_some()
     }
 
     /// Notes that a written `ScreenRelease` named `lease`.
@@ -193,8 +213,12 @@ impl Capture {
             reason = "this shell writes no `ScreenRelease` yet; the release that does publishes its lease"
         )
     )]
-    pub(crate) fn publish(&mut self, lease: LeaseGeneration) {
-        self.published = Some(lease);
+    pub(crate) fn publish(&mut self, lease: LeaseGeneration, session: u64, input: CaptureFor) {
+        self.published = Some(Published {
+            session,
+            input,
+            lapse: Some(lease),
+        });
     }
 
     pub(crate) fn stand(&self) -> Stand {

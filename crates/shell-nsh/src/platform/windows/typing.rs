@@ -177,6 +177,7 @@ pub(super) struct Panel {
     settings: Option<Settings>,
     header: Cell<Option<Header>>,
     view: ViewState,
+    draft_writer: Cell<u64>,
     back_tab: Cell<Option<Tab>>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
@@ -239,6 +240,7 @@ impl Panel {
             settings,
             header: Cell::default(),
             view,
+            draft_writer: Cell::default(),
             back_tab: Cell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
@@ -470,6 +472,7 @@ impl Panel {
         let activated = event == TypingEvent::Activated(opening) && arrival.live(now);
         arrival.stop.close();
         if activated {
+            self.draft_writer.set(self.view.claim());
             if let Some(header) = self.header.get() {
                 header.admitted.set(true);
                 if let Some(tab) = self.back_tab.take() {
@@ -625,7 +628,7 @@ impl Panel {
     fn edited(&self, life: u64, text: &str) {
         // A composition completed by blur can report its committed text after hide.
         if self.window_life.get() == Some(life) {
-            self.view.edit(text);
+            self.view.edit(self.draft_writer.get(), text);
         }
     }
 

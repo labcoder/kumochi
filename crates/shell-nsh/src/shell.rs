@@ -303,9 +303,17 @@ pub(crate) enum WindowEvent {
     Report(Generation, WindowReport),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WindowAsk {
-    Show { generation: Generation, tab: Tab },
+    Show {
+        generation: Generation,
+        tab: Tab,
+    },
+    RestoreShortcut {
+        generation: Generation,
+        tab: Tab,
+        lease: PairedLease,
+    },
     Hide(Generation),
 }
 
@@ -1243,6 +1251,9 @@ impl Shell {
             || self.popout().is_some_and(|window| !window.shown)
         {
             return Err(Refusal::TypingChanging);
+        }
+        if self.popout().is_some() {
+            return Err(Refusal::WindowUnproved);
         }
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
             return Err(Refusal::NoWatch);

@@ -200,7 +200,7 @@ pub enum Front {
 /// `Shown` follows its `Minimized`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowReport {
-    /// Shown, or restored, and in front.
+    /// A new window shown and in front, or an existing window restored and visible.
     Shown,
     Minimized,
     Closed,

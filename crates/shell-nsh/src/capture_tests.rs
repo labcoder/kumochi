@@ -530,7 +530,7 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     granted(&mut shell, 0, now);
-    shell.capture.publish(LeaseGeneration(1));
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     tick(&mut shell, now + LIFETIME);
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     tick(&mut shell, now + LIFETIME);
@@ -542,8 +542,9 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
     );
     let restores = asks(&mut shell);
     land(&mut shell, restores, now + LIFETIME);
+    shell.apply(done(1, HOLD));
     granted(&mut shell, 10, now);
-    shell.capture.publish(LeaseGeneration(2));
+    shell.capture.publish(LeaseGeneration(2), 1, HOLD);
     assert!(shell.apply(done(1, HOLD)).is_none());
     let restores = asks(&mut shell);
     land(&mut shell, restores, now);
@@ -639,7 +640,7 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
 }
 
 #[test]
-fn a_minimized_popout_without_its_binding_refuses_capture() {
+fn capture_fails_closed_while_the_popout_exists_or_its_binding_is_missing() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
@@ -649,7 +650,20 @@ fn a_minimized_popout_without_its_binding_refuses_capture() {
         Err(Refusal::TypingChanging)
     );
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
-    for state in [WindowReport::Minimized, WindowReport::Closed] {
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::WindowUnproved)
+    );
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::WindowUnproved)
+    );
+    {
+        let state = WindowReport::Closed;
         shell.window_event(WindowEvent::Report(generation, state), now);
         assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
         let mut snapshots = asks(&mut shell);
@@ -666,6 +680,35 @@ fn a_minimized_popout_without_its_binding_refuses_capture() {
         );
     }
     assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(shell.popout(), None);
+    tick(&mut shell, now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1)
+        }]
+    );
+    let restores = asks(&mut shell);
+    land(&mut shell, restores, now);
+    shell.apply(done(1, CaptureFor::Gesture(GestureId(9))));
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert_eq!(
+        shell.popout(),
+        None,
+        "lapse and an unrelated completion are not proof"
+    );
+    shell.apply(done(1, HOLD));
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    assert!(shell.popout().is_some_and(|window| !window.shown));
 }
 
 #[test]
@@ -694,7 +737,7 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
     granted(&mut shell, 0, now);
-    shell.capture.publish(LeaseGeneration(1));
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
     shell.session.as_ref().expect("connected").close();
     tick(&mut shell, now + LIFETIME);
     assert!(shell.session.is_none(), "its connection ends");

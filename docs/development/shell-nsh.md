@@ -773,14 +773,18 @@ Settings updates reach every mounted view without moving the foreground.
 separate focus targets. The hosts still own native placement and admission. A root draft drives both
 editors; the arriving view is read-only until it takes the foreground. The active view supplies
 the tab and Settings section when it hands over. A conversation's reading place belongs to its
-conversation model, not to a window or a mounted list viewport.
+conversation model, not to a window or a mounted list viewport. The admitted host takes a draft
+writer stamp: blur can commit after an ordinary close, but an older editor can't overwrite the
+draft after a handover.
 
 Open as window asks `presence::wanted::Surfaces` for a window generation. The native owner
 reports `Shown` only after the new window is visible and focused; the reducer then hides the
 old panel. Back to the dock asks for a panel on the current tab and keeps the window until
 the panel reports `Activated`. A refused panel leaves the window open. Close hides the pop-out
-without quitting; minimize leaves the dock at rest, and the shortcut, peek or tray open restores
-the existing window on the requested tab. A taskbar restore keeps its current tab.
+without quitting; close confirms the native window is hidden, not just minimized. Minimize leaves
+the dock at rest, and the shortcut, peek or tray open restores the existing window on the requested
+tab. A shortcut restore rechecks the paired session and binding at the native focus boundary.
+An OS restore keeps its current tab and shows its contents even without foreground focus.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
@@ -908,14 +912,14 @@ receipt. Every other slot answers that it has no window.
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- A window that opens under a lease would show before it is covered, so typing open, pop-out,
-  Back to the dock and placement revoke the lease before requesting the new surface.
-- The pop-out has its own pinned marker and is covered on the same HWND even while minimized,
-  so a taskbar restore does not depend on a new show notice. Its changing lifetime refuses capture.
-  After the first pop-out request the binding is required even across hides; a logical close is
-  not proof that the HWND is gone. If Windows can't identify it or read back its excluded
-  affinity, the lease fails before any capture is released. The real-hold capture run is not
-  proved by these checks.
+- Typing open and placement revoke the lease before requesting new surfaces. A pop-out or Back
+  also refuses to create an arriving surface until any published capture has completed: queuing
+  `ExclusionLapsed` is not confirmation that the brain has retired the capture.
+- The pop-out's pinned marker identifies the same HWND even while minimized. The exclusion
+  adapter can read back affinity on that HWND; this does not prove uninterrupted exclusion
+  through a real minimize and restore. Until that proof, image capture refuses while the pop-out
+  is open, including before it can minimize. After hide, the retained HWND's binding and affinity
+  are still required; a logical close is not proof that the window is gone.
 - A failed snapshot or exclude, one still out at the 250 ms acquire bound, a lost UI route, the
   link's failure or reconnect, the quit and the lease's 3 s deadline each revoke it. Its restores
   are asked; a failed one stays as debt, which refuses the next lease until the deadline, or a

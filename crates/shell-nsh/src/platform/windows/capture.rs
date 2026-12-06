@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use kumochi_shell_core::platform::presence::Affinity;
+use kumochi_shell_core::platform::presence::{self, Affinity};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use windows::Win32::Foundation::HWND;
 
@@ -44,6 +44,9 @@ pub(super) fn answer(slot: Slot, op: Op, held: Option<Held>) -> Reply {
         let (Some(index), Some((hwnd, witness))) = (index, window) else {
             return Reply::Read(None);
         };
+        if slot == Slot::Threads && presence::shown(hwnd) {
+            return Reply::Failed;
+        }
         let Ok(affinity) = Affinity::snapshot(hwnd, witness) else {
             return Reply::Failed;
         };

@@ -26,11 +26,12 @@ use super::*;
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
-    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED};
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
     use kumochi_protocol::message::Incarnation;
     use kumochi_shell_core::link::Session;
     use std::sync::atomic::Ordering;
 
+    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
     let now = Instant::now();
     let due = now + ANSWER;
     let (stop, _stopped) = async_channel::bounded(1);
@@ -1180,6 +1181,25 @@ fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
         panel.view.draft.get_untracked().is_empty(),
         "clearing the draft is also an edit"
     );
+}
+
+#[test]
+fn the_retiring_panels_blur_cannot_overwrite_the_new_windows_draft() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (send, _) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let now = Instant::now();
+    panel.window_life.set(Some(1));
+    let (_opening, _stopped) = panel.begin(1, now);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    panel.edited(1, "dock edit");
+    let window = panel.view.claim();
+    panel.edited(1, "final composition");
+    assert_eq!(panel.view.draft.get_untracked(), "final composition");
+    panel.view.edit(window, "new window edit");
+    panel.edited(1, "late dock composition");
+    assert_eq!(panel.view.draft.get_untracked(), "new window edit");
 }
 
 #[test]

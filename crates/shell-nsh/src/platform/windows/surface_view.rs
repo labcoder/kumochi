@@ -18,6 +18,13 @@ use crate::platform::shell::{SettingsPress, connections};
 pub(super) struct ViewState {
     navigation: Signal<Navigation>,
     pub(super) draft: Signal<String>,
+    writer: Signal<Writer>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Writer {
+    stamp: u64,
+    edited: bool,
 }
 
 impl ViewState {
@@ -25,6 +32,7 @@ impl ViewState {
         Self {
             navigation: signal(Navigation::default()),
             draft: signal(String::new()),
+            writer: signal(Writer::default()),
         }
     }
 
@@ -34,8 +42,27 @@ impl ViewState {
         navigation
     }
 
-    pub(super) fn edit(self, text: &str) {
-        if self.draft.with_untracked(|draft| draft != text) {
+    pub(super) fn claim(self) -> u64 {
+        let stamp = self.writer.get_untracked().stamp.wrapping_add(1);
+        self.writer.set(Writer {
+            stamp,
+            edited: false,
+        });
+        stamp
+    }
+
+    pub(super) fn edit(self, stamp: u64, text: &str) {
+        let writer = self.writer.get_untracked();
+        let current = writer.stamp == stamp;
+        if (current || !writer.edited && writer.stamp == stamp.wrapping_add(1))
+            && self.draft.with_untracked(|draft| draft != text)
+        {
+            if current && !writer.edited {
+                self.writer.set(Writer {
+                    edited: true,
+                    ..writer
+                });
+            }
             self.draft.set(text.to_owned());
         }
     }
@@ -153,9 +180,10 @@ fn host_controls(
         }
     });
     (
-        view()
-            .size(px(40.0))
-            .child(when(floating, crate::ui::kumo::view::header_face)),
+        view().size(px(40.0)).child(when(
+            move || floating && admitted.get(),
+            crate::ui::kumo::view::header_face,
+        )),
         view()
             .flex_1()
             .h_full()
@@ -321,7 +349,7 @@ mod tests {
                     element_ref(),
                     (state.draft, signal(true)),
                     || false,
-                    move |text| state.edit(text),
+                    move |text| state.edit(0, text),
                     || {},
                     || {},
                 )

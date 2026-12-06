@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
+use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_windows::{Components, NativeComponent, element_bounds};
@@ -24,9 +25,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
-    GetWindowThreadProcessId, RegisterClassExW, SPI_SETWORKAREA, SetParent, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
-    WS_DISABLED, WS_POPUP,
+    GetWindowThreadProcessId, IsIconic, RegisterClassExW, SPI_SETWORKAREA, SW_RESTORE, SetParent,
+    ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY,
+    WM_SETTINGCHANGE, WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -142,6 +143,27 @@ pub(super) fn bound() -> Option<HWND> {
 /// adopted under, a top-level window of this thread and process, and not the dock's.
 pub(super) fn panel() -> Option<HWND> {
     panel_like(Kind::Panel)
+}
+
+pub(super) fn popout_hidden() -> bool {
+    witnessed(Kind::Window).is_some_and(|(window, _)| !presence::shown(window))
+}
+
+pub(super) fn restore_popout(current: impl Fn() -> bool) {
+    let Some((window, alive)) = witnessed(Kind::Window) else {
+        return;
+    };
+    if !current() || alive.get() || !presence::shown(window) {
+        return;
+    }
+    // SAFETY: the marker names this thread's live, visible taskbar window.
+    if unsafe { IsIconic(window) }.as_bool() {
+        // SAFETY: the guard and witness admit only this thread's live pop-out.
+        let _was_visible = unsafe { ShowWindow(window, SW_RESTORE) };
+    }
+    if current() && !alive.get() && focus::foreground() != window {
+        focus::activate(window).ok();
+    }
 }
 
 fn panel_like(kind: Kind) -> Option<HWND> {

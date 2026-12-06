@@ -1,5 +1,8 @@
-use nsh_core::desktop::{DesktopCommand, Display, DisplayId, OpenWindow};
-use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, point};
+use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
+use nsh_core::desktop::{
+    DesktopCommand, Display, DisplayId, OpenWindow, WindowMode, WindowPlacement,
+};
+use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope, point};
 use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os;
 use nsh_core::storage::Storage;
@@ -7,6 +10,138 @@ use nsh_core::{Command, Core, MountItem, Points};
 use nsh_platform_windows::DWriteTextEngine;
 
 use super::*;
+
+fn generation() -> Generation {
+    let [Some(Effect::ShowWindow { generation, .. }), ..] =
+        Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Tasks))
+    else {
+        panic!("a window was asked");
+    };
+    generation
+}
+
+#[test]
+fn a_queued_window_restore_loses_authority_when_the_session_retires() {
+    use crate::platform::shortcut::{ACTIVE, Lease, REQUESTED, TEST_BINDING};
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+
+    let _fixture = TEST_BINDING.lock().expect("shortcut test fixture");
+    let session = Session::detached(3, Incarnation(1));
+    let request = ShortcutRestore {
+        lease: PairedLease(
+            Lease {
+                serial: 7,
+                epoch: 41,
+            },
+            session.clone(),
+        ),
+        retired: Arc::default(),
+        tab: Tab::Chat,
+    };
+    REQUESTED.store(7, Ordering::SeqCst);
+    ACTIVE.store(41, Ordering::SeqCst);
+    let admitted = request.current();
+    session.close();
+    let retired = request.current();
+    ACTIVE.store(0, Ordering::SeqCst);
+    REQUESTED.store(0, Ordering::SeqCst);
+    assert_eq!((admitted, retired), (true, false));
+}
+
+struct BackgroundRestore;
+
+impl Component for BackgroundRestore {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (natives, reports) = async_channel::unbounded();
+        let view = ViewState::new();
+        let popout = Popout::new(
+            Owner::detached(),
+            natives,
+            view,
+            signal(Mood::Ready),
+            Settings::new(crate::platform::shortcut_section),
+        );
+        let generation = generation();
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Minimized,
+        }));
+        let header = Header::mounted(view.selected(Tab::Tasks));
+        popout.mounted.replace(Some(Rc::new(Mounted {
+            header,
+            field: element_ref(),
+            writer: Cell::default(),
+        })));
+        let bounds = rect(100.0, 80.0, 920.0, 720.0);
+        let restored = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+        popout.report_state(Some(restored));
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Shown))) if current == generation
+        ));
+        assert!(header.admitted.get_untracked());
+        assert_eq!(header.navigation.get_untracked().tab(), Tab::Tasks);
+        let mut focused = restored;
+        focused.focused = true;
+        popout.report_state(Some(focused));
+        assert_eq!(header.navigation.get_untracked().tab(), Tab::Tasks);
+        assert!(
+            reports.is_empty(),
+            "focus alone did not report a second restore"
+        );
+        nsh_core::element::text("restored")
+    }
+}
+
+#[test]
+fn a_minimized_window_restores_in_the_background_without_selecting_a_tab() {
+    let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
+    core.mount_root(&Root::new::<BackgroundRestore>(|| ()));
+    let batch = core.commit().expect("the restored window fixture mounted");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "restored"
+    )));
+}
+
+#[test]
+fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reopen() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let popout = Popout::new(
+        Owner::detached(),
+        natives,
+        ViewState::new(),
+        signal(Mood::Ready),
+        Settings::new(crate::platform::shortcut_section),
+    );
+    let generation = generation();
+    popout.life.set(Some(Life {
+        generation,
+        stage: Stage::Hiding,
+    }));
+    let mut minimized = WindowState::default();
+    minimized.minimized = true;
+    popout.report_state(Some(minimized));
+    assert!(
+        reports.is_empty(),
+        "the minimized taskbar entry can still be visible"
+    );
+    popout.finish_hide(generation, false);
+    assert!(
+        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+    );
+    popout.life.set(Some(Life {
+        generation,
+        stage: Stage::Opening,
+    }));
+    popout.finish_hide(generation, true);
+    assert!(reports.is_empty(), "a late hide cannot close an arrival");
+}
 
 struct Remembered<const X: i32>;
 
