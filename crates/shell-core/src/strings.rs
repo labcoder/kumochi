@@ -465,6 +465,17 @@ texts! {
     OnboardingClose => "onboarding-close",
     OnboardingContinue => "onboarding-continue",
     OnboardingFinish => "onboarding-finish",
+    OnboardingYourName => "onboarding-your-name",
+    OnboardingUserHelp => "onboarding-user-help",
+    OnboardingConnect => "onboarding-connect",
+    OnboardingConnectHelp => "onboarding-connect-help",
+    OnboardingShortcut => "onboarding-shortcut-title",
+    OnboardingReady => "onboarding-ready",
+    OnboardingReadyHelp => "onboarding-ready-help",
+    OnboardingProgress => "onboarding-progress",
+    OnboardingSaveRefused => "onboarding-save-refused",
+    OnboardingScreenNotice => "onboarding-screen-notice",
+    OnboardingScreenUnavailable => "onboarding-screen-unavailable",
     OnboardingNotNow => "onboarding-not-now",
     OnboardingPlan => "onboarding-plan",
     OnboardingWelcomeHelp => "onboarding-welcome-help",
@@ -701,6 +712,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(help.id(), Some(&args))
+    }
+
+    pub fn onboarding_progress(&self, current: u8, total: u8) -> String {
+        let mut args = FluentArgs::new();
+        args.set("current", current);
+        args.set("total", total);
+        self.format(Text::OnboardingProgress.id(), Some(&args))
     }
 
     /// A text that names the product, with the name from the constants file.

@@ -169,7 +169,9 @@ pub(crate) fn section(
     let leave = press.clone();
     pad.on_focus_out(move || {
         let route = model.get().route;
-        if matches!(route.target, Target::Capture(_) | Target::Practice(..)) {
+        if invoker.get_untracked().is_some()
+            || matches!(route.target, Target::Capture(_) | Target::Practice(..))
+        {
             invoker.set(None);
             leave(route.serial, Action::Leave);
         }
@@ -350,4 +352,80 @@ fn shortcut_name(strings: &Strings, chord: ShortcutChord) -> String {
         keys.push(format!("F{function}"));
     }
     keys.join(" + ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use nsh_core::element::{Component, NoEvent, Root, Scope};
+    use nsh_core::tailwind::state::FOCUSED;
+    use nsh_core::{ApproxTextEngine, Core, EventKind, EventPayload, MountItem, Points, Size};
+
+    use super::*;
+
+    thread_local! {
+        static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct PendingPractice;
+
+    impl Component for PendingPractice {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            section(
+                signal(Section {
+                    saved: Some(ShortcutView::Default),
+                    ..Section::default()
+                }),
+                element_ref(),
+                |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
+            )
+        }
+    }
+
+    #[test]
+    fn leaving_the_pad_retires_practice_before_the_route_is_published() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
+        core.mount_root(&Root::new::<PendingPractice>(|| ()));
+        let mounted = core.commit().expect("editor mounted");
+        let pad = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.role == AccessibilityRole::Group =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("practice pad mounted");
+        let label = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == "Try it here" => Some(*id),
+                _ => None,
+            })
+            .expect("practice control label");
+        let trigger = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == label => Some(*parent),
+                _ => None,
+            })
+            .expect("practice control");
+        assert!(core.component_event(trigger, EventKind::Press, &EventPayload::None));
+        ACTIONS.with_borrow(|actions| assert_eq!(*actions, [Action::Try]));
+        core.set_states(pad, FOCUSED);
+        core.commit();
+        core.set_states(trigger, FOCUSED);
+        core.set_states(pad, 0);
+        core.commit();
+        assert_eq!(ACTIONS.take(), [Action::Try, Action::Leave]);
+    }
 }

@@ -381,10 +381,11 @@ fn show_app(
     };
     let onboard = {
         let natives = natives.clone();
-        move |window, generation, input| {
+        move |window, generation, step, input| {
             drop(natives.try_send(NativeEvent::Welcome {
                 window,
                 generation,
+                step,
                 input,
             }));
         }
@@ -400,7 +401,7 @@ fn show_app(
         attributes.min_size = Some(Some(nsh_core::element::size(px(360.0), px(320.0))));
     }
     let (width, height) = if welcome {
-        (440.0, 500.0)
+        (440.0, 620.0)
     } else {
         (640.0, 600.0)
     };
@@ -836,7 +837,16 @@ mod tests {
                 assistant: "Kumo".to_owned(),
                 ..Screen::default()
             });
-            super::super::welcome_view::welcome(Welcome::Greeting, 0, screen, |_| {}, |_, _, _| {})
+            super::super::welcome_view::welcome(
+                Welcome::Greeting,
+                0,
+                Settings {
+                    screen,
+                    ..Settings::new(super::super::shortcut_section)
+                },
+                |_| {},
+                |_, _, _, _| {},
+            )
         }
     }
 

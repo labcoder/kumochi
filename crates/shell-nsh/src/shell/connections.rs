@@ -6,6 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{RepoName, UserCode};
 use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row};
 use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::onboarding::Welcome;
 
 use super::{Next, Owed, Shell};
 use crate::platform::erase::Page;
@@ -14,6 +15,7 @@ use crate::platform::erase::Page;
 pub(crate) enum Host {
     App(u64),
     Panel(u64),
+    Welcome(u64),
 }
 
 impl Host {
@@ -98,6 +100,9 @@ impl Shell {
             && !self.inert()
             && match host {
                 Host::App(window) => self.page == Page::Settings && self.window == window,
+                Host::Welcome(window) => {
+                    self.page == Page::Welcome(Welcome::Connect) && self.window == window
+                }
                 Host::Panel(opening) => self
                     .panel()
                     .is_some_and(|p| p.activated && p.opening.id() == opening),
@@ -173,7 +178,9 @@ impl Shell {
                     ActionKind::Disconnect => {}
                 }
             }
-            Input::ConfirmDisconnect(token, action) if current(&token) && session.is_some() => {
+            Input::ConfirmDisconnect(token, action)
+                if !matches!(host, Host::Welcome(_)) && current(&token) && session.is_some() =>
+            {
                 model.disconnect_confirmed(&action, send);
             }
             _ => {}
