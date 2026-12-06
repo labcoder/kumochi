@@ -74,6 +74,7 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         show_screen: false,
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
+        microphone: None,
     };
     let on = SettingsView {
         talk_back: true,
@@ -90,7 +91,7 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
     };
 
     let owner = silent_owner();
-    assert!(owner.try_preview_ready(7));
+    assert_eq!(owner.try_preview_ready(7), Ok(true));
     assert!(!owner.queued_preview(8, 1, Play, || true));
     assert!(owner.queued_preview(7, 1, Play, || true));
     assert!(!owner.queued_turn(7, Some(1), || true));
@@ -111,7 +112,7 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
     }
     assert!(!owner.preview_finished(7, 2, VoicePreviewState::Finished));
     assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
-    assert!(!owner.try_preview_ready(7));
+    assert_eq!(owner.try_preview_ready(7), Ok(false));
     {
         let state = owner.lock();
         state
@@ -129,7 +130,17 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
         "quiet control alone cannot replace the preview before its data tail"
     );
     assert!(owner.end_queued_run(7, RunId(1)));
-    assert!(owner.try_preview_ready(7));
+    assert_eq!(
+        owner
+            .lock()
+            .queued
+            .as_mut()
+            .unwrap()
+            .preview_completion
+            .take(),
+        Some((1, VoicePreviewState::Finished))
+    );
+    assert_eq!(owner.try_preview_ready(7), Ok(true));
     assert!(
         !owner.queued_preview(7, 1, Play, || true),
         "a completed request cannot reserve the pair again"
@@ -138,6 +149,103 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
         owner.queued_preview(7, 2, Play, || true),
         "a new request can reserve it"
     );
+}
+
+#[test]
+fn voice_preview_finishes_only_when_its_late_quiet_receipt_is_queued() {
+    use super::offer_queued_report;
+    use kumochi_protocol::message::{ControlToBrain, VoicePreviewAction::Play, VoicePreviewState};
+
+    let shared = Arc::new(Shared {
+        output: silent_owner(),
+        ..Shared::default()
+    });
+    let owner = &shared.output;
+    assert!(owner.queued_preview(7, 1, Play, || true));
+    let proof = {
+        let mut state = owner.lock();
+        let (_, queued) = state.queue(7).unwrap();
+        let mut active = bound(0);
+        active.preview = true;
+        queued.preview.as_mut().unwrap().run = Some(active.id);
+        let proof = Arc::clone(&active.proof);
+        queued.active = Some(active);
+        proof
+    };
+    assert!(owner.end_queued_run(7, RunId(1)));
+    assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    assert!(!owner.preview_finished(7, 1, VoicePreviewState::Finished));
+    assert_eq!(
+        owner.lock().queued.as_ref().unwrap().preview_completion,
+        None
+    );
+    let (out, _messages) = async_channel::bounded(1);
+    assert!(offer_queued_report(
+        &Arc::downgrade(&shared),
+        &proof,
+        7,
+        RunId(1),
+        &out,
+        ControlToBrain::SpeechStopped {
+            run: RunId(1),
+            cursor: None,
+        },
+    ));
+    let mut finished = None;
+    owner.watch_preview_end(7, |notice| {
+        assert_eq!(owner.try_preview_ready(7), Ok(true));
+        finished = Some(notice);
+        false
+    });
+    assert_eq!(
+        finished,
+        Some(super::PreviewNotice::Completed(
+            1,
+            VoicePreviewState::Finished
+        ))
+    );
+}
+
+#[test]
+fn voice_preview_reopens_when_the_previous_ordinary_run_queues_quiet() {
+    use super::{CONTROL_ENDED, DATA_ENDED, offer_queued_report};
+    use kumochi_protocol::message::ControlToBrain;
+
+    let shared = Arc::new(Shared {
+        output: silent_owner(),
+        ..Shared::default()
+    });
+    let owner = &shared.output;
+    let proof = {
+        let mut state = owner.lock();
+        let (_, queued) = state.queue(7).unwrap();
+        queued.talk_back = Some(true);
+        let active = bound(DATA_ENDED | CONTROL_ENDED);
+        let proof = Arc::clone(&active.proof);
+        queued.active = Some(active);
+        proof
+    };
+    assert_eq!(owner.try_preview_ready(7), Ok(false));
+    let (out, _messages) = async_channel::bounded(1);
+    assert!(offer_queued_report(
+        &Arc::downgrade(&shared),
+        &proof,
+        7,
+        RunId(1),
+        &out,
+        ControlToBrain::SpeechStopped {
+            run: RunId(1),
+            cursor: None,
+        },
+    ));
+    assert!(owner.lock().queued.as_ref().unwrap().preview_ready_notice);
+    let mut received = None;
+    owner.watch_preview_end(7, |notice| {
+        assert_eq!(owner.try_preview_ready(7), Ok(true));
+        received = Some(notice);
+        false
+    });
+    assert_eq!(received, Some(super::PreviewNotice::Ready));
 }
 
 #[test]
@@ -208,9 +316,9 @@ fn voice_preview_local_deadline_aborts_an_idle_pair_without_data_end_or_ping() {
         queued.active = Some(active);
     }
     assert!(owner.preview_finished(7, 1, VoicePreviewState::Finished));
-    owner.watch_preview_end(7);
+    owner.watch_preview_end(7, |_| panic!("no completion without the data tail"));
     assert!(aborted.load(Ordering::Acquire));
-    assert!(!owner.try_preview_ready(7));
+    assert_eq!(owner.try_preview_ready(7), Ok(false));
 }
 
 #[test]

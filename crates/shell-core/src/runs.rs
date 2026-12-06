@@ -18,6 +18,7 @@ pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
+mod reply_mood;
 use hold::Hold;
 pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
 
@@ -243,6 +244,7 @@ pub struct Runs {
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
+    expression: Option<reply_mood::Expression>,
     /// The newest hold's run that a newer run replaced as the live one before both its endings
     /// were in. The screen watch may still show its marks or expect them, so its end is still
     /// told; a newer hold has reset that watch, so one run is all it can need.
@@ -787,6 +789,7 @@ impl Runs {
 
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
         let stoppable = self.stoppable() == Some(tail.run);
+        self.retire_expression(tail.run);
         if let Some(pending) = self.pending_stops.get_mut(&tail.run) {
             pending.control_closed |= tail.control_closed;
             pending.data_ended |= tail.data_ended;
@@ -1164,6 +1167,7 @@ impl Runs {
     /// The link connected, as connection `generation`.
     pub fn connected(&mut self, generation: u64) {
         self.choice.connected(generation);
+        self.expression = None;
         self.connection = Some(generation);
         self.clear.connected(generation);
         self.erase.connected(generation);
@@ -1179,6 +1183,7 @@ impl Runs {
         self.cancel_hold();
         self.hold_cancel = None;
         self.connection = None;
+        self.expression = None;
         if let Some(main) = self.unconfirmed_main_chat_clear() {
             let _ = self.discard_main_preview(main);
         }
@@ -1217,7 +1222,7 @@ impl Runs {
         error: Option<UserError>,
         origin: Option<RunOrigin>,
     ) -> (Applied, Option<UserError>) {
-        let applied = self.apply(run, thread, phase, error.as_ref(), origin);
+        let applied = self.apply(run, thread, phase, error.as_ref(), origin, Instant::now);
         let notice = error.filter(|_| applied.visible);
         (applied, notice)
     }
@@ -1230,7 +1235,7 @@ impl Runs {
         phase: Phase,
         origin: Option<RunOrigin>,
     ) -> Applied {
-        self.apply(run, thread, phase, None, origin)
+        self.apply(run, thread, phase, None, origin, Instant::now)
     }
 
     #[expect(
@@ -1244,6 +1249,7 @@ impl Runs {
         phase: Phase,
         error: Option<&UserError>,
         origin: Option<RunOrigin>,
+        now: impl FnOnce() -> Instant,
     ) -> Applied {
         if self.main_run_cleared(run, thread) {
             return Applied::default();
@@ -1314,6 +1320,10 @@ impl Runs {
                 }
             }
         }
+        if newly_named {
+            self.admit_expression(run, thread);
+        }
+        self.expression_phase(run, phase, now);
         if phase == Phase::Answering
             && let Some((_, submitted)) = self.named.as_mut().filter(|(named, _)| *named == run)
         {
@@ -1464,7 +1474,11 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::RunEnd { run } => self.end(run, |live| live.data_ended = true),
+            DataToShell::RunEnd { run } => {
+                self.end_expression_data(run);
+                self.end(run, |live| live.data_ended = true);
+            }
+            DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::IssueCard(_)
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
@@ -1555,6 +1569,7 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::Work { run, .. }
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
+        | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }
         | DataToShell::SegmentQueued { run, .. } => Some(*run),

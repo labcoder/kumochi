@@ -691,8 +691,10 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
+  Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
-  Greeting at 4–6. Progress order is separate from tag order. The existing build check
+  Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.
   `DockPosition` keeps tags 0–8 for the named positions and appends tag 9 for `Along`, carrying
   an edge and an integer from 0 through 1000. An out-of-range save is refused by the brain
@@ -782,6 +784,14 @@ for it. Audio ingress does not read these display hints. The current shell credi
 them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
 advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
 control bootstrap are unchanged.
+
+### Reply expression
+
+`ReplyMood { run, mood }` appends data tag 28. The four wire values are Neutral, Happy,
+Sad and Excited; no frame means Neutral. An expressive reply sends one run-owned hint.
+A withdrawal can send Neutral before a replacement hint on the same FIFO. The frame carries
+no message text, is credited like reply data, and affects neither speech nor reply success.
+The pipe tap records only the operation and length. See [Reply mood](reply-mood.md).
 
 ## Thread ops
 

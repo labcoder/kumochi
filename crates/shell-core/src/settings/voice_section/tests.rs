@@ -251,18 +251,19 @@ fn access_and_selection_follow_the_current_microphone_observation() {
 
     let state = Settings::default();
     let a = MicrophoneDevice {
-        id: "a",
-        name: "USB microphone",
+        id: MicrophoneId::new("a").unwrap(),
+        name: "USB microphone".into(),
     };
     let b = MicrophoneDevice {
-        id: "b",
-        name: "USB microphone",
+        id: MicrophoneId::new("b").unwrap(),
+        name: "USB microphone".into(),
     };
-    let devices = [a, b];
-    let remaining = [a];
+    let devices = [a.clone(), b.clone()];
+    let remaining = [a.clone()];
     let available = Microphone::Available {
         devices: &devices,
-        selected: Some(a.id),
+        selected: Some(&a.id),
+        access_unverified: false,
     };
     let row = |microphone| {
         state.voice_section(VoiceHost {
@@ -304,18 +305,28 @@ fn access_and_selection_follow_the_current_microphone_observation() {
                 == settings_link.then_some(OpenMicrophonePrivacy)
         );
     }
-    let select = SetMicrophone(Some(b.id));
+    let select = SetMicrophone(Some(&b.id));
     assert!(row(available).platform_action(select) == Some(select));
     assert!(row(available).platform_action(SetMicrophone(None)) == Some(SetMicrophone(None)));
     assert!(
         row(available)
-            .platform_action(SetMicrophone(Some(a.id)))
+            .platform_action(SetMicrophone(Some(&a.id)))
             .is_none()
     );
     let unplugged = Microphone::Available {
         devices: &remaining,
-        selected: Some(a.id),
+        selected: Some(&a.id),
+        access_unverified: true,
     };
+    assert_eq!(
+        row(unplugged).microphone.notice(),
+        Some(Text::VoiceMicrophoneUnknown)
+    );
+    assert!(
+        row(unplugged)
+            .platform_action(SetMicrophone(None))
+            .is_some()
+    );
     assert!(row(unplugged).platform_action(select).is_none());
     let blocked = Microphone::Blocked {
         windows_settings_available: true,
@@ -346,6 +357,47 @@ fn sample_playback_needs_a_ready_model_and_a_host_that_can_play() {
         SettingsOp::RemoveVoice(SpokenReplies),
     );
     assert!(state.voice_section(host).platform_action(play).is_none());
+}
+
+#[test]
+fn sample_playback_waits_for_the_queued_spoken_reply_mode_change() {
+    let mut state = connected();
+    let play = VoicePlatformAction::PlayKumoVoice;
+    let host = VoiceHost {
+        sample_available: true,
+        ..OFFLINE
+    };
+    receive(&mut state, SpokenReplies, PartState::Ready);
+    assert!(matches!(
+        state.voice_section(host).platform_action(play),
+        Some(VoicePlatformAction::PlayKumoVoice)
+    ));
+    assert!(state.send_talk_back(true, || Ok(())));
+    assert!(state.voice_section(host).platform_action(play).is_none());
+    let mut confirmed = saved(SttUnload::Kept);
+    confirmed.talk_back = true;
+    state.set_view(confirmed, Update::Answer);
+    assert!(matches!(
+        state.voice_section(host).platform_action(play),
+        Some(VoicePlatformAction::PlayKumoVoice)
+    ));
+}
+
+#[test]
+fn a_refused_use_voice_offer_keeps_its_confirmed_choice_and_a_row_error() {
+    let mut state = connected();
+    assert!(!state.send_hold_to_talk(false, |_| false));
+    let row = state.voice_section(OFFLINE).use_voice;
+    assert_eq!(
+        (row.choice, row.pending, row.send_error),
+        (Some(true), false, Some(Text::SettingsUnavailable))
+    );
+    assert!(state.send_hold_to_talk(false, |_| true));
+    let row = state.voice_section(OFFLINE).use_voice;
+    assert_eq!(
+        (row.choice, row.pending, row.send_error),
+        (Some(false), true, None)
+    );
 }
 
 #[test]

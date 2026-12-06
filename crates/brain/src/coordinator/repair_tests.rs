@@ -198,6 +198,30 @@ fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
 }
 
 #[test]
+fn a_repair_opening_can_select_a_mood_only_when_released_as_reply() {
+    use kumochi_protocol::message::ReplyMood;
+
+    let hint = Effect::Data(DataToShell::ReplyMood {
+        run: R,
+        mood: ReplyMood::Excited,
+    });
+    let mut answer = after_error(probing(&[T]));
+    assert_eq!(phrase(&mut answer, "Congratulations!"), []);
+    assert!(answer.handle(completed(&answer)).unwrap().contains(&hint));
+
+    let mut note = after_error(probing(&[T]));
+    assert_eq!(phrase(&mut note, "Congratulations!"), []);
+    let [start, ready] = probe(2, "{}");
+    let out = event(&mut note, start);
+    assert!(out.iter().any(|effect| matches!(
+        effect, Effect::Data(DataToShell::Work { work: Work::Note(text), .. })
+            if text.as_str() == "Congratulations!"
+    )));
+    assert!(!out.contains(&hint));
+    assert!(!event(&mut note, ready).contains(&hint));
+}
+
+#[test]
 fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
     let mut core = probing(&[T]);
     core.current.as_mut().expect("run").reply = Some(Reply::new(
