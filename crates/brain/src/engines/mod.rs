@@ -354,6 +354,8 @@ pub enum TurnEvent {
     TextDelta(String),
     /// Every text item the round opened has closed, so the text so far ends on a whole token.
     TextClosed,
+    /// A text item opened with the provider's label for what its text is.
+    TextOpened(TextPhase),
     /// A tool call began; it always comes before the call's first argument delta.
     ToolCallStarted {
         /// The provider's id for the call.
@@ -408,6 +410,7 @@ impl fmt::Debug for TurnEvent {
         match self {
             Self::TextDelta(text) => f.debug_tuple("TextDelta").field(&text.len()).finish(),
             Self::TextClosed => f.write_str("TextClosed"),
+            Self::TextOpened(phase) => f.debug_tuple("TextOpened").field(phase).finish(),
             Self::ToolCallStarted { call, name } => f
                 .debug_struct("ToolCallStarted")
                 .field("call", call)
@@ -442,6 +445,15 @@ impl fmt::Debug for TurnEvent {
             Self::Finished(finish) => f.debug_tuple("Finished").field(finish).finish(),
         }
     }
+}
+
+/// What a provider labelled a text item as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPhase {
+    /// Working text between tool calls.
+    Commentary,
+    /// The answer.
+    FinalAnswer,
 }
 
 /// How a round ended.
@@ -727,6 +739,7 @@ async fn collect(
                 text.push_str(&delta);
             }
             TurnEvent::TextClosed
+            | TurnEvent::TextOpened(_)
             | TurnEvent::OutputItem { .. }
             | TurnEvent::KeyCall { .. }
             | TurnEvent::Usage(_) => {}

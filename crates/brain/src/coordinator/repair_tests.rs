@@ -688,3 +688,45 @@ fn held_text_consumes_the_existing_run_budget_without_escaping_to_speech() {
     )));
     assert_eq!(output(&exceeded).1.len(), 0);
 }
+
+#[test]
+fn a_labelled_response_after_an_error_is_sorted_as_each_item_opens() {
+    use crate::connections::model::sse::{Progress, Reader};
+    use crate::engines::responses::Round;
+
+    let mut core = after_error(probing(&[T]));
+    core.current.as_mut().expect("run").reply = Some(Reply::new(
+        R,
+        24_000,
+        OutputGeneration(1),
+        ReportMode::Legacy,
+    ));
+    let (mut reader, mut round) = (Reader::default(), Round::default());
+    let mut streamed = Vec::new();
+    let read = reader.feed(
+        include_bytes!("../../fixtures/responses/phase.sse"),
+        &mut |sse| round.event(sse),
+    );
+    assert!(
+        matches!(read, Ok(Progress::Completed)),
+        "whole fixture read"
+    );
+    for turn in round.take() {
+        streamed.extend(event(&mut core, turn));
+    }
+    assert!(
+        streamed.contains(&Effect::Data(DataToShell::Work {
+            run: R,
+            work: Work::Note("The label was too long.".into()),
+        })),
+        "commentary is a note as it streams"
+    );
+    assert_eq!(
+        output(&streamed),
+        (
+            "The deadline is Friday.".into(),
+            vec!["The deadline is Friday."]
+        ),
+        "the answer is shown and spoken before the response ends"
+    );
+}

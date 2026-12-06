@@ -19,7 +19,7 @@ use kumochi_protocol::message::Effort;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroize as _;
 
-use super::{CallId, EngineFailure, Finish, Opaque, ToolName, TurnEvent};
+use super::{CallId, EngineFailure, Finish, Opaque, TextPhase, ToolName, TurnEvent};
 use crate::connections::model::error::Failure;
 use crate::connections::model::serialized_len;
 use crate::connections::model::sse::{Progress, SseEvent};
@@ -278,6 +278,12 @@ impl Round {
                             && !self.texts.iter().any(|open| open == id) =>
                     {
                         self.texts.push(id.to_owned());
+                        let phase = match value["item"]["phase"].as_str() {
+                            Some("commentary") => Some(TextPhase::Commentary),
+                            Some("final_answer") => Some(TextPhase::FinalAnswer),
+                            _ => None,
+                        };
+                        self.events.extend(phase.map(TurnEvent::TextOpened));
                     }
                     _ => self.loose = true,
                 }

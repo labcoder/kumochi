@@ -76,6 +76,23 @@ impl ReplyGate {
         }
     }
 
+    /// A text item labelled as working text opened: after an error, the response is notes from
+    /// here, as a call makes it.
+    pub(super) fn commentary(&mut self) -> Option<Held> {
+        if self.after_error && matches!(self.response, Response::Reply) {
+            self.response = Response::Notes(super::Paragraph::default());
+        }
+        self.calls_tool()
+    }
+
+    /// A text item labelled as the answer opened: notes end, and held text is the caller's to
+    /// release as reply.
+    pub(super) fn final_answer(&mut self) {
+        if matches!(self.response, Response::Notes(_)) {
+            self.response = Response::Reply;
+        }
+    }
+
     pub(super) fn take_held(&mut self) -> Option<Held> {
         if self.holding()
             && let Response::Held(held) = std::mem::take(&mut self.response)
