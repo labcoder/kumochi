@@ -169,11 +169,17 @@ fn checked_quit_needs_the_confirmed_setting_and_a_new_connection_uses_it() {
 #[test]
 fn an_answer_at_the_save_deadline_cannot_quit_even_before_the_tick() {
     let now = Instant::now();
-    let (mut shell, _) = connected(now);
+    let (mut shell, heard) = connected(now);
     working(&mut shell);
     let ticket = question(&mut shell, now);
     answer(&mut shell, ticket, Decision::Quit { suppress: true }, now);
     assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
+    assert_eq!(
+        heard.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(
+            false
+        )))
+    );
     let deadline = now + Duration::from_secs(2);
     assert!(shell.prefs.receive(Some(1), 1, opted_out(), Update::Answer));
     let confirmed = shell
@@ -207,11 +213,17 @@ fn an_answer_at_the_save_deadline_cannot_quit_even_before_the_tick() {
 #[test]
 fn a_refused_save_keeps_the_question_open_even_if_the_warning_is_already_off() {
     let now = Instant::now();
-    let (mut shell, _) = connected(now);
+    let (mut shell, heard) = connected(now);
     working(&mut shell);
     let ticket = question(&mut shell, now);
     answer(&mut shell, ticket, Decision::Quit { suppress: true }, now);
     assert_eq!(asks(&mut shell), [Ask::Saving(ticket)]);
+    assert_eq!(
+        heard.try_recv(),
+        Ok(ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(
+            false
+        )))
+    );
     shell.apply(LinkEvent::Error {
         generation: 1,
         error: ErrorKey::SettingsRefused.into(),
