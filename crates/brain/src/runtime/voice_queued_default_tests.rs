@@ -265,6 +265,128 @@ async fn first_install_keeps_typed_turns_silent_until_a_new_pair_and_respects_sa
 }
 
 #[tokio::test]
+async fn voice_preview_requires_ready_then_stop_quiets_its_audio_without_a_turn() {
+    use kumochi_protocol::message::{VoicePreviewAction, VoicePreviewState};
+
+    let scratch = Scratch::new("voice-preview-queued");
+    let (mut brain, load, _, fetched) = attached(&scratch, "talk_back = false");
+    let ended = queued(&mut brain, async |mut shell| {
+        let output = OutputGeneration(1);
+        register(&mut shell, Mode::Silent, PartState::NotInstalled, output).await;
+        let play = |request| ControlToBrain::VoicePreview {
+            request,
+            action: VoicePreviewAction::Play,
+        };
+        shell.send(&play(1)).await;
+        assert_eq!(
+            current_control(&mut shell).await,
+            ControlToShell::VoicePreview {
+                request: 1,
+                state: VoicePreviewState::Unavailable,
+            }
+        );
+        let installed = install_spoken_replies(&mut shell, &fetched, &load).await;
+        assert!(
+            matches!(installed, ControlToShell::Settings { view, answer: false } if !view.talk_back)
+        );
+        shell.send(&play(2)).await;
+        let ControlToShell::VoicePreview {
+            request: 2,
+            state: VoicePreviewState::Started(run),
+        } = current_control(&mut shell).await
+        else {
+            panic!("expected a preview owner, not a conversation");
+        };
+        assert_eq!(
+            shell.data().await,
+            DataToShell::SegmentQueued {
+                run,
+                segment: kumochi_protocol::message::SegmentId(0),
+                output_generation: output,
+                step: None,
+                start: kumochi_protocol::message::SegmentStart::Plain,
+            }
+        );
+        shell
+            .send(&ControlToBrain::VoicePreview {
+                request: 2,
+                action: VoicePreviewAction::Stop,
+            })
+            .await;
+        assert_eq!(
+            current_control(&mut shell).await,
+            ControlToShell::SpeechRevoked { run }
+        );
+        shell
+            .send(&ControlToBrain::SpeechStopped { run, cursor: None })
+            .await;
+        assert_eq!(
+            current_control(&mut shell).await,
+            ControlToShell::VoicePreview {
+                request: 2,
+                state: VoicePreviewState::Finished,
+            }
+        );
+        loop {
+            match shell.data().await {
+                DataToShell::SpeechPcm(pcm) => assert_eq!(pcm.run, run),
+                DataToShell::RunEnd { run: ended } => {
+                    assert_eq!(ended, run);
+                    break;
+                }
+                other => panic!("a preview must not send conversation data: {other:?}"),
+            }
+        }
+    })
+    .await;
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn voice_preview_expires_while_valid_pcm_progress_keeps_the_drain_timer_fresh() {
+    use kumochi_protocol::message::{
+        SegmentId, SpeechRetirement, VoicePreviewAction, VoicePreviewState,
+    };
+    use std::time::Duration;
+
+    let scratch = Scratch::new("voice-preview-deadline");
+    let (mut brain, load, _, fetched) = attached(&scratch, "talk_back = false");
+    let ended = queued(&mut brain, async |mut shell| {
+        let output = OutputGeneration(1);
+        register(&mut shell, Mode::Silent, PartState::NotInstalled, output).await;
+        install_spoken_replies(&mut shell, &fetched, &load).await;
+        shell.send(&ControlToBrain::VoicePreview { request: 1, action: VoicePreviewAction::Play }).await;
+        let ControlToShell::VoicePreview { request: 1, state: VoicePreviewState::Started(run) } =
+            current_control(&mut shell).await else { panic!("expected preview start") };
+        assert!(matches!(shell.data().await, DataToShell::SegmentQueued { run: queued, .. } if queued == run));
+        loop {
+            let DataToShell::SpeechPcm(pcm) = shell.data().await else { panic!("expected preview PCM") };
+            assert_eq!(pcm.run, run);
+            if pcm.last == Some(240) { break; }
+        }
+        tokio::time::pause();
+        for retired in [40, 80, 120] {
+            tokio::time::advance(Duration::from_secs(4)).await;
+            shell.send(&ControlToBrain::SpeechRetired(SpeechRetirement {
+                run, output, segment: SegmentId(0), retired, heard: retired, final_segment: false,
+            })).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(3_600), current_control(&mut shell)).await,
+            Ok(ControlToShell::SpeechRevoked { run })
+        );
+        shell.send(&ControlToBrain::SpeechStopped { run, cursor: Some(kumochi_protocol::message::Cursor {
+            segment: SegmentId(0), sample: 120,
+        }) }).await;
+        assert_eq!(shell.data().await, DataToShell::RunEnd { run });
+    }).await;
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn a_replacement_pair_waits_for_the_previous_off_save_before_it_can_speak() {
     for refused in [false, true] {
         let scratch = Scratch::new("voice-queued-repair-off");
