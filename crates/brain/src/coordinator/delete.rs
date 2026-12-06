@@ -221,7 +221,7 @@ impl Coordinator {
         if let Some(job) = self.job.as_ref().filter(|job| job.key.thread == thread) {
             self.cancel_job_if(job.key, &mut effects);
         }
-        self.expose(thread);
+        self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
         self.provider_sources_changed(&mut effects);
         effects.push(Effect::Store(StoreOp::ClearMain { key, thread }));
@@ -323,7 +323,7 @@ impl Coordinator {
             self.refused_delete = true;
             return;
         }
-        self.expose(thread);
+        self.expose(thread, effects);
         if self
             .current
             .as_ref()

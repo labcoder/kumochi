@@ -445,6 +445,37 @@ fn a_text_close_behind_a_silent_step_speaks_the_tail_at_the_step_s_receipt() {
 }
 
 #[test]
+fn a_drawing_releases_its_held_text_before_the_reply_mood() {
+    use kumochi_protocol::message::ReplyMood;
+
+    let scratch = Scratch::new("drawing-reply-mood");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    let write = silent_step_pending(&mut core, &mut store);
+    assert_eq!(say(&mut core, "Congratulations! Next."), []);
+    let released = commit(&mut core, &mut store, &write);
+    let hint = released
+        .iter()
+        .position(|effect| {
+            *effect
+                == Effect::Data(DataToShell::ReplyMood {
+                    run: R,
+                    mood: ReplyMood::Excited,
+                })
+        })
+        .expect("released expression");
+    let text = released
+        .iter()
+        .position(|effect| {
+            matches!(effect, Effect::Data(DataToShell::AssistantText {
+        run: R, delta,
+    }) if delta.as_str() == "Congratulations! Next.")
+        })
+        .expect("released reply");
+    assert!(text < hint);
+}
+
+#[test]
 fn a_held_text_close_releases_its_text_first_and_closes_only_its_own_item() {
     let scratch = Scratch::new("drawing-close-carry");
     let mut store = open(&scratch);

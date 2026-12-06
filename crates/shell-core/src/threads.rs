@@ -1179,6 +1179,7 @@ impl Threads {
             | DataToShell::Work { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyMood { .. }
             | DataToShell::StepCommit { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::SceneSnapshot { .. }
