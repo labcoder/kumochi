@@ -103,7 +103,9 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let (_arrival, _stopped) = panel.begin(2, now);
     for stage in [Admission::Focusing, Admission::Confirming] {
         panel.admission.set(stage);
-        retired.navigate(None, panel.view, |n| n.choose(Tab::Tasks, Intent::Activated));
+        retired.navigate(None, panel.view, |n| {
+            n.choose(Tab::Tasks, Intent::Activated)
+        });
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "tab press");
         retired.navigate(None, panel.view, |n| n.settings(None));
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "Ctrl+,");
@@ -129,7 +131,9 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     panel.header.set(Some(replacement));
     panel.finish(3, TypingEvent::Activated(3), now);
 
-    retired.navigate(None, panel.view, |n| n.choose(Tab::Tasks, Intent::Activated));
+    retired.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "discarded window");
     replacement.navigate(None, panel.view, |n| n.settings(None));
     assert_eq!(
@@ -146,7 +150,9 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
             })
             .is_some()
     );
-    replacement.navigate(None, panel.view, |n| n.choose(Tab::Tasks, Intent::Activated));
+    replacement.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(
         replacement.navigation.get_untracked().tab(),
         Tab::Settings,
@@ -177,7 +183,9 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     assert_eq!(nav.get_untracked().tab(), Tab::Settings);
 
     let (_second, _stopped) = panel.begin(2, now);
-    header.navigate(None, panel.view, |n| n.choose(Tab::Tasks, Intent::Activated));
+    header.navigate(None, panel.view, |n| {
+        n.choose(Tab::Tasks, Intent::Activated)
+    });
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "reset on reopen");
     assert_eq!(nav.get_untracked().section(), Section::Appearance);
 }
