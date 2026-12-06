@@ -1130,6 +1130,20 @@ pub enum DataToBrain {
     },
 }
 
+/// A reply's expression, separate from the app's operational status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyMood {
+    /// No expression or a withdrawal of the previous expression.
+    #[default]
+    Neutral,
+    /// Warm approval.
+    Happy,
+    /// Empathy.
+    Sad,
+    /// Celebration.
+    Excited,
+}
+
 /// Brain to shell, on the data pipe.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DataToShell {
@@ -1339,6 +1353,13 @@ pub enum DataToShell {
         segment: SegmentId,
         /// Exclusive end in bytes of the reply text already sent.
         text_end: u32,
+    },
+    /// An optional display hint for the admitted reply. No hint means neutral.
+    ReplyMood {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// The expression, or neutral to clear a withdrawn reply's hint.
+        mood: ReplyMood,
     },
 }
 

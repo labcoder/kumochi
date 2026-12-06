@@ -11,6 +11,32 @@ use crate::tap::{Direction, Record};
 use crate::voice::VoicePart;
 
 #[test]
+fn reply_mood_tags_are_pinned_and_the_tap_records_no_label() {
+    use crate::message::ReplyMood;
+
+    for (mood, tag) in [
+        (ReplyMood::Neutral, 0),
+        (ReplyMood::Happy, 1),
+        (ReplyMood::Sad, 2),
+        (ReplyMood::Excited, 3),
+    ] {
+        let message = DataToShell::ReplyMood {
+            run: RunId(7),
+            mood,
+        };
+        let bytes = [28, 7, tag];
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+        assert_eq!(
+            postcard::from_bytes::<DataToShell>(&bytes),
+            Ok(message.clone())
+        );
+        let tap = Record::of(Pipe::Data, Direction::ToShell, &message, 3).unwrap();
+        assert_eq!(tap.payload, None);
+        assert_eq!(tap.describe(), "ReplyMood (3 bytes)");
+    }
+}
+
+#[test]
 fn reply_speech_hint_tags_are_pinned() {
     let run = RunId(7);
     for (message, bytes) in [

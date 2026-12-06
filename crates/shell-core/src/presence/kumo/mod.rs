@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::link::LinkState;
 use crate::presence::frame_rate::{Focus, FrameLoop, kumo_cap};
 use crate::strings::Text;
-use kumochi_protocol::message::KumoRate;
+use kumochi_protocol::message::{KumoRate, ReplyMood};
 
 mod coverage;
 mod expression;
@@ -56,6 +56,7 @@ pub struct Facts {
     pub listening: bool,
     pub voice: Voice,
     pub run: Run,
+    pub reply_expression: Option<ReplyMood>,
 }
 
 /// Kumo's facts as a shell is told them: what holds now, and what takes a completion's hop's
@@ -104,6 +105,7 @@ impl Facts {
         listening: false,
         voice: Voice::On,
         run: Run::None,
+        reply_expression: None,
     };
 
     pub fn mood(self, now: Instant) -> Mood {
@@ -610,6 +612,7 @@ mod tests {
             listening: true,
             voice: Voice::Speaking,
             run: Run::Working,
+            reply_expression: None,
         };
         for down in [
             LinkState::Connecting,

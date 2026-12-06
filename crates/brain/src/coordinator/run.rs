@@ -279,6 +279,7 @@ impl Coordinator {
                 narration(current, "text", None);
             }
             let shown = Self::deliver_reply_text(current, delta, effects);
+            super::reply_mood::released(current, key, delta, effects);
             self.spoken_text(run, &shown, effects);
         }
         Ok(())
@@ -345,6 +346,7 @@ impl Coordinator {
             self.drawing.close_reply_text(key);
         } else {
             current.progress.paragraph.close();
+            super::reply_mood::closed(current, key, effects);
             self.spoken_text_closed(run, effects);
         }
     }
@@ -361,10 +363,13 @@ impl Coordinator {
         };
         let shown = (!delta.is_empty()).then(|| {
             narration(current, "text", None);
-            Self::deliver_reply_text(current, delta, effects)
+            let shown = Self::deliver_reply_text(current, delta, effects);
+            super::reply_mood::released(current, key, delta, effects);
+            shown
         });
         if end == TextEnd::Closed {
             current.progress.paragraph.close();
+            super::reply_mood::closed(current, key, effects);
         }
         if let Some(shown) = shown {
             self.spoken_text(key.run, &shown, effects);

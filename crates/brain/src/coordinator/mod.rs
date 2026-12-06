@@ -26,6 +26,7 @@ mod lease;
 mod model_choice;
 mod preview;
 mod provider_draw;
+mod reply_mood;
 mod run;
 mod scenes;
 mod speech;
@@ -845,6 +846,7 @@ struct TurnProgress {
     delivered_bytes: usize,
     withdrawn_reply: bool,
     speech_hints: speech::Hints,
+    mood: reply_mood::Opening,
     wrote_reply: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
@@ -1861,6 +1863,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        run.progress.mood = reply_mood::Opening::default();
         run.retain_drawing_reply(&self.drawing);
         if let RunEnd::Failed(failure) = outcome
             && failure != Failure::Store

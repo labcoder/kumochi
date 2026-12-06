@@ -513,3 +513,10 @@ and the smallest windows that hold the body, 66 points across and 46 down, where
 less shows the word alone. On Windows one more compiles the program and checks that it reads no
 clock and declares the one array of 18 words the view sends. Its first shader pixels and its
 presents are native rows.
+
+## Reply expression facts
+
+The shared run reducer can project a reply's [expression](reply-mood.md) alongside Kumo's
+connection, voice and run facts. It is not a status, motion or audio signal. Listening,
+failures and other operational states still have their own presentation. The present
+NativeShell view does not animate the expression.
