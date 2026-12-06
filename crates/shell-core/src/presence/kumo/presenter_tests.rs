@@ -697,8 +697,8 @@ fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
     let excited = reply(ReplyMood::Excited);
     let mut presenter = Presenter::new(Mood::Ready, 1);
     presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
-    let mut peak = 0.0_f32;
     let mut last = presenter.present(Told::only(excited), at, Motion::Full, 0.0);
+    let mut lifts = [0.0_f32; 3];
     for frame in 1..=67_u32 {
         last = presenter.present(
             Told::only(excited),
@@ -709,17 +709,28 @@ fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
         if FRAME_48 * frame < EXCITED_HOPS {
             assert_eq!(last.next_wake, Wake::Frame, "frame {frame} is mid-hop");
         }
-        peak = peak.max(lift(&last.pose));
+        // The first hop's top, the landing between the two and the second hop's top.
+        if let Some(i) = [8_u32, 17, 25].iter().position(|&top| top == frame) {
+            lifts[i] = lift(&last.pose);
+        }
     }
-    assert!(peak > 0.05, "the hops rise above the held lift: {peak}");
+    let landing = 0.03 * (1.0 - (-7.0 * (FRAME_48 * 17).as_secs_f32()).exp());
+    assert!(
+        lifts[0] > landing + 0.015 && lifts[2] > landing + 0.03,
+        "two hops: {lifts:?}"
+    );
+    assert!(
+        (lifts[1] - landing).abs() < 2e-3,
+        "lands between them: {lifts:?}"
+    );
     assert!((lift(&last.pose) - 0.03).abs() < 1e-6);
     assert_eq!(
         last.next_wake,
         Wake::At(at + Duration::from_millis(3600)),
         "only Ready's blink is left"
     );
-    // The hops count as motion, so the surface drift moved through them and now holds.
-    assert!(last.pose.time > 0.0);
+    // The hops count as motion, so the surface drift moved exactly through them and now holds.
+    assert!((last.pose.time - 0.7).abs() < 1e-6, "{}", last.pose.time);
     let held = presenter.present(
         Told::only(excited),
         at + Duration::from_secs(3),
@@ -727,6 +738,57 @@ fn an_excited_reply_hops_twice_then_holds_its_lift_and_asks_for_nothing() {
         0.0,
     );
     assert_eq!(held, last);
+}
+
+#[test]
+fn a_mood_after_a_state_change_settled_leaves_the_face_where_it_is() {
+    let at = Instant::now();
+    let speaking = Facts {
+        voice: Voice::Speaking,
+        ..Facts::READY
+    };
+    let mut presenter = Presenter::new(Mood::Speaking, 1);
+    presenter.present(Told::only(speaking), at, Motion::Full, 0.0);
+    let mut settled = presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    for frame in 1..=67_u32 {
+        settled = presenter.present(
+            Told::only(Facts::READY),
+            at + FRAME_48 * frame,
+            Motion::Full,
+            0.0,
+        );
+    }
+    let first = presenter.present(
+        Told::only(reply(ReplyMood::Happy)),
+        at + FRAME_48 * 68,
+        Motion::Full,
+        0.0,
+    );
+    let face = |f: &FrameState| (eye_height(f), f.eyes[0].center.y, f.glow_rgb());
+    assert_eq!(face(&first.pose), face(&settled.pose));
+}
+
+#[test]
+fn a_mood_kept_through_a_state_change_keeps_its_hops_from_when_it_began() {
+    let at = Instant::now();
+    let speaking = Facts {
+        voice: Voice::Speaking,
+        reply_expression: Some(ReplyMood::Excited),
+        ..Facts::READY
+    };
+    let ready = reply(ReplyMood::Excited);
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(Told::only(Facts::READY), at, Motion::Full, 0.0);
+    presenter.present(Told::only(speaking), at, Motion::Full, 0.0);
+    let mut last = presenter.present(Told::only(speaking), at + FRAME_48 * 8, Motion::Full, 0.0);
+    for frame in 9..=120_u32 {
+        last = presenter.present(Told::only(ready), at + FRAME_48 * frame, Motion::Full, 0.0);
+    }
+    // Speaking moved until the change and the hops until 0.7 s after the mood began, not after
+    // speech ended.
+    assert!((last.pose.time - 0.7).abs() < 1e-6, "{}", last.pose.time);
+    assert!((lift(&last.pose) - 0.03).abs() < 1e-6);
+    assert_ne!(last.next_wake, Wake::Frame);
 }
 
 #[test]

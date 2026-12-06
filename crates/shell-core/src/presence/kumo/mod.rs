@@ -382,27 +382,26 @@ enum Moves {
 }
 
 impl Moves {
-    fn of(state: Mood, since: Instant, motion: Motion) -> Self {
+    /// `state` since its event at `since`, with `reply`'s mood over it since it began: an excited
+    /// reply's hops move a state that is otherwise still.
+    fn of(
+        state: Mood,
+        since: Instant,
+        reply: Option<(ReplyMood, Instant)>,
+        motion: Motion,
+    ) -> Self {
         if motion == Motion::Reduced {
             return Self::Not;
         }
-        match state {
-            Mood::Listening | Mood::Speaking | Mood::Thinking | Mood::Working => Self::On,
-            Mood::Done => Self::Until(since + DONE),
-            Mood::NeedsYou => Self::Until(since + NEEDS_YOU),
-            Mood::Failed => Self::Until(since + FAILED),
-            Mood::Ready | Mood::Offline | Mood::Quiet => Self::Not,
-        }
-    }
-
-    /// An excited reply's hops move a state that is otherwise still, from when the reply's mood
-    /// began to show.
-    fn with_reply(self, reply: Option<(ReplyMood, Instant)>, motion: Motion) -> Self {
-        match (self, reply) {
-            (Self::Not, Some((ReplyMood::Excited, began))) if motion == Motion::Full => {
+        match (state, reply) {
+            (Mood::Listening | Mood::Speaking | Mood::Thinking | Mood::Working, _) => Self::On,
+            (Mood::Done, _) => Self::Until(since + DONE),
+            (Mood::NeedsYou, _) => Self::Until(since + NEEDS_YOU),
+            (Mood::Failed, _) => Self::Until(since + FAILED),
+            (Mood::Ready | Mood::Offline | Mood::Quiet, Some((ReplyMood::Excited, began))) => {
                 Self::Until(began + EXCITED_HOP * 2)
             }
-            (moves, _) => moves,
+            (Mood::Ready | Mood::Offline | Mood::Quiet, _) => Self::Not,
         }
     }
 
@@ -436,6 +435,9 @@ pub struct Presenter {
     /// The accent when the state last changed, and when that was.
     accent_from: Accent,
     changed_at: Option<Instant>,
+    /// When the state last changed, which the face's ease counts from; a reply's mood alone
+    /// leaves the face's pose where it is.
+    face_at: Option<Instant>,
     /// What it was told, and the state's event and motion preference, as last presented.
     told: Option<Told>,
     since: Option<Instant>,
@@ -463,6 +465,7 @@ impl Presenter {
             animator: Animator::new(state, seed),
             accent_from: Accent::of(state),
             changed_at: None,
+            face_at: None,
             told: None,
             since: None,
             motion: Motion::Full,
@@ -525,7 +528,7 @@ impl Presenter {
         if let Some(counted) = self.moved_until.replace(now) {
             self.moved += self.moves.within(counted, now);
         }
-        self.moves = Moves::of(state, since, motion).with_reply(self.reply, motion);
+        self.moves = Moves::of(state, since, self.reply, motion);
         self.since = Some(since);
         self.motion = motion;
         self.animator.set_motion(motion);
@@ -543,7 +546,7 @@ impl Presenter {
             self.blink_at = None;
         }
         let eased = self
-            .changed_at
+            .face_at
             .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let mut pose = self
             .animator
@@ -594,12 +597,15 @@ impl Presenter {
         let was = self.animator.mood();
         let age = at.saturating_duration_since(self.since.unwrap_or(at));
         self.accent_from = self.shown(self.target(was, age, at, self.motion), at);
-        self.animator.set_mood(state);
+        if state != was {
+            self.animator.set_mood(state);
+            self.face_at = Some(at);
+        }
         self.changed_at = Some(at);
         if reply != self.reply.map(|(mood, _)| mood) {
             self.reply = reply.map(|mood| (mood, at));
         }
-        self.moves = Moves::of(state, since, self.motion).with_reply(self.reply, self.motion);
+        self.moves = Moves::of(state, since, self.reply, self.motion);
         self.since = Some(since);
     }
 
