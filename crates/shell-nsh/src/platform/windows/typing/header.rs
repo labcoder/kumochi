@@ -2,8 +2,6 @@
 
 use std::rc::Rc;
 
-#[cfg(test)]
-use kumochi_shell_core::presence::navigation::Focus;
 use kumochi_shell_core::presence::navigation::Navigation;
 use nsh_core::KeyEvent;
 use nsh_core::element::{ElementRef, IntoElement};
@@ -71,12 +69,5 @@ impl Panel {
         self.header
             .get()
             .filter(|h| self.window_life.get() == Some(life) && h.admitted.get_untracked())
-    }
-
-    #[cfg(test)]
-    pub(super) fn navigate(&self, life: u64, change: impl FnOnce(&mut Navigation) -> Focus) {
-        if let Some(header) = self.admitted_header(life) {
-            header.navigate(self.field.get(), change);
-        }
     }
 }

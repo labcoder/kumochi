@@ -93,18 +93,19 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     let panel = Panel::new(send, Owner::detached());
     let now = Instant::now();
     let nav = signal(Navigation::default());
-    panel.window_life.set(Some(2));
-    panel.header.set(Some(Header {
+    let retired = Header {
         navigation: nav,
         admitted: signal(false),
         targets: None,
-    }));
+    };
+    panel.window_life.set(Some(2));
+    panel.header.set(Some(retired));
     let (_arrival, _stopped) = panel.begin(2, now);
     for stage in [Admission::Focusing, Admission::Confirming] {
         panel.admission.set(stage);
-        panel.navigate(2, |n| n.choose(Tab::Tasks, Intent::Activated));
+        retired.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "tab press");
-        panel.navigate(2, |n| n.settings(None));
+        retired.navigate(None, |n| n.settings(None));
         assert_eq!(nav.get_untracked().tab(), Tab::Chat, "Ctrl+,");
         assert!(reports.is_empty());
     }
@@ -117,22 +118,37 @@ fn header_navigation_waits_for_activation_and_drops_older_window_callbacks() {
     ));
     assert!(reports.is_empty(), "one outcome");
 
-    panel.navigate(1, |n| n.choose(Tab::Tasks, Intent::Activated));
+    panel.discard();
+    let replacement = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(false),
+        targets: None,
+    };
+    let (_arrival, _stopped) = panel.begin(3, now);
+    panel.window_life.set(Some(3));
+    panel.header.set(Some(replacement));
+    panel.finish(3, TypingEvent::Activated(3), now);
+
+    retired.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "discarded window");
-    panel.navigate(2, |n| n.settings(None));
-    assert_eq!(nav.get_untracked().tab(), Tab::Settings, "current window");
+    replacement.navigate(None, |n| n.settings(None));
+    assert_eq!(
+        replacement.navigation.get_untracked().tab(),
+        Tab::Settings,
+        "current window"
+    );
 
     assert!(
         panel
             .end_opening(&TypingAsk::Hide {
-                opening: 2,
+                opening: 3,
                 restore: false,
             })
             .is_some()
     );
-    panel.navigate(2, |n| n.choose(Tab::Tasks, Intent::Activated));
+    replacement.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
     assert_eq!(
-        nav.get_untracked().tab(),
+        replacement.navigation.get_untracked().tab(),
         Tab::Settings,
         "closing no longer owns input"
     );
@@ -147,20 +163,21 @@ fn reopening_the_same_window_returns_to_chat_and_requires_fresh_admission() {
     let now = Instant::now();
     let nav = signal(Navigation::default());
     panel.window_life.set(Some(1));
-    panel.header.set(Some(Header {
+    let header = Header {
         navigation: nav,
         admitted: signal(false),
         targets: None,
-    }));
+    };
+    panel.header.set(Some(header));
     let (_first, _stopped) = panel.begin(1, now);
     panel.finish(1, TypingEvent::Activated(1), now);
-    panel.navigate(1, |n| {
+    header.navigate(None, |n| {
         n.settings(Some(SettingsTarget::Section(Section::Privacy)))
     });
     assert_eq!(nav.get_untracked().tab(), Tab::Settings);
 
     let (_second, _stopped) = panel.begin(2, now);
-    panel.navigate(1, |n| n.choose(Tab::Tasks, Intent::Activated));
+    header.navigate(None, |n| n.choose(Tab::Tasks, Intent::Activated));
     assert_eq!(nav.get_untracked().tab(), Tab::Chat, "reset on reopen");
     assert_eq!(nav.get_untracked().section(), Section::Appearance);
 }
