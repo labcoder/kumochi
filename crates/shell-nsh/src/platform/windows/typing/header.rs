@@ -47,7 +47,7 @@ impl Panel {
                                 .try_send(NativeEvent::Window(WindowEvent::Open(opening, tab))),
                         ),
                         ViewPress::Settings(press) => {
-                            pressed.tell(TypingEvent::Settings(opening, press))
+                            pressed.tell(TypingEvent::Settings(opening, press));
                         }
                         ViewPress::Connections(input) => drop(
                             pressed

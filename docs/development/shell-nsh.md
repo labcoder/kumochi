@@ -767,7 +767,8 @@ Settings updates reach every mounted view without moving the foreground.
 
 ### Open as window
 
-The panel and pop-out mount the same Chat, Tasks and Settings bodies. A root draft drives both
+`surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
+separate focus targets. The hosts still own native placement and admission. A root draft drives both
 editors; the arriving view is read-only until it takes the foreground. The active view supplies
 the tab and Settings section when it hands over. A conversation's reading place belongs to its
 conversation model, not to a window or a mounted list viewport.
