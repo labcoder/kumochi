@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 use super::Ending::{Dropped, Failed, Spoken};
 use super::PeekEvent::{BarTapped, HoverEntered, HoverLeft, TurnBegan, TurnEnded};
 use super::{
-    Ask, Asker, Effect, Event, Front, Generation, Live, Opening, PanelReport, PeekHolders, Primary,
-    Surface, Surfaces, Tab, Visibility, Wanted, WindowReport,
+    Ask, Asker, DockState, Effect, Event, Front, Generation, Live, Opening, PanelReport,
+    PeekHolders, Primary, Surface, Surfaces, Tab, Visibility, Wanted, WindowReport,
 };
 use crate::presence::geometry::peek::{Click, Hit, Press};
 
@@ -390,6 +390,23 @@ fn an_explicit_tray_open_is_not_joined_to_a_departure_or_toggled_closed() {
         (150, Event::TrayOpen, None, None, None),
         (160, Event::TrayClicked, Some(hide(O2)), None, REST),
     ]);
+}
+
+#[test]
+fn back_waits_for_a_dock_that_can_accept_a_panel() {
+    for obstruction in [
+        Event::Dock(DockState::Gone),
+        Event::Dock(DockState::Dragging),
+        Event::Fullscreen(Primary::Fullscreen),
+    ] {
+        let mut run = Run::window_shown();
+        run.play(&[
+            (10, obstruction, None, None, None),
+            (20, Event::BackToDock(Tab::Chat), None, None, None),
+        ]);
+        assert_eq!(run.live(), Live::Window);
+        assert_eq!(run.surface(), Surface::Window { minimized: false });
+    }
 }
 
 #[test]

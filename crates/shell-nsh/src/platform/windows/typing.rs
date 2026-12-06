@@ -11,10 +11,8 @@ use async_channel::Sender;
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::Navigation;
-use kumochi_shell_core::presence::wanted::Front;
-#[cfg(test)]
-use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+use kumochi_shell_core::presence::wanted::{Front, Tab};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowKind, WindowPointerEvents, WindowPosition,
@@ -25,7 +23,11 @@ use nsh_core::element::{
     element_ref, native, point, px, signal, size, stored, view,
 };
 
-use super::{binding, dock, surface_view::Header, typing_view};
+use super::{
+    binding, dock,
+    surface_view::{Header, ViewState},
+    typing_view,
+};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
@@ -174,7 +176,9 @@ pub(super) struct Panel {
     mood: Option<Signal<Mood>>,
     settings: Option<Settings>,
     header: Cell<Option<Header>>,
-    draft: RefCell<String>,
+    view: ViewState,
+    draft_writer: Cell<u64>,
+    back_tab: Cell<Option<Tab>>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
     closing: Cell<Option<Close>>,
@@ -186,7 +190,7 @@ impl Panel {
     /// A panel with no window yet, reporting to `natives` from tasks `root` owns.
     #[cfg(test)]
     fn new(natives: Sender<NativeEvent>, root: Owner) -> Rc<Self> {
-        Self::make(natives, root, None, None, None)
+        Self::make(natives, root, None, None, None, ViewState::new())
     }
 
     pub(super) fn new_with_reveal(
@@ -195,8 +199,16 @@ impl Panel {
         reveal: Reveal,
         mood: Signal<Mood>,
         settings: Settings,
+        view: ViewState,
     ) -> Rc<Self> {
-        let panel = Self::make(natives, root, Some(reveal), Some(mood), Some(settings));
+        let panel = Self::make(
+            natives,
+            root,
+            Some(reveal),
+            Some(mood),
+            Some(settings),
+            view,
+        );
         let watched = Rc::clone(&panel);
         effect(move || {
             if !reveal.panel_requested() && reveal.panel_content() <= 0.0 {
@@ -212,6 +224,7 @@ impl Panel {
         reveal: Option<Reveal>,
         mood: Option<Signal<Mood>>,
         settings: Option<Settings>,
+        view: ViewState,
     ) -> Rc<Self> {
         let (window, opening, field) = Default::default();
         Rc::new(Self {
@@ -226,7 +239,9 @@ impl Panel {
             mood,
             settings,
             header: Cell::default(),
-            draft: RefCell::default(),
+            view,
+            draft_writer: Cell::default(),
+            back_tab: Cell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
             closing: Cell::default(),
@@ -241,21 +256,26 @@ impl Panel {
         let panel = Rc::clone(self);
         match ask {
             TypingAsk::Open { opening, position }
+            | TypingAsk::Back {
+                opening, position, ..
+            }
             | TypingAsk::OpenShortcut {
                 opening, position, ..
             } => {
                 if self.ended.get() {
                     return;
                 }
-                let shortcut = match ask {
-                    TypingAsk::OpenShortcut { shortcut, .. } => Some(shortcut),
-                    _ => None,
+                let (shortcut, back) = match ask {
+                    TypingAsk::OpenShortcut { shortcut, .. } => (Some(shortcut), None),
+                    TypingAsk::Back { tab, .. } => (None, Some(tab)),
+                    _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
                     self.tell(TypingEvent::Refused(opening));
                     return;
                 }
                 let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
+                self.back_tab.set(back);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -332,6 +352,7 @@ impl Panel {
         shortcut: Option<PairedLease>,
     ) -> (Arrival, async_channel::Receiver<()>) {
         self.stop_arrival();
+        self.back_tab.set(None);
         self.closing.set(None);
         self.fit.take();
         self.admission.set(Admission::Placing);
@@ -451,8 +472,15 @@ impl Panel {
         let activated = event == TypingEvent::Activated(opening) && arrival.live(now);
         arrival.stop.close();
         if activated {
+            self.draft_writer.set(self.view.claim());
             if let Some(header) = self.header.get() {
                 header.admitted.set(true);
+                if let Some(tab) = self.back_tab.take() {
+                    header.navigation.set(self.view.selected(Tab::Chat));
+                    header.navigate(self.field.get(), self.view, |n| {
+                        n.choose(tab, Intent::Activated)
+                    });
+                }
             }
             self.tell(event);
         } else {
@@ -600,7 +628,7 @@ impl Panel {
     fn edited(&self, life: u64, text: &str) {
         // A composition completed by blur can report its committed text after hide.
         if self.window_life.get() == Some(life) {
-            text.clone_into(&mut self.draft.borrow_mut());
+            self.view.edit(self.draft_writer.get(), text);
         }
     }
 

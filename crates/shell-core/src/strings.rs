@@ -176,6 +176,8 @@ texts! {
     PanelChat => "panel-chat",
     PanelSections => "panel-sections",
     PanelTasksLater => "panel-tasks-later",
+    OpenAsWindow => "open-as-window",
+    BackToDock => "back-to-dock",
 
     // Settings
     Settings => "settings-title",

@@ -810,6 +810,39 @@ fn a_queued_panel_appearance_press_cannot_write_the_reconnected_profile() {
 }
 
 #[test]
+fn settings_in_the_popout_tracks_the_new_profile_after_reconnect() {
+    use kumochi_shell_core::presence::wanted::{Event, Tab, WindowReport};
+
+    let now = Instant::now();
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    let window = shell.popout().expect("window opening").generation;
+    shell.window_event(super::WindowEvent::Report(window, WindowReport::Shown), now);
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(shell.screen.appearance_generation, Some(1));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    open(&mut shell, 2);
+    shell.erase_screen();
+    assert_eq!(shell.screen.appearance_generation, Some(2));
+    shell.native(
+        NativeEvent::Window(super::WindowEvent::Settings(
+            window,
+            SettingsPress::Appearance {
+                generation: 2,
+                change: AppearanceChange::Look(Look::Dusk),
+            },
+        )),
+        now,
+    );
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetLook(Look::Dusk))]
+    );
+}
+
+#[test]
 fn deferring_welcome_returns_chat_to_the_placed_dock() {
     let now = Instant::now();
     let (mut shell, _) = placed_with_settings(now);
