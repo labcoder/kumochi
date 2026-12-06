@@ -257,7 +257,11 @@ impl Shell {
             _ => self.page,
         });
         self.settle_microphone();
-        if self.page == Page::Hidden && self.screen.page == Page::Hidden && self.panel().is_none() {
+        if self.page == Page::Hidden
+            && self.screen.page == Page::Hidden
+            && self.panel().is_none()
+            && self.popout().is_none()
+        {
             return;
         }
         let retry = match self.offer {

@@ -10,8 +10,8 @@ use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
-    IntoElement, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic, effect,
-    element_ref, px, scroll, text, view, when,
+    IntoElement, IntoReactive, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic,
+    effect, element_ref, px, scroll, text, view, when,
 };
 use nsh_core::geometry::Axis;
 
@@ -82,7 +82,7 @@ pub(super) fn focus_section(refs: SectionRefs, section: Section) {
 pub(super) fn content(
     settings: Settings,
     section: impl Fn() -> Section + Copy + 'static,
-    sidebar: (f32, SectionRefs),
+    sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
@@ -193,7 +193,7 @@ fn section_tabs(
             .accessibility_label(Some(strings.get(Text::Settings).into()))
             .flex_col()
             .flex_shrink_0()
-            .w(px(width))
+            .w(width)
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {

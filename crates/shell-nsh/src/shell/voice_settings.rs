@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kumochi_protocol::message::{
     ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
 };
+use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::settings::{
     Microphone, MicrophoneDevice, Save, VoiceHost, VoicePlatformAction,
 };
@@ -102,6 +103,7 @@ struct Check {
 pub(super) enum SettingsHost {
     App(u64),
     Panel(u64),
+    Window(Generation),
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +157,7 @@ impl Shell {
                 SettingsHost::Panel(opening) => self
                     .panel()
                     .is_some_and(|panel| panel.activated && panel.opening.id() == opening),
+                SettingsHost::Window(generation) => self.window_admitted(generation),
             }
     }
 

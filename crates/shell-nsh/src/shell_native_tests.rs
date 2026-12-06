@@ -77,6 +77,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Offer(_) => "offer",
         Next::Note(_) => "note",
         Next::Typing(_) => "typing",
+        Next::Window(_) => "window",
         Next::Exclusion(..) => "exclusion",
         Next::Watch(_) => "watch",
         Next::Wake(_) => "wake",

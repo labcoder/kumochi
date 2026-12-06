@@ -9,7 +9,7 @@ use nsh_core::keymap::Modifiers;
 
 use super::Panel;
 use crate::platform::shell::connections::Host;
-use crate::platform::shell::{NativeEvent, TypingEvent};
+use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent};
 use crate::platform::windows::surface_view::{Mount, ViewPress};
 
 impl Panel {
@@ -27,9 +27,10 @@ impl Panel {
         Mount {
             header,
             field,
-            draft: self.draft.borrow().clone(),
+            state: self.view,
             mood: self.mood,
             settings: self.settings,
+            window: None,
         }
         .bodies(
             move |press| {
@@ -38,6 +39,11 @@ impl Panel {
                 }
                 if let Some(opening) = pressed.opening.get() {
                     match press {
+                        ViewPress::Move(tab) => drop(
+                            pressed
+                                .natives
+                                .try_send(NativeEvent::Window(WindowEvent::Open(opening, tab))),
+                        ),
                         ViewPress::Settings(press) => {
                             pressed.tell(TypingEvent::Settings(opening, press));
                         }

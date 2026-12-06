@@ -664,6 +664,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
@@ -1490,6 +1491,89 @@ fn only_the_explicit_request_opens_the_panel() {
 }
 
 #[test]
+fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    open(&mut shell);
+    shell.typed(TypingEvent::Shown(1), now);
+    shell.typed(TypingEvent::Activated(1), now);
+    shell.owed.clear();
+    shell.window_event(WindowEvent::Open(1, Tab::Settings), now);
+    let window = shell.popout().expect("asked");
+    let generation = window.generation;
+    assert!(!window.shown);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Settings })) if *current == generation
+    )));
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    assert!(shell.panel().is_none(), "window took the foreground");
+    shell.window_event(
+        WindowEvent::Report(generation, WindowReport::Minimized),
+        now,
+    );
+    assert!(
+        !shell.window_admitted(generation),
+        "minimized does not own input"
+    );
+    assert!(shell.panel().is_none(), "the dock has no typing panel");
+    shell.owed.clear();
+    shell.native(NativeEvent::TrayOpen, now);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Chat })) if *current == generation
+    )));
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    shell.owed.clear();
+    shell.window_event(WindowEvent::Back(generation, Tab::Tasks), now);
+    let first = shell.panel().expect("Back asked for a panel").opening.id();
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Typing(TypingAsk::Back { opening, tab: Tab::Tasks, .. })) if *opening == first
+    )));
+    shell.typed(TypingEvent::Shown(first), now);
+    assert!(
+        shell.window_admitted(generation),
+        "show alone did not hand over"
+    );
+    shell.typed(TypingEvent::Refused(first), now);
+    shell.typed(TypingEvent::Activated(first), now);
+    assert!(
+        shell.window_admitted(generation),
+        "refusal fenced late activation"
+    );
+    assert!(shell.panel().is_none());
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Window(WindowAsk::Hide(_)))))
+    );
+    shell.window_event(WindowEvent::Back(generation, Tab::Tasks), now);
+    let next = shell.panel().expect("a fresh Back attempt").opening.id();
+    assert_ne!(first, next);
+    shell.typed(TypingEvent::Shown(next), now);
+    shell.typed(TypingEvent::Activated(next), now);
+    assert!(shell.panel().is_some_and(|p| p.activated));
+    assert_eq!(
+        shell.popout(),
+        None,
+        "only confirmed Back retires the window"
+    );
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Hide(current))) if *current == generation
+    )));
+    assert!(
+        shell.window_hiding(),
+        "it must still be covered until hidden"
+    );
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+    assert!(!shell.window_hiding());
+}
+
+#[test]
 fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     let now = Instant::now();
     let mut absent = Shell::new(LinkHandle::detached());
@@ -1679,7 +1763,7 @@ fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
         .expect("the retire");
     assert_eq!(retire.request.op, Op::Retire);
     assert_eq!(owed(&mut asked), ["Hide { opening: 1, restore: false }"]);
-    assert!(asked.close_panel().is_none(), "once");
+    assert!(asked.close_surfaces().iter().all(Option::is_none), "once");
     assert!(open(&mut asked).is_empty(), "nothing opens after the quit");
 
     let (mut shown, _) = placed(LinkHandle::detached(), now);

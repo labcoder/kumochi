@@ -358,7 +358,7 @@ pub(crate) fn content(
                         .child(settings_view::content(
                             settings,
                             move || section.get(),
-                            (160.0, refs),
+                            (px(160.0), refs),
                             move |target| {
                                 section.set(target);
                                 settings_view::focus_section(refs, target);

@@ -104,6 +104,7 @@ and is refused. A hold refused its lease goes on voice only, and its line says "
 included: the screen wasn't ready".
 The acquisition path snapshots exact native affinity before changing the dock,
 hit proxy, status panel, typing panel, threads panel, settings panel and drawing overlay.
+Windows must read back the requested affinity after each write; a mismatch is a failure.
 Absent lazy panels have no pixels; their create/re-show hooks exclude them after the existing
 owner stores the hidden window and before placement can show it. A failed hook leaves the
 new window hidden. The zero-area taskbar host and Explorer-owned UI are outside this claim.
