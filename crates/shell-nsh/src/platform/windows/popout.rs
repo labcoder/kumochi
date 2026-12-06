@@ -104,7 +104,7 @@ impl Popout {
             life: signal(None),
             focus_tab: Cell::default(),
             shortcut: RefCell::default(),
-            mounted: Cell::default(),
+            mounted: RefCell::default(),
             view,
             mood,
             settings,
@@ -190,7 +190,7 @@ impl Popout {
         }
     }
 
-    fn restore_shortcut(&self, generation: Generation, tab: Tab, lease: PairedLease) {
+    fn restore_shortcut(self: &Rc<Self>, generation: Generation, tab: Tab, lease: PairedLease) {
         if !lease.current()
             || !self.life.get_untracked().is_some_and(|life| {
                 life.generation == generation
@@ -286,7 +286,7 @@ impl Popout {
         drop(self.natives.try_send(NativeEvent::Window(event)));
     }
 
-    fn report_state(&self, state: Option<WindowState>) {
+    fn report_state(self: &Rc<Self>, state: Option<WindowState>) {
         let Some(life) = self.life.get_untracked() else {
             return;
         };
@@ -294,6 +294,10 @@ impl Popout {
             return;
         }
         let Some(state) = state else { return };
+        if state.minimized && life.stage == Stage::Opening {
+            self.hide(life.generation);
+            return;
+        }
         let Some(mounted) = self.mounted.borrow().clone() else {
             return;
         };

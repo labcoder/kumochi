@@ -143,6 +143,32 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
     assert!(reports.is_empty(), "a late hide cannot close an arrival");
 }
 
+#[test]
+fn minimizing_a_window_before_its_first_focus_refuses_the_arrival() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let popout = Popout::new(
+        Owner::detached(),
+        natives,
+        ViewState::new(),
+        signal(Mood::Ready),
+        Settings::new(crate::platform::shortcut_section),
+    );
+    let generation = generation();
+    popout.life.set(Some(Life {
+        generation,
+        stage: Stage::Opening,
+    }));
+    let mut minimized = WindowState::default();
+    minimized.minimized = true;
+    popout.report_state(Some(minimized));
+    assert!(
+        matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+    );
+    assert!(popout.life.get_untracked().is_none());
+}
+
 struct Remembered<const X: i32>;
 
 impl<const X: i32> Component for Remembered<X> {
