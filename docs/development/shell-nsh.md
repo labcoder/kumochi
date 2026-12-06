@@ -1242,11 +1242,13 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 
 ## Shared shortcut section
 
-Settings and Welcome mount `platform::shortcut_section` with an opening unique to that
-instance. The app-wide projection lets separately opened windows read Settings without inheriting
-context from the dock. The root owns the checked Raw Input route;
+The panel and app window mount `platform::shortcut_section` from the shared Shortcut sidebar
+section. Each mount gets its own opening. Leaving panel Settings unmounts the editor rather than
+only hiding it. The app-wide projection lets separately opened windows read Settings without
+inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
 editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
-focused pad claims plain Escape but NativeShell still bubbles the notification to Rust handlers.
+named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
+notification to Rust handlers.

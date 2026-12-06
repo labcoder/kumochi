@@ -173,7 +173,7 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let (send, _reports) = async_channel::unbounded();
-        let settings = Settings::new();
+        let settings = Settings::new(crate::platform::shortcut_section);
         let panel = Panel::make(send, Owner::current(), None, None, Some(settings));
         panel.window_life.set(Some(1));
         let field = element_ref();
@@ -239,7 +239,7 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
         });
         let settings = Settings {
             screen,
-            ..Settings::new()
+            ..Settings::new(crate::platform::shortcut_section)
         };
         if OFFLINE {
             settings
@@ -412,6 +412,113 @@ fn activate_tab(core: &mut Core<DWriteTextEngine>, id: NodeId) {
         EventKind::Press,
         &EventPayload::Press(PressEvent::default())
     ));
+}
+
+#[test]
+fn both_settings_hosts_offer_the_shortcut_controls() {
+    let (mut panel, mut panel_items) = mount_panel::<true>();
+    activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
+    panel_items.extend(panel.commit().expect("panel Settings opened").items);
+    for (mut core, items) in [(panel, panel_items), mount::<AppSettings>()] {
+        activate_tab(&mut core, tab_node(&items, "Shortcut"));
+        let section = core.commit().expect("Shortcut section opened");
+        assert!(shortcut_try_label(&section.items).is_some());
+    }
+}
+
+fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
+    items.iter().find_map(|item| match item {
+        MountItem::Text { id, text, .. } if text.text == "Try it here" => Some(*id),
+        _ => None,
+    })
+}
+
+fn mounted_dusk_shortcut() -> Vec<MountItem> {
+    let (mut core, items) = mount::<AppSettings>();
+    core.set_appearance(crate::ui::theme::appearance(
+        kumochi_protocol::message::Look::Dusk,
+    ));
+    activate_tab(&mut core, tab_node(&items, "Shortcut"));
+    core.commit().expect("Dusk Shortcut opened").items
+}
+
+#[test]
+fn shortcut_editor_status_uses_the_dusk_foreground() {
+    use kumochi_shell_core::strings::{Strings, Text};
+
+    let status = Strings::english().get(Text::ShortcutUnverified);
+    let items = mounted_dusk_shortcut();
+    let text = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { text, .. } if text.text == status => Some(text),
+            _ => None,
+        })
+        .expect("shortcut status");
+    assert_eq!(text.spans[0].style.color.0, 0xF5F3_FFFF);
+}
+
+#[test]
+fn shortcut_editor_exposes_the_focusable_pad_as_a_named_group() {
+    assert!(mounted_dusk_shortcut().iter().any(|item| matches!(
+        item,
+        MountItem::ViewProps { props, .. }
+            if props.accessibility.role == AccessibilityRole::Group
+                && props.accessibility.label.as_deref() == Some("Shortcut")
+                && props.focus_stop(false)
+    )));
+}
+
+#[test]
+fn shortcut_editor_dims_the_disabled_save_action() {
+    let items = mounted_dusk_shortcut();
+    let (label, text) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Save shortcut" => Some((*id, text)),
+            _ => None,
+        })
+        .expect("save control label");
+    let path = path_from_root(&items, label);
+    let fill = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewStyle { id, style }
+            if path.contains(id) && style.background_color.0 & 0xff != 0 =>
+        {
+            Some(style.background_color.0)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        (text.spans[0].style.color.0, fill),
+        (0xB4B1_C9FF, Some(0xF5F3_FF0F))
+    );
+}
+
+#[test]
+fn leaving_panel_settings_unmounts_the_shortcut_editor() {
+    let (mut core, mut items) = mount_panel::<true>();
+    let settings = tab_node(&items, "Settings");
+    let chat = tab_node(&items, "Chat");
+    activate_tab(&mut core, settings);
+    items.extend(core.commit().expect("panel Settings opened").items);
+    activate_tab(&mut core, tab_node(&items, "Shortcut"));
+    let section = core.commit().expect("Shortcut section opened");
+    let first = shortcut_try_label(&section.items).expect("shortcut practice control mounted");
+    let path = path_from_root(&section.items, first);
+
+    activate_tab(&mut core, chat);
+    let left = core.commit().expect("Chat selected");
+    assert!(
+        left.items
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete { id } if path.contains(id)))
+    );
+    assert_eq!(shortcut_try_label(&left.items), None);
+
+    activate_tab(&mut core, settings);
+    let returned = core.commit().expect("panel Settings reopened");
+    let next = shortcut_try_label(&returned.items).expect("shortcut practice control remounted");
+    assert_ne!(next, first);
 }
 
 fn path_from_root(items: &[MountItem], id: NodeId) -> Vec<NodeId> {
