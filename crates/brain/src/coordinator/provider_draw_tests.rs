@@ -5100,3 +5100,119 @@ fn a_restart_keeps_a_protected_overlay_out_of_every_request() {
         assert!(wire.contains("after restart"));
     }
 }
+
+#[test]
+fn the_streamed_and_complete_paths_repair_the_same_string_records_spellings() {
+    for (opening, repaired) in [
+        (r#"{"records":""#, true),
+        ("{ \"records\" :\n\"", true),
+        (r#"{"\u0072ecords":""#, false),
+    ] {
+        let args = QUOTED.replacen(r#"{"records":""#, opening, 1);
+        let complete = crate::dispatch::validate_draw(args.as_bytes()).err();
+        let (_scratch, store, effects) = quoted_call(&[&args], &args);
+        let (refused, drawn) = if repaired {
+            assert_prefix(&store, &["main", "returns"]);
+            (None,
+            "drawn: [main, returns]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".to_owned())
+        } else {
+            assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
+            (
+                Some(crate::drawing::CallError::Token(
+                    kumochi_scene::TokenError::Malformed { at: 16 },
+                )),
+                format!("drawn: []; stopped: malformed drawing at byte 16{RETRY}"),
+            )
+        };
+        assert_eq!(
+            (complete, result(&effects).output),
+            (refused, ToolOutput::Text(drawn)),
+            "{opening}"
+        );
+    }
+}
+
+#[test]
+fn a_string_records_call_at_the_argument_cap_draws_and_one_byte_over_ends_too_large() {
+    for over in [false, true] {
+        let pad = crate::dispatch::MAX_ARGS - QUOTED.len() + usize::from(over);
+        let args = QUOTED.replacen(
+            r#"{"records":"[{"#,
+            &format!(r#"{{"records":"[{}{{"#, " ".repeat(pad)),
+            1,
+        );
+        assert_eq!(args.len(), crate::dispatch::MAX_ARGS + usize::from(over));
+        let (_scratch, store, effects) = quoted_call(&[&args], &args);
+        if over {
+            assert_eq!(
+                result(&effects).output,
+                ToolOutput::Text(format!(
+                    "drawn: []; stopped: drawing exceeds byte limit{RETRY}"
+                ))
+            );
+            assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
+        } else {
+            assert_prefix(&store, &["main", "returns"]);
+        }
+    }
+}
+
+#[test]
+fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
+    let scratch = Scratch::new("string-records-stopped");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    start(&mut core, "quoted");
+    let old = super::super::engine_key(&core, R);
+    let (head, tail) = QUOTED.split_at(QUOTED.len() / 2);
+    let streamed = delta(&mut core, "quoted", head);
+    let mut effects = drain(&mut core, &mut store, streamed);
+    effects.extend(
+        core.handle(Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        })
+        .expect("stop while quoted"),
+    );
+    let effects = drain(&mut core, &mut store, effects);
+    let stored: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Store(op) => Some(op),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            stored.as_slice(),
+            [StoreOp::EndRun {
+                text: None,
+                end: crate::store::RunEnd::Interrupted(crate::store::Interruption::Stop),
+                ..
+            }]
+        ),
+        "only the stopped run's end is stored: {stored:?}"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Data(DataToShell::SceneStepCommit { .. }))),
+        "{effects:?}"
+    );
+    for event in [
+        TurnEvent::ToolArgsDelta {
+            call: id("quoted"),
+            delta: tail.into(),
+        },
+        TurnEvent::ToolCallReady {
+            call: id("quoted"),
+            args: QUOTED.into(),
+        },
+    ] {
+        assert_eq!(
+            core.handle(Input::Engine { key: old, event }),
+            Err(super::super::Stale)
+        );
+    }
+    assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
+}

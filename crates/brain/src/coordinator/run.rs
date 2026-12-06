@@ -16,7 +16,7 @@ use super::{
     admission, run_state,
 };
 use crate::drawing::{HeldReply, TextEnd};
-use crate::engines::{CallId, Finish, ToolName, TurnEvent};
+use crate::engines::{CallId, Finish, TextPhase, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
 
 #[derive(Clone, Copy)]
@@ -100,8 +100,13 @@ impl Coordinator {
             && self.drawing.pending_for(run);
         let limit = self.tuning.calls;
         let current = self.current(run)?;
-        if matches!(event, TurnEvent::ToolCallStarted { .. })
-            && let Some(held) = current.gate.calls_tool()
+        let held = match &event {
+            TurnEvent::ToolCallStarted { .. } | TurnEvent::TextOpened(TextPhase::FinalAnswer) => {
+                current.gate.calls_tool()
+            }
+            _ => None,
+        };
+        if let Some(held) = held
             && let Response::Notes(paragraph) = current.gate.response()
         {
             let mut note = String::new();
@@ -126,6 +131,8 @@ impl Coordinator {
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
+            TurnEvent::TextOpened(TextPhase::Commentary) => current.gate.commentary(),
+            TurnEvent::TextOpened(TextPhase::FinalAnswer) => current.gate.final_answer(),
             // A draw the request didn't offer has no effect (D13-H2).
             TurnEvent::ToolCallStarted {
                 call,
