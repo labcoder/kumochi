@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
-    OutputGeneration, SegmentId, Work,
+    OutputGeneration, SegmentId, Tool, Work,
 };
 
 use super::*;
@@ -112,7 +112,24 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     next_offering(&mut core, 2, &[T]);
 
     assert_eq!(phrase(&mut core, "I need to fix it."), Vec::new());
-    play(&mut core, probe(4, r#"{"word":"c"}"#));
+    let [start, ready] = probe(4, r#"{"word":"c"}"#);
+    assert_eq!(
+        event(&mut core, start),
+        [
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::Note("I need to fix it.".into()),
+            }),
+            Effect::Data(DataToShell::Work {
+                run: R,
+                work: Work::CallStarted {
+                    call: 3,
+                    tool: Tool::Other
+                },
+            }),
+        ]
+    );
+    assert_eq!(event(&mut core, ready), []);
     assert_eq!(
         phrase(&mut core, "I'll check again."),
         [Effect::Data(DataToShell::Work {

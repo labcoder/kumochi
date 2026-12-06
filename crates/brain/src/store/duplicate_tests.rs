@@ -37,7 +37,6 @@ fn drafted(store: &mut Store, key: &str, raw_body: &str) -> Action {
         output: ToolOutput::Text(
             "Saved a local issue draft for user review. Nothing was filed on GitHub.".to_owned(),
         ),
-        activity: None,
         then: Some(Then::IssueDrafted),
     };
     assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);

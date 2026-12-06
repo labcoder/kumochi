@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{CallOutcome, ControlToShell, RunId, ThreadId};
 
-use super::activity::History;
 use super::admission::origin;
 use super::{BuildKey, Coordinator, Effect, Run, Stale, StoreOp};
 use crate::bridge::listener::{McpOrigin, McpReply};
@@ -27,8 +26,8 @@ use crate::store::Failure;
 #[derive(Debug)]
 pub(super) struct McpAuthority {
     build: BuildKey,
-    pub(super) gate: AuditGate,
-    pub(super) until: Instant,
+    gate: AuditGate,
+    until: Instant,
     tools: Vec<ToolName>,
 }
 
@@ -311,7 +310,7 @@ impl Coordinator {
             && let Ok(run) = self.current_call(&key)
         {
             let outcome = run.call_outcome(&key, output);
-            self.end_activity(&key, outcome, History::Buffer, effects);
+            self.end_activity(&key, outcome, effects);
         }
         dispatch
     }
@@ -472,7 +471,7 @@ impl Coordinator {
         match current.ledger.drawn(key, end) {
             dispatch::Drawn::Refused(answers) => {
                 if let Some(outcome) = deliver(current, key, answers) {
-                    self.end_activity(key, outcome, History::Buffer, effects);
+                    self.end_activity(key, outcome, effects);
                 }
             }
             dispatch::Drawn::Commit(hash) => {
@@ -484,7 +483,6 @@ impl Coordinator {
                     write: LocalWrite::None,
                     output,
                     then: None,
-                    activity: None,
                 });
                 effects.push(Effect::Store(StoreOp::CommitCall(call)));
             }
@@ -505,12 +503,7 @@ impl Coordinator {
         let run = self.current_call(key)?;
         if let Some(answers) = run.ledger.committed(key) {
             if let Some(outcome) = deliver(run, key, answers) {
-                let history = if matches!(key.route, Route::Mcp(_)) {
-                    History::AlreadyStored
-                } else {
-                    History::Buffer
-                };
-                self.end_activity(key, outcome, history, effects);
+                self.end_activity(key, outcome, effects);
             }
             if let Some(
                 Then::Focus(thread)
@@ -548,7 +541,7 @@ impl Coordinator {
             .map(|caller| (caller, ToolOutput::Error(error)))
             .collect();
         if let Some(outcome) = deliver(run, key, answers) {
-            self.end_activity(key, outcome, History::Buffer, effects);
+            self.end_activity(key, outcome, effects);
         }
         if !self.current_call(key)?.tools.dispatched() {
             return Ok(());
@@ -569,7 +562,6 @@ impl Coordinator {
 
 impl Run {
     fn stored_call(&self, mut call: dispatch::CommitCall) -> dispatch::CommitCall {
-        call.activity = self.mcp_call_event(&call.key, &call.output);
         if self.pictured_key_model().is_some() {
             call.output = ToolOutput::Text(dispatch::PICTURE_RESULT.to_owned());
         }

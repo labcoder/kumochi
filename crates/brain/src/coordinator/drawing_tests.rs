@@ -319,7 +319,7 @@ fn say(core: &mut Coordinator, delta: &str) -> Vec<Effect> {
 
 #[test]
 fn work_waits_behind_reply_at_each_drawing_wait() {
-    use kumochi_protocol::message::Work;
+    use kumochi_protocol::message::{Tool, Work};
 
     for legacy in [false, true] {
         let scratch = Scratch::new("work-waits");
@@ -335,16 +335,15 @@ fn work_waits_behind_reply_at_each_drawing_wait() {
                 .iter()
                 .any(|effect| matches!(effect, Effect::Data(_)))
         );
-        let work = DataToShell::Work {
-            run: R,
-            work: Work::Note("Note.".into()),
+        let note = Work::Note("Note.".into());
+        let call = Work::CallStarted {
+            call: 3,
+            tool: Tool::Draw,
         };
         let mut effects = Vec::new();
-        core.work(
-            super::engine_key(&core, R),
-            Work::Note("Note.".into()),
-            &mut effects,
-        );
+        let key = super::engine_key(&core, R);
+        core.work(key, note.clone(), &mut effects);
+        core.work(key, call.clone(), &mut effects);
         assert!(effects.is_empty(), "legacy={legacy}");
         let released = if legacy {
             core.handle(super::ack(0, "step")).expect("legacy ack")
@@ -367,7 +366,8 @@ fn work_waits_behind_reply_at_each_drawing_wait() {
                     run: R,
                     delta: "Reply.".into()
                 },
-                work
+                DataToShell::Work { run: R, work: note },
+                DataToShell::Work { run: R, work: call },
             ],
             "legacy={legacy}"
         );

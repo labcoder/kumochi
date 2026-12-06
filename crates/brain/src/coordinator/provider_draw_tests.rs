@@ -1580,6 +1580,8 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
     reason = "fixed-refusal timing and the canonical control use the same replacement schedule"
 )]
 fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_after_ack() {
+    use kumochi_protocol::message::{CallOutcome, Work};
+
     for (first, second, ack_first) in [
         ("malformed", "malformed", false),
         ("malformed", "malformed", true),
@@ -1670,8 +1672,36 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
         } else {
             r#"{"records":["#
         };
-        assert_eq!(delta(&mut core, "fixed", bytes), Vec::new());
-        assert_eq!(ready(&mut core, "fixed", bytes), Vec::new());
+        let mut activity = Vec::new();
+        for event in [
+            TurnEvent::ToolArgsDelta {
+                call: id("fixed"),
+                delta: bytes.into(),
+            },
+            TurnEvent::ToolCallReady {
+                call: id("fixed"),
+                args: bytes.into(),
+            },
+        ] {
+            let effects = core
+                .handle(Input::Engine { key, event })
+                .expect("replacement input");
+            for effect in effects {
+                let Effect::Data(DataToShell::Work { run: R, work }) = effect else {
+                    panic!("no effect except call activity: {effect:?}");
+                };
+                activity.push(work);
+            }
+        }
+        if first == "canonical" {
+            assert_eq!(
+                activity,
+                [Work::CallEnded {
+                    call: 1,
+                    outcome: CallOutcome::Error
+                }]
+            );
+        }
         assert!(
             core.current
                 .as_ref()
@@ -1679,7 +1709,12 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
                 .tools
                 .provider_registered(&id("fixed"), Some(key))
         );
-        let completed = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        let completed = core
+            .handle(Input::Engine {
+                key,
+                event: TurnEvent::Finished(Finish::Completed),
+            })
+            .expect("replacement completes");
         if !ack_first && first != "canonical" {
             assert_eq!(
                 completed,
@@ -1711,6 +1746,14 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
             expected
         };
         assert_eq!(rounds[0].calls, [(id("fixed"), answer.clone())]);
+        if first == "canonical" {
+            let events = rounds[0].text.as_ref().expect("call metadata").events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                events[0].body,
+                Some(r#"{"call":1,"tool":"Draw","outcome":"Error"}"#)
+            );
+        }
         assert_eq!(
             call(&mut core, "fixed", &args(None)),
             (Dispatch::Answered(answer), Vec::new())

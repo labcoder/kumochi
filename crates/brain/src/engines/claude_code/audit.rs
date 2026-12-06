@@ -124,14 +124,6 @@ const FAILED: u8 = 2;
 #[derive(Clone)]
 pub(crate) struct AuditGate(Arc<Shared>);
 
-impl PartialEq for AuditGate {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for AuditGate {}
-
 struct Shared {
     state: AtomicU8,
     /// Woken once the gate fails, for the waits that must end on it.

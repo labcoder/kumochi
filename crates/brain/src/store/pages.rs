@@ -609,6 +609,11 @@ impl Pages<'_> {
 
 fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     let bytes = row.get_ref(5)?.as_blob()?;
+    let shape: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    if !shape.is_object() || !shape["tool"].is_string() || !shape["outcome"].is_string() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     let call: super::ToolCallEvent =
         serde_json::from_slice(bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
     Ok(PageEventKind::ToolCall {

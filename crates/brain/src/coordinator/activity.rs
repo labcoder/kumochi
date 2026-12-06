@@ -3,7 +3,7 @@ use std::fmt;
 use kumochi_protocol::message::{CallOutcome, RunId, Tool, Work};
 
 use super::{BuildKey, Coordinator, Effect, Run, Stale, admission::Build};
-use crate::dispatch::{CallActivity, LedgerKey, Route, ToolOutput};
+use crate::dispatch::{LedgerKey, Route, ToolOutput};
 use crate::engines::{CallId, ToolName};
 use crate::store::ToolCallEvent;
 
@@ -28,12 +28,6 @@ struct Call {
 enum State {
     Open,
     Ended(Option<ToolCallEvent>),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum History {
-    Buffer,
-    AlreadyStored,
 }
 
 impl Activity {
@@ -103,7 +97,7 @@ impl Coordinator {
         let key = run.model_caller(call.clone()).key();
         let outcome = run.call_outcome(&key, &output);
         if run.tools.answer(call, output) {
-            self.end_activity(&key, outcome, History::Buffer, effects);
+            self.end_activity(&key, outcome, effects);
         }
         Ok(())
     }
@@ -130,7 +124,6 @@ impl Coordinator {
         &mut self,
         key: &LedgerKey,
         outcome: CallOutcome,
-        history: History,
         effects: &mut Vec<Effect>,
     ) {
         let Ok(run) = self.current(key.run) else {
@@ -155,8 +148,7 @@ impl Coordinator {
         let Some((at, event)) = run.activity.event(build, key, outcome) else {
             return;
         };
-        run.activity.0[at].state =
-            State::Ended(matches!(history, History::Buffer).then_some(event));
+        run.activity.0[at].state = State::Ended(Some(event));
         self.work(
             build,
             Work::CallEnded {
@@ -171,8 +163,8 @@ impl Coordinator {
 impl Run {
     pub(super) fn call_outcome(&self, key: &LedgerKey, output: &ToolOutput) -> CallOutcome {
         match output {
-            _ if self.ledger.stopped(key) => CallOutcome::Stopped,
             ToolOutput::Error(_) => CallOutcome::Error,
+            _ if self.ledger.stopped(key) => CallOutcome::Stopped,
             ToolOutput::History(_) | ToolOutput::Recall(_)
                 if matches!(key.route, Route::Mcp(_)) =>
             {
@@ -180,28 +172,5 @@ impl Run {
             }
             _ => CallOutcome::Done,
         }
-    }
-
-    pub(super) fn mcp_call_event(
-        &self,
-        key: &LedgerKey,
-        output: &ToolOutput,
-    ) -> Option<CallActivity> {
-        let Route::Mcp(launch) = key.route else {
-            return None;
-        };
-        let authority = self
-            .mcp_authority
-            .as_ref()
-            .filter(|_| self.mcp == Some(launch))?;
-        let build = self.build.as_ref().filter(|build| build.admitted())?;
-        let (_, event) = self
-            .activity
-            .event(build.key(), key, self.call_outcome(key, output))?;
-        Some(CallActivity {
-            event,
-            launch: authority.gate.clone(),
-            until: authority.until,
-        })
     }
 }

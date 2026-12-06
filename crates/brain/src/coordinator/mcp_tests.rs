@@ -699,6 +699,98 @@ fn a_structurally_invalid_third_record_writes_nothing_over_mcp_and_stays_refused
 }
 
 #[test]
+fn stopping_after_mcp_result_commit_but_before_ack_keeps_no_unanswered_row() {
+    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool, Work};
+
+    for stop_first in [false, true] {
+        let scratch = Scratch::new("mcp-result-ack-work");
+        let mut store = store(&scratch);
+        let (mut core, build) = offering(probing());
+        assert!(bound(&mut core, build, L1));
+        let (dispatch, effects) = mcp_frames(&mut core, (build, L1, 1), ToolName::Probe, PROBE);
+        assert_eq!(dispatch, Dispatch::Committing);
+        let call = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::CommitCall(call)) => Some(call),
+                _ => None,
+            })
+            .expect("result write");
+        let outcome = store.commit_call(call).expect("result durable");
+        assert_eq!(outcome, Committed::Done);
+        let ack = Input::CallCommitted {
+            key: call.key.clone(),
+            outcome,
+            then: None,
+        };
+        if !stop_first {
+            assert_eq!(
+                core.handle(ack.clone()),
+                Ok(vec![Effect::Data(DataToShell::Work {
+                    run: R,
+                    work: Work::CallEnded {
+                        call: 0,
+                        outcome: CallOutcome::Done
+                    },
+                })])
+            );
+            assert_eq!(
+                core.take_mcp_answer(build, L1, &key(1)),
+                Ok(Some(ToolOutput::Text("probed hi".into())))
+            );
+        }
+        let effects = core
+            .handle(Input::Stop {
+                run: R,
+                revealed: Vec::new(),
+            })
+            .expect("stop");
+        if stop_first {
+            assert_eq!(core.handle(ack), Err(crate::coordinator::Stale));
+            assert_eq!(
+                core.take_mcp_answer(build, L1, &key(1)),
+                Err(crate::coordinator::Stale)
+            );
+        }
+        let (text, end) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::EndRun { text, end, .. }) => Some((text.as_ref(), *end)),
+                _ => None,
+            })
+            .expect("end write");
+        store
+            .end_run(
+                T,
+                R,
+                &text.map_or_else(Vec::new, crate::coordinator::ReplyText::events),
+                end,
+            )
+            .expect("end stored");
+        drop(store);
+        let reopened = Store::open(&scratch.db()).expect("reopened");
+        let (page, next) = reopened.pages().events_page(T, None, 10).expect("page");
+        assert_eq!(next, None);
+        let kinds: Vec<_> = page.iter().map(|event| event.kind).collect();
+        if stop_first {
+            assert_eq!(kinds, [PageEventKind::User]);
+        } else {
+            assert_eq!(
+                kinds,
+                [
+                    PageEventKind::ToolCall {
+                        call: 0,
+                        tool: Tool::Other,
+                        outcome: CallOutcome::Done
+                    },
+                    PageEventKind::User,
+                ]
+            );
+        }
+    }
+}
+
+#[test]
 fn reopening_keeps_an_mcp_answer_without_a_result_write_once() {
     use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool, Work};
 

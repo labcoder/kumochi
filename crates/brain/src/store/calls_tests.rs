@@ -42,64 +42,7 @@ fn renaming(thread: ThreadId, run: RunId, call: &str) -> CommitCall {
         hash: [7; 32],
         write: LocalWrite::Title("After".to_owned()),
         output: ToolOutput::Text("probed".to_owned()),
-        activity: None,
         then: None,
-    }
-}
-
-#[test]
-fn mcp_result_transaction_only_records_activity_for_a_live_launch() {
-    use crate::dispatch::CallActivity;
-    use crate::engines::claude_code::audit::AuditGate;
-    use crate::store::ToolCallEvent;
-    use kumochi_protocol::message::{CallOutcome, PageEventKind, Tool};
-
-    for (revoked, expired) in [(false, false), (true, false), (false, true)] {
-        let scratch = Scratch::new("mcp-activity");
-        let mut store = Store::open(&scratch.db()).expect("store");
-        let (thread, run) = task(&mut store);
-        let mut call = renaming(thread, run, "mcp");
-        let launch = AuditGate::new();
-        launch.pass();
-        let now = std::time::Instant::now();
-        call.activity = Some(CallActivity {
-            event: ToolCallEvent {
-                call: 0,
-                tool: Tool::Other,
-                outcome: CallOutcome::Done,
-            },
-            launch: launch.clone(),
-            until: if expired {
-                now
-            } else {
-                now + std::time::Duration::from_secs(10)
-            },
-        });
-        if revoked {
-            launch.fail();
-        }
-        assert_eq!(
-            store.commit_call(&call).expect("ledger committed"),
-            Committed::Done
-        );
-        let (page, next) = store.pages().events_page(thread, None, 2).expect("page");
-        assert_eq!(next, None);
-        let kinds: Vec<_> = page.iter().map(|event| event.kind).collect();
-        if !revoked && !expired {
-            assert_eq!(
-                kinds,
-                [
-                    PageEventKind::ToolCall {
-                        call: 0,
-                        tool: Tool::Other,
-                        outcome: CallOutcome::Done
-                    },
-                    PageEventKind::User,
-                ]
-            );
-        } else {
-            assert_eq!(kinds, [PageEventKind::User]);
-        }
     }
 }
 
@@ -155,6 +98,21 @@ fn tool_call_page_reads_only_bounded_typed_metadata() {
         store.pages().events_page(thread, None, 1),
         Err(StoreError::Read)
     ));
+    for bad in [
+        "",
+        r#"{"call":0,"tool":"Draw","outcome":"Done""#,
+        r#"[0,"Draw","Done"]"#,
+        r#"{"call":0,"tool":{"Draw":null},"outcome":"Done"}"#,
+        r#"{"call":0,"tool":"Draw","outcome":{"Done":null}}"#,
+        r#"{"call":0,"call":1,"tool":"Draw","outcome":"Done"}"#,
+        r#"{"call":0,"tool":"Draw","outcome":"Done","result":"not metadata"}"#,
+    ] {
+        append(&mut store, bad);
+        assert!(matches!(
+            store.pages().events_page(thread, None, 1),
+            Err(StoreError::Read)
+        ));
+    }
 }
 
 fn title(conn: &Connection, thread: ThreadId) -> String {

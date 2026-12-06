@@ -149,9 +149,11 @@ until the run is summarized.
 
 A `tool_call` event records a settled call's run-local number, tool category and outcome in
 its body, with no text. It is not the result used for model replay or the `tool_calls` ledger
-that prevents re-execution. Model rounds commit activity with their results; MCP calls commit
-it with the ledger entry, or buffer it until the next flush or run outcome when answered
-without a write. Unanswered calls do not create a buffered row. Pages show the order of
+that prevents re-execution. Model rounds commit activity with their results. MCP activity
+waits for the coordinator to settle an answer under the live launch's authority, then buffers
+until the next flush or run outcome. An MCP result can commit before an interruption, but if
+its acknowledgement comes too late to settle an answer, it creates no activity row. This does
+not prove the child consumed the answer. Pages show the order of
 stored events, which can differ from delivery order around drawing and MCP writes. Version 18
 adds no DDL; it keeps earlier page readers from opening a store containing the new kind.
 
