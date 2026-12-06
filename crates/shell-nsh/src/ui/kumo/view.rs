@@ -30,6 +30,27 @@ const SOURCE: &str = include_str!("../kumo.wgsl");
 const GREY_WEIGHT: f32 = 0.333;
 const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
 
+/// One Gate epoch for both the status light and the peek, after its requested form can show.
+pub(crate) fn displayed_facts(
+    live: Signal<Told>,
+    reveal: Reveal,
+    preset: Option<Preset>,
+) -> Memo<Told> {
+    let mounted = OnceCell::new();
+    computed(move || {
+        let Some(preset) = preset else {
+            return live.get();
+        };
+        if let Some(told) = mounted.get() {
+            return *told;
+        }
+        if reveal.preset_placed(preset) {
+            return *mounted.get_or_init(|| preset.facts_at_mount(now()));
+        }
+        Told::UNLINKED
+    })
+}
+
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
     format!(
@@ -62,9 +83,9 @@ const SILHOUETTE: [[f32; 4]; 4] = [
 ];
 
 /// Kumo on the open peek, mounted and gone with it, and the warm-up before the first one. `facts`
-/// are the pump's; a `preset` shows its own instead.
+/// are the same ones the bar reads.
 pub(crate) fn on_peek(
-    facts: Signal<Told>,
+    facts: Memo<Told>,
     geometry: Signal<Option<DockGeometry>>,
     preset: Option<Preset>,
     reveal: Reveal,
@@ -156,7 +177,7 @@ pub(crate) fn on_peek(
 
 /// The open peek's Kumo: the stage and its clock, the cloud's box and the word.
 fn mounted(
-    facts: Signal<Told>,
+    facts: Memo<Told>,
     place: Memo<Option<Place>>,
     preset: Option<Preset>,
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
