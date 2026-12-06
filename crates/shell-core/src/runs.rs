@@ -748,6 +748,7 @@ impl Runs {
 
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
         let stoppable = self.stoppable() == Some(tail.run);
+        self.retire_expression(tail.run);
         if let Some(pending) = self.pending_stops.get_mut(&tail.run) {
             pending.control_closed |= tail.control_closed;
             pending.data_ended |= tail.data_ended;

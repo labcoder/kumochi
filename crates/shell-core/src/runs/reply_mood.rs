@@ -84,6 +84,10 @@ impl Runs {
         }
     }
 
+    pub(super) fn retire_expression(&mut self, run: RunId) {
+        self.expression.take_if(|expression| expression.run == run);
+    }
+
     /// Adds a semantic expression for this admitted reply without changing Kumo's status.
     /// `playing` names the actual run whose audio the host is playing, if known.
     #[must_use]
@@ -152,9 +156,9 @@ mod tests {
         for control_first in [false, true] {
             let mut runs = live();
             if control_first {
-                assert_eq!(runs.apply_data(hint(R, ReplyMood::Sad), 17), 0);
                 let applied = runs.apply(R, T, Phase::Done, None, None, || at);
-                assert_eq!(applied.credit, 17);
+                assert_eq!(applied.credit, 0);
+                assert_eq!(runs.apply_data(hint(R, ReplyMood::Sad), 17), 17);
                 assert_eq!(runs.apply_data(DataToShell::RunEnd { run: R }, 8), 8);
             } else {
                 runs.apply(R, T, Phase::Answering, None, None, || at);
@@ -261,5 +265,32 @@ mod tests {
         runs.apply(next, T, Phase::Answering, None, None, || at);
         assert_eq!(runs.apply_data(hint(next, ReplyMood::Sad), 17), 17);
         assert_eq!(expression(&runs, at), Some(ReplyMood::Sad));
+    }
+
+    #[test]
+    fn owned_stop_retires_the_expression_even_without_advancing_the_fence() {
+        let at = Instant::now();
+        let mut runs = live();
+        runs.apply(R, T, Phase::Answering, None, None, || at);
+        assert_eq!(runs.apply_data(hint(R, ReplyMood::Happy), 17), 17);
+        assert_eq!(expression(&runs, at), Some(ReplyMood::Happy));
+        assert_eq!(
+            runs.stop_owned(super::super::RunTail {
+                run: R,
+                thread: T,
+                control_closed: false,
+                data_ended: false,
+            }),
+            Some(kumochi_protocol::message::ControlToBrain::Stop {
+                run: R,
+                revealed: Vec::new()
+            }),
+        );
+        assert_eq!(expression(&runs, at), None);
+        assert_eq!(runs.apply_data(hint(R, ReplyMood::Excited), 17), 17);
+        runs.apply(R, T, Phase::Done, None, None, || at);
+        assert_eq!(runs.apply_data(DataToShell::RunEnd { run: R }, 8), 8);
+        assert_eq!(runs.apply_data(hint(R, ReplyMood::Sad), 17), 17);
+        assert_eq!(expression(&runs, at), None);
     }
 }

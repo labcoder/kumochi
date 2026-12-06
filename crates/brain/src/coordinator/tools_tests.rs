@@ -126,6 +126,48 @@ fn probing(sources: &[ThreadId]) -> Coordinator {
     core
 }
 
+#[test]
+fn deleting_a_prior_round_source_clears_the_run_expression() {
+    use kumochi_protocol::message::{DataToShell, ReplyMood};
+
+    let hint = |mood| Effect::Data(DataToShell::ReplyMood { run: R, mood });
+    for admit_next in [false, true] {
+        let mut core = probing(&[T, B]);
+        let showed = core
+            .handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::TextDelta("Congratulations! Here.".into()),
+            ))
+            .unwrap();
+        assert!(showed.contains(&hint(ReplyMood::Excited)));
+        play(&mut core, called(1));
+        core.handle(completed(&core)).unwrap();
+        let next = core
+            .handle(Input::RoundStored { run: R, round: 1 })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = next.as_slice() else {
+            panic!("a continuation build");
+        };
+        if admit_next {
+            assert!(starts_round(
+                &core.handle(offering(build.key, &[T])).unwrap(),
+                2
+            ));
+        }
+        let deleted = core
+            .handle(Input::Delete {
+                thread: B,
+                after_turns: 1,
+                resend: false,
+            })
+            .unwrap();
+        assert!(
+            deleted.contains(&hint(ReplyMood::Neutral)),
+            "admitted={admit_next}"
+        );
+    }
+}
+
 fn probe(n: u32, args: &str) -> [TurnEvent; 2] {
     [
         TurnEvent::ToolCallStarted {

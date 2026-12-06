@@ -26,7 +26,7 @@ impl Opening {
             take -= 1;
         }
         let part = &delta[..take];
-        if matches!(self, Self::Empty) && !part.trim().is_empty() {
+        if matches!(self, Self::Empty) && !part.is_empty() {
             *self = Self::Text(String::new());
         }
         let Self::Text(text) = self else {
@@ -62,6 +62,9 @@ impl Opening {
         let Self::Text(text) = self else {
             return None;
         };
+        if text.trim().is_empty() {
+            return None;
+        }
         let mood = classify(text);
         *self = Self::Selected(mood);
         Some(mood)
@@ -84,6 +87,9 @@ fn separator(ch: char) -> bool {
 
 fn classify(text: &str) -> ReplyMood {
     let text = text.trim();
+    if text.ends_with('?') {
+        return ReplyMood::Neutral;
+    }
     for (mood, phrases) in [
         (
             ReplyMood::Excited,
@@ -104,9 +110,10 @@ fn classify(text: &str) -> ReplyMood {
             };
             if head.eq_ignore_ascii_case(phrase)
                 && tail.starts_with(separator)
+                && (phrase != &"congratulations" || tail.starts_with(['.', '!', ',']))
                 && !tail
-                    .trim_start_matches(separator)
-                    .split_whitespace()
+                    .trim_start_matches(|ch: char| !ch.is_alphabetic())
+                    .split(|ch: char| !ch.is_alphabetic())
                     .next()
                     .is_some_and(|word| {
                         ["no", "not", "never"]
@@ -165,7 +172,7 @@ fn selected(run: &mut Run, mood: ReplyMood, effects: &mut Vec<Effect>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Opening, ReplyMood, classify};
+    use super::{OPENING_BYTES, Opening, ReplyMood, classify};
 
     #[test]
     fn explicit_openings_express_tone_without_guessing_at_other_text() {
@@ -180,6 +187,9 @@ mod tests {
             ("I'm not glad to hear that.", ReplyMood::Neutral),
             ("We didn't say congratulations.", ReplyMood::Neutral),
             ("Congratulations?", ReplyMood::Neutral),
+            ("Congratulations, or condolences?", ReplyMood::Neutral),
+            ("Congratulations, not!", ReplyMood::Neutral),
+            ("Congratulations are not in order.", ReplyMood::Neutral),
             ("", ReplyMood::Neutral),
         ] {
             assert_eq!(classify(text), mood, "{text:?}");
@@ -210,5 +220,21 @@ mod tests {
         assert_eq!(debug, "TextBytes(3)");
         assert!(!debug.contains("zyx"));
         assert!(!debug.contains("122, 121, 120"));
+    }
+
+    #[test]
+    fn leading_whitespace_counts_at_the_same_byte_boundary_across_splits() {
+        let praise = "Congratulations! ";
+        for (spaces, want) in [
+            (OPENING_BYTES - praise.len(), Some(ReplyMood::Excited)),
+            (OPENING_BYTES, Some(ReplyMood::Neutral)),
+        ] {
+            let spaces = " ".repeat(spaces);
+            let mut whole = Opening::default();
+            let mut split = Opening::default();
+            assert_eq!(whole.push(&format!("{spaces}{praise}")), want);
+            assert_eq!(split.push(&spaces), None);
+            assert_eq!(split.push(praise), want);
+        }
     }
 }

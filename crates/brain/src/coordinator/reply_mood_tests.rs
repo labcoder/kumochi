@@ -120,6 +120,10 @@ fn source_exposure_drops_the_queued_hint_before_the_step_ack() {
     let mut effects = Vec::new();
     core.expose(T, &mut effects);
     assert_eq!(effects.iter().filter(|effect| is_hint(effect)).count(), 0);
+    send(
+        &mut core,
+        TurnEvent::TextDelta("I'm glad to hear that! Next.".into()),
+    );
     send(&mut core, TurnEvent::TextClosed);
     let hints: Vec<_> = core.current(R).unwrap().held[0]
         .iter()
