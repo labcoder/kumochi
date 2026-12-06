@@ -23,7 +23,7 @@ use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
-use crate::platform::shell::tray::{Reply as TrayReply, Ticket as TrayTicket};
+use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, DockPicture, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
@@ -108,7 +108,7 @@ impl DockUi {
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
-            let (tray, keys) = (Rc::clone(&tray), keys.clone());
+            let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
                 display.message(message);
                 if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
@@ -126,7 +126,7 @@ impl DockUi {
                 if message == WM_NCDESTROY {
                     binding::tell(NativeEvent::Destroyed(surface));
                 }
-                tray.on_message(message, wparam, lparam)
+                tray.on_message(hwnd, message, wparam, lparam, &destroyed)
             })
         };
         let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages, move |failure| {
@@ -165,7 +165,8 @@ impl Drop for DockUi {
         if let Some(keys) = &self.keys {
             keys.disarm(self.proxy.hwnd());
         }
-        self.tray.forget();
+        self.tray
+            .forget((!self.destroyed.get()).then(|| self.proxy.hwnd()));
         // Only its own: a dock rebuilt for another surface names its new proxy before this drops.
         PROXY.with_borrow_mut(|proxy| proxy.take_if(|(hwnd, _)| *hwnd == self.proxy.hwnd()));
     }
@@ -593,17 +594,13 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
     Some(shown)
 }
 
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> Option<TrayReply> {
-    if busy() {
-        return None;
-    }
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> bool {
     let held = DOCK.take();
-    let menu = held
+    let armed = held
         .as_ref()
-        .map(|ui| (Rc::clone(&ui.tray), Rc::clone(&ui.destroyed)));
+        .is_some_and(|ui| !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at));
     DOCK.set(held);
-    let pick = menu.and_then(|(tray, destroyed)| tray.show_menu(at, &destroyed));
-    Some(TrayReply::MenuClosed(ticket, pick))
+    armed
 }
 
 /// The marker's window went, and the dock with it: its proxy goes too, now or as the open turn

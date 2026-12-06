@@ -701,7 +701,9 @@ goes through the working-task question below. The proxy's callback reads only th
 never the dock, since the
 pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,
 so a tray message inside a turn still reaches the pump. The pump fences capture before asking for
-the menu. The adapter returns the dock state before entering the Win32 menu's nested loop.
+the menu. The framework's UI task only arms one proxy timer; its procedure runs the modal loop
+outside the framework's batch drain and outside a dock turn. Retiring the icon cancels its active
+menu and returns any ticket that was still queued.
 The dock's drop removes the icon before the
 proxy's window goes, and `WM_NCDESTROY` removes it if the window goes first. After Explorer
 restarts, the icon is added again; a refused re-add marks the tray lost. An icon refused at its

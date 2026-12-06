@@ -47,9 +47,9 @@ mod popout;
 mod quit_question;
 pub(super) mod shortcut;
 mod surface_view;
-#[cfg_attr(
-    not(test),
-    expect(unsafe_code, reason = "loads the tray's system icon")
+#[expect(
+    unsafe_code,
+    reason = "loads the icon and defers its menu on the owned proxy"
 )]
 mod tray;
 mod typing;
@@ -258,6 +258,9 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::Tray(shell::tray::Ask::Menu(ticket, at)) => {
+                    tray::ask_menu(ticket, at, root, &poster);
+                }
                 Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {

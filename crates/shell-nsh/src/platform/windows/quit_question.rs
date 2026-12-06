@@ -51,17 +51,7 @@ impl QuitQuestion {
 
     pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
-            Ask::Menu(ticket, at) => {
-                let this = Rc::clone(self);
-                super::ask(
-                    move || super::dock::tray_menu(ticket, at),
-                    None,
-                    self.root,
-                    move |receipt| {
-                        this.tell(receipt.flatten().unwrap_or(Reply::MenuClosed(ticket, None)));
-                    },
-                );
-            }
+            Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
             Ask::Question(ticket) => self.open(ticket),
             Ask::Saving(ticket) => self.set(ticket, Status::Saving),
             Ask::SaveFailed(ticket) => {

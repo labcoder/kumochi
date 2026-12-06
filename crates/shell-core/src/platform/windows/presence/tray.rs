@@ -13,11 +13,11 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
-    RegisterWindowMessageW, SM_SWAPBUTTON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL,
-    WM_RBUTTONDOWN,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, EndMenu, GetCursorPos,
+    GetSystemMetrics, HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    PostMessageW, RegisterWindowMessageW, SM_SWAPBUTTON, SetForegroundWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY,
+    WM_NULL, WM_RBUTTONDOWN,
 };
 use windows::core::{HSTRING, w};
 
@@ -325,7 +325,14 @@ impl TrayIcon {
     /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
     /// touches the handle again.
     pub fn forget(&self) {
-        if self.added.replace(false) && !(self.notify)(NIM_DELETE, &self.data) {
+        if !self.added.replace(false) {
+            return;
+        }
+        if self.menu_open.get() {
+            // SAFETY: the icon is owned by this thread, whose modal loop is tracking its menu.
+            let _ended = unsafe { EndMenu() };
+        }
+        if !(self.notify)(NIM_DELETE, &self.data) {
             tracing::debug!("the tray icon was already gone");
         }
     }

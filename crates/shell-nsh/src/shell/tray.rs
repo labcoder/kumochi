@@ -13,6 +13,10 @@ const SAVE_BY: Duration = Duration::from_secs(2);
 pub(crate) struct Ticket(u64);
 
 impl Ticket {
+    pub(crate) fn new(serial: u64) -> Self {
+        Self(serial)
+    }
+
     pub(crate) fn serial(self) -> u64 {
         self.0
     }
@@ -72,7 +76,7 @@ impl Tray {
             return false;
         };
         self.serial = serial;
-        self.pending = Some((Ticket(serial), flow));
+        self.pending = Some((Ticket::new(serial), flow));
         true
     }
 
