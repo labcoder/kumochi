@@ -118,6 +118,47 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+fn host_controls(
+    floating: bool,
+    header: Header,
+    state: ViewState,
+    press: impl Fn(ViewPress) + 'static,
+) -> (impl IntoElement, impl IntoElement) {
+    let Header {
+        navigation,
+        admitted,
+        ..
+    } = header;
+    let action = settings_view::action_button(
+        Strings::english().get(if floating {
+            Text::BackToDock
+        } else {
+            Text::OpenAsWindow
+        }),
+        settings_view::Kind::Plain,
+        move || !admitted.get(),
+    )
+    .on_press(move || {
+        if admitted.get_untracked() {
+            let navigation = navigation.get_untracked();
+            state.navigation.set(navigation);
+            press(ViewPress::Move(navigation.tab()));
+        }
+    });
+    (
+        view()
+            .size(px(40.0))
+            .child(when(floating, crate::ui::kumo::view::header_face)),
+        view()
+            .flex_1()
+            .h_full()
+            .flex_row()
+            .items_center()
+            .child(view().flex_1().h_full().window_drag(floating))
+            .child(action),
+    )
+}
+
 impl Mount {
     pub(super) fn bodies(
         self,
@@ -192,22 +233,6 @@ impl Mount {
                     (accepts, move |input| connect(ViewPress::Connections(input))),
                 ))
         });
-        let action = settings_view::action_button(
-            Strings::english().get(if floating {
-                Text::BackToDock
-            } else {
-                Text::OpenAsWindow
-            }),
-            settings_view::Kind::Plain,
-            move || !admitted.get(),
-        )
-        .on_press(move || {
-            if admitted.get_untracked() {
-                let navigation = navigation.get_untracked();
-                state.navigation.set(navigation);
-                move_host(ViewPress::Move(navigation.tab()));
-            }
-        });
         view()
             .size_full()
             .flex_col()
@@ -218,18 +243,7 @@ impl Mount {
                 word,
                 move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
                 choose,
-                (
-                    view()
-                        .size(px(40.0))
-                        .child(when(floating, crate::ui::kumo::view::header_face)),
-                    view()
-                        .flex_1()
-                        .h_full()
-                        .flex_row()
-                        .items_center()
-                        .child(view().flex_1().h_full().window_drag(floating))
-                        .child(action),
-                ),
+                host_controls(floating, header, state, move_host),
             ))
             .child(
                 view()

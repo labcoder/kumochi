@@ -665,7 +665,7 @@ fn a_minimized_popout_without_its_binding_refuses_capture() {
             "late valid replies cannot grant"
         );
     }
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
