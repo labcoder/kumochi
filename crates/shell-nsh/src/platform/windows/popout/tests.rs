@@ -121,7 +121,7 @@ fn refuse_shortcut(popout: &Popout) {
     let active = ACTIVE.swap(41, Ordering::SeqCst);
     let live = request.current();
     popout.shortcut.replace(Some(request.clone()));
-    popout.finish_shortcut(&request, Some(Some(false)));
+    popout.finish_shortcut(&request, Some(false));
     ACTIVE.store(active, Ordering::SeqCst);
     REQUESTED.store(serial, Ordering::SeqCst);
     assert!(live, "only the native failure can retire this attempt");

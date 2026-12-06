@@ -1324,7 +1324,7 @@ impl Shell {
                 watch.changed.set();
                 self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
             }
-            if self.capture.stand() == Stand::Granted && !self.capture.has_published_capture(now) {
+            if self.capture.stand() == Stand::Granted {
                 self.capture.revoke();
             }
         }
@@ -1389,9 +1389,7 @@ impl Shell {
     pub(crate) fn apply(&mut self, event: LinkEvent) -> Option<Act> {
         // Capture bookkeeping runs before the event is handled: ask whether a new event needs it.
         match &event {
-            LinkEvent::State(_) if !self.capture.has_published_capture(Instant::now()) => {
-                self.capture.revoke();
-            }
+            LinkEvent::State(_) => self.capture.revoke(),
             LinkEvent::CaptureDone {
                 generation,
                 capture_for,

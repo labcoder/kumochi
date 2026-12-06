@@ -80,6 +80,7 @@ struct Published {
     input: CaptureFor,
     lapse: Option<LeaseGeneration>,
     until: Option<Instant>,
+    cancelled: bool,
 }
 
 impl fmt::Debug for Capture {
@@ -126,6 +127,10 @@ impl Capture {
         self.exclusion.matches(session, input)
             && self.exclusion.live(generation)
             && self.exclusion.deadline().is_some_and(|until| now < until)
+            && !self
+                .published
+                .as_ref()
+                .is_some_and(|capture| capture.cancelled)
     }
 
     /// The next ask for the UI thread, with the receipt its slot holds as it goes.
@@ -156,7 +161,7 @@ impl Capture {
         }
         // Once: a stale ask's loss ends a granted lease too, and a restore asked again can't loop.
         if reply == Reply::Lost && !std::mem::replace(&mut self.lost, true) {
-            self.exclusion.revoke();
+            self.revoke();
         }
     }
 
@@ -195,9 +200,14 @@ impl Capture {
         }
     }
 
-    /// Ends the lease: its restores are asked, or asked again.
+    /// Cancels a published capture without uncovering its windows. An unpublished lease
+    /// can restore immediately; a published one waits for completion or expiry.
     pub(crate) fn revoke(&mut self) {
-        self.exclusion.revoke();
+        if let Some(capture) = &mut self.published {
+            capture.cancelled = true;
+        } else {
+            self.exclusion.revoke();
+        }
     }
 
     /// The published lease that stopped protecting capture before its capture ended, once.
@@ -205,7 +215,7 @@ impl Capture {
         let capture = self.published.as_mut()?;
         let lapse = capture
             .lapse
-            .take_if(|lease| !self.exclusion.live(*lease))
+            .take_if(|lease| capture.cancelled || !self.exclusion.live(*lease))
             .map(|lease| (capture.session, lease));
         if capture.until.is_some_and(|until| now >= until) {
             self.published = None;
@@ -237,6 +247,7 @@ impl Capture {
                 .exclusion
                 .deadline()
                 .filter(|_| self.exclusion.matches(session, input) && self.exclusion.live(lease)),
+            cancelled: false,
         });
     }
 

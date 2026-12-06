@@ -213,11 +213,11 @@ impl Popout {
             move || Some(binding::restore_popout(|| native.current())),
             Some(Instant::now() + super::ANSWER),
             self.root,
-            move |receipt| this.finish_shortcut(&request, receipt),
+            move |receipt| this.finish_shortcut(&request, receipt.flatten()),
         );
     }
 
-    fn finish_shortcut(&self, request: &ShortcutRestore, receipt: Option<Option<bool>>) {
+    fn finish_shortcut(&self, request: &ShortcutRestore, receipt: Option<bool>) {
         let Some(request) = self
             .shortcut
             .borrow_mut()
@@ -225,7 +225,7 @@ impl Popout {
         else {
             return;
         };
-        let restored = receipt == Some(Some(true)) && request.current();
+        let restored = receipt == Some(true) && request.current();
         request.retired.store(true, Ordering::Release);
         if !restored {
             return;

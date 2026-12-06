@@ -283,8 +283,12 @@ impl Shell {
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
-        if matches!(event, Event::OpenWindow(_) | Event::BackToDock(_))
-            && self.capture.has_published_capture(now)
+        let asks_for_chat = matches!(
+            event,
+            Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+        );
+        if self.capture.has_published_capture(now)
+            && (asks_for_chat || matches!(event, Event::OpenWindow(_) | Event::BackToDock(_)))
         {
             return;
         }
@@ -293,10 +297,7 @@ impl Shell {
         if !peek.owns_input(event) {
             return;
         }
-        if matches!(
-            event,
-            Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
-        ) && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
+        if asks_for_chat && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
         {
             return;
         }

@@ -913,10 +913,10 @@ receipt. Every other slot answers that it has no window.
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Typing open and placement revoke the lease before requesting new surfaces. A pop-out or Back
-  refuses the handoff while a published capture can still take a frame, without removing the
-  existing exclusion. A matching capture end or the original lease deadline releases the fence:
-  before that deadline, a reconnect or a queued `ExclusionLapsed` is not proof of retirement.
+- Typing and host handoffs do not open a new surface while a published capture can still take a
+  frame. Invalidating its display, watch or link cancels the capture without restoring affinity
+  early. A matching capture end or the original lease deadline releases that protection; a queued
+  `ExclusionLapsed` or a reconnect is not proof of retirement.
 - The pop-out's pinned marker identifies the same HWND even while minimized. The exclusion
   adapter can read back affinity on that HWND; this does not prove uninterrupted exclusion
   through a real minimize and restore. Until that proof, image capture refuses while the pop-out
