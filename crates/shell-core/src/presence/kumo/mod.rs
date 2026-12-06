@@ -549,7 +549,7 @@ impl Presenter {
         if let Some(cap) = kumo_cap(rate, focus) {
             self.frames.frame(now, cap, refresh).is_some()
         } else {
-            self.frames.uncapped_frame(now);
+            self.frames.uncapped_frame(now, refresh);
             true
         }
     }

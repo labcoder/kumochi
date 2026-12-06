@@ -91,7 +91,8 @@ impl FrameLoop {
         self.pacer.frame(now, cap, refresh)
     }
 
-    pub(crate) fn uncapped_frame(&mut self, now: Instant) {
+    pub(crate) fn uncapped_frame(&mut self, now: Instant, refresh: Option<Duration>) {
+        self.pacer.observe_refresh(refresh);
         self.pacer.drawn_at(now);
     }
 
@@ -113,6 +114,12 @@ pub(crate) struct Pacer {
 }
 
 impl Pacer {
+    fn observe_refresh(&mut self, refresh: Option<Duration>) {
+        if self.refresh != refresh && hertz(refresh).is_some() {
+            self.refresh = refresh;
+        }
+    }
+
     fn drawn_at(&mut self, now: Instant) {
         self.last = Some(now);
         self.drawn = true;
@@ -131,9 +138,7 @@ impl Pacer {
         cap: MaxFrameRate,
         refresh: Option<Duration>,
     ) -> Option<f64> {
-        if hertz(refresh).is_some() {
-            self.refresh = refresh;
-        }
+        self.observe_refresh(refresh);
         let since = self
             .last
             .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));

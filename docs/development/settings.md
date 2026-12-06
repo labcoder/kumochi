@@ -575,7 +575,8 @@ the UI thread.
 ## NativeShell appearance
 
 NativeShell saves Look, Backdrop and Kumo frame rate independently and renders only confirmed
-settings. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
+saves. A pending group shows Saving and keeps the confirmed selection visible while its
+controls are disabled. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
 saving one choice leaves the rest of the file intact. The drawable backdrop can fall back to
 Solid and hide the control when blur is unavailable, without changing the saved choice.
 

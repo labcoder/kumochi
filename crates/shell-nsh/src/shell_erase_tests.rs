@@ -1007,6 +1007,7 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
             KumoRate::Uncapped
         ))]
     );
+    assert!(shell.screen.appearance_saving.kumo_rate);
     assert!(
         !shell
             .owed
@@ -1027,6 +1028,8 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
         view,
         answer: true,
     });
+    shell.erase_screen();
+    assert!(!shell.screen.appearance_saving.kumo_rate);
     assert_eq!(
         shell.owed.iter().find_map(|event| match event {
             Owed::Next(Next::Appearance(appearance)) => Some(appearance.kumo_rate),

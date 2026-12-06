@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
-use kumochi_shell_core::settings::AppearanceChange;
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
@@ -234,6 +234,7 @@ fn appearance_section(
                 (Look::Day, Text::AppearanceDay),
             ],
             move || appearance.saved.get().look,
+            |saving| saving.look,
             move |choice| look(AppearanceChange::Look(choice)),
         ))
         .child(when(
@@ -248,6 +249,7 @@ fn appearance_section(
                         (Backdrop::Solid, Text::AppearanceSolid),
                     ],
                     move || appearance.saved.get().backdrop,
+                    |saving| saving.backdrop,
                     move |choice| backdrop(AppearanceChange::Backdrop(choice)),
                 )
             },
@@ -260,6 +262,7 @@ fn appearance_section(
                 (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
             ],
             move || appearance.saved.get().kumo_rate,
+            |saving| saving.kumo_rate,
             move |choice| save(AppearanceChange::KumoRate(choice)),
         ))
         .child(when(
@@ -277,13 +280,27 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
     label: Text,
     choices: [(T, Text); N],
     selected: impl Fn() -> T + Copy + 'static,
+    pending: fn(AppearanceSaving) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let label = strings.get(label);
+    let saving = move || screen.with(|screen| pending(screen.appearance_saving));
+    let disabled = move || screen.with(|screen| screen.appearance_generation.is_none()) || saving();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(body(label.clone()))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+                .child(body(label.clone()))
+                .child(when(saving, move || {
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(muted(Strings::english().get(Text::SettingsSaving)))
+                })),
+        )
         .child(
             radio_group()
                 .accessibility_label(label)
@@ -291,8 +308,6 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                 .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                 .children(choices.into_iter().map(|(value, text)| {
                     let save = save.clone();
-                    let disabled =
-                        move || screen.with(|screen| screen.appearance_generation.is_none());
                     let checked = move || selected() == value;
                     radio()
                         .checked(checked)
@@ -303,20 +318,20 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .px(px(14.0))
                         .py(px(8.0))
                         .bg(move || {
-                            if disabled() {
-                                theme().muted
-                            } else if checked() {
+                            if checked() {
                                 theme().primary
+                            } else if disabled() {
+                                theme().muted
                             } else {
                                 theme().secondary
                             }
                         })
                         .child(
                             nsh_core::element::text(strings.get(text)).text_color(move || {
-                                if disabled() {
-                                    theme().muted_foreground
-                                } else if checked() {
+                                if checked() {
                                     theme().primary_foreground
+                                } else if disabled() {
+                                    theme().muted_foreground
                                 } else {
                                     theme().foreground
                                 }

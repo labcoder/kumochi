@@ -302,6 +302,33 @@ fn returning_to_balanced_counts_from_the_last_uncapped_frame() {
     }
 }
 
+#[test]
+fn returning_to_balanced_remembers_the_display_seen_while_uncapped() {
+    let start = Instant::now();
+    let mut p = Presenter::new(Mood::Working, 1);
+    assert!(p.admits(
+        KumoRate::Balanced,
+        Focus::Main,
+        start,
+        Some(Duration::from_nanos(16_666_667)),
+    ));
+    for (n, refresh) in [(1, Some(REFRESH)), (2, None), (3, None)] {
+        assert!(p.admits(
+            KumoRate::Uncapped,
+            Focus::Main,
+            start + REFRESH * n,
+            refresh,
+        ));
+    }
+    for (n, wanted) in [(4, false), (5, false), (6, true)] {
+        assert_eq!(
+            p.admits(KumoRate::Balanced, Focus::Main, start + REFRESH * n, None),
+            wanted,
+            "callback {n}"
+        );
+    }
+}
+
 type Picked = fn(&FrameState) -> Vec<f32>;
 
 /// The largest difference between two presentations' `picked` channels.
