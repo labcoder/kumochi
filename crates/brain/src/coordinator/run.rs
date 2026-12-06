@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{
-    DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, Work,
+    DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId, Work,
 };
 
 use super::gate::Response;
