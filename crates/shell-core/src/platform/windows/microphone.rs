@@ -19,10 +19,10 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::core::{GUID, HRESULT, Interface};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::platform::microphone::stream::{self, Stream};
+use crate::platform::microphone::stream::{self, Packet, Stream};
 use crate::platform::microphone::{
     CAPTURE_BUFFER, Finalization, Format, Generation, MicError, Mode, POLL, PacketBoundary,
-    PacketStatus, Packetizer, Running, Sample, copy_batch,
+    PacketStatus, Packetizer, Running, Sample,
 };
 
 pub(super) struct Apartment;
@@ -275,12 +275,7 @@ fn collect(
 ) -> Result<(), MicError> {
     live(token, session)?;
     source.check()?;
-    let mut raw = Zeroizing::new(vec![
-        0_u8;
-        MAX_MIC_SAMPLES
-            * usize::from(source.format.channels)
-            * source.format.bytes()
-    ]);
+    let mut raw = Zeroizing::new(vec![0_u8; MAX_MIC_SAMPLES * source.format.frame_bytes()]);
     live(token, session)?;
     boundary.started(Instant::now());
     source.started = true;
@@ -303,7 +298,7 @@ fn collect(
 }
 
 fn read(
-    source: &Source,
+    source: &mut Source,
     token: &Generation,
     session: &AtomicBool,
     output: &Sender<MicPcm>,
@@ -323,13 +318,36 @@ fn read(
             std::thread::park_timeout(POLL);
             continue;
         }
+        let packet = WasapiPacket::acquire(&mut source.input, source.format)?;
+        let copied =
+            stream::copy_packet(token, session, boundary, source.format, packet, raw, now)?;
+        // The gate and session are still read per frame; only the deadline clock is per copy.
+        let copied_at = Instant::now();
+        for frame in raw[..copied].chunks_exact(source.format.frame_bytes()) {
+            token.mode(session, copied_at)?;
+            packets.push(source.format.mono(frame)?, output)?;
+        }
+        raw[..copied].zeroize();
+    }
+}
+
+struct WasapiPacket<'a> {
+    input: &'a mut IAudioCaptureClient,
+    data: *mut u8,
+    format: Format,
+    status: PacketStatus,
+    silent: bool,
+}
+
+impl<'a> WasapiPacket<'a> {
+    fn acquire(input: &'a mut IAudioCaptureClient, format: Format) -> Result<Self, MicError> {
         let mut data = std::ptr::null_mut();
         let mut frames = 0;
         let mut flags = 0;
         let mut position = 0;
         let mut captured_qpc_100ns = 0;
-        let vtable = source.input.vtable();
-        let interface = source.input.as_raw();
+        let vtable = input.vtable();
+        let interface = input.as_raw();
         // SAFETY: outputs outlive the call; raw HRESULT avoids allocating COM errors while borrowing audio.
         let acquired = unsafe {
             (vtable.GetBuffer)(
@@ -344,64 +362,51 @@ fn read(
         if acquired.is_err() {
             return Err(MicError::Unavailable);
         }
-        let bytes = usize::try_from(frames).ok().and_then(|n| {
-            n.checked_mul(usize::from(source.format.channels) * source.format.bytes())
-        });
-        let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0.cast_unsigned() != 0;
-        let status = PacketStatus {
-            frames,
-            position,
-            captured_at: captured_qpc_100ns,
-            discontinuity: flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0.cast_unsigned() != 0,
-            timestamp_error: flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0.cast_unsigned() != 0,
-        };
-        let allowed = boundary.packet(token.capture_cutoff(session), status);
-        let copied = match bytes {
-            Some(n) if n <= raw.len() && allowed == Ok(true) && (silent || !data.is_null()) => {
-                let borrowed = if silent {
-                    None
-                } else {
-                    // SAFETY: WASAPI owns at least frames * block_align readable bytes until ReleaseBuffer.
-                    Some(unsafe { std::slice::from_raw_parts(data, n) })
-                };
-                copy_batch(
-                    &mut raw[..n],
-                    borrowed,
-                    if source.format.sample == Sample::U8 {
-                        128
-                    } else {
-                        0
-                    },
-                    || token.collecting(session),
-                    #[cfg(any(test, feature = "test-support"))]
-                    || {},
-                )
-            }
-            _ => 0,
-        };
+        Ok(Self {
+            input,
+            data,
+            format,
+            status: PacketStatus {
+                frames,
+                position,
+                captured_at: captured_qpc_100ns,
+                discontinuity: flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0.cast_unsigned()
+                    != 0,
+                timestamp_error: flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0.cast_unsigned() != 0,
+            },
+            silent: flags & AUDCLNT_BUFFERFLAGS_SILENT.0.cast_unsigned() != 0,
+        })
+    }
+}
+
+impl Packet for WasapiPacket<'_> {
+    fn status(&self) -> PacketStatus {
+        self.status
+    }
+
+    fn samples(&self) -> Result<Option<&[u8]>, MicError> {
+        if self.silent {
+            return Ok(None);
+        }
+        let frames = usize::try_from(self.status.frames).map_err(|_| MicError::Overflow)?;
+        if frames > MAX_MIC_SAMPLES || self.data.is_null() {
+            return Err(MicError::Overflow);
+        }
+        // SAFETY: WASAPI owns frames * block_align readable bytes until this packet is released.
+        let data =
+            unsafe { std::slice::from_raw_parts(self.data, frames * self.format.frame_bytes()) };
+        Ok(Some(data))
+    }
+
+    fn release(self) -> Result<(), MicError> {
+        let vtable = self.input.vtable();
+        let interface = self.input.as_raw();
         // SAFETY: balances the one successful GetBuffer; no borrowed slice survives this call.
-        let released = unsafe { (vtable.ReleaseBuffer)(interface, frames) };
+        let released = unsafe { (vtable.ReleaseBuffer)(interface, self.status.frames) };
         if released.is_err() {
             return Err(teardown_error(released));
         }
-        let allowed = allowed?;
-        if bytes.is_none_or(|n| n > raw.len())
-            || allowed && frames != 0 && !silent && data.is_null()
-        {
-            return Err(MicError::Overflow);
-        }
-        if copied != 0 {
-            boundary.kept(status, now);
-        }
-        // The gate and session are still read per frame; only the deadline clock is per copy.
-        let copied_at = Instant::now();
-        for frame in
-            raw[..copied].chunks_exact(source.format.bytes() * usize::from(source.format.channels))
-        {
-            token.mode(session, copied_at)?;
-            packets.push(source.format.mono(frame)?, output)?;
-        }
-        raw[..copied].zeroize();
+        Ok(())
     }
 }
 
