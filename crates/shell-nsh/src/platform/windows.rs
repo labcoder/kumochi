@@ -44,6 +44,7 @@ mod dock_view;
 mod fullscreen;
 mod keys;
 pub(super) mod shortcut;
+mod surface_view;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
