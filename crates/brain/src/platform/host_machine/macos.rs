@@ -25,8 +25,6 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
     let authority_parent = authority_path.parent()?.to_path_buf();
     let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
     let authority_name = authority_path.file_name()?.to_os_string();
-    // No descriptor to the authority: closing one would release SQLite's POSIX locks on it.
-    let authority = admitted(authority_chain.last()?, &authority_name)?;
     let directory_path = root.join(HOST_ANCHOR_DIR);
     let directory_chain = if access == Access::Ordinary {
         create_private_dir(root, &directory_path)
@@ -35,7 +33,6 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
     }
     .ok()?;
     let held = Held {
-        authority,
         authority_parent,
         authority_name,
         authority_chain,
@@ -62,8 +59,8 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
     })
 }
 
+/// Holds no descriptor to the authority: closing one would release SQLite's POSIX locks on it.
 pub(super) struct Held {
-    authority: Stat,
     authority_parent: PathBuf,
     authority_name: std::ffi::OsString,
     authority_chain: Vec<File>,
@@ -86,15 +83,6 @@ impl Held {
             }
         }
         let authority = admitted(parent, &self.authority_name)?;
-        if (authority.st_dev, authority.st_ino, birth(&authority))
-            != (
-                self.authority.st_dev,
-                self.authority.st_ino,
-                birth(&self.authority),
-            )
-        {
-            return None;
-        }
         // Both chains are held on the volume of the root storage admitted.
         let mut hash = Sha256::new_with_prefix(b"kumochi/profile-custody/macos/v1\0");
         hash.update(volume_uuid(directory)?);

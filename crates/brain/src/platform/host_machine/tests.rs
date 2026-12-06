@@ -306,6 +306,9 @@ mod publication {
                 None,
                 "a moved folder proves nothing"
             );
+            kumochi_storage::create_private_dir(root, &directory).expect("a new folder");
+            assert_eq!(first.cleanup_custody(), None, "a new folder proves nothing");
+            fs::remove_dir(&directory).expect("remove the new folder");
             fs::rename(root.join("aside"), &directory).expect("put the folder back");
             assert_eq!(first.cleanup_custody(), Some(first.custody()));
             fs::rename(authority, authority.with_file_name("moved"))
