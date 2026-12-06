@@ -4222,7 +4222,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
@@ -4903,7 +4903,7 @@ mod tests {
     }
 
     /// Held by a test that registers a font, which starts every retained layout again.
-    pub(super) static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn registered_fonts_lay_out() {

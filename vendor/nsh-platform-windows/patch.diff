@@ -1466,7 +1466,7 @@ index a7d8d35c09..2a70c858d0 100644
          let _ = CloseClipboard();
          ok
 diff --git a/src/text.rs b/src/text.rs
-index 89ceede..925b455 100644
+index 89ceede..55a8da5 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -95,6 +95,10 @@ use crate::{
@@ -2084,6 +2084,15 @@ index 89ceede..925b455 100644
              }
          }
          VK_A if ctrl => {
+@@ -4058,7 +4222,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+ }
+ 
+ #[cfg(test)]
+-mod tests {
++pub(crate) mod tests {
+     use super::*;
+ 
+     fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
 @@ -4220,7 +4384,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
@@ -2098,7 +2107,7 @@ index 89ceede..925b455 100644
      }
  
 +    /// Held by a test that registers a font, which starts every retained layout again.
-+    pub(super) static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
++    pub(crate) static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 +
      #[test]
      fn registered_fonts_lay_out() {
@@ -2983,6 +2992,20 @@ index 0000000..c168267
 +        compare(&engine, &text, &prepared, width);
 +    }
 +}
+diff --git a/src/text_input.rs b/src/text_input.rs
+index a4734bb..6f23735 100644
+--- a/src/text_input.rs
++++ b/src/text_input.rs
+@@ -4375,6 +4375,9 @@ mod tests {
+     fn registered_font_resolves_and_renders_after_input_creation() {
+         use nsh_core::TextEngine;
+ 
++        let _fonts = crate::text::tests::REGISTERING
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
+         let surface = Surface::new(Default::default());
+         let (view, input, cfg) =
+             make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
 diff --git a/src/window.rs b/src/window.rs
 index 245fd192b95a..ed163555b56e 100644
 --- a/src/window.rs
