@@ -52,6 +52,7 @@ fn settings(generation: u64, alias: &str) -> LinkEvent {
             dock_position: DockPosition::Center,
             show_in_taskbar: false,
             talk_back: false,
+            microphone: None,
             stt_unload: SttUnload::Kept,
             hold_to_talk: DEFAULT_HOLD_TO_TALK,
             screen_holds: DEFAULT_SCREEN_HOLDS,
