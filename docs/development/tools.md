@@ -207,7 +207,12 @@ One malformed shape is read anyway, because Haiku sends it often: `records` as a
 holding the array followed by exactly one stray `}`. The complete path reads that string as the
 array it holds; the streamed path stops tokenizing at the opening quote and reads the whole
 arguments once they are ready, so such a call draws only after its arguments close. Any other
-string, a second stray character or another member stays `malformed drawing at byte N`.
+string, a second stray character or another member stays `malformed drawing at byte N`. Both
+paths read only the opening `{"records":"` spelled out, with whitespace allowed between its
+tokens (`dispatch::opens_string_records`), so an escaped key such as `"\u0072ecords"` stays
+malformed on both. A quoted call still counts toward the 16 KiB argument cap while it streams:
+one byte over ends it as `drawing exceeds byte limit`, and a stop before its arguments close
+draws nothing.
 An empty array with text after it still fails as `scene.BeforeBegin`. A call
 interrupted before its records ran ends as interrupted, never as complete.
 
