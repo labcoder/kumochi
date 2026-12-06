@@ -57,6 +57,10 @@ pub enum PresenceError {
     #[cfg(windows)]
     #[error("Windows refused to activate the window")]
     Activate,
+    /// Windows did not read back the requested capture affinity.
+    #[cfg(windows)]
+    #[error("the window's display affinity was not applied")]
+    AffinityNotApplied,
     /// The hit mask was empty, couldn't be allocated, or was smaller than the proxy.
     #[cfg(windows)]
     #[error("the hit mask doesn't fit the proxy")]
@@ -97,6 +101,7 @@ impl From<kumochi_shell_core::platform::presence::WindowError> for PresenceError
             WindowError::MaskSize => Self::MaskSize,
             WindowError::Tray => Self::Tray,
             WindowError::Activate => Self::Activate,
+            WindowError::AffinityNotApplied => Self::AffinityNotApplied,
             WindowError::Os(error) => Self::Os(error),
         }
     }
