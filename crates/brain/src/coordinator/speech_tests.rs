@@ -1,6 +1,8 @@
 //! A spoken run through the coordinator: draining to `Done`, the stall timer, revokes and the
 //! quiet barrier.
 
+use std::collections::BTreeSet;
+
 use kumochi_protocol::message::{
     ControlToShell, Cursor, DataToShell, Narration, OutputGeneration, Phase, RunId, SegmentId,
     SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, StepRef,
@@ -124,6 +126,205 @@ pub(super) fn queued() -> Coordinator {
     .unwrap();
     admit(&mut core, R);
     core
+}
+
+fn reply_frames(effects: Vec<Effect>) -> Vec<DataToShell> {
+    effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(
+                frame @ (DataToShell::AssistantText { .. }
+                | DataToShell::ReplySpeech { .. }
+                | DataToShell::ReplySegment { .. }
+                | DataToShell::SegmentQueued { .. }),
+            ) => Some(frame),
+            _ => None,
+        })
+        .collect()
+}
+
+const START_HINT: DataToShell = DataToShell::ReplySpeech {
+    run: R,
+    spoken: true,
+};
+const STOP_HINT: DataToShell = DataToShell::ReplySpeech {
+    run: R,
+    spoken: false,
+};
+
+fn range_hint(segment: u32, text_end: u32) -> DataToShell {
+    DataToShell::ReplySegment {
+        run: R,
+        segment: SegmentId(segment),
+        text_end,
+    }
+}
+
+#[test]
+fn speech_hints_order_multibyte_text_and_a_held_paragraph_before_its_segment() {
+    let mut core = queued();
+    let first = reply_frames(say(&mut core, "Élan. "));
+    assert_eq!(
+        first,
+        [
+            START_HINT,
+            DataToShell::AssistantText {
+                run: R,
+                delta: "Élan. ".into()
+            },
+            range_hint(0, 6),
+            DataToShell::SegmentQueued {
+                run: R,
+                segment: SegmentId(0),
+                step: None,
+                start: kumochi_protocol::message::SegmentStart::Plain,
+                output_generation: OutputGeneration(1),
+            },
+        ],
+    );
+    core.handle(engine(super::engine_key(&core, R), TurnEvent::TextClosed))
+        .unwrap();
+    core.current(R).unwrap().held.push_back(Vec::new());
+    assert_eq!(reply_frames(say(&mut core, "Après.\n")), []);
+    assert_eq!(
+        core.current(R).unwrap().held.pop_front().unwrap(),
+        [
+            DataToShell::AssistantText {
+                run: R,
+                delta: "\n\nAprès.\n".into()
+            },
+            range_hint(1, 16),
+            DataToShell::SegmentQueued {
+                run: R,
+                segment: SegmentId(1),
+                step: None,
+                start: kumochi_protocol::message::SegmentStart::Plain,
+                output_generation: OutputGeneration(1),
+            },
+        ],
+    );
+}
+
+#[test]
+fn run_synthesis_failure_ends_hints_without_dropping_the_audio_final() {
+    let mut core = queued();
+    say(&mut core, "First. ");
+    core.handle(tts(Synthesized::Audio(vec![3; 5]))).unwrap();
+    let effects = core.handle(tts(Synthesized::Failed { run: true })).unwrap();
+    assert!(effects.contains(&pcm(1, 0, Some(5))));
+    assert_eq!(reply_frames(effects), [STOP_HINT]);
+    assert_eq!(
+        reply_frames(say(&mut core, "Later. ")),
+        [DataToShell::AssistantText {
+            run: R,
+            delta: "Later. ".into()
+        }],
+    );
+}
+
+#[test]
+fn reaching_the_segment_cap_ends_hints_after_the_last_queued_range() {
+    let mut core = queued();
+    let body = "Hi. ".repeat(256);
+    let frames = reply_frames(say(&mut core, &body));
+    assert_eq!(frames.len(), 515);
+    assert_eq!(frames[0], START_HINT);
+    assert_eq!(
+        frames[1],
+        DataToShell::AssistantText {
+            run: R,
+            delta: body.into()
+        }
+    );
+    assert_eq!(frames[512], range_hint(255, 1023));
+    assert_eq!(frames[514], STOP_HINT);
+    assert_eq!(
+        reply_frames(say(&mut core, "Hi. ")),
+        [DataToShell::AssistantText {
+            run: R,
+            delta: "Hi. ".into()
+        }],
+    );
+}
+
+#[test]
+fn a_withdrawn_delivered_prefix_keeps_live_ranges_but_not_the_stored_heard_point() {
+    for delivered in [false, true] {
+        let mut core = queued();
+        let prefix = "A long older answer.";
+        let key = super::engine_key(&core, R);
+        if delivered {
+            say(&mut core, prefix);
+            core.handle(engine(key, TurnEvent::TextClosed)).unwrap();
+        } else {
+            core.current(R).unwrap().unstored.accept(prefix);
+        }
+        let mut effects = Vec::new();
+        let none = BTreeSet::new();
+        core.rebuild(key, &none, &none, &mut effects);
+        let build = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+                _ => None,
+            })
+            .expect("retry build");
+        core.handle(super::built(R, build.attempt, &[T])).unwrap();
+
+        let segment = u32::from(delivered);
+        let frames = reply_frames(say(&mut core, "Néw. "));
+        assert!(frames.contains(&range_hint(segment, if delivered { 27 } else { 5 })));
+        if delivered {
+            core.handle(tts(Synthesized::Done)).unwrap();
+            core.handle(Input::SpeechRetired(SpeechRetirement {
+                run: R,
+                output: OutputGeneration(1),
+                segment: SEG,
+                retired: 0,
+                heard: 0,
+                final_segment: true,
+            }))
+            .unwrap();
+        }
+        for made in [Synthesized::Audio(vec![3; 5]), Synthesized::Done] {
+            core.handle(Input::Tts {
+                run: R,
+                segment: SegmentId(segment),
+                made,
+            })
+            .unwrap();
+        }
+        core.handle(Input::SpeechRetired(SpeechRetirement {
+            run: R,
+            output: OutputGeneration(1),
+            segment: SegmentId(segment),
+            retired: 5,
+            heard: 5,
+            final_segment: true,
+        }))
+        .unwrap();
+        let finished = finish(&mut core);
+        assert_eq!(
+            finished.iter().find_map(|effect| match effect {
+                Effect::Store(StoreOp::EndRun {
+                    text: Some(text), ..
+                }) => Some(&**text),
+                _ => None,
+            }),
+            Some(if delivered { "\n\nNéw. " } else { "Néw. " }),
+            "delivered={delivered}: {finished:?}",
+        );
+        let settled = core.handle(Input::RunStored { run: R }).unwrap();
+        let writes: Vec<_> = settled
+            .into_iter()
+            .filter(|effect| matches!(effect, Effect::Store(StoreOp::Heard { .. })))
+            .collect();
+        if delivered {
+            assert_eq!(writes, []);
+        } else {
+            assert_eq!(writes, [heard(5, 5)]);
+        }
+    }
 }
 
 fn queue_drawing(core: &mut Coordinator, index: u32) {

@@ -1427,6 +1427,8 @@ impl Runs {
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. }
             | DataToShell::Work { .. }
+            | DataToShell::ReplySpeech { .. }
+            | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
@@ -1505,6 +1507,8 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
     match message {
         DataToShell::AssistantText { run, .. }
         | DataToShell::Work { run, .. }
+        | DataToShell::ReplySpeech { run, .. }
+        | DataToShell::ReplySegment { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }
         | DataToShell::SegmentQueued { run, .. } => Some(*run),

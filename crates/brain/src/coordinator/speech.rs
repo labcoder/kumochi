@@ -335,29 +335,125 @@ pub(super) fn narration(run: &Run, kind: &'static str, segment: Option<SegmentId
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) enum Hints {
+    #[default]
+    BeforeText,
+    Open(u32),
+    Off,
+}
+
+pub(super) fn first_reply_text(run: &mut Run, effects: &mut Vec<Effect>) {
+    if !matches!(run.progress.speech_hints, Hints::BeforeText) {
+        return;
+    }
+    if run
+        .reply
+        .as_ref()
+        .is_some_and(Reply::announces_reply_ranges)
+    {
+        run.progress.speech_hints = Hints::Open(0);
+        carry_data(
+            run,
+            DataToShell::ReplySpeech {
+                run: run.id,
+                spoken: true,
+            },
+            effects,
+        );
+    } else {
+        run.progress.speech_hints = Hints::Off;
+    }
+}
+
+fn stop_hints(run: &mut Run, effects: &mut Vec<Effect>) {
+    if matches!(
+        std::mem::replace(&mut run.progress.speech_hints, Hints::Off),
+        Hints::Open(_)
+    ) {
+        carry_data(
+            run,
+            DataToShell::ReplySpeech {
+                run: run.id,
+                spoken: false,
+            },
+            effects,
+        );
+    }
+}
+
+fn segment_hint(run: &mut Run, segment: SegmentId, effects: &mut Vec<Effect>) {
+    let Hints::Open(previous) = run.progress.speech_hints else {
+        return;
+    };
+    if let Some(end) = run
+        .reply
+        .as_ref()
+        .and_then(|reply| reply.reply_end(segment))
+        && let Ok(text_end) = u32::try_from(end)
+        && previous < text_end
+        && end <= run.progress.delivered_bytes
+    {
+        run.progress.speech_hints = Hints::Open(text_end);
+        carry_data(
+            run,
+            DataToShell::ReplySegment {
+                run: run.id,
+                segment,
+                text_end,
+            },
+            effects,
+        );
+    } else {
+        stop_hints(run, effects);
+    }
+}
+
+fn carry_data(run: &mut Run, frame: DataToShell, effects: &mut Vec<Effect>) {
+    if let Some(behind) = run.held.back_mut() {
+        behind.push(frame);
+    } else {
+        effects.push(Effect::Data(frame));
+    }
+}
+
 /// Carries out a run's speech. Frames for the shell wait behind a pending step like the run's
 /// text, so the shell sees them in the engine's order.
 pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) {
     let id = run.id;
     let rate = run.reply.as_ref().map_or(0, Reply::rate);
     for speech in out {
-        if let Speech::Speak { segment, .. } = &speech {
-            narration(run, "sentence", Some(*segment));
+        match &speech {
+            Speech::Queued {
+                segment,
+                step: None,
+                ..
+            } => segment_hint(run, *segment, effects),
+            Speech::Speak { segment, .. } => narration(run, "sentence", Some(*segment)),
+            Speech::Revoke { .. } => stop_hints(run, effects),
+            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            Speech::Pcm(pcm) => {
+                if let (Some(samples), Some(receipt)) = (
+                    pcm.last,
+                    crate::connections::model::text_observation::Observation::drawing(),
+                ) {
+                    receipt.mark_speech(id, pcm.segment, samples, rate);
+                }
+            }
+            _ => {}
         }
-        #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
-        if let Speech::Pcm(pcm) = &speech
-            && let (Some(samples), Some(receipt)) = (
-                pcm.last,
-                crate::connections::model::text_observation::Observation::drawing(),
-            )
-        {
-            receipt.mark_speech(id, pcm.segment, samples, rate);
+        match speech_effect(id, rate, speech, effects) {
+            Effect::Data(frame) => carry_data(run, frame, effects),
+            effect => effects.push(effect),
         }
-        let effect = speech_effect(id, rate, speech, effects);
-        match (effect, run.held.back_mut()) {
-            (Effect::Data(frame), Some(behind)) => behind.push(frame),
-            (effect, _) => effects.push(effect),
-        }
+    }
+    if matches!(run.progress.speech_hints, Hints::Open(_))
+        && !run
+            .reply
+            .as_ref()
+            .is_some_and(Reply::announces_reply_ranges)
+    {
+        stop_hints(run, effects);
     }
 }
 

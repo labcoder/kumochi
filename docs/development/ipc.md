@@ -769,6 +769,22 @@ it observed. The pipe accounts for work bytes normally; GPUI credits work and dr
 History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
 control bootstrap, and add nothing to the pipe tap's recorded payloads.
 
+### Reply speech hints
+
+On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken
+reply. `ReplySegment { run, segment, text_end }` precedes that plain segment's `SegmentQueued`
+on the same credited FIFO, after the text it covers. `text_end` is an exclusive byte offset in
+the delivered `AssistantText`, including paragraph breaks and text released after a drawing.
+Speech for a drawing that is not in the reply has no range hint.
+
+`ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
+speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
+run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
+for it. Audio ingress does not read these display hints. The current shell credits and ignores
+them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
+advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
+control bootstrap are unchanged.
+
 ## Thread ops
 
 The ordered store writer publishes one standing task mark, with Needs you ahead of
