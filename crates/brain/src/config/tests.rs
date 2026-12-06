@@ -1597,7 +1597,7 @@ fn completed_onboarding_steps_only_move_forward_and_the_finish_clears_them() {
         SettingsOp::CompleteOnboardingStep(OnboardingStep::YourName),
     );
     assert_eq!(config.view().onboarding_from, OnboardingStep::Accounts);
-    for done in [OnboardingStep::Welcome, OnboardingStep::Shortcut] {
+    for done in [OnboardingStep::Welcome, OnboardingStep::Language] {
         apply(&mut config, SettingsOp::CompleteOnboardingStep(done));
         assert_eq!(
             config.view().onboarding_from,
@@ -1622,6 +1622,43 @@ fn completed_onboarding_steps_only_move_forward_and_the_finish_clears_them() {
             .onboarding_from,
         OnboardingStep::Welcome
     );
+}
+
+#[test]
+fn native_welcome_reopens_at_greeting_and_ready_without_finishing() {
+    let scratch = Scratch::new("config-native-welcome");
+    let fresh = dir(&scratch);
+    let path = fresh.join(CONFIG_FILE);
+    let mut config = Config::load(Some(fresh.clone()), ThreadId(1));
+    for (completed, resumes, value) in [
+        (
+            OnboardingStep::Language,
+            OnboardingStep::Greeting,
+            "greeting",
+        ),
+        (
+            OnboardingStep::Greeting,
+            OnboardingStep::YourName,
+            "your_name",
+        ),
+        (
+            OnboardingStep::YourName,
+            OnboardingStep::Accounts,
+            "accounts",
+        ),
+        (
+            OnboardingStep::Accounts,
+            OnboardingStep::Shortcut,
+            "shortcut",
+        ),
+        (OnboardingStep::Shortcut, OnboardingStep::Ready, "ready"),
+    ] {
+        apply(&mut config, SettingsOp::CompleteOnboardingStep(completed));
+        assert_eq!(saved(&path)["onboarding_from"].as_str(), Some(value));
+        config = Config::load(Some(fresh.clone()), ThreadId(1));
+        assert_eq!(config.view().onboarding_from, resumes);
+        assert!(!config.view().onboarded, "progress does not finish");
+    }
 }
 
 #[test]

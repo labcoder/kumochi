@@ -27,6 +27,12 @@ pub(super) struct Mount {
     consent: Signal<Option<Consent>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Settings,
+    Welcome,
+}
+
 impl Mount {
     pub(super) fn new(active: impl Fn() -> bool + 'static, send: impl Fn(Input) + 'static) -> Self {
         let visit = signal(None::<Visit>);
@@ -52,22 +58,31 @@ impl Mount {
         settings: Settings,
         active: impl Fn() -> bool + Copy + 'static,
         send: impl Fn(Input) + Clone + 'static,
+        mode: Mode,
     ) -> impl IntoElement {
         let strings = Strings::english();
+        let manage = mode == Mode::Settings;
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-            .child(heading(
-                strings.get(Text::Connections),
-                Size::TextTitle,
-                Size::LeadingTitle,
-            ))
+            .children(manage.then(|| {
+                heading(
+                    strings.get(Text::Connections),
+                    Size::TextTitle,
+                    Size::LeadingTitle,
+                )
+            }))
             .children((0..4).map(|index| {
                 let row = computed(move || settings.connections.with(|p| p.rows[index].clone()));
                 let send = send.clone();
                 dynamic(move || {
                     let send = send.clone();
                     let rendered = self.visit.get();
-                    provider_row(row.get(), move |provider, action: Action| {
+                    let mut row = row.get();
+                    if !manage {
+                        row.actions
+                            .retain(|action| action.kind() != ActionKind::Disconnect);
+                    }
+                    provider_row(row, move |provider, action: Action| {
                         if active()
                             && let Some(visit) = &rendered
                             && self.visit.get_untracked().as_ref() == Some(visit)

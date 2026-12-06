@@ -104,7 +104,7 @@ impl Component for App {
                     shell.native(NativeEvent::Erase(press), now.get());
                     publish(&mut shell, settings, now.get());
                 },
-                |_, _, _| {},
+                |_, _, _, _| {},
                 || {},
                 |_| {},
             ))
@@ -440,5 +440,40 @@ fn connections_mount_rejects_a_press_from_a_replaced_visit_even_if_the_row_is_cu
     assert_eq!(
         controls.try_recv(),
         Ok(ControlToBrain::GitHub(GitHubOp::SignOut))
+    );
+}
+
+#[test]
+fn welcome_connections_cannot_confirm_disconnect_even_with_a_current_action() {
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.show(Page::Welcome(
+        kumochi_shell_core::onboarding::Welcome::Connect,
+    ));
+    shell.apply(listed());
+    let now = Instant::now();
+    let host = Host::Welcome(shell.window);
+    let visit = Visit::default();
+    shell.connections_input(host, Input::Enter(visit.clone()), now);
+    let row = &shell.connections.model.rows(now)[3];
+    let action = |kind| {
+        row.actions
+            .iter()
+            .find(|action| action.kind() == kind)
+            .expect("fixture action")
+            .clone()
+    };
+    shell.connections_input(
+        host,
+        Input::ConfirmDisconnect(visit.clone(), action(ActionKind::Disconnect)),
+        now,
+    );
+    assert!(controls.is_empty(), "Welcome cannot disconnect");
+    shell.connections_input(host, Input::Press(visit, action(ActionKind::Check)), now);
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::GitHub(GitHubOp::RefreshRepos))
     );
 }
