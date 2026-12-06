@@ -19,11 +19,31 @@ struct Append {
     style: ResolvedTextStyle,
     generation: u64,
     prefix: Option<Prefix>,
+    /// Tail lines below which no cut is tried, after one failed its check.
+    wait: usize,
     tail: OnceCell<NativePrepared>,
-    next: RefCell<Option<Prefix>>,
+    next: RefCell<Option<Next>>,
 }
 
-#[derive(Clone)]
+/// What a layout of this preparation leaves for the next one in its chain.
+enum Next {
+    Settled(Settled),
+    /// A cut failed its check: try again once the tail has this many lines.
+    Wait(usize),
+}
+
+/// Lines a cut settled, to extend the prefix of `from` bytes they were laid out after.
+struct Settled {
+    from: usize,
+    constraint: Points,
+    bytes: usize,
+    utf16: u32,
+    width: Points,
+    height: Points,
+    runs: Vec<Arc<Run>>,
+    lines: Vec<Line>,
+}
+
 struct Prefix {
     constraint: Points,
     bytes: usize,
@@ -79,10 +99,14 @@ impl Prepared {
                     .starts_with(&old.text.text.as_bytes()[..old.body])
         });
         let start = previous.as_ref().map_or(0, |old| old.body);
-        if !text.text[start..body].chars().all(simple_ltr) {
+        if !text.text[start..body].chars().all(retainable) {
             return fallback();
         }
-        let prefix = previous.and_then(|old| old.next.into_inner().or(old.prefix));
+        let (prefix, wait) = previous.map_or((None, 0), |old| match old.next.into_inner() {
+            Some(Next::Settled(settled)) => (settled.onto(old.prefix), 0),
+            Some(Next::Wait(lines)) => (old.prefix, lines),
+            None => (old.prefix, old.wait),
+        });
         Self {
             native: OnceCell::new(),
             append: Some(Append {
@@ -91,6 +115,7 @@ impl Prepared {
                 style,
                 generation,
                 prefix,
+                wait,
                 tail: OnceCell::new(),
                 next: RefCell::new(None),
             }),
@@ -185,18 +210,6 @@ impl Prefix {
         }
     }
 
-    fn add_lines(&mut self, suffix: &WinLayout, count: usize) {
-        let base = self.runs.len();
-        let end = suffix.lines[count - 1].runs.end;
-        self.runs.extend(suffix.runs[..end].iter().cloned());
-        self.lines
-            .extend(suffix.lines[..count].iter().cloned().map(|mut line| {
-                line.runs.start += base;
-                line.runs.end += base;
-                line
-            }));
-    }
-
     fn join(&self, suffix: &mut WinLayout) {
         let mut runs = Vec::with_capacity(self.runs.len() + suffix.runs.len());
         let mut lines = Vec::with_capacity(self.lines.len() + suffix.lines.len());
@@ -252,25 +265,52 @@ fn eligible(
     Some((body.len(), style))
 }
 
-fn simple_ltr(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || matches!(
-            c,
-            ' ' | '\n'
-                | '.'
-                | ','
-                | '!'
-                | '?'
-                | ':'
-                | ';'
-                | '\''
-                | '-'
-                | '\u{2018}'
-                | '\u{2019}'
-                | '\u{201C}'
-                | '\u{201D}'
-        )
-        || (matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}') && c.is_alphabetic())
+/// Whether `c` keeps a retained piece's assumptions: a left-to-right paragraph, and no
+/// attachment mark in the body. Shaping and breaking at a cut are checked where it is made.
+fn retainable(c: char) -> bool {
+    !matches!(
+        c,
+        '\u{0590}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | ATTACHMENT_CHAR
+    )
+}
+
+impl Settled {
+    fn onto(self, prefix: Option<Prefix>) -> Option<Prefix> {
+        let mut prefix = match prefix {
+            Some(p) if p.bytes == self.from && p.constraint == self.constraint => p,
+            p if self.from != 0 => return p,
+            _ => Prefix {
+                constraint: self.constraint,
+                bytes: 0,
+                utf16: 0,
+                width: px(0.0),
+                height: px(0.0),
+                runs: Vec::new(),
+                lines: Vec::new(),
+            },
+        };
+        let base = prefix.runs.len();
+        prefix.runs.extend(self.runs);
+        prefix.lines.extend(self.lines.into_iter().map(|mut line| {
+            line.runs.start += base;
+            line.runs.end += base;
+            line
+        }));
+        prefix.width = prefix.width.max(self.width);
+        prefix.height = self.height;
+        prefix.bytes += self.bytes;
+        prefix.utf16 += self.utf16;
+        Some(prefix)
+    }
 }
 
 impl Append {
@@ -301,10 +341,13 @@ impl Append {
         prefix: Option<&Prefix>,
         width: Points,
     ) {
+        if self.next.borrow().is_some() {
+            return;
+        }
         let lines = native.lines.borrow();
         // Avoid typesetting stable segments more frequently than every four lines, and
         // leave two lines of lookahead to keep the unfinished word and its wrap in the tail.
-        if lines.len() < 6 || lines.len() != suffix.lines.len() {
+        if lines.len() < self.wait.max(6) || lines.len() != suffix.lines.len() {
             return;
         }
         let mut end: u32 = lines.iter().take(lines.len() - 2).map(|l| l.length).sum();
@@ -353,28 +396,25 @@ impl Append {
                                 && a.newlineLength == b.newlineLength
                         })
                     {
-                        let split = &suffix.lines[count].info;
-                        let mut next = prefix.cloned().unwrap_or_else(|| Prefix {
+                        self.next.replace(Some(Next::Settled(Settled {
+                            from: start,
                             constraint: width,
-                            bytes: 0,
-                            utf16: 0,
-                            width: px(0.0),
-                            height: px(0.0),
-                            runs: Vec::new(),
-                            lines: Vec::new(),
-                        });
-                        next.add_lines(suffix, count);
-                        next.width = next.width.max(size.width);
-                        next.height = split.y;
-                        next.bytes += delta;
-                        next.utf16 += end;
-                        self.next.replace(Some(next));
+                            bytes: delta,
+                            utf16: end,
+                            width: size.width,
+                            height: suffix.lines[count].info.y,
+                            runs: suffix.runs[..suffix.lines[i].runs.end].to_vec(),
+                            lines: suffix.lines[..count].to_vec(),
+                        })));
                         return;
                     }
+                    // One check per attempt, so a reply that never settles costs no more.
+                    break;
                 }
             }
             end -= line.length;
         }
+        self.next.replace(Some(Next::Wait(lines.len() + 4)));
     }
 }
 
@@ -507,6 +547,31 @@ mod tests {
             );
             previous = next;
         }
+        let ordinary = body.len();
+        for _ in 0..6 {
+            let unchanged = body.len();
+            body.push_str(
+                "Notes (v2): \"quoted\" \u{2014} `code`, *bold* 🙂 50% / #x_y 漢字かな.\n- ",
+            );
+            let text = source(&body, style);
+            prepared =
+                engine.prepare_append(Some(prepared), &text, &alignments, &options, unchanged);
+            assert!(
+                prepared.append.is_some(),
+                "reply punctuation keeps the chain"
+            );
+            let next = compare(&engine, &text, &prepared, width);
+            assert!(Arc::ptr_eq(
+                &previous.downcast::<WinLayout>().unwrap().runs[0],
+                &next.downcast::<WinLayout>().unwrap().runs[0],
+            ));
+            previous = next;
+        }
+        let settled = prepared.append.as_ref().and_then(|a| a.prefix.as_ref());
+        assert!(
+            settled.is_some_and(|p| p.bytes > ordinary),
+            "cuts settle in reply punctuation"
+        );
         let text = source(&body, style);
         let resized = compare(&engine, &text, &prepared, px(128.0));
         assert!(
@@ -537,7 +602,7 @@ mod tests {
             engine.prepare_append(Some(prepared), &text, &alignments, &options, unchanged);
         assert!(
             prepared.append.is_none(),
-            "bidi controls, emoji, and combining marks need full analysis"
+            "right-to-left text and bidi controls need full analysis"
         );
         compare(&engine, &text, &prepared, width);
     }
