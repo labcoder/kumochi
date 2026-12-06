@@ -406,24 +406,6 @@ impl Popout {
             }
         });
         let adopted = window.clone();
-        let this = Rc::clone(self);
-        let press = move |press| {
-            let Some(Life {
-                generation,
-                stage: Stage::Shown,
-            }) = this.life.get_untracked()
-            else {
-                return;
-            };
-            match press {
-                ViewPress::Move(tab) => this.send(WindowEvent::Back(generation, tab)),
-                ViewPress::Settings(press) => this.send(WindowEvent::Settings(generation, press)),
-                ViewPress::Connections(input) => drop(
-                    this.natives
-                        .try_send(NativeEvent::Connections(Host::Window(generation), input)),
-                ),
-            }
-        };
         let state = self.view;
         let chat = state.chat.map(|conversation| {
             let this = Rc::clone(self);
@@ -444,7 +426,7 @@ impl Popout {
             chat,
         }
         .bodies(
-            press,
+            self.press(),
             move |text| {
                 if let Some(stamp) = mounted.writer.get() {
                     state.edit(stamp, text);
@@ -487,6 +469,28 @@ impl Popout {
                     })
                     .child(contents),
             )
+    }
+
+    /// What the shown window's view presses ask of the pump.
+    fn press(self: &Rc<Self>) -> impl Fn(ViewPress) + Clone + 'static {
+        let this = Rc::clone(self);
+        move |press| {
+            let Some(Life {
+                generation,
+                stage: Stage::Shown,
+            }) = this.life.get_untracked()
+            else {
+                return;
+            };
+            match press {
+                ViewPress::Move(tab) => this.send(WindowEvent::Back(generation, tab)),
+                ViewPress::Settings(press) => this.send(WindowEvent::Settings(generation, press)),
+                ViewPress::Connections(input) => drop(
+                    this.natives
+                        .try_send(NativeEvent::Connections(Host::Window(generation), input)),
+                ),
+            }
+        }
     }
 
     fn escape_sample(&self, event: &nsh_core::KeyEvent) {
