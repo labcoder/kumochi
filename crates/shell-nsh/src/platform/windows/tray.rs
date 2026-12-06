@@ -26,7 +26,7 @@ const MENU_TIMER: usize = usize::MAX;
 pub(super) fn ask_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
     super::ask(
-        move || Some(super::dock::tray_menu(ticket, at)),
+        move || super::dock::tray_menu(ticket, at),
         None,
         root,
         move |armed| {

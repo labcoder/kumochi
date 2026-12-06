@@ -579,7 +579,7 @@ pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
     }
 }
 
-/// Enables Retry in the dock's tray for the engine's offer `id`, or greys it out for `None`, and
+/// Enables Retry in the dock's tray for the engine's offer `id`, or leaves it out for `None`, and
 /// says whether its menu can offer it: the dock has its proxy and an icon that isn't lost. `None`
 /// while a turn holds the dock, to ask again.
 pub(super) fn offer(id: Option<u64>) -> Option<bool> {
@@ -594,13 +594,17 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
     Some(shown)
 }
 
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> bool {
+/// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> Option<bool> {
+    if busy() {
+        return None;
+    }
     let held = DOCK.take();
     let armed = held
         .as_ref()
         .is_some_and(|ui| !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at));
     DOCK.set(held);
-    armed
+    Some(armed)
 }
 
 /// The marker's window went, and the dock with it: its proxy goes too, now or as the open turn
@@ -1625,6 +1629,11 @@ pub(super) mod tests {
         inside(DOCK_SURFACE, window, Outcome::Done, || {
             taskbar_created(proxy);
             assert_eq!(offer(Some(1)), None, "the turn holds the dock");
+            assert_eq!(
+                tray_menu(TrayTicket::new(1), [0, 0]),
+                None,
+                "a menu asked inside the turn asks again after it"
+            );
         });
         assert!(
             matches!(told.try_recv(), Ok(NativeEvent::TrayLost(_))),

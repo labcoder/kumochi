@@ -1,6 +1,6 @@
 //! The quit question's native admission, keyboard focus, and withdrawal receipt.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -196,13 +196,16 @@ impl QuitQuestion {
         let adopted = window.clone();
         let cancel = element_ref();
         let this = Rc::clone(self);
+        // Windows may refuse the question the foreground; a shown question still answers.
+        let keyboard = Cell::new(false);
         effect(move || {
-            if window
-                .state()
-                .is_some_and(|state| state.visible && state.focused)
-                && this.current(ticket) == Some(Status::Opening)
-            {
+            let Some(state) = window.state().filter(|state| state.visible) else {
+                return;
+            };
+            if this.current(ticket) == Some(Status::Opening) {
                 this.set(ticket, Status::Ready);
+            }
+            if state.focused && !keyboard.replace(true) {
                 cancel.focus();
             }
         });
