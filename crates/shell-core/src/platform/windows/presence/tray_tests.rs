@@ -239,13 +239,10 @@ fn window_open_and_retry_need_their_visible_menu_items() {
         retry: None,
         ..enabled()
     };
-    assert_eq!(
-        picked(&menu, OPEN_WINDOW_COMMAND),
-        Some(TrayPick::OpenWindow)
-    );
-    assert_eq!(picked(&enabled(), OPEN_WINDOW_COMMAND), None);
-    assert_eq!(picked(&menu, RETRY_COMMAND), None);
-    assert_eq!(picked(&enabled(), RETRY_COMMAND), Some(TrayPick::Retry));
+    assert_eq!(picked(&menu, 14), Some(TrayPick::OpenWindow));
+    assert_eq!(picked(&enabled(), 14), None);
+    assert_eq!(picked(&menu, 10), None);
+    assert_eq!(picked(&enabled(), 10), Some(TrayPick::Retry));
 }
 
 #[test]
