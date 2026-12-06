@@ -2634,11 +2634,11 @@ fn twenty_note_fragments_use_one_slot_behind_the_write() {
 
     let (mut drawing, lookup) = queued(MAX_QUEUED_JOBS - 1);
     for _ in 0..20 {
-        assert!(
+        assert_eq!(
             drawing
                 .hold_work(held_key(), Work::Note("é".into()))
-                .effects
-                .is_empty()
+                .effects,
+            Vec::new()
         );
     }
     let mut store = Store::default();
