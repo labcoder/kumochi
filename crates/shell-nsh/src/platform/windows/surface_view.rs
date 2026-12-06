@@ -20,75 +20,6 @@ pub(super) struct ViewState {
     pub(super) draft: Signal<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, size};
-    use nsh_core::{Core, EventKind, EventPayload, MountItem};
-    use nsh_platform_windows::DWriteTextEngine;
-
-    use super::*;
-
-    struct TwoMounts;
-
-    impl Component for TwoMounts {
-        type Props = ();
-        type Event = NoEvent;
-
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let state = ViewState::new();
-            view().children([(), ()].map(|()| {
-                typing_view::field(
-                    element_ref(),
-                    (state.draft, signal(true)),
-                    || false,
-                    move |text| state.edit(text),
-                    || {},
-                    || {},
-                )
-            }))
-        }
-    }
-
-    #[test]
-    fn each_mounted_composer_observes_the_others_edits_and_clear() {
-        let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
-        core.mount_root(&Root::new::<TwoMounts>(|| ()));
-        let [panel, window]: [_; 2] = core
-            .commit()
-            .expect("both fields mounted")
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::Input { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .try_into()
-            .expect("two mounted fields");
-        for (source, destination, draft, count) in [
-            (panel, window, "dock draft", 1),
-            (window, panel, "window draft", 2),
-            (panel, window, "", 3),
-        ] {
-            core.input_changed(source, draft, count);
-            assert!(core.component_event(
-                source,
-                EventKind::ChangeText,
-                &EventPayload::Text {
-                    text: draft.into(),
-                    count,
-                }
-            ));
-            let batch = core
-                .commit()
-                .expect("the other host's controlled value changed");
-            assert!(batch.items.iter().any(|item| matches!(
-                item, MountItem::InputValue { id, text, .. } if *id == destination && text == draft
-            )), "destination did not receive {draft:?}");
-        }
-    }
-}
-
 impl ViewState {
     pub(super) fn new() -> Self {
         Self {
@@ -316,5 +247,99 @@ impl Mount {
                     .child(body(move || inactive(Tab::Tasks)).child(typing_view::tasks()))
                     .children(settings_panel),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kumochi_shell_core::presence::navigation::Section;
+    use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, size};
+    use nsh_core::{Core, EventKind, EventPayload, MountItem};
+    use nsh_platform_windows::DWriteTextEngine;
+
+    use super::*;
+
+    #[test]
+    fn a_settings_section_follows_the_selected_tab_to_each_host() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let state = ViewState::new();
+        let admitted = |navigation| Header {
+            navigation: signal(navigation),
+            admitted: signal(true),
+            targets: None,
+        };
+        admitted(Navigation::default()).navigate(None, state, |n| {
+            n.settings(Some(SettingsTarget::Section(Section::Privacy)))
+        });
+        let window = state.selected(Tab::Settings);
+        assert_eq!(window.tab(), Tab::Settings);
+        assert_eq!(window.section(), Section::Privacy);
+        admitted(window).navigate(None, state, |n| {
+            n.settings(Some(SettingsTarget::Section(Section::Connections)))
+        });
+        let panel = state.selected(Tab::Settings);
+        assert_eq!(panel.tab(), Tab::Settings);
+        assert_eq!(panel.section(), Section::Connections);
+    }
+
+    struct TwoMounts;
+
+    impl Component for TwoMounts {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let state = ViewState::new();
+            view().children([(), ()].map(|()| {
+                typing_view::field(
+                    element_ref(),
+                    (state.draft, signal(true)),
+                    || false,
+                    move |text| state.edit(text),
+                    || {},
+                    || {},
+                )
+            }))
+        }
+    }
+
+    #[test]
+    fn each_mounted_composer_observes_the_others_edits_and_clear() {
+        let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
+        core.mount_root(&Root::new::<TwoMounts>(|| ()));
+        let [panel, window]: [_; 2] = core
+            .commit()
+            .expect("both fields mounted")
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("two mounted fields");
+        for (source, destination, draft, count) in [
+            (panel, window, "dock draft", 1),
+            (window, panel, "window draft", 2),
+            (panel, window, "", 3),
+        ] {
+            core.input_changed(source, draft, count);
+            assert!(core.component_event(
+                source,
+                EventKind::ChangeText,
+                &EventPayload::Text {
+                    text: draft.into(),
+                    count,
+                }
+            ));
+            let batch = core
+                .commit()
+                .expect("the other host's controlled value changed");
+            assert!(batch.items.iter().any(|item| matches!(
+                item, MountItem::InputValue { id, text, .. } if *id == destination && text == draft
+            )), "destination did not receive {draft:?}");
+        }
     }
 }
