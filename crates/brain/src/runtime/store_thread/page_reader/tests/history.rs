@@ -228,7 +228,10 @@ fn calls(
                 args: args.into(),
             },
         ] {
-            assert_eq!(core.handle(Input::Engine { key, event }), Ok(Vec::new()));
+            assert_eq!(
+                core.handle_without_work(Input::Engine { key, event }),
+                Ok(Vec::new())
+            );
         }
     }
     core.handle(Input::Engine {

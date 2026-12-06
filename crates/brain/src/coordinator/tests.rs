@@ -3,8 +3,8 @@ use kumochi_protocol::message::{
 };
 
 use super::{
-    BuildContext, BuildKey, ContextBuilt, Coordinator, Effect, Input, MAX_DELTA, MAX_TEXT, SendKey,
-    Stale, StoreOp, WALL_CLOCK,
+    BuildContext, BuildKey, ContextBuilt, Coordinator, Effect, Input, MAX_DELTA, MAX_TEXT,
+    ReplyText, SendKey, Stale, StoreOp, WALL_CLOCK,
 };
 use crate::context::{Built, ModelRequest, Origin};
 use crate::engines::{CallId, Finish, RunRequest, ToolName, TurnEvent};
@@ -60,6 +60,25 @@ const T: ThreadId = ThreadId(4);
 const R: RunId = RunId(10);
 /// The scene run 10's first step begins.
 const S: SceneId = SceneId(50);
+
+fn without_work(mut effects: Vec<Effect>) -> Vec<Effect> {
+    effects.retain(|effect| !matches!(effect, Effect::Data(DataToShell::Work { .. })));
+    for effect in &mut effects {
+        let text = match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => &mut round.text,
+            Effect::Store(StoreOp::EndRun { text, .. }) => text,
+            _ => continue,
+        };
+        *text = text.take().and_then(ReplyText::without_calls);
+    }
+    effects
+}
+
+impl Coordinator {
+    pub(crate) fn handle_without_work(&mut self, input: Input) -> Result<Vec<Effect>, Stale> {
+        self.handle(input).map(without_work)
+    }
+}
 
 impl Coordinator {
     /// Drives one send when the fixture has no store behind the coordinator.
@@ -138,7 +157,7 @@ fn draw_step(core: &mut Coordinator, run: RunId, label: &str) -> Result<Vec<Effe
         .is_some_and(|current| current.id == run && current.draw.is_some());
     let mut effects = Vec::new();
     if !open {
-        effects = core.handle(engine(engine_key(core, run), draw_call()))?;
+        effects = core.handle_without_work(engine(engine_key(core, run), draw_call()))?;
     }
     effects.extend(core.handle(engine(engine_key(core, run), delta(label)))?);
     Ok(effects)

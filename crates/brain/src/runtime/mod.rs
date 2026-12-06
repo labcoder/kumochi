@@ -1921,8 +1921,8 @@ impl Brain {
         let mut broken = None;
         for effect in effects {
             match effect {
-                Effect::DrawingReplyText { .. } => {
-                    unreachable!("drawing reply text is released by the coordinator")
+                Effect::DrawingReplyText { .. } | Effect::DrawingWork { .. } => {
+                    unreachable!("drawing output is released by the coordinator")
                 }
                 Effect::Store(mut op) => {
                     self.claude.deleting(&op);
@@ -2651,6 +2651,7 @@ impl<'a, 't> Link<'a, 't> {
                 ..
             } if queued => Owner::SpeechAnnouncement(*run, step.scene),
             DataToShell::AssistantText { run, .. }
+            | DataToShell::Work { run, .. }
             | DataToShell::StepCommit { run, .. }
             | DataToShell::RunEnd { run }
             | DataToShell::SegmentQueued { run, .. }

@@ -148,7 +148,7 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 `DEFAULT_MODEL`, and every alias takes text and pictures. Any version whose `--version` parses is
 run: there's no list of versions.
 
-- **Arguments.** `--version`, `auth status --json`, `auth login` and `auth logout` get only their
+- **Arguments.** `--version`, `auth status --json` and `auth login` get only their
   subcommand. A question gets P0's argv: `-p --restricted --strict-mcp-config --mcp-config <file>
   --disable-slash-commands --tools "" --no-session-persistence --allowedTools <tools>
   --input-format stream-json --output-format stream-json --verbose --include-partial-messages
@@ -285,7 +285,7 @@ sequenceDiagram
   running call's processes end, queued jobs are dropped, and the lock goes only once every job was
   confirmed empty.
 - **The sign-in store** is option a (owner call 1, 2026-11-05), so `SIGN_IN` ships
-  `FileWithDacl`. It's the one exception to keeping secrets only in Credential Manager: Claude Code's own credential file may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its contents. It opens handles only to check the file's metadata and permissions, and to delete it. Disconnect removes it (logout, then delete).
+  `FileWithDacl`. It's the one exception to keeping secrets only in Credential Manager: Claude Code's own credential file may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its contents. It opens handles only to check the file's metadata and permissions, and to delete it. Disconnect deletes the local folder.
   Connect, Cancel and Disconnect work as "Signing in and out" below describes. `Undecided`, the
   off position, stays for tests: Connect, Cancel and Disconnect do nothing, a signed-out install
   shows `Unsupported(SignInStore)`, and a sign-in found in the owned folder is shown but never
@@ -336,7 +336,7 @@ stateDiagram-v2
   A second Connect while one runs is ignored. **Cancel** and **Disconnect** start a
   new generation; the running call sees it at its next 20 ms poll, its job is terminated within the
   bounds above, and its late result is dropped. Cancel only stops the sign-in: if Claude Code had
-  already saved one, the Status after it shows Ready, and only Disconnect signs out. If that
+  already saved one, the Status after it shows Ready, and only Disconnect removes it. If that
   Status isn't signed in, or it or the Version before it fails, the brain removes Kumochi's
   Claude Code folder without a logout (Disconnect's deletion) and finds again, because a job
   ended part way through Claude Code's save may have left a sign-in file no view would offer to
@@ -348,12 +348,13 @@ stateDiagram-v2
 - **Disconnect** holds the chain from the volume root, then makes `claude-code.deleting` beside the
   folder as a new file, never truncating or following what's at that name; one an earlier
   Disconnect left is taken only if it's a plain file with no other name that passes the folder
-  checks through its handle. It flushes the marker, runs `auth logout`, and deletes the folder,
-  then the marker. If the marker can't be made or taken, nothing is signed out or deleted and the
-  wire view is `Disconnecting`. A sign-out that exits nonzero, fails to start or is refused by policy
-  still ends in the deletion. One whose processes can't be confirmed ended leaves the lane stuck,
-  with the folder in place and the marker down. A second Disconnect while one is pending is
-  ignored; one the lane can't queue marks nothing and may be asked again.
+  checks through its handle. It flushes the marker and deletes the folder, then the marker. If the
+  marker can't be made or taken, nothing is deleted. The wire view is `Disconnecting` while
+  cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
+  pending is ignored; one the lane can't queue marks nothing and may be asked again.
+  Delete everything uses the same local cleanup. Neither route invokes `auth logout` or
+  confirms remote sign-out: a copied config can be signed in, and neither a trusted folder nor
+  the CLI's status proves custody of the provider session.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything
@@ -476,7 +477,7 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   deletes stay held until the coordinator's deadline fails them closed, whatever happens to the
   lane afterwards. A lease offered to a revoked or stopping launch is handed back unused.
 - **Who revokes.** Stop or Esc (the lease drops with the round), a finished run, Disconnect
-  (before its logout), a settled view that isn't `Ready` (`Finding` and rounds in progress never
+  (before local deletion), a settled view that isn't `Ready` (`Finding` and rounds in progress never
   revoke), deleting the launch's thread, and closing the lane.
 
 ```mermaid

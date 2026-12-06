@@ -51,10 +51,9 @@ pub(crate) const NEWER: kumochi_protocol::message::ClaudeVersion =
 /// bytes), `newer` (`--version` prints [`NEWER`], signed in), `status:N` (the status JSON padded
 /// to N bytes), `stderr:N` (N bytes of stderr first),
 /// `exit:N` (status exits N), `linger:PATH` (leaves a grandchild holding PATH and stdout),
-/// `loginhang` (`auth login` never ends) and `logoutfail` (`auth logout` exits 3). A question
+/// `loginhang` (`auth login` never ends). A question
 /// (`-p`) runs as [`question`] says, or as [`picture`] says in mode `picture:HOW`. Whatever the
-/// mode, `auth login` leaves a sign-in in the config folder, which `auth status` then reports and
-/// `auth logout` removes, noting whether the Disconnect marker was down.
+/// mode, `auth login` leaves a sign-in in the config folder, which `auth status` then reports.
 pub(crate) fn fake(args: Vec<OsString>) -> i32 {
     let mut args = args
         .into_iter()
@@ -111,11 +110,8 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
             return 0;
         }
         Some("logout") => {
-            if Path::new("../..").join(CLAUDE_CODE_DELETING).exists() {
-                fs::write("../../logout-saw-marker", b"").expect("note");
-            }
             fs::remove_file(&token).ok();
-            return if kind == "logoutfail" { 3 } else { 0 };
+            return 0;
         }
         _ => {}
     }
@@ -859,8 +855,8 @@ async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes()
     fs::create_dir_all(&link).expect("an empty folder");
     set_junction(&link, &outside).expect("a junction out of the folder");
     assert_eq!(
-        call(&mut lane, Work::Disconnect { logout: true }).await,
-        Ok(Outcome::Removed { logged_out: true })
+        call(&mut lane, Work::Disconnect).await,
+        Ok(Outcome::Removed)
     );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
@@ -1239,7 +1235,7 @@ async fn assert_disconnect_refused(base: &Base, kept: &Path, plant: impl FnOnce(
     assert_eq!(call(&mut lane, Work::Login).await, Ok(Outcome::LoginEnded));
     plant();
     assert_eq!(
-        call(&mut lane, Work::Disconnect { logout: true }).await,
+        call(&mut lane, Work::Disconnect).await,
         Err(Failure::Cleanup)
     );
     assert!(lane.close(soon()).await);
@@ -1284,7 +1280,7 @@ async fn a_redirected_base_is_refused_before_the_marker() {
     host.base = link;
     let mut lane = Lane::start(host).expect("lane");
     assert_eq!(
-        call(&mut lane, Work::Disconnect { logout: true }).await,
+        call(&mut lane, Work::Disconnect).await,
         Err(Failure::Cleanup)
     );
     assert!(lane.close(soon()).await);
@@ -1297,8 +1293,10 @@ async fn a_redirected_base_is_refused_before_the_marker() {
 }
 
 /// Version, a sign-in and a Status on the fake in `mode`, then a Disconnect's result.
-async fn disconnected(base: &Base, mode: &str) -> Result<Outcome, Failure> {
-    let (host, _switches) = host(base, mode);
+#[tokio::test]
+async fn disconnect_deletes_the_local_sign_in_without_logout() {
+    let base = Base::new("disconnect");
+    let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
     assert_eq!(
         call(&mut lane, Work::Version).await,
@@ -1312,43 +1310,31 @@ async fn disconnected(base: &Base, mode: &str) -> Result<Outcome, Failure> {
             signed_in: true
         })
     );
-    let disconnected = call(&mut lane, Work::Disconnect { logout: true }).await;
-    assert!(lane.close(soon()).await);
-    disconnected
-}
-
-#[tokio::test]
-async fn disconnect_marks_the_folder_signs_out_then_deletes_it() {
-    let base = Base::new("disconnect");
     assert_eq!(
-        disconnected(&base, "out").await,
-        Ok(Outcome::Removed { logged_out: true })
+        call(&mut lane, Work::Disconnect).await,
+        Ok(Outcome::Removed)
     );
+    assert!(lane.close(soon()).await);
     assert_eq!(
         base.calls(),
-        [
-            "--version",
-            "auth login",
-            "auth status --json",
-            "auth logout"
-        ]
-    );
-    assert!(
-        base.0.join("logout-saw-marker").exists(),
-        "the marker was down before the sign-out"
+        ["--version", "auth login", "auth status --json"]
     );
     assert!(!base.owned().exists());
     assert!(!base.marker().exists());
 }
 
 #[tokio::test]
-async fn a_failed_sign_out_still_deletes_the_folder() {
-    let base = Base::new("logout-fails");
+async fn disconnect_does_not_need_an_install_to_delete_the_folder() {
+    let base = Base::new("disconnect-without-install");
+    let (host, _) = host_finding(&base, Box::new(|| Err(FindError::NotFound)));
+    let mut lane = Lane::start(host).unwrap();
+    drop(super::owned_folders(base.0.path()).unwrap());
     assert_eq!(
-        disconnected(&base, "logoutfail").await,
-        Ok(Outcome::Removed { logged_out: false })
+        call(&mut lane, Work::Disconnect).await,
+        Ok(Outcome::Removed)
     );
-    assert_eq!(base.calls().last().map(String::as_str), Some("auth logout"));
+    assert!(lane.close(soon()).await);
+    assert_eq!(base.calls(), Vec::<String>::new());
     assert!(!base.owned().exists());
     assert!(!base.marker().exists());
 }
@@ -1364,7 +1350,7 @@ async fn a_marker_that_cant_be_written_signs_nothing_out_and_deletes_nothing() {
     );
     fs::create_dir(base.marker()).expect("a folder where the marker goes");
     assert_eq!(
-        call(&mut lane, Work::Disconnect { logout: true }).await,
+        call(&mut lane, Work::Disconnect).await,
         Err(Failure::Cleanup)
     );
     assert!(lane.close(soon()).await);

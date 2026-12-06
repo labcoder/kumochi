@@ -6,8 +6,9 @@
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
-use kumochi_shell_core::presence::frame_rate::{Focus, KumoRate};
+use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
     DONE, Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
@@ -282,7 +283,6 @@ pub(crate) struct Preset {
     pub(crate) told: Told,
     pub(crate) width: Size,
     pub(crate) look: Option<Look>,
-    pub(crate) rate: KumoRate,
     pub(crate) focus: Focus,
     /// As the system's reduced motion.
     pub(crate) still: bool,
@@ -295,7 +295,7 @@ pub(crate) struct Preset {
 }
 
 impl Preset {
-    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still`,
+    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `still`,
     /// `plain`, `bar` and `solid`, joined by colons, the last of a repeated kind winning.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
@@ -334,7 +334,6 @@ impl Preset {
             },
             width: Size::KumoPeek,
             look: None,
-            rate: KumoRate::Balanced,
             focus: Focus::Main,
             still: false,
             plain: false,
@@ -348,7 +347,6 @@ impl Preset {
                 "day" => preset.look = Some(Look::Day),
                 "dusk" => preset.look = Some(Look::Dusk),
                 "ambient" => preset.focus = Focus::Ambient,
-                "uncapped" => preset.rate = KumoRate::Uncapped,
                 "still" => preset.still = true,
                 "plain" => preset.plain = true,
                 "bar" => preset.bar = true,
@@ -367,7 +365,6 @@ pub(crate) struct Input {
     pub(crate) motion: Motion,
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
-    pub(crate) rate: KumoRate,
     pub(crate) focus: Focus,
 }
 
@@ -384,7 +381,6 @@ impl Input {
             told: preset.map_or(told, |preset| preset.told),
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
-            rate: preset.map_or_else(KumoRate::default, |preset| preset.rate),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
         }
     }
@@ -403,6 +399,7 @@ pub(crate) struct Shown {
 #[derive(Debug)]
 pub(crate) struct Stage {
     presenter: Presenter,
+    rate: KumoRate,
 }
 
 impl Stage {
@@ -410,6 +407,7 @@ impl Stage {
     pub(crate) fn new(facts: Facts, now: Instant) -> Self {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
+            rate: KumoRate::Balanced,
         }
     }
 
@@ -433,6 +431,6 @@ impl Stage {
     /// Whether the display's frame at `now` is one to step on: every frame when uncapped, else
     /// those the cap admits at this `refresh`.
     pub(crate) fn admits(&mut self, input: Input, now: Instant, refresh: Option<Duration>) -> bool {
-        self.presenter.admits(input.rate, input.focus, now, refresh)
+        self.presenter.admits(self.rate, input.focus, now, refresh)
     }
 }

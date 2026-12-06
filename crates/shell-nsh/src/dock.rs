@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::kumo::Mood;
 use nsh_base::theme;
 use nsh_core::element::{
@@ -77,7 +78,7 @@ pub(super) fn content(
     mood: Signal<Mood>,
     copy: Signal<PeekCopy>,
     reveal: motion::Reveal,
-    backdrop: Memo<Backdrop>,
+    (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
 ) -> View {
     let pill = view()
         .size_full()
@@ -151,6 +152,7 @@ pub(super) fn content(
             preset,
             reveal,
             copy,
+            appearance,
             super::dock::peek_retry,
         ))
 }

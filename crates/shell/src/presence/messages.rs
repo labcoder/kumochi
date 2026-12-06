@@ -387,6 +387,12 @@ impl Render for Messages {
 fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
     let mut rows: Vec<_> = state
         .history_rows()
+        .filter(|event| {
+            !matches!(
+                event.kind,
+                PageEventKind::Note | PageEventKind::ToolCall { .. }
+            )
+        })
         .map(|event| {
             row(
                 ("event", event.id.0),
@@ -529,7 +535,10 @@ fn row(
         ))),
         PageEventKind::SceneStep => Some(strings.get(Text::ThreadNoVisual)),
         PageEventKind::NoVisual { scene } => Some(strings.get(state.drawing_label(scene))),
-        PageEventKind::Issue { .. } | PageEventKind::TaskDeleted => None,
+        PageEventKind::Issue { .. }
+        | PageEventKind::TaskDeleted
+        | PageEventKind::Note
+        | PageEventKind::ToolCall { .. } => None,
     };
     let text = match kind {
         PageEventKind::TaskDeleted => strings.get(Text::ThreadDeleted),

@@ -3,8 +3,9 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, FrameLoop, KumoRate};
+use crate::presence::frame_rate::{Focus, FrameLoop, kumo_cap};
 use crate::strings::Text;
+use kumochi_protocol::message::KumoRate;
 
 mod coverage;
 mod expression;
@@ -545,8 +546,12 @@ impl Presenter {
         now: Instant,
         refresh: Option<Duration>,
     ) -> bool {
-        rate.cap(focus)
-            .is_none_or(|cap| self.frames.frame(now, cap, refresh).is_some())
+        if let Some(cap) = kumo_cap(rate, focus) {
+            self.frames.frame(now, cap, refresh).is_some()
+        } else {
+            self.frames.uncapped_frame(now, refresh);
+            true
+        }
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

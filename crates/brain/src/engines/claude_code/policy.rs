@@ -78,8 +78,6 @@ pub(crate) enum EntryPoint<'a> {
     Status,
     /// `auth login`; C2 runs it with a console, giving it the user's own folders.
     Login { user: &'a UserFolders },
-    /// `auth logout`.
-    Logout,
     /// One question.
     Question {
         /// The launch's `mcp.json`.
@@ -144,7 +142,6 @@ pub(crate) fn launch_data(
         EntryPoint::Version => words(&["--version"]),
         EntryPoint::Status => words(&["auth", "status", "--json"]),
         EntryPoint::Login { .. } => words(&["auth", "login"]),
-        EntryPoint::Logout => words(&["auth", "logout"]),
         EntryPoint::Question {
             mcp_config,
             allowed_tools,
