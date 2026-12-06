@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{DataToShell, ReplyMood};
 
-use super::{Coordinator, Effect, Input, R, T, TurnEvent, engine, engine_key, spoken, started};
+use super::{Coordinator, Effect, R, T, TurnEvent, engine, engine_key, spoken, started};
 use crate::engines::Finish;
 
 fn send(core: &mut Coordinator, event: TurnEvent) -> Vec<Effect> {

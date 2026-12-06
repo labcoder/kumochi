@@ -147,6 +147,8 @@ mod tests {
     #[test]
     fn a_successful_reply_uses_its_first_done_deadline_in_either_pipe_order() {
         let at = Instant::now();
+        let deadline = at + DONE;
+        let just_before = deadline.checked_sub(Duration::from_millis(1)).unwrap();
         for control_first in [false, true] {
             let mut runs = live();
             if control_first {
@@ -161,17 +163,11 @@ mod tests {
                 assert_eq!(expression(&runs, at), Some(ReplyMood::Sad));
                 runs.apply(R, T, Phase::Done, None, None, || at);
             }
-            assert_eq!(
-                expression(&runs, at + DONE - Duration::from_millis(1)),
-                Some(ReplyMood::Sad)
-            );
-            runs.apply(R, T, Phase::Done, None, None, || at + DONE);
+            assert_eq!(expression(&runs, just_before), Some(ReplyMood::Sad));
+            runs.apply(R, T, Phase::Done, None, None, || deadline);
             assert_eq!(runs.apply_data(hint(R, ReplyMood::Happy), 17), 17);
-            assert_eq!(
-                expression(&runs, at + DONE - Duration::from_millis(1)),
-                Some(ReplyMood::Sad)
-            );
-            assert_eq!(expression(&runs, at + DONE), None);
+            assert_eq!(expression(&runs, just_before), Some(ReplyMood::Sad));
+            assert_eq!(expression(&runs, deadline), None);
         }
     }
 
