@@ -210,7 +210,7 @@ impl Header {
                 drop(send.try_send(NativeEvent::Chat(entered.clone(), chat::Input::Enter)));
                 let (visit, natives) = (entered.clone(), send.clone());
                 cleanup(move || {
-                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Leave)))
+                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Leave)));
                 });
             }
             visit.set(next);
@@ -326,7 +326,6 @@ impl Mount {
                 .is_some_and(|s| s.content_bounds.size.width >= px(720.0))
         });
         let move_host = press.clone();
-        let chat = chat.map(|mount| mount.content(header));
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -381,7 +380,7 @@ impl Mount {
                         field,
                         (state.draft, admitted),
                         move || wide.get(),
-                        chat,
+                        chat.map(|mount| mount.content(header)),
                         edited,
                         focused,
                         dismiss,

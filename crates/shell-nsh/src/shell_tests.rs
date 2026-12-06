@@ -1597,7 +1597,7 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
         shell.chat.read(|threads, rows, _| {
             assert_eq!(rows.rows()[1].0, RowKey::Event(EventId(9)));
             assert_eq!(threads.events[0].text, "first");
-        })
+        });
     };
     assert_page(&shell);
     assert_eq!(pair.granted(), 39);
