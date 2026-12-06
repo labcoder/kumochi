@@ -58,7 +58,7 @@ impl Component for App {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let Fixture { shell, links, now } = FIXTURE.take().expect("one mounted fixture");
-        let settings = Settings::new();
+        let settings = Settings::new(crate::platform::shortcut_section);
         settings.screen.set(Screen {
             page: Page::Settings,
             window: shell.window,

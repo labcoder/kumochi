@@ -32,6 +32,7 @@ use crate::platform::{
 
 const DEFAULT: Target = Target::Default;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
+static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
 struct Wired {
     tell: Sender<NativeEvent>,
@@ -73,8 +74,9 @@ pub(super) fn wire(tell: Sender<NativeEvent>) {
     }));
 }
 
-/// The host supplies an opening unique to its mounted section, not a Settings section index.
-pub(crate) fn section(opening: u64) -> impl IntoElement {
+/// Each mounted section owns an opening, including a revisit in the same window.
+pub(crate) fn section() -> impl IntoElement {
+    let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
     let model = global::<Section>();
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();
