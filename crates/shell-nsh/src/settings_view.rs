@@ -16,23 +16,30 @@ use nsh_core::geometry::Axis;
 use super::erase::{Screen, row};
 use crate::ui::theme::{LiveAppearance, Size};
 
+#[path = "settings_view/voice.rs"]
+mod voice;
+pub(crate) use voice::{VoiceDisplay, VoicePress};
+
 #[derive(Clone, Copy)]
 pub(crate) struct Settings {
     pub(crate) screen: Signal<Screen>,
     pub(crate) appearance: LiveAppearance,
 }
 
-const SECTIONS: [(Section, Text); 3] = [
+const SECTIONS: [(Section, Text); 4] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
+    (Section::Voice, Text::Voice),
     (Section::Privacy, Text::Privacy),
 ];
 
-pub(super) fn section_refs() -> [ElementRef; 3] {
+pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
+
+pub(super) fn section_refs() -> SectionRefs {
     SECTIONS.map(|_| element_ref())
 }
 
-pub(super) fn focus_section(refs: [ElementRef; 3], section: Section) {
+pub(super) fn focus_section(refs: SectionRefs, section: Section) {
     if let Some((_, control)) = SECTIONS
         .into_iter()
         .zip(refs)
@@ -45,9 +52,10 @@ pub(super) fn focus_section(refs: [ElementRef; 3], section: Section) {
 pub(super) fn content(
     settings: Settings,
     section: impl Fn() -> Section + Copy + 'static,
-    sidebar: (f32, [ElementRef; 3]),
+    sidebar: (f32, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     save: impl Fn(u64, AppearanceChange) + Clone + 'static,
+    voice_press: impl Fn(u64, VoicePress) + Clone + 'static,
     delete: impl Fn() + Clone + 'static,
 ) -> impl IntoElement {
     let (width, refs) = sidebar;
@@ -127,6 +135,16 @@ pub(super) fn content(
                                 appearance_section(screen, appearance, move |change| {
                                     if let Some(generation) = generation {
                                         save(generation, change);
+                                    }
+                                })
+                                .into_element()
+                            }
+                            Section::Voice => {
+                                let generation = displayed_generation.get();
+                                let voice_press = voice_press.clone();
+                                voice::content(screen, move |press| {
+                                    if let Some(generation) = generation {
+                                        voice_press(generation, press);
                                     }
                                 })
                                 .into_element()

@@ -286,6 +286,10 @@ pub(crate) enum SettingsPress {
         generation: u64,
         change: AppearanceChange,
     },
+    Voice {
+        generation: u64,
+        press: crate::platform::settings_view::VoicePress,
+    },
     OpenPrivacy,
 }
 

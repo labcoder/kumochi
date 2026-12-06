@@ -316,6 +316,9 @@ impl Shell {
                         SettingsPress::Appearance { generation, change } => {
                             self.appearance_pressed(generation, change);
                         }
+                        SettingsPress::Voice { generation, press } => {
+                            self.voice_settings_pressed(generation, press);
+                        }
                         SettingsPress::OpenPrivacy => {
                             self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
                         }

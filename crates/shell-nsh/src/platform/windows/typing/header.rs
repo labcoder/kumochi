@@ -28,7 +28,7 @@ pub(super) struct Header {
 #[derive(Clone, Copy)]
 pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
-    sections: [ElementRef; 3],
+    sections: settings_view::SectionRefs,
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -79,6 +79,7 @@ impl Panel {
         let settings = self.settings.map(|settings| {
             let select = Rc::clone(self);
             let save = Rc::clone(self);
+            let voice = Rc::clone(self);
             let delete = Rc::clone(self);
             body(move || inactive(Tab::Settings))
                 .p(px(16.0))
@@ -95,6 +96,9 @@ impl Panel {
                             life,
                             SettingsPress::Appearance { generation, change },
                         );
+                    },
+                    move |generation, press| {
+                        voice.settings_pressed(life, SettingsPress::Voice { generation, press });
                     },
                     move || delete.settings_pressed(life, SettingsPress::OpenPrivacy),
                 ))

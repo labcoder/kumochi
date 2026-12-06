@@ -20,7 +20,8 @@ use nsh_core::element::{
 };
 
 use super::settings_view::{
-    self, Kind, Settings, action, body, focus_ring, heading, length, muted,
+    self, Kind, Settings, VoiceDisplay, VoicePress, action, body, focus_ring, heading, length,
+    muted,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::ui::theme::Size;
@@ -57,6 +58,7 @@ pub(crate) struct Screen {
     pub(crate) appearance_generation: Option<u64>,
     pub(crate) appearance_saving: AppearanceSaving,
     pub(crate) appearance_error: bool,
+    pub(crate) voice: Option<VoiceDisplay>,
 }
 
 impl Default for Screen {
@@ -74,6 +76,7 @@ impl Default for Screen {
             appearance_generation: None,
             appearance_saving: AppearanceSaving::default(),
             appearance_error: false,
+            voice: None,
         }
     }
 }
@@ -105,6 +108,11 @@ pub(crate) enum Press {
     Appearance {
         opening: u64,
         change: AppearanceChange,
+    },
+    Voice {
+        opening: u64,
+        generation: u64,
+        press: VoicePress,
     },
     /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
     Confirm { opening: u64, remove_models: bool },
@@ -321,6 +329,7 @@ pub(crate) fn content(
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
                     let refs = settings_view::section_refs();
+                    let voice = tell.clone();
                     let save = move |generation, change| {
                         let opening = screen.with_untracked(|s| {
                             s.opening.filter(|_| {
@@ -349,6 +358,17 @@ pub(crate) fn content(
                                 settings_view::focus_section(refs, target);
                             },
                             save,
+                            move |generation, press| {
+                                let opening = screen
+                                    .with_untracked(|s| s.opening.filter(|_| s.window == window));
+                                if let Some(opening) = opening {
+                                    voice(Press::Voice {
+                                        opening,
+                                        generation,
+                                        press,
+                                    });
+                                }
+                            },
                             move || {
                                 consent.set(
                                     screen.with_untracked(|s| {

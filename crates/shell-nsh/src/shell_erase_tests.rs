@@ -987,6 +987,31 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
 }
 
 #[test]
+fn voice_choices_from_an_older_settings_generation_are_not_sent() {
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 2);
+    pick(&mut shell, Pick::Settings);
+    let opening = shell.screen.opening.expect("ordinary settings opening");
+    for generation in [1, 2] {
+        press(
+            &mut shell,
+            Press::Voice {
+                opening,
+                generation,
+                press: VoicePress::UseVoice(false),
+            },
+        );
+    }
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
+    );
+}
+
+#[test]
 fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);

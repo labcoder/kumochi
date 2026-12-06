@@ -8,10 +8,11 @@ use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
-use kumochi_shell_core::settings::{AppearanceChange, Field, Save};
+use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
 use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
+use crate::platform::settings_view::{VoiceDisplay, VoicePress};
 use crate::platform::welcome_view::Detail;
 use crate::ui::theme::Backdrop;
 
@@ -173,6 +174,15 @@ impl Shell {
                     self.appearance_pressed(generation, change);
                 }
             }
+            Press::Voice {
+                opening,
+                generation,
+                press,
+            } => {
+                if self.page == Page::Settings && self.opening == Some(opening) {
+                    self.voice_settings_pressed(generation, press);
+                }
+            }
             Press::Close { window } if window == self.window => match self.page {
                 Page::Settings => {
                     self.page = Page::Hidden;
@@ -261,6 +271,9 @@ impl Shell {
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
+        let voice = Some(VoiceDisplay::from(
+            self.prefs.voice_section(VoiceHost::default()),
+        ));
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -273,6 +286,7 @@ impl Shell {
             && old.appearance_generation == appearance_generation
             && old.appearance_saving == appearance_saving
             && old.appearance_error == appearance_error
+            && old.voice == voice
         {
             return;
         }
@@ -289,8 +303,37 @@ impl Shell {
             appearance_generation,
             appearance_saving,
             appearance_error,
+            voice,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));
+    }
+
+    pub(super) fn voice_settings_pressed(&mut self, generation: u64, press: VoicePress) {
+        if self.inert() || self.prefs.view_generation() != Some(generation) {
+            return;
+        }
+        let section = self.prefs.voice_section(VoiceHost::default());
+        let save = match press {
+            VoicePress::UseVoice(on) if !section.use_voice.pending => Save::HoldToTalk(on),
+            VoicePress::SpeakAnswers(on) if !section.speak_answers.pending => Save::TalkBack(on),
+            VoicePress::Idle(policy) if !section.free_memory_when_idle.pending => {
+                Save::SttUnload(policy)
+            }
+            VoicePress::Model(intent)
+                if [
+                    section.hearing_you.setup,
+                    section.hearing_you.remove,
+                    section.talking_back.setup,
+                    section.talking_back.remove,
+                ]
+                .contains(&Some(intent)) =>
+            {
+                Save::Voice(intent)
+            }
+            _ => return,
+        };
+        let pair = self.session.as_ref().map(|session| (&self.link, session));
+        self.prefs.apply_save(save, pair);
     }
 }
