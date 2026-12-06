@@ -517,6 +517,9 @@ impl Coordinator {
             paragraph.close();
             // shortcut: a crash before the reply settles loses this line with the unflushed text.
             run.unstored.narrate(&line, held.call.as_deref());
+            if let Some(reply) = &mut run.reply {
+                reply.unspoken_text(line.len());
+            }
             Self::carry_reply_text(run, &line, effects);
         }
         self.drawing_output(output, effects);
