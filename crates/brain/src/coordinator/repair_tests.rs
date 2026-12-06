@@ -346,6 +346,107 @@ fn deleting_a_source_withdraws_its_work_at_both_drawing_waits_and_on_live_arriva
 }
 
 #[test]
+fn deleting_a_source_withdraws_work_from_a_step_not_yet_issued() {
+    let mut core = probing(&[T, B]);
+    let key = super::super::engine_key(&core, R);
+    super::super::draw_step(&mut core, R, "first").expect("first write");
+    phrase(&mut core, "Keep reply.");
+    let mut effects = Vec::new();
+    core.work(key, Work::Note("Withdraw work.".into()), &mut effects);
+    assert_eq!(effects, []);
+    assert_eq!(
+        super::super::draw_step(&mut core, R, "next"),
+        Ok(Vec::new())
+    );
+    core.handle(Input::Delete {
+        thread: B,
+        after_turns: 1,
+        resend: false,
+    })
+    .expect("delete");
+    let effects = core
+        .handle(super::super::ack(0, "first"))
+        .expect("scene assigned");
+    let rows = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::CommitStep {
+                text: Some(text),
+                index: 1,
+                ..
+            }) => Some(text.events()),
+            _ => None,
+        })
+        .expect("second step keeps its reply");
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.kind, row.text))
+            .collect::<Vec<_>>(),
+        [(EventKind::AssistantText, Some("Keep reply.")),]
+    );
+}
+
+#[test]
+fn deleting_a_carried_source_before_key_failure_discards_its_private_work() {
+    for queued in [false, true] {
+        let mut core = admitted_key_round(vec![T, B]);
+        let first = super::super::engine_key(&core, R);
+        assert!(
+            core.handle(Input::SendReady {
+                key: crate::coordinator::SendKey::Build(first),
+                hold: None,
+            })
+            .expect("send admitted")
+            .iter()
+            .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+        play(&mut core, called(1));
+        core.handle(completed(&core)).expect("store error");
+        let effects = core
+            .handle(Input::RoundStored { run: R, round: 1 })
+            .expect("read next round");
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("continuation build");
+        };
+        let key = build.key;
+        core.handle(offering(key, &[T, B]))
+            .expect("continuation admitted");
+        let current = core
+            .current(R)
+            .expect("continuation")
+            .build
+            .as_mut()
+            .expect("build");
+        current.admit(vec![T]);
+        if queued {
+            let output = core.drawing.hold_reply_text(key, "");
+            assert_eq!(output.effects, []);
+            let mut effects = Vec::new();
+            core.work(key, Work::Note("Retained repair.".into()), &mut effects);
+            assert_eq!(effects, []);
+        } else {
+            assert_eq!(phrase(&mut core, "Retained repair."), []);
+        }
+        let effects = core
+            .handle(Input::Delete {
+                thread: B,
+                after_turns: 1,
+                resend: false,
+            })
+            .expect("delete");
+        assert_eq!(output(&effects), (String::new(), Vec::new()));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                text: None,
+                end: RunEnd::Failed(Failure::Engine),
+                ..
+            })
+        )));
+    }
+}
+
+#[test]
 fn a_voided_final_response_drops_held_text_and_its_replacement_still_holds() {
     let mut core = probing(&[T]);
     play(&mut core, called(1));

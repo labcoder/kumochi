@@ -432,11 +432,9 @@ impl Coordinator {
     }
 
     pub(super) fn current_work_attempt(&mut self, key: BuildKey) -> Option<&mut Run> {
-        self.current(key.run).ok().filter(|run| {
-            run.build
-                .as_ref()
-                .is_some_and(|build| build.key() == key && build.work_allowed())
-        })
+        self.current(key.run)
+            .ok()
+            .filter(|run| run.work_build() == Some(key))
     }
 
     fn carry_text(current: &mut Run, delta: &str, kind: TextKind, effects: &mut Vec<Effect>) {
@@ -697,8 +695,24 @@ impl Coordinator {
 }
 
 impl Run {
+    fn sent_sources(&self) -> &[ThreadId] {
+        if self.key_granted { &self.sent } else { &[] }
+    }
+
+    pub(super) fn work_build(&self) -> Option<BuildKey> {
+        self.build
+            .as_ref()
+            .filter(|build| build.admitted() && !build.work_voided(self.sent_sources()))
+            .map(admission::Build::key)
+    }
+
     pub(super) fn withdraw_work(&mut self) {
         self.unstored.withdraw_work();
+        for (text, _, _) in &mut self.waiting {
+            if let Some(text) = text {
+                text.withdraw_work();
+            }
+        }
         for batch in &mut self.held {
             batch.retain(|frame| !matches!(frame, DataToShell::Work { .. }));
         }
@@ -713,6 +727,7 @@ impl Run {
 
     /// An ending run keeps accepted text and its paragraph boundaries, not pending narration.
     pub(super) fn retain_drawing_reply(&mut self, drawing: &crate::drawing::Drawing) {
+        let work = self.work_build().is_some();
         if let Some(build) = self.build.as_ref().filter(|build| build.admitted()) {
             for held in drawing.held_reply(build.key()) {
                 match held {
@@ -722,14 +737,7 @@ impl Run {
                             self.progress.paragraph.close();
                         }
                     }
-                    HeldReply::Work(work)
-                        if self
-                            .build
-                            .as_ref()
-                            .is_some_and(admission::Build::work_allowed) =>
-                    {
-                        self.retain_work(work)
-                    }
+                    HeldReply::Work(fragment) if work => self.retain_work(fragment),
                     HeldReply::Work(_) => {}
                 }
             }
@@ -761,7 +769,7 @@ impl Run {
             if self
                 .build
                 .as_ref()
-                .is_some_and(|build| !build.voided(build.sources()).is_empty())
+                .is_some_and(|build| build.work_voided(self.sent_sources()))
             {
                 return;
             }

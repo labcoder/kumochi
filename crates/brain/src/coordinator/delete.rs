@@ -320,6 +320,7 @@ impl Coordinator {
             self.refused_delete = true;
             return;
         }
+        self.expose(thread);
         if self
             .current
             .as_ref()
@@ -343,7 +344,6 @@ impl Coordinator {
             watermark: Some(after_turns),
             held,
         });
-        self.expose(thread);
         self.fence_mcp(effects);
         if !held {
             effects.push(Effect::Store(StoreOp::Delete { thread }));

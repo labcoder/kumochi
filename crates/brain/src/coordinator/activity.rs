@@ -2,7 +2,7 @@ use std::fmt;
 
 use kumochi_protocol::message::{CallOutcome, RunId, Tool, Work};
 
-use super::{BuildKey, Coordinator, Effect, Run, Stale, admission::Build};
+use super::{BuildKey, Coordinator, Effect, Run, Stale};
 use crate::dispatch::{LedgerKey, Route, ToolOutput};
 use crate::engines::{CallId, ToolName};
 use crate::store::ToolCallEvent;
@@ -129,12 +129,7 @@ impl Coordinator {
         let Ok(run) = self.current(key.run) else {
             return;
         };
-        let Some(build) = run
-            .build
-            .as_ref()
-            .filter(|build| build.work_allowed())
-            .map(Build::key)
-        else {
+        let Some(build) = run.work_build() else {
             return;
         };
         if let Route::Mcp(launch) = key.route

@@ -199,12 +199,11 @@ impl Build {
         &self.sources
     }
 
-    pub(super) fn work_allowed(&self) -> bool {
-        self.admitted
-            && !self
-                .sources
-                .iter()
-                .any(|source| self.exposed.contains(source))
+    pub(super) fn work_voided(&self, carried: &[ThreadId]) -> bool {
+        self.sources
+            .iter()
+            .chain(carried)
+            .any(|source| self.exposed.contains(source))
     }
 
     pub(super) fn private_scenes_for(
@@ -357,7 +356,12 @@ impl Coordinator {
             && let Some(build) = &mut run.build
         {
             build.exposed.insert(thread);
-            if !build.work_allowed() {
+            let carried = if run.key_granted {
+                run.sent.as_slice()
+            } else {
+                &[]
+            };
+            if build.work_voided(carried) {
                 run.withdraw_work();
             }
         }
