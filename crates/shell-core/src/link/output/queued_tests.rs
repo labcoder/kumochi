@@ -127,6 +127,15 @@ fn voice_preview_works_with_talk_back_off_but_excludes_turns_until_it_is_retired
     );
     active.proof.fetch_or(RECEIPT_QUEUED, Ordering::Release);
     assert!(queued.preview_ready());
+    drop(state);
+    assert!(
+        !owner.queued_preview(7, 1, Play, || true),
+        "a completed request cannot reserve the pair again"
+    );
+    assert!(
+        owner.queued_preview(7, 2, Play, || true),
+        "a new request can reserve it"
+    );
 }
 
 #[test]

@@ -95,6 +95,7 @@ pub(in crate::link) struct Queued {
     predecessor: Option<(RunId, Delivery, Option<Instant>)>,
     early_end: Option<RunId>,
     pending: Option<u32>,
+    last_preview: u32,
     preview: Option<Preview>,
     active: Option<Active>,
 }
@@ -179,6 +180,7 @@ impl Queued {
             predecessor: None,
             early_end: None,
             pending: None,
+            last_preview: 0,
             preview: None,
             active: None,
         }
@@ -422,9 +424,10 @@ impl OutputOwner {
             return false;
         };
         if action == VoicePreviewAction::Play {
-            if request == 0 || captured || !owner.preview_ready() || !send() {
+            if request <= owner.last_preview || captured || !owner.preview_ready() || !send() {
                 return false;
             }
+            owner.last_preview = request;
             owner.preview = Some(Preview {
                 request,
                 run: None,

@@ -173,8 +173,8 @@ impl Coordinator {
 
     /// Fences every turn and ask for a Delete everything before the store checks it, as Clear
     /// sets its own fence before its op; false, with nothing fenced, while work still owns the
-    /// profile: a run current or ending, a lease held or failed closed, a delete or Clear in
-    /// flight, the background job, or another erase.
+    /// profile: a run current or ending, a preview, a lease held or failed closed, a delete or
+    /// Clear in flight, the background job, or another erase.
     pub(crate) fn fence_erase(&mut self, key: EraseKey) -> bool {
         if self.erasing.is_some()
             || self.current.is_some()
