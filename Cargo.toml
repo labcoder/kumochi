@@ -129,5 +129,6 @@ gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 wgpu-core = { path = "vendor/wgpu-core" }
 
 [patch."https://github.com/longbridge/nsh"]
+nsh-core = { path = "vendor/nsh-core" }
 nsh-engine = { path = "vendor/nsh-engine" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

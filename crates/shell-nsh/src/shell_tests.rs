@@ -1609,7 +1609,15 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
     input(&mut shell, &returned, chat::Input::Enter);
     input(&mut shell, &window, chat::Input::Leave);
     assert_page(&shell);
-    assert_eq!(page_request(), None, "a host change keeps the loaded page");
+    input(&mut shell, &window, chat::Input::Latest);
+    assert_eq!(
+        page_request(),
+        None,
+        "a retired window cannot reload the tail"
+    );
+    input(&mut shell, &returned, chat::Input::Leave);
+    input(&mut shell, &returned, chat::Input::Latest);
+    assert_eq!(page_request(), None, "a retired tab cannot reload the tail");
 }
 
 #[test]

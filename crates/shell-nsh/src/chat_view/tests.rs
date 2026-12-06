@@ -1,0 +1,1720 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
+
+use async_channel::{Receiver, Sender};
+use kumochi_protocol::message::{
+    DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId,
+    ThreadKind, ThreadRow,
+};
+use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
+use kumochi_shell_core::threads::{
+    HistoryAnchor, HistoryEdge, MainHistoryInvalidation, Threads, chat::Reading,
+};
+use nsh_core::element::{
+    Component, Environment, IntoElement, JsEvent, NoEvent, ParentElement, ReaderScrollEvent, Root,
+    Scope, Styled, effect, signal, spawn, view, when,
+};
+use nsh_core::geometry::point;
+use nsh_core::keymap::Keystroke;
+use nsh_core::platform::Os;
+use nsh_core::{
+    AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, KeyEvent,
+    ListScrollPosition, MountItem, NodeId, PayloadValue, Points, PressEvent, Size, ViewProps,
+};
+use nsh_platform_windows::DWriteTextEngine;
+
+use super::{Chat, Conversation, Input, Visit, content};
+use crate::platform::shell::chat::Host;
+
+const MAIN: ThreadId = ThreadId(2);
+
+enum Change {
+    Publish,
+    Active(bool),
+    Open(bool),
+    UseSecond,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frames {
+    Advance,
+    Hold,
+}
+
+#[derive(Clone, Copy)]
+enum Geometry {
+    Available,
+    Unavailable,
+}
+
+struct Fixture {
+    chat: Chat,
+    changes: Receiver<Change>,
+    inputs: Sender<Input>,
+    two_lists: bool,
+}
+
+thread_local! {
+    static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+}
+
+struct App;
+
+fn fixture_list(
+    conversation: Conversation,
+    host: Host,
+    active: impl Fn() -> bool + Copy + 'static,
+    inputs: Sender<Input>,
+) -> impl IntoElement {
+    let visit = signal(None::<Visit>);
+    effect(move || visit.set(active().then(|| Visit::new(host))));
+    content(conversation, active, visit, move |_, input| {
+        inputs.try_send(input).expect("mounted input receiver");
+    })
+}
+
+impl Component for App {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let Fixture {
+            chat,
+            changes,
+            inputs,
+            two_lists,
+        } = FIXTURE.take().expect("one mounted conversation");
+        let conversation = Conversation::new(chat);
+        let (active, open) = (signal(true), signal(true));
+        let second = signal(false);
+        spawn(async move {
+            while let Ok(change) = changes.recv().await {
+                match change {
+                    Change::Publish => conversation.changed(),
+                    Change::Active(value) => active.set(value),
+                    Change::Open(value) => open.set(value),
+                    Change::UseSecond => second.set(true),
+                }
+            }
+        });
+        let primary = inputs.clone();
+        view()
+            .size_full()
+            .relative()
+            .child(when(
+                move || open.get(),
+                move || {
+                    fixture_list(
+                        conversation,
+                        Host::Panel(1),
+                        move || active.get() && !second.get(),
+                        primary.clone(),
+                    )
+                },
+            ))
+            .children(two_lists.then(|| {
+                let [Some(Effect::ShowWindow { generation, .. }), ..] =
+                    Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Chat))
+                else {
+                    panic!("a window was asked");
+                };
+                view()
+                    .absolute()
+                    .left(Points(0.0))
+                    .top(Points(0.0))
+                    .size_full()
+                    .child(fixture_list(
+                        conversation,
+                        Host::Window(generation),
+                        move || second.get(),
+                        inputs,
+                    ))
+            }))
+    }
+}
+
+fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
+    let mut request = None;
+    for message in threads.requests() {
+        let DataToBrain::PageRequest { request: id, page } = message else {
+            panic!("unexpected request");
+        };
+        if matches!(page, PageOf::Threads { .. }) {
+            threads.receive(
+                DataToShell::ThreadList {
+                    request: id,
+                    threads: vec![ThreadRow {
+                        id: MAIN,
+                        title: String::new(),
+                        updated_ms: 0,
+                        kind: ThreadKind::Main,
+                        choice: None,
+                        task: None,
+                    }],
+                    next: None,
+                },
+                1,
+            );
+        } else {
+            assert_eq!(&page, expected, "requested history page and cursor");
+            assert_eq!(request.replace(id), None, "only one history page requested");
+        }
+    }
+    request.expect("one event page")
+}
+
+fn reply(threads: &mut Threads, expected: &PageOf, ids: RangeInclusive<u64>, next: Option<u64>) {
+    let request = request(threads, expected);
+    threads.receive(
+        DataToShell::Page {
+            request,
+            thread: MAIN,
+            events: ids
+                .rev()
+                .map(|id| PageEvent {
+                    id: EventId(id),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::User,
+                    text: if id == 1000 {
+                        "A tall message, read passage by passage. ".repeat(90)
+                    } else {
+                        format!("Row {id} with text that wraps at a narrow width.")
+                    },
+                    cut: false,
+                })
+                .collect(),
+            next: next.map(EventId),
+        },
+        1,
+    );
+}
+
+fn older(before: Option<u64>) -> PageOf {
+    PageOf::Events {
+        thread: MAIN,
+        before: before.map(EventId),
+    }
+}
+
+struct Mounted {
+    core: Core<DWriteTextEngine>,
+    props: HashMap<NodeId, Box<ViewProps>>,
+    parents: HashMap<NodeId, NodeId>,
+    text: HashMap<NodeId, Arc<AttributedText>>,
+    content_sizes: HashMap<NodeId, Size<Points>>,
+    saw_latest: bool,
+    applied: HashMap<NodeId, u32>,
+    chat: Chat,
+    changes: Sender<Change>,
+    inputs: Receiver<Input>,
+    woken: Arc<AtomicBool>,
+}
+
+impl Mounted {
+    fn new(pages: u64) -> Self {
+        Self::ending_at(pages, 250)
+    }
+
+    fn ending_at(pages: u64, newest: u64) -> Self {
+        Self::mount::<false>(pages, newest)
+    }
+
+    fn mount<const TWO_LISTS: bool>(pages: u64, newest: u64) -> Self {
+        let chat = Chat::default();
+        chat.fixture_update(|threads, runs| {
+            runs.settings(MAIN);
+            threads.connected();
+            threads.show_for(Some(MAIN));
+            for i in 0..pages {
+                let first = newest - 49 - 50 * i;
+                if i != 0 {
+                    threads.older_events();
+                }
+                reply(
+                    threads,
+                    &older((i != 0).then_some(first + 50)),
+                    first..=first + 49,
+                    Some(first),
+                );
+            }
+        });
+        chat.fixture_input(Input::Enter);
+        let (changes, feed) = async_channel::unbounded();
+        let (send, inputs) = async_channel::unbounded();
+        FIXTURE.replace(Some(Fixture {
+            chat: chat.clone(),
+            changes: feed,
+            inputs: send,
+            two_lists: TWO_LISTS,
+        }));
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Size::new(Points(480.0), Points(240.0)),
+        );
+        let woken = Arc::new(AtomicBool::default());
+        let wake = Arc::clone(&woken);
+        core.set_task_notify(Arc::new(move || wake.store(true, Ordering::Relaxed)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.set_environment(Environment {
+            os: Os::Windows,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<App>(|| ()));
+        let mut mounted = Self {
+            core,
+            props: HashMap::new(),
+            parents: HashMap::new(),
+            text: HashMap::new(),
+            content_sizes: HashMap::new(),
+            saw_latest: false,
+            applied: HashMap::new(),
+            chat,
+            changes,
+            inputs,
+            woken,
+        };
+        mounted.settle();
+        mounted
+    }
+
+    fn settle(&mut self) {
+        self.flush(Frames::Advance);
+    }
+
+    fn flush(&mut self, frames: Frames) {
+        for _ in 0..24 {
+            self.woken.store(false, Ordering::Relaxed);
+            self.core.run_component_tasks();
+            let batch = self.core.commit();
+            let mut events = Vec::new();
+            self.core.take_events(&mut events);
+            if batch.is_none()
+                && events.is_empty()
+                && (frames == Frames::Hold || !self.core.wants_frame())
+                && !self.woken.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            for item in batch.into_iter().flat_map(|b| b.items) {
+                match item {
+                    MountItem::Insert { child, parent, .. } => {
+                        self.parents.insert(child, parent);
+                    }
+                    MountItem::Remove { id } => {
+                        self.parents.remove(&id);
+                    }
+                    MountItem::ViewProps { id, props } => {
+                        self.props.insert(id, props);
+                    }
+                    MountItem::Text { id, text, .. } => {
+                        self.saw_latest |=
+                            matches!(text.text.as_str(), "Latest ↓" | "Kumo is answering ↓");
+                        self.text.insert(id, text);
+                    }
+                    MountItem::ScrollContent { id, size } => {
+                        self.content_sizes.insert(id, size);
+                    }
+                    MountItem::ScrollBy { id, .. }
+                    | MountItem::Command {
+                        id,
+                        command: Command::ScrollTo { .. },
+                    } => {
+                        *self.applied.entry(id).or_default() += 1;
+                    }
+                    MountItem::AccessibilityLabel { id, label } => {
+                        self.props
+                            .get_mut(&id)
+                            .expect("mounted props")
+                            .accessibility
+                            .label = label;
+                    }
+                    MountItem::Delete { id } => {
+                        self.props.remove(&id);
+                        self.text.remove(&id);
+                        self.content_sizes.remove(&id);
+                        self.applied.remove(&id);
+                        self.parents.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            for event in events {
+                match event {
+                    JsEvent::Event(id, kind, payload) => {
+                        self.core.component_event(id, kind, &payload);
+                    }
+                    JsEvent::LayoutListener {
+                        host,
+                        id,
+                        listener,
+                        frame,
+                    } => {
+                        self.core.component_layout(host, id, &listener, frame);
+                    }
+                    _ => {}
+                }
+            }
+            if frames == Frames::Advance && self.core.wants_frame() {
+                self.core.run_frame(nsh_core::time::now());
+            }
+        }
+        panic!("conversation did not settle");
+    }
+
+    fn change(&mut self, change: Change) {
+        self.changes
+            .try_send(change)
+            .expect("mounted change receiver");
+        self.settle();
+    }
+
+    fn list(&self) -> NodeId {
+        let mut lists = self
+            .props
+            .keys()
+            .copied()
+            .filter(|&id| self.core.list_scroll_position(id).is_some());
+        let list = lists.next().expect("mounted virtual list");
+        let Some(other) = lists.next() else {
+            return list;
+        };
+        assert!(lists.next().is_none(), "no third list");
+        [list, other]
+            .into_iter()
+            .find(|id| {
+                self.props[id]
+                    .native_id
+                    .as_deref()
+                    .is_some_and(|id| !id.starts_with("chat:0:"))
+            })
+            .expect("one active conversation list")
+    }
+
+    fn position(&self) -> ListScrollPosition {
+        self.core
+            .list_scroll_position(self.list())
+            .expect("list viewport")
+    }
+
+    fn end(&self) -> f32 {
+        let list = self.list();
+        self.content_sizes[&list].height.0
+            - self
+                .core
+                .measure(list)
+                .expect("mounted list")
+                .frame
+                .size
+                .height
+                .0
+    }
+
+    fn physical_sample(&self) -> ReaderScrollEvent {
+        let list = self.list();
+        let viewport = self.core.measure(list).expect("mounted viewport");
+        let host = self.props[&list]
+            .native_id
+            .as_deref()
+            .expect("marked conversation host");
+        let (mut node, cell) = self
+            .parents
+            .iter()
+            .filter_map(|(&id, &parent)| {
+                if parent != list {
+                    return None;
+                }
+                let bounds = self.core.measure(id)?;
+                let top = bounds.page.y.0 - viewport.page.y.0;
+                (bounds.frame.size.height.0 > 0.0
+                    && top < viewport.frame.size.height.0
+                    && top + bounds.frame.size.height.0 > 0.0)
+                    .then_some((id, bounds))
+            })
+            .min_by(|a, b| a.1.page.y.0.total_cmp(&b.1.page.y.0))
+            .expect("gesture crosses a mounted list cell");
+        // The viewport may start in an unmarked header, not in a message.
+        let (row, inset, row_size) = loop {
+            if let Some(mark) = self.props.get(&node).and_then(|p| p.native_id.as_deref()) {
+                let bounds = self.core.measure(node).expect("mounted marked row");
+                break (
+                    Some(mark.to_owned()),
+                    viewport.page.y - bounds.page.y,
+                    bounds.frame.size,
+                );
+            }
+            let mut children = self
+                .parents
+                .iter()
+                .filter_map(|(&child, &parent)| (parent == node).then_some(child));
+            match (children.next(), children.next()) {
+                (Some(only), None) => node = only,
+                _ => break (None, Points(0.0), Size::default()),
+            }
+        };
+        let y = cell.frame.origin.y + viewport.page.y - cell.page.y;
+        ReaderScrollEvent {
+            scope: host
+                .strip_prefix("chat:")
+                .and_then(|tag| tag.split_once(':'))
+                .expect("mounted chat visit and mapping")
+                .0
+                .parse()
+                .expect("numeric chat visit"),
+            offset_installed: false,
+            geometry_available: true,
+            host: host.to_owned(),
+            row,
+            inset,
+            row_size,
+            size: viewport.frame.size,
+            content_size: self.content_sizes[&list],
+            offset: point(Points(0.0), y),
+            delta: point(Points(0.0), Points(0.0)),
+        }
+    }
+
+    fn sample_to(&mut self, y: f32) -> ReaderScrollEvent {
+        let prior = self.physical_sample().offset.y;
+        self.move_to(y);
+        self.settle();
+        let mut sample = self.physical_sample();
+        sample.delta.y = sample.offset.y - prior;
+        sample
+    }
+
+    fn move_to(&mut self, y: f32) {
+        let list = self.list();
+        self.core.set_scroll_offset(
+            list,
+            point(Points(0.0), Points(y)),
+            self.applied.get(&list).copied().unwrap_or_default(),
+        );
+    }
+
+    fn unmarked_gesture(&mut self, dy: f32, geometry: Geometry) {
+        let mut sample = self.physical_sample();
+        sample.row = None;
+        sample.row_size = Size::default();
+        sample.inset = Points(0.0);
+        sample.geometry_available = matches!(geometry, Geometry::Available);
+        if !sample.geometry_available {
+            sample.size = Size::default();
+            sample.content_size = Size::default();
+        }
+        sample.delta.y = Points(dy);
+        sample.offset.y += Points(dy);
+        self.native_reader(sample);
+    }
+
+    fn native_reader(&mut self, sample: ReaderScrollEvent) {
+        let list = self.list();
+        let applied = self.applied.get(&list).copied().unwrap_or_default();
+        assert!(
+            self.core.reader_scrolled(list, applied, sample),
+            "the ordered reader sample reaches the mounted list"
+        );
+    }
+
+    fn scroll(&mut self, y: f32) {
+        let sample = self.sample_to(y);
+        self.native_reader(sample);
+    }
+
+    fn reading(&mut self, expected: HistoryEdge) -> HistoryAnchor {
+        self.settle();
+        let mut input = self
+            .inputs
+            .try_recv()
+            .expect("list reported its measured reading position");
+        let mut edge_at_anchor = expected;
+        if let Input::Scrolled(_, Reading::Paused, edge) = input {
+            assert_eq!(
+                edge, expected,
+                "an unmarked cell still reports the reader's edge"
+            );
+            self.chat.fixture_input(input);
+            input = self
+                .inputs
+                .try_recv()
+                .expect("remeasured the unmarked cell");
+            edge_at_anchor = HistoryEdge::Inside;
+        }
+        let Input::Scrolled(_, Reading::At(at), edge) = input else {
+            panic!("expected an anchored scroll");
+        };
+        assert_eq!(
+            edge, edge_at_anchor,
+            "edge measured at the reported position"
+        );
+        assert!(
+            self.inputs.is_empty(),
+            "no duplicate reading for this scroll"
+        );
+        self.chat.fixture_input(input);
+        at
+    }
+
+    fn accept_stale_pause(&mut self) {
+        let input = self
+            .inputs
+            .try_recv()
+            .expect("a stale sample pauses before any fresh measurement");
+        let Input::Scrolled(mapping, reading, edge) = input else {
+            panic!("a stale sample must report paused reader intent");
+        };
+        let current = self.chat.read(|_, rows, _| rows.mapping());
+        assert_eq!(
+            (mapping, reading, edge),
+            (current, Reading::Paused, HistoryEdge::Inside),
+            "pause the current history without requesting a page"
+        );
+        assert!(
+            self.inputs.is_empty(),
+            "no anchor until fresh geometry arrives"
+        );
+        self.chat.fixture_input(input);
+    }
+
+    fn stale_size_reading(&mut self, sample: ReaderScrollEvent) -> HistoryAnchor {
+        let before = self.position();
+        self.native_reader(sample);
+        assert_ne!(
+            self.position(),
+            before,
+            "same identity installs its offset before handling a stale size"
+        );
+        self.accept_stale_pause();
+        let measured = self.reading(HistoryEdge::Inside);
+        self.assert_at(measured);
+        measured
+    }
+    fn assert_at(&self, at: HistoryAnchor) {
+        let p = self.position();
+        // The single day divider precedes this fixture's chronological messages.
+        let first = self
+            .chat
+            .read(|threads, _, _| threads.events.last().expect("oldest event").id.0);
+        assert_eq!(
+            first + u64::from(p.index),
+            at.event.0 + 1,
+            "first visible message"
+        );
+        assert!(
+            (p.offset.0 - at.offset).abs() <= 1.0,
+            "depth: {} instead of {}",
+            p.offset.0,
+            at.offset
+        );
+    }
+
+    fn window(&self) -> (u64, u64) {
+        self.chat.read(|threads, _, _| {
+            (
+                threads.events.last().expect("nonempty history window").id.0,
+                threads.events[0].id.0,
+            )
+        })
+    }
+
+    fn words(&self) -> Vec<&str> {
+        let mut words: Vec<_> = self
+            .text
+            .iter()
+            .filter_map(|(&id, text)| {
+                (!text.text.is_empty() && self.core.measure(id).is_some())
+                    .then_some(text.text.as_str())
+            })
+            .collect();
+        words.sort_unstable();
+        words
+    }
+
+    fn button(&self, label: &str) -> Option<NodeId> {
+        let mut path = Vec::new();
+        self.text.iter().find_map(|(&id, text)| {
+            if text.text != label || self.core.measure(id).is_none() {
+                return None;
+            }
+            self.core.key_path(id, &mut path);
+            path.iter().copied().find(|id| {
+                self.props
+                    .get(id)
+                    .is_some_and(|p| p.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+    }
+
+    fn focus_stops(&self) -> Vec<NodeId> {
+        self.props
+            .iter()
+            .filter_map(|(&id, props)| {
+                (self.core.measure(id).is_some()
+                    && props.focus_stop(self.core.listens(id, EventKind::Press)))
+                .then_some(id)
+            })
+            .collect()
+    }
+
+    fn press(&mut self, label: &str) {
+        assert!(
+            self.core.component_event(
+                self.button(label).expect("named button is mounted"),
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default())
+            ),
+            "the mounted conversation button handles the press"
+        );
+        self.settle();
+    }
+
+    fn key(&mut self, name: &'static str) {
+        let mut key = KeyEvent::default();
+        key.key = name.into();
+        assert!(
+            self.core
+                .component_event(self.list(), EventKind::KeyDown, &EventPayload::Key(key)),
+            "the focused list handles {name}"
+        );
+        self.settle();
+    }
+
+    fn selected_message(&self) -> &str {
+        let list = self.list();
+        let target = self.props[&list]
+            .accessibility
+            .active_descendant
+            .expect("list identifies its message cursor");
+        let mut path = Vec::new();
+        self.core.key_path(target, &mut path);
+        assert!(
+            path.contains(&list) && self.core.measure(target).is_some(),
+            "active descendant is a mounted child of the list"
+        );
+        let selected: Vec<_> = self
+            .props
+            .iter()
+            .filter_map(|(&id, p)| p.accessibility.state.selected.then_some(id))
+            .collect();
+        assert_eq!(selected, [target], "only the active descendant is selected");
+        self.props[&target]
+            .accessibility
+            .label
+            .as_deref()
+            .expect("selected message has a name")
+    }
+
+    fn tall_row_height(&self) -> f32 {
+        let text = self
+            .props
+            .iter()
+            .find_map(|(&id, p)| {
+                p.accessibility
+                    .label
+                    .as_deref()?
+                    .starts_with("You: A tall message")
+                    .then_some(id)
+            })
+            .expect("the tall message is mounted");
+        let mut path = Vec::new();
+        self.core.key_path(text, &mut path);
+        let cell = path
+            .windows(2)
+            .find(|pair| pair[1] == self.list())
+            .expect("message is in a list cell")[0];
+        self.core
+            .measure(cell)
+            .expect("cell frame")
+            .frame
+            .size
+            .height
+            .0
+    }
+}
+
+#[test]
+fn paging_from_either_mounted_edge_evicts_the_opposite_edge_without_moving_the_reader() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.scroll(0.0);
+    let at = m.reading(HistoryEdge::Older);
+    assert_eq!(at.event, EventId(51));
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(51)), 1..=50, None);
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (1, 200));
+    m.assert_at(at);
+
+    m.scroll(m.end());
+    let at = m.reading(HistoryEdge::Newer);
+    assert!((151..=200).contains(&at.event.0));
+    m.chat.fixture_update(|threads, _| {
+        reply(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(200),
+            },
+            201..=250,
+            None,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (51, 250));
+    m.assert_at(at);
+}
+
+#[test]
+fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement() {
+    let mut m = Mounted::new(1);
+    m.scroll(543.0);
+    let at = m.reading(HistoryEdge::Inside);
+    assert!(at.offset > 1.0 && (202..240).contains(&at.event.0));
+    m.assert_at(at);
+    for delta in ["first words", " and more words ".repeat(100).as_str()] {
+        m.chat.fixture_update(|_, runs| {
+            runs.apply_state(RunId(1), MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run: RunId(1),
+                    delta: delta.into(),
+                },
+                1,
+            );
+        });
+        m.change(Change::Publish);
+        assert!(m.chat.writing());
+        m.assert_at(at);
+    }
+    let old_width = m.sample_to(320.0);
+    m.move_to(0.0);
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    m.assert_at(at);
+    let at = m.stale_size_reading(old_width);
+
+    let reused = m.list();
+    let late = m.sample_to(120.0);
+    m.change(Change::Active(false));
+    assert!(!m.core.reader_scrolled(
+        reused,
+        m.applied.get(&reused).copied().unwrap_or_default(),
+        late.clone()
+    ));
+    m.settle();
+    assert!(m.inputs.is_empty(), "an inactive tab reported a scroll");
+    m.press("Kumo is answering ↓");
+    m.change(Change::Active(true));
+    m.assert_at(at);
+    assert_eq!(m.list(), reused, "tab return reuses the native list node");
+    let position = m.position();
+    assert_ne!(late.offset.y, m.physical_sample().offset.y);
+    assert!(!m.core.reader_scrolled(
+        reused,
+        m.applied.get(&reused).copied().unwrap_or_default(),
+        late
+    ));
+    m.settle();
+    assert!(
+        m.inputs.is_empty(),
+        "a previous tab visit cannot change reader intent"
+    );
+    assert_eq!(
+        m.position(),
+        position,
+        "the rejected sample cannot install its offset on the reused node"
+    );
+    let old_host = m.list();
+    let stale = m.sample_to(110.0);
+    m.change(Change::Open(false));
+    m.change(Change::Open(true));
+    assert_ne!(m.list(), old_host);
+    assert!(!m.core.reader_scrolled(old_host, 0, stale));
+    m.settle();
+    assert!(m.inputs.is_empty(), "a retired host reported a scroll");
+    m.assert_at(at);
+
+    m.scroll(m.end());
+    m.settle();
+    assert!(
+        m.props.values().any(|p| p
+            .accessibility
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains("first words and more words"))),
+        "returning to the end exposes the answer that grew while we read above"
+    );
+}
+
+#[test]
+fn a_second_mounted_list_restores_the_anchor_and_rejects_the_departed_scope() {
+    let mut m = Mounted::mount::<true>(1, 250);
+    let first = m.list();
+    m.scroll(543.0);
+    let anchor = m.reading(HistoryEdge::Inside);
+    m.assert_at(anchor);
+    let late = m.sample_to(110.0);
+    m.change(Change::UseSecond);
+    let second = m.list();
+    assert_ne!(second, first);
+    assert!(m.core.list_scroll_position(first).is_some());
+    m.assert_at(anchor);
+    for list in [first, second] {
+        assert!(!m.core.reader_scrolled(
+            list,
+            m.applied.get(&list).copied().unwrap_or_default(),
+            late.clone(),
+        ));
+    }
+    m.settle();
+    assert!(
+        m.inputs.is_empty(),
+        "no departed scope can publish reading intent"
+    );
+    m.assert_at(anchor);
+}
+
+#[test]
+fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
+    let mut m = Mounted::new(1);
+    m.scroll(543.0);
+    let at = m.reading(HistoryEdge::Inside);
+    let stale = m.sample_to(320.0);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(201)), 151..=200, Some(151));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+    m.assert_at(at);
+    let retained = m.position();
+    m.native_reader(stale);
+    m.accept_stale_pause();
+    m.settle();
+    assert!(
+        m.inputs.is_empty(),
+        "old mapping provides no offset to remeasure"
+    );
+    assert_eq!(
+        m.position(),
+        retained,
+        "the old mapping did not install its offset"
+    );
+    m.scroll(m.physical_sample().offset.y.0 - 20.0);
+    let fresh = m.reading(HistoryEdge::Inside);
+    m.assert_at(fresh);
+
+    m.chat.fixture_update(|threads, _| {
+        threads.invalidate_main_history(MAIN, MainHistoryInvalidation::CommittedClear);
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(250),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::SceneStep,
+                    text: "Diagram".into(),
+                    cut: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (250, 250));
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "losing the message on this pair must not resume following"
+    );
+    assert!(m.inputs.is_empty(), "there is no message to remeasure");
+
+    m.chat.disconnected();
+    m.chat.fixture_update(|threads, runs| {
+        runs.settings(MAIN);
+        threads.connected();
+        threads.show_for(Some(MAIN));
+        reply(threads, &older(None), 201..=250, None);
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (201, 250));
+    assert_eq!(
+        m.button("Latest ↓"),
+        None,
+        "the new pair does not inherit Paused for the same thread and event IDs"
+    );
+    let opened = m.position();
+    m.move_to(m.end());
+    m.settle();
+    assert_eq!(
+        opened,
+        m.position(),
+        "the reconnect opened at its own newest message"
+    );
+}
+
+#[test]
+fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resume_following() {
+    let mut m = Mounted::new(1);
+    let sample = m.sample_to(543.0);
+    let position = m.position();
+    m.native_reader(sample);
+    m.changes
+        .try_send(Change::Active(false))
+        .expect("leave tab");
+    m.changes.try_send(Change::Open(false)).expect("close host");
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    let at = m.reading(HistoryEdge::Inside);
+    assert_eq!(at.event, EventId(200 + u64::from(position.index)));
+    assert!((at.offset - position.offset.0).abs() <= 1.0);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    m.assert_at(at);
+
+    let list = m.list();
+    let size = Size::new(Points(216.0), Points(10_000.0));
+    m.core.set_viewport(size);
+    m.settle();
+    assert!(
+        m.end() <= 0.0,
+        "the larger viewport forces a clamp to the end"
+    );
+    m.move_to(0.0);
+    let ordinary = EventPayload::Map(vec![
+        (
+            "offset",
+            PayloadValue::Point(point(Points(0.0), Points(0.0))),
+        ),
+        ("contentSize", PayloadValue::Size(m.content_sizes[&list])),
+        (
+            "size",
+            PayloadValue::Size(m.core.measure(list).expect("resized list").frame.size),
+        ),
+    ]);
+    m.core.component_event(list, EventKind::Scroll, &ordinary);
+    m.settle();
+    assert!(m.inputs.is_empty(), "a platform clamp is not reader intent");
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    m.assert_at(at);
+}
+
+#[test]
+fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.button("Latest ↓"), None);
+    m.scroll(0.0);
+    m.reading(HistoryEdge::Older);
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(Some(51)), 1..=50, None);
+        runs.apply_state(RunId(1), MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run: RunId(1),
+                delta: "Offscreen answer".into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (1, 200));
+    assert!(!m.words().contains(&"Offscreen answer"));
+    m.press("Kumo is answering ↓");
+    let input = m.inputs.try_recv().expect("Latest requests the true end");
+    assert!(matches!(input, Input::Latest));
+    m.chat.fixture_input(input);
+    assert!(
+        m.inputs.is_empty(),
+        "one request to return to the newest page"
+    );
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 202..=251, Some(202));
+        runs.apply_state(RunId(1), MAIN, Phase::Done, None);
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (202, 251));
+    assert_eq!(m.button("Latest ↓"), None);
+    let end = m.position();
+    m.scroll(m.end() - 16.0);
+    let at = m.reading(HistoryEdge::Inside);
+    assert_ne!(m.position(), end);
+    m.assert_at(at);
+    m.press("Latest ↓");
+    let input = m
+        .inputs
+        .try_recv()
+        .expect("Latest changes the history owner's reading intent");
+    assert!(matches!(input, Input::Latest));
+    m.chat.fixture_input(input);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "a loaded end needs no wire page"
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.button("Latest ↓"), None);
+    assert_eq!(m.position(), end);
+}
+
+#[test]
+fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_offline() {
+    let mut m = Mounted::new(0);
+    assert_eq!(m.words(), ["Loading messages…"]);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(DataToShell::PageFailed { request }, 1);
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.words(), ["Couldn't load messages.", "Try again"]);
+    m.press("Try again");
+    let retry = m.inputs.try_recv().expect("Try again retries history");
+    assert!(matches!(retry, Input::Retry));
+    assert!(m.inputs.is_empty());
+    m.chat.fixture_input(retry);
+    m.change(Change::Publish);
+    assert_eq!(m.words(), ["Loading messages…"]);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 7..=7, None));
+    m.change(Change::Publish);
+    assert!(
+        m.words()
+            .contains(&"Row 7 with text that wraps at a narrow width.")
+    );
+    assert_eq!(m.button("Try again"), None);
+    m.chat.fixture_update(|threads, _| threads.disconnected());
+    m.change(Change::Publish);
+    assert_eq!(m.words(), ["Conversation history is unavailable."]);
+    assert_eq!(m.button("Try again"), None);
+}
+
+#[test]
+fn resizing_inside_a_tall_message_keeps_the_same_share_of_its_height() {
+    let mut m = Mounted::ending_at(1, 1000);
+    let wide_height = m.tall_row_height();
+    let start = m.end() - m.position().offset.0;
+    m.scroll(start + wide_height * 0.4);
+    let at = m.reading(HistoryEdge::Inside);
+    assert_eq!(at.event, EventId(1000));
+    let fraction = at.offset / wide_height;
+    assert!((fraction - 0.4).abs() < 0.01, "fixture at {fraction}");
+    m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
+    m.settle();
+    let narrow_height = m.tall_row_height();
+    assert!(narrow_height > 1.5 * wide_height, "the message must rewrap");
+    let p = m.position();
+    assert_eq!(p.index, 50, "still in the last message");
+    let expected = fraction * narrow_height;
+    assert!(
+        (p.offset.0 - expected).abs() <= 1.0,
+        "restored {} pt, expected {expected} pt",
+        p.offset.0
+    );
+}
+
+#[test]
+fn the_lists_single_tab_stop_moves_the_selected_message_with_arrows() {
+    let mut m = Mounted::new(1);
+    assert_eq!(
+        m.chat.read(|threads, _, _| threads.before),
+        Some(EventId(201))
+    );
+    assert!(m.position().index > 1, "Older is above the viewport");
+    assert_eq!(
+        m.focus_stops(),
+        [m.list()],
+        "offscreen Older is not a Tab stop"
+    );
+    let captures = |key| {
+        m.core.key_captured(
+            m.list(),
+            Some(&Keystroke::parse(key, Os::Windows).expect("valid key")),
+        )
+    };
+    for key in ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"] {
+        assert!(
+            captures(key),
+            "the cursor owns {key}, not the native scroll default"
+        );
+    }
+    assert!(!captures("Tab"), "Tab leaves the conversation");
+    for (key, event) in [("ArrowUp", 250), ("ArrowUp", 249), ("ArrowDown", 250)] {
+        m.key(key);
+        assert_eq!(
+            m.selected_message(),
+            format!("You: Row {event} with text that wraps at a narrow width.")
+        );
+    }
+    m.key("Home");
+    assert_eq!(m.position().index, 0);
+    let older_button = m
+        .button("Older messages")
+        .expect("Older at the start of the list");
+    assert!(
+        m.focus_stops().contains(&older_button),
+        "Older enters the focus order at the leading edge"
+    );
+}
+
+#[test]
+fn page_keys_move_the_list_by_its_own_viewport_inside_a_tall_message() {
+    let mut m = Mounted::ending_at(1, 1000);
+    let at = m.position();
+    assert_eq!(at.index, 50);
+    let viewport = m.core.measure(m.list()).expect("mounted list").frame.size;
+    m.key("PageUp");
+    let up = m.position();
+    assert_eq!(up.index, at.index);
+    assert!(
+        (at.offset.0 - up.offset.0 - viewport.height.0).abs() <= 1.0,
+        "one viewport up"
+    );
+    let viewport = m
+        .core
+        .measure(m.list())
+        .expect("reading viewport")
+        .frame
+        .size;
+    m.key("PageDown");
+    let down = m.position();
+    assert_eq!(down.index, at.index);
+    assert!(
+        (down.offset.0 - up.offset.0 - viewport.height.0).abs() <= 1.0,
+        "one current viewport down"
+    );
+}
+
+#[test]
+fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_place_on_close() {
+    let mut m = Mounted::new(0);
+    let run = RunId(7);
+    let first = "An early passage in the live answer. ".repeat(100);
+    let growth = "A passage written while the host is closed. ".repeat(100);
+    let read_storage = |threads: &mut Threads| {
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(1000),
+                    created_ms: 0,
+                    run: Some(run),
+                    kind: PageEventKind::AssistantText,
+                    text: format!("{first}{growth}Stored ending."),
+                    cut: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    };
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 951..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: first.as_str().into(),
+            },
+            1,
+        );
+        // An early storage read cannot replace a preview until a post-settlement read proves it.
+        read_storage(threads);
+    });
+    m.change(Change::Publish);
+    let bottom = m.position();
+    let old_row = m.physical_sample().row_size.height.0;
+    assert_eq!(bottom.index, 50, "following the tall live answer");
+    assert!(bottom.offset.0 > 240.0);
+    assert!(
+        !m.words()
+            .iter()
+            .any(|text| text.ends_with("Stored ending."))
+    );
+    m.unmarked_gesture(-48.0, Geometry::Unavailable);
+    m.accept_stale_pause();
+    m.changes
+        .try_send(Change::Open(false))
+        .expect("close on the first gesture from Following");
+    m.settle();
+    m.chat.fixture_update(|_, runs| {
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: growth.as_str().into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        read_storage(threads);
+    });
+    m.change(Change::Publish);
+    m.change(Change::Open(true));
+    let detached = m.position();
+    assert_eq!(
+        detached.index, bottom.index,
+        "first unresolved movement must reopen near the previous bottom"
+    );
+    let reopened_row = m.physical_sample().row_size.height.0;
+    assert!(
+        reopened_row - old_row > 240.0,
+        "the stored row grew by more than a viewport"
+    );
+    assert!(
+        m.words()
+            .iter()
+            .any(|text| text.ends_with("Stored ending.")),
+        "mounted the stored event, not the retired live projection"
+    );
+    assert!(
+        (detached.offset.0 - (bottom.offset.0 - 48.0)).abs() <= 1.0,
+        "restored {}, expected the pre-growth passage at {}",
+        detached.offset.0,
+        bottom.offset.0 - 48.0
+    );
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "recovery did not resume following"
+    );
+    while let Ok(input) = m.inputs.try_recv() {
+        assert!(!matches!(input, Input::Scrolled(_, Reading::Following, _)));
+        m.chat.fixture_input(input);
+    }
+    check_unmarked_gestures_in_stored_answer(&mut m);
+}
+
+fn check_unmarked_gestures_in_stored_answer(m: &mut Mounted) {
+    m.scroll(m.end() - 320.0);
+    let initial = m.reading(HistoryEdge::Inside);
+    assert_eq!(
+        initial.event,
+        EventId(1000),
+        "the tall answer is now in history"
+    );
+    assert!(
+        initial.offset > 160.0,
+        "both gestures fit inside the answer"
+    );
+
+    m.unmarked_gesture(-64.0, Geometry::Available);
+    let verified = m.reading(HistoryEdge::Inside);
+    assert_eq!(
+        verified.event, initial.event,
+        "same message after the first gesture"
+    );
+    assert!(
+        (verified.offset - (initial.offset - 64.0)).abs() <= 1.0,
+        "the deferred measurement sees the input offset, not the previous coalesced offset"
+    );
+
+    m.unmarked_gesture(-48.0, Geometry::Unavailable);
+    m.changes
+        .try_send(Change::Open(false))
+        .expect("close before the deferred geometry receipt");
+    m.settle();
+    m.change(Change::Open(true));
+    let reopened = m.position();
+    assert_eq!(
+        reopened.index, 50,
+        "the reopened host is still in the originating message"
+    );
+    let last_verified = (reopened.offset.0 - verified.offset).abs();
+    let exact_gesture = (reopened.offset.0 - (verified.offset - 48.0)).abs();
+    assert!(
+        last_verified.min(exact_gesture) <= 1.0,
+        "reopen must use the verified or originating position, not its own default: {}",
+        reopened.offset.0
+    );
+}
+
+#[test]
+fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fallback() {
+    let mut m = Mounted::new(1);
+    m.scroll(543.0);
+    let verified = m.reading(HistoryEdge::Inside);
+    m.assert_at(verified);
+    let position = m.position();
+    let mut first = m.physical_sample();
+    let cross = first.row_size.height - first.inset + Points(12.0);
+    let small = Points(if first.inset.0 >= 8.0 { -4.0 } else { 4.0 });
+    assert!(first.inset + small >= Points(0.0) && first.inset + small < first.row_size.height);
+    first.geometry_available = false;
+    first.row = None;
+    first.row_size = Size::default();
+    first.inset = Points(0.0);
+    first.size = Size::default();
+    first.content_size = Size::default();
+    first.offset.y += cross;
+    first.delta.y = cross;
+    let mut second = first.clone();
+    second.offset.y += small;
+    second.delta.y = small;
+    let list = m.list();
+    let applied = m.applied.get(&list).copied().unwrap_or_default();
+    assert!(m.core.reader_scrolled(list, applied, first));
+    assert!(m.core.reader_scrolled(list, applied, second));
+    m.changes
+        .try_send(Change::Open(false))
+        .expect("close before either geometry receipt");
+    let crossed = m
+        .core
+        .list_scroll_position(list)
+        .expect("both native offsets installed");
+    assert_eq!(crossed.index, position.index + 1);
+    assert_eq!(crossed.offset, Points(12.0) + small);
+    let mapping = m.chat.read(|_, rows, _| rows.mapping());
+    for _ in 0..2 {
+        let input = m
+            .inputs
+            .try_recv()
+            .expect("each movement paused the reader");
+        assert!(
+            matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside) if map == mapping)
+        );
+        m.chat.fixture_input(input);
+    }
+    assert!(
+        m.inputs.is_empty(),
+        "neither unmeasured delta reported a message position"
+    );
+    m.settle();
+    m.change(Change::Open(true));
+    assert_eq!(
+        m.position(),
+        position,
+        "the second delta belonged to the adjacent row, not the last verified message"
+    );
+}
+
+#[test]
+fn a_downward_sample_from_the_old_bottom_is_not_a_newer_edge_after_a_height_only_resize() {
+    let mut m = Mounted::ending_at(1, 1000);
+    m.scroll(m.end() - 320.0);
+    m.reading(HistoryEdge::Inside);
+    let old = m.sample_to(m.end());
+    assert!(old.delta.y.0 > 0.0);
+    assert_eq!(old.offset.y, old.content_size.height - old.size.height);
+    m.core.set_viewport(Size::new(Points(480.0), Points(320.0)));
+    m.settle();
+    let new = m.core.measure(m.list()).expect("resized list").frame.size;
+    assert_eq!(new.width, old.size.width);
+    assert_ne!(new.height, old.size.height);
+    m.stale_size_reading(old);
+    assert!(
+        m.button("Latest ↓").is_some(),
+        "old bottom did not resume following"
+    );
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "old bottom did not request a history page"
+        );
+    });
+}
+
+#[test]
+fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
+    let mut m = Mounted::new(4);
+    let end = m.end();
+    m.key("PageDown");
+    while let Ok(input) = m.inputs.try_recv() {
+        assert!(
+            matches!(
+                input,
+                Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)
+            ),
+            "PageDown at the true end cannot pause the reader"
+        );
+        m.chat.fixture_input(input);
+    }
+    m.chat.fixture_update(|_, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run: RunId(7),
+                delta: "a new answer\nanother line\na third line\none more line".into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    let grown = m.physical_sample();
+    assert!(m.end() > end + 20.0, "the answer moved the true end");
+    assert!(
+        (grown.offset.y.0 - m.end()).abs() <= 1.0,
+        "the first PageDown preserved following through answer growth"
+    );
+    assert!(
+        !m.saw_latest,
+        "Latest must not flash while already following"
+    );
+    m.key("PageUp");
+    let reading = m.reading(HistoryEdge::Inside);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, None);
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (50, 249));
+    m.assert_at(reading);
+
+    let page_to_edge = |m: &mut Mounted| {
+        for _ in 0..4 {
+            m.key("PageDown");
+            let mut edge_reading = None;
+            while let Ok(input) = m.inputs.try_recv() {
+                let Input::Scrolled(_, reading, edge) = input else {
+                    panic!("PageDown walked history, not Latest");
+                };
+                if edge == HistoryEdge::Newer {
+                    assert_eq!(
+                        edge_reading.replace(reading),
+                        None,
+                        "one intent at the newer edge"
+                    );
+                } else {
+                    assert_eq!(
+                        edge,
+                        HistoryEdge::Inside,
+                        "PageDown cannot request older history"
+                    );
+                }
+                m.chat.fixture_input(input);
+            }
+            if let Some(reading) = edge_reading {
+                return reading;
+            }
+        }
+        panic!("PageDown did not reach the newer edge from one viewport away");
+    };
+    let Reading::At(anchor) = page_to_edge(&mut m) else {
+        panic!("the loaded end is still a reading position");
+    };
+    m.chat.fixture_update(|threads, _| {
+        reply(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(249),
+            },
+            250..=250,
+            None,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (51, 250));
+    m.assert_at(anchor);
+    assert_eq!(page_to_edge(&mut m), Reading::Following);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "the true end needs no wire request"
+        );
+    });
+    assert_eq!(m.button("Latest ↓"), None);
+}
+
+#[test]
+fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() {
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(80),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::SceneStep,
+                    text: "Diagram".into(),
+                    cut: false,
+                }],
+                next: Some(EventId(80)),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert!(m.end() <= 0.0, "no scrolling gesture is possible");
+    let older_button = m
+        .button("Older messages")
+        .expect("mounted at the leading edge");
+    assert!(
+        m.focus_stops().contains(&older_button),
+        "Tab reaches the fully visible Older button"
+    );
+    m.press("Older messages");
+    let input = m
+        .inputs
+        .try_recv()
+        .expect("Older works without a stored message anchor");
+    assert!(matches!(
+        input,
+        Input::Scrolled(_, Reading::Paused, HistoryEdge::Older)
+    ));
+    m.chat.fixture_input(input);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(Some(80)), 79..=79, Some(79)));
+    m.change(Change::Publish);
+    assert!(m.end() <= 0.0, "the page with a message still fits");
+    let accept = |m: &mut Mounted, expected_edge| {
+        let input = m
+            .inputs
+            .try_recv()
+            .expect("anchored receipt on the page with a message");
+        let Input::Scrolled(mapping, reading, edge) = input else {
+            panic!("expected the fitting page's reading position");
+        };
+        assert_eq!(
+            (mapping, reading, edge),
+            (
+                m.chat.read(|_, rows, _| rows.mapping()),
+                Reading::At(HistoryAnchor {
+                    event: EventId(79),
+                    offset: 0.0
+                }),
+                expected_edge
+            )
+        );
+        assert!(m.inputs.is_empty(), "one receipt at each stage");
+        m.chat.fixture_input(input);
+    };
+    accept(&mut m, HistoryEdge::Inside);
+    m.press("Older messages");
+    accept(&mut m, HistoryEdge::Older);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(Some(79)), 78..=78, None));
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (78, 80));
+    assert_eq!(m.button("Older messages"), None);
+}
+
+#[test]
+fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_frame() {
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 7..=7, None);
+        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run: RunId(7),
+                delta: "private preview".into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    m.change(Change::Active(false));
+    m.chat.fixture_input(Input::Leave);
+    let sensitive = [
+        "Row 7 with text that wraps at a narrow width.",
+        "private preview",
+    ];
+    for marker in sensitive {
+        assert!(
+            m.words().iter().any(|text| text.contains(marker)),
+            "inactive host still owns the text before retirement"
+        );
+        assert!(m.props.values().any(|p| {
+            p.accessibility
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains(marker))
+        }));
+    }
+    m.changes.try_send(Change::Publish).expect("queued refresh");
+    m.flush(Frames::Hold);
+    assert!(
+        m.core.wants_frame(),
+        "a refresh was already waiting on a display frame"
+    );
+    m.chat.disconnected();
+    m.changes
+        .try_send(Change::Publish)
+        .expect("retirement invalidation");
+    m.flush(Frames::Hold);
+    assert_eq!(m.words(), ["Conversation history is unavailable."]);
+    for marker in sensitive {
+        assert!(m.text.values().all(|text| !text.text.contains(marker)));
+        assert!(m.props.values().all(|p| {
+            p.accessibility
+                .label
+                .as_deref()
+                .is_none_or(|label| !label.contains(marker))
+        }));
+    }
+    m.change(Change::Active(true));
+    assert_eq!(
+        m.words(),
+        ["Conversation history is unavailable."],
+        "a deferred refresh cannot revive the retired text"
+    );
+}
+
+#[test]
+fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
+    let mut m = Mounted::new(0);
+    let run = RunId(7);
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 1..=1, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: "Live words".into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    m.key("ArrowUp");
+    assert_eq!(m.selected_message(), "Kumo: Live words");
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(2),
+                    created_ms: 0,
+                    run: Some(run),
+                    kind: PageEventKind::AssistantText,
+                    text: "Stored words".into(),
+                    cut: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.selected_message(), "Kumo: Stored words");
+    m.key("ArrowUp");
+    assert_eq!(
+        m.selected_message(),
+        "You: Row 1 with text that wraps at a narrow width."
+    );
+}
