@@ -30,6 +30,7 @@ enum State {
     Ended(Option<ToolCallEvent>),
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum History {
     Buffer,
     AlreadyStored,
