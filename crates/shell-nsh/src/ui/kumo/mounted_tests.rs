@@ -10,8 +10,8 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Facts;
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, ParentElement, Props, Root, Scope, computed, signal, spawn,
-    timer, view,
+    Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, signal, spawn, timer,
+    view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
@@ -19,7 +19,7 @@ use nsh_core::{
 };
 
 use super::Preset;
-use super::view::on_peek;
+use super::view::{displayed_facts, on_peek};
 use crate::platform::counting;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::ui::motion::Reveal;
@@ -31,6 +31,7 @@ thread_local! {
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
+    static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
 }
 
 /// A later change to what the ground is asked for.
@@ -76,20 +77,14 @@ impl Component for Ground {
     }
 }
 
-/// A preset's name for the mounted view.
-#[derive(Clone, PartialEq, Props)]
-struct PeekProps {
-    preset: String,
-}
-
 /// The open peek on a placed dock, as the dock's view mounts it.
 struct Peek;
 
 impl Component for Peek {
-    type Props = PeekProps;
+    type Props = ();
     type Event = NoEvent;
 
-    fn view(props: PeekProps, _: Scope<NoEvent>) -> impl IntoElement {
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let open = open();
         let geometry = signal(Some(open));
         for (after, placed) in PLACEMENTS.take() {
@@ -98,7 +93,7 @@ impl Component for Peek {
                 geometry.set(placed);
             });
         }
-        let facts = signal(Told::only(Facts::READY));
+        let live = signal(Told::only(Facts::READY));
         let appearance = signal(AppearanceSettings::default());
         for (after, kumo_rate) in RATES.take() {
             spawn(async move {
@@ -109,7 +104,8 @@ impl Component for Peek {
                 });
             });
         }
-        let preset = Preset::parse(&props.preset);
+        let preset = PRESET.take();
+        let facts = displayed_facts(live, geometry, preset);
         let reveal = Reveal::new(geometry, preset);
         let copy = signal(PeekCopy {
             first: "Test failure".into(),
@@ -180,17 +176,24 @@ fn mount_placed(
     preset: &str,
     changes: Vec<(u64, Option<DockGeometry>)>,
 ) -> (Mounted, Vec<MountItem>) {
+    mount_after_launch(preset, changes, Duration::ZERO)
+}
+
+fn mount_after_launch(
+    preset: &str,
+    changes: Vec<(u64, Option<DockGeometry>)>,
+    startup: Duration,
+) -> (Mounted, Vec<MountItem>) {
     PLACEMENTS.set(changes);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
     let time = clock.enter();
+    PRESET.set(Preset::parse(preset));
+    clock.advance_to(clock.now() + startup);
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
-    let preset = preset.to_owned();
-    core.mount_root(&Root::new::<Peek>(move || PeekProps {
-        preset: preset.clone(),
-    }));
+    core.mount_root(&Root::new::<Peek>(|| ()));
     let items = core.commit().map_or_default(|batch| batch.items);
     let at = clock.now();
     let mounted = Mounted {
@@ -439,6 +442,22 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
     assert!(peek.step().is_empty());
+}
+
+#[test]
+fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
+    let (mut peek, first) = mount_after_launch("done:still", vec![], Duration::from_secs(10));
+    assert_eq!(
+        texts(&first),
+        [
+            "Done · Example task",
+            "Voice configured · Default: Example model"
+        ]
+    );
+    let end = peek.at + Duration::from_millis(1500);
+    assert!(texts(&peek.step_by(Duration::from_millis(1499))).is_empty());
+    assert_eq!(peek.core.next_task_timer(), Some(end));
+    assert_eq!(texts(&peek.step_by(Duration::from_millis(1))), ["Ready"]);
 }
 
 #[test]

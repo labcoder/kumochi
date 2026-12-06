@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONUP,
 };
 
-use super::{KeysUi, binding};
+use super::{KeysUi, Preview, binding};
 use crate::platform::shell::{DockGeometry, NativeEvent, Pick};
 
 thread_local! {
@@ -101,6 +101,8 @@ impl Pointer {
         }
         if previous.map(|g| g.proxy) != geometry.map(|g| g.proxy) {
             self.leave();
+        } else if geometry.is_some_and(|g| g.preview.is_some()) {
+            self.hovered.set(false);
         }
     }
 
@@ -154,13 +156,19 @@ impl Pointer {
         else {
             return false;
         };
-        let stopped = native::stop_timer(hwnd, timer);
-        drop(escape);
-        let released = native::owner() == hwnd && native::release() && self.keys.escape_trusted();
-        if !stopped {
+        let disarmed = self.disarm(hwnd, Some(timer), escape);
+        let owned = native::owner() == hwnd;
+        let released = owned && native::release();
+        if !disarmed || (owned && !released && native::owner() == hwnd) {
             self.refuse_live_proxy(hwnd);
         }
-        stopped && released
+        disarmed && released
+    }
+
+    fn disarm(&self, hwnd: HWND, timer: Option<usize>, escape: EscapeHotkey) -> bool {
+        let stopped = timer.is_none_or(|timer| native::stop_timer(hwnd, timer));
+        drop(escape);
+        stopped && native::escape_trusted(&self.keys)
     }
 
     fn refuse_live_proxy(&self, hwnd: HWND) {
@@ -190,14 +198,14 @@ impl Pointer {
 
     fn interrupt(&self) {
         if self.cancel() {
-            super::preview(None);
+            super::preview(Preview::Refresh);
         }
     }
 
     fn lost(&self) {
         self.pressed.set(None);
         self.release();
-        super::preview(None);
+        super::preview(Preview::Refresh);
     }
 
     fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press) {
@@ -212,24 +220,24 @@ impl Pointer {
         {
             return;
         }
-        let Some(escape) = native::escape(hwnd, &self.keys) else {
-            return;
-        };
         let stamp = input(Input::stamp);
         let Some(timer) = timer_id(stamp) else { return };
         if !self.drag.borrow_mut().press(point, g.area, g.scale, stamp) {
             return;
         }
+        let Some(escape) = native::escape(hwnd, &self.keys) else {
+            self.drag.borrow_mut().cancel();
+            return;
+        };
         let armed = native::start_timer(hwnd, timer);
-        if self.drag.borrow().held_stamp() != Some(stamp) {
-            drop(escape);
-            if armed && !native::stop_timer(hwnd, timer) {
+        let current = self.drag.borrow().held_stamp() == Some(stamp);
+        if !armed || !current {
+            if current {
+                self.drag.borrow_mut().cancel();
+            }
+            if !self.disarm(hwnd, armed.then_some(timer), escape) {
                 self.refuse_live_proxy(hwnd);
             }
-            return;
-        }
-        if !armed {
-            self.drag.borrow_mut().cancel();
             return;
         }
         self.lease.replace(Some(Hold {
@@ -316,7 +324,7 @@ impl Pointer {
             Action::None => return,
             Action::Preview => {
                 self.pressed.set(None);
-                super::preview(None);
+                super::preview(Preview::Refresh);
                 return;
             }
             Action::Click => (self.button(WM_LBUTTONUP, target), None),
@@ -340,7 +348,7 @@ impl Pointer {
             && effect.is_some_and(binding::try_tell);
         // A delivered drop is settled by replay, including a snap to the saved place.
         if !delivered && release.is_some_and(|stamp| self.settle(stamp)) {
-            super::preview(None);
+            super::preview(Preview::Refresh);
         }
     }
 
@@ -584,6 +592,9 @@ mod native {
         // SAFETY: the calling thread checked that its proxy still owns capture.
         unsafe { ReleaseCapture() }.is_ok()
     }
+    pub(super) fn escape_trusted(keys: &Keys) -> bool {
+        keys.escape_trusted()
+    }
     pub(super) fn escape(hwnd: HWND, keys: &Keys) -> Option<EscapeHotkey> {
         EscapeHotkey::register(hwnd, keys).ok()
     }
@@ -593,12 +604,16 @@ mod native {
 #[cfg(test)]
 pub(super) mod native {
     use super::{Cell, EscapeHotkey, HWND, Keys};
-    thread_local! { static OWNER: Cell<HWND> = Cell::default(); }
+    thread_local! {
+        pub(in crate::platform::windows::dock) static OWNER: Cell<HWND> = Cell::default();
+    }
     thread_local! { pub(in crate::platform::windows::dock) static CANCEL_QUEUED: Cell<bool> = const { Cell::new(false) }; }
     thread_local! {
         pub(in crate::platform::windows::dock) static TIMER: Cell<Option<usize>> = const { Cell::new(None) };
         pub(in crate::platform::windows::dock) static SAMPLE: Cell<Option<bool>> = const { Cell::new(Some(true)) };
         pub(in crate::platform::windows::dock) static REAL_MOUSE: Cell<bool> = const { Cell::new(true) };
+        pub(in crate::platform::windows::dock) static REFUSE_RELEASE: Cell<bool> = const { Cell::new(false) };
+        pub(in crate::platform::windows::dock) static REFUSE_ESCAPE_RELEASE: Cell<bool> = const { Cell::new(false) };
     }
     pub(super) fn mouse_message() -> bool {
         REAL_MOUSE.get()
@@ -629,7 +644,10 @@ pub(super) mod native {
         OWNER.set(hwnd);
     }
     pub(super) fn release() -> bool {
-        !OWNER.take().is_invalid()
+        !REFUSE_RELEASE.replace(false) && !OWNER.take().is_invalid()
+    }
+    pub(super) fn escape_trusted(keys: &Keys) -> bool {
+        keys.escape_trusted() && !REFUSE_ESCAPE_RELEASE.replace(false)
     }
     pub(super) fn escape(_: HWND, keys: &Keys) -> Option<EscapeHotkey> {
         EscapeHotkey::register(HWND::default(), keys).ok()
@@ -766,6 +784,32 @@ mod tests {
             pointer.button(WM_LBUTTONUP, Some(corridor)).is_none(),
             "the card is not the corridor"
         );
+    }
+
+    #[test]
+    fn the_first_move_after_a_same_envelope_drop_enters_hover_again() {
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        let geometry = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Rest),
+        )
+        .expect("fits");
+        pointer.set(Some(geometry));
+        pointer.hover(true);
+        pointer.set(Some(DockGeometry {
+            preview: Some(Position::TopCenter),
+            ..geometry
+        }));
+        pointer.set(Some(geometry));
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        pointer.hover(true);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(NativeEvent::Pointer(PeekEvent::HoverEntered))
+        ));
     }
 
     #[test]

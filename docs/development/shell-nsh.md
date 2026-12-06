@@ -545,6 +545,10 @@ Once a drag is admitted, a timer on the proxy checks the button independently of
 and lets a queued button-up dispatch first. An up or unreadable state from the timer cancels;
 it cannot save, since Windows also returns zero when the foreground thread is inaccessible.
 Only the proxy's matching button-up is evidence for a drop. The watch ends with the press.
+If the watchdog cannot disarm, the proxy still owns capture after a refused release, or Escape
+unregistration is uncertain, the bound proxy retires without saving. Capture transferred to
+another window is an ordinary cancellation. A confirmed preview clears the proxy's hover latch
+even if its bounds did not move, so the next move after settlement can reopen the peek.
 The hit region never widens
 to cover another app, and the gesture neither installs a global hook nor uses the screen watch.
 
@@ -615,7 +619,9 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, and the standing notice. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
-placement. The root tracks the mood independently: a completion schedules one wake to restore
+placement. A Gate preset starts its clock once, when its requested pill or peek is first
+placed, not while the app starts. The bar, tray, and peek read that same epoch, including
+after reflow or reopening. The root tracks the mood independently: a completion schedules one wake to restore
 the standing notice in the light, tooltip and card. The second row reports voice configuration
 and the saved default model only when known. A failed shortcut or connection has its own
 wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
