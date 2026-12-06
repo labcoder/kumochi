@@ -142,6 +142,9 @@ impl Shell {
     pub(super) fn show(&mut self, page: Page) {
         if self.page != page {
             self.welcome_name_advance = NameAdvance::default();
+            if self.page == Page::Welcome(Welcome::Voice) {
+                self.left_welcome_voice();
+            }
         }
         if page != Page::Hidden
             && (self.page == Page::Hidden

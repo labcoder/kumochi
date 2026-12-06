@@ -208,6 +208,32 @@ impl Shell {
             }
     }
 
+    /// Every way off Welcome's Voice page ends its sample and retires its microphone work, since a
+    /// later visit shares the window and would otherwise admit it.
+    pub(super) fn left_welcome_voice(&mut self) {
+        let welcome = |admission: &Admission| matches!(admission.host, SettingsHost::Welcome(_));
+        self.stop_sample();
+        if self
+            .devices
+            .pending
+            .as_ref()
+            .is_some_and(|check| welcome(&check.admission))
+        {
+            self.devices.pending = None;
+        }
+        if self.devices.refresh.as_ref().is_some_and(welcome) {
+            self.devices.refresh = None;
+        }
+        if self
+            .devices
+            .launching
+            .as_ref()
+            .is_some_and(|(_, a)| welcome(a))
+        {
+            self.devices.launching = None;
+        }
+    }
+
     pub(super) fn sample_view(&self) -> SampleView {
         self.sample.view
     }
@@ -469,6 +495,25 @@ mod tests {
     use kumochi_shell_core::link::LinkEvent;
 
     use super::*;
+
+    #[test]
+    fn leaving_welcome_voice_stops_its_sample() {
+        let mut shell = Shell::new(LinkHandle::detached());
+        shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        shell.page = Page::Welcome(Welcome::Voice);
+        shell.sample.request = 1;
+        shell.sample.view.active = true;
+        shell.owed.clear();
+        shell.show(Page::Welcome(Welcome::Ready));
+        assert!(shell.sample_view().stopping);
+        assert!(matches!(
+            shell.owed.pop(),
+            Some(Owed::Act(Act::Preview(_, _, command))) if command == PreviewCommand {
+                request: 1,
+                action: VoicePreviewAction::Stop,
+            }
+        ));
+    }
 
     #[test]
     fn preview_stop_waits_for_the_off_engine_play_submission() {

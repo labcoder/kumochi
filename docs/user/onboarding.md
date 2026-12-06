@@ -6,8 +6,8 @@ Welcome starts with **Language** (English), then Kumo's greeting and **Your name
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
 check connections you already use. You can continue without one. **Shortcut** lets you set
 or try the shortcut and explains screen use in this build. **Voice** lets you choose how you
-talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample and when to
-free memory. Voice models are installed or removed in [Settings](settings.md), not here. On **Ready**, choose **Finish**.
+talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once spoken
+replies are installed) and when to free memory. Leaving the page stops the sample. Voice models are installed or removed in [Settings](settings.md), not here. On **Ready**, choose **Finish**.
 
 Use **Back** to revisit a step. **Finish later**, Esc or closing the window saves a valid edit
 and hides Welcome without finishing onboarding. The next launch resumes at the first

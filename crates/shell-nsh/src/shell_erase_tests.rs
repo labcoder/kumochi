@@ -1306,6 +1306,55 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
     );
 }
 
+#[test]
+fn leaving_welcome_voice_retires_its_microphone_check() {
+    use kumochi_protocol::message::OnboardingStep;
+
+    use super::voice_settings::{Observation, Work};
+    use crate::platform::settings_view::VoicePress;
+
+    let (link, _) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    let mut event = fresh(1);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Voice;
+    shell.apply(event);
+    shell.erase_screen();
+    let window = shell.screen.window;
+    let voice = |shell: &mut Shell, choice| {
+        press(
+            shell,
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press: choice,
+            },
+        );
+    };
+    voice(&mut shell, VoicePress::RefreshMicrophone);
+    let refresh = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(refresh, Observation::Blocked);
+    let revision = shell.microphone_view().revision;
+    voice(&mut shell, VoicePress::MicrophonePrivacy(revision));
+    let privacy = microphone_check_ticket(&mut shell);
+
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    shell.owed.clear();
+    shell.microphone_observed(privacy, Observation::Blocked);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Microphone(Work::Privacy(_)))))
+    );
+}
+
 fn microphone_check_ticket(shell: &mut Shell) -> u64 {
     use super::voice_settings::Work;
     shell

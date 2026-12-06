@@ -15,11 +15,14 @@ authority and no new sign-in flow. Shortcut shares the focused editor and practi
 its screen notice does not enable capture in a build that cannot send it. Voice uses the
 Settings Voice rows in Welcome mode: the choices, microphone and sample stay, but no model
 Install, Retry or Remove is offered, so Welcome never starts a download or deletes a model; Load
-model and Cancel voice setup remain. The shell refuses those intents from the Welcome host as well
-(`SettingsHost::offers`), whatever the page sends.
+model and Cancel voice setup remain. The shell refuses Install, Retry and Remove from the Welcome host as well
+(`SettingsHost::offers`), whatever the page sends. Welcome keeps one window across its pages, so
+every way off Voice (`Shell::show`) stops the sample and retires the microphone check or privacy
+launch that page started; a later visit can't inherit it.
 
 `OnboardingStep::Voice` is appended at wire position 7 and ordered between Shortcut and Ready by
-`progress()`, so a profile saved at Voice reopens on Voice. GPUI has no Voice page and resumes a
+`progress()`, so a profile saved at Voice reopens on Voice; one saved at Ready before Voice existed
+stays on Ready. GPUI has no Voice page and resumes a
 Voice or Ready marker at its Shortcut step.
 
 Continue records progress through the brain's ordered settings queue; Back does not rewind
