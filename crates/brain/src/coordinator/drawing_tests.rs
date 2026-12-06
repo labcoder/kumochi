@@ -551,6 +551,88 @@ fn an_unspoken_say_between_closed_text_and_a_held_reply_is_one_paragraph() {
 }
 
 #[test]
+fn an_oversized_silent_say_shifts_the_hint_and_both_heard_offsets() {
+    use crate::voice::reply::Heard;
+
+    let scratch = Scratch::new("drawing-say-speech-range");
+    let mut store = open(&scratch);
+    let mut core = super::speech::queued();
+    say(&mut core, "First.");
+    sent(&mut core, TurnEvent::TextClosed);
+    let long = "猫".repeat(350);
+    let write = step_pending(
+        &mut core,
+        &mut store,
+        &json!({"id":"s1","say":long,"put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+    );
+    assert_eq!(say(&mut core, "Après."), []);
+    assert_eq!(sent(&mut core, TurnEvent::TextClosed), []);
+    let released = commit(&mut core, &mut store, &write);
+    let hinted = released.iter().find_map(|effect| match effect {
+        Effect::Data(DataToShell::ReplySegment {
+            run: R,
+            segment: SegmentId(1),
+            text_end,
+        }) => Some(*text_end),
+        _ => None,
+    });
+    assert_eq!(hinted, Some(1067));
+    assert_eq!(
+        &*core.current(R).unwrap().unstored,
+        format!("First.\n\n{long}\n\nAprès.")
+    );
+    tts_done(&mut core, 0);
+    core.handle(Input::SpeechRetired(SpeechRetirement {
+        run: R,
+        output: OutputGeneration(1),
+        segment: SegmentId(0),
+        retired: 0,
+        heard: 0,
+        final_segment: true,
+    }))
+    .unwrap();
+    core.handle(Input::Tts {
+        run: R,
+        segment: SegmentId(1),
+        made: Synthesized::Audio(vec![3; 5]),
+    })
+    .unwrap();
+    let partial = SpeechRetirement {
+        run: R,
+        output: OutputGeneration(1),
+        segment: SegmentId(1),
+        retired: 3,
+        heard: 3,
+        final_segment: false,
+    };
+    core.handle(Input::SpeechRetired(partial)).unwrap();
+    assert_eq!(
+        core.current(R).unwrap().reply.as_ref().unwrap().heard(),
+        Some(Heard {
+            segment: SegmentId(1),
+            sample: 3,
+            text: 1058
+        }),
+    );
+    tts_done(&mut core, 1);
+    core.handle(Input::SpeechRetired(SpeechRetirement {
+        retired: 5,
+        heard: 5,
+        final_segment: true,
+        ..partial
+    }))
+    .unwrap();
+    assert_eq!(
+        core.current(R).unwrap().reply.as_ref().unwrap().heard(),
+        Some(Heard {
+            segment: SegmentId(1),
+            sample: 5,
+            text: 1067
+        }),
+    );
+}
+
+#[test]
 fn text_after_a_closed_item_starts_a_new_paragraph_in_chat_and_speech() {
     let mut core = super::spoken();
     let mut out = say(&mut core, "I'll draw a sunset.");

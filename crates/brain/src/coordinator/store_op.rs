@@ -50,6 +50,10 @@ impl ReplyText {
         &self.text[self.text.len() - self.delayed..]
     }
 
+    pub(super) fn delivered_bytes(&self) -> usize {
+        self.text.len() - self.delayed
+    }
+
     /// Delivers the next `bytes` of accepted text, after `paragraph`.
     pub(super) fn release(&mut self, paragraph: &str, bytes: usize) {
         self.text

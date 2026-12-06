@@ -158,6 +158,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
         };
         let (mut scene, mut committed, mut announced, mut scene_ended) =
             (None, false, false, false);
+        let (mut hint_on, mut reply_bytes, mut hint_end) = (false, 0, None);
         let mut plain_pcm = Vec::new();
         while !(announced && scene_ended && plain_pcm.len() == 2) {
             let frame = shell.data().await;
@@ -165,8 +166,22 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 .credit(frame::encode(&frame, Pipe::Data).unwrap().len())
                 .await;
             match frame {
+                DataToShell::ReplySpeech { run: owner, spoken } => {
+                    assert_eq!((owner, spoken, reply_bytes), (run, true, 0));
+                    assert!(!std::mem::replace(&mut hint_on, true));
+                }
                 DataToShell::AssistantText { run: owner, delta } => {
+                    assert!(hint_on);
                     assert_eq!((owner, delta.as_str()), (run, "Plain."));
+                    reply_bytes += delta.len();
+                }
+                DataToShell::ReplySegment {
+                    run: owner,
+                    segment: SegmentId(0),
+                    text_end,
+                } => {
+                    assert_eq!((owner, text_end, reply_bytes), (run, 6, 6));
+                    assert_eq!(hint_end.replace(text_end), None);
                 }
                 DataToShell::SceneBegin { scene: id, .. } => assert_eq!(scene.replace(id), None),
                 DataToShell::SegmentQueued {
@@ -176,6 +191,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                     start,
                     output_generation,
                 } => {
+                    assert_eq!(hint_end, Some(6));
                     assert_eq!(
                         (owner, step, start, output_generation),
                         (run, None, SegmentStart::Plain, output)

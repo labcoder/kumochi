@@ -578,6 +578,7 @@ impl Coordinator {
         let Some(build) = current.build.as_mut().filter(|build| build.key() == key) else {
             return;
         };
+        current.progress.withdrawn_reply |= current.unstored.delivered_bytes() != 0;
         current.unstored = super::ReplyText::default();
         current.gate.withdrawn();
         build.admitted = false;

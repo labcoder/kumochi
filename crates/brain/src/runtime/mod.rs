@@ -2652,6 +2652,8 @@ impl<'a, 't> Link<'a, 't> {
             } if queued => Owner::SpeechAnnouncement(*run, step.scene),
             DataToShell::AssistantText { run, .. }
             | DataToShell::Work { run, .. }
+            | DataToShell::ReplySpeech { run, .. }
+            | DataToShell::ReplySegment { run, .. }
             | DataToShell::StepCommit { run, .. }
             | DataToShell::RunEnd { run }
             | DataToShell::SegmentQueued { run, .. }
