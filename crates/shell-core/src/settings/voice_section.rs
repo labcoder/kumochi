@@ -42,10 +42,10 @@ pub enum Microphone<'a> {
 impl Microphone<'_> {
     pub fn notice(self) -> Option<Text> {
         match self {
-            Self::Unknown => Some(Text::VoiceMicrophoneUnknown),
             Self::Unavailable => Some(Text::VoiceMicrophoneUnavailable),
             Self::Blocked { .. } => Some(Text::VoiceMicrophoneBlocked),
-            Self::Available {
+            Self::Unknown
+            | Self::Available {
                 access_unverified: true,
                 ..
             } => Some(Text::VoiceMicrophoneUnknown),

@@ -508,12 +508,7 @@ impl Config {
             SettingsOp::SetShortcut(None) => {
                 table.remove(SHORTCUT);
             }
-            SettingsOp::SetMicrophone(Some(id)) => {
-                voice_mut(&mut table).insert(MICROPHONE.to_owned(), Value::String(id.into()));
-            }
-            SettingsOp::SetMicrophone(None) => {
-                voice_mut(&mut table).remove(MICROPHONE);
-            }
+            SettingsOp::SetMicrophone(id) => set_microphone(&mut table, id),
             SettingsOp::SetTalkBack(on) => {
                 voice_mut(&mut table).insert(TALK_BACK.to_owned(), Value::Boolean(on));
             }
@@ -835,13 +830,21 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         show_screen,
         shortcut: shortcut_of(table),
         appearance: appearance_of(table),
-        microphone: table
-            .get(VOICE)
-            .and_then(Value::as_table)
-            .and_then(|voice| voice.get(MICROPHONE))
-            .and_then(Value::as_str)
-            .and_then(|id| MicrophoneId::new(id).ok()),
+        microphone: microphone_of(table),
     }
+}
+
+fn set_microphone(table: &mut Table, id: Option<MicrophoneId>) {
+    let voice = voice_mut(table);
+    if let Some(id) = id {
+        voice.insert(MICROPHONE.to_owned(), Value::String(id.into()));
+    } else {
+        voice.remove(MICROPHONE);
+    }
+}
+
+fn microphone_of(table: &Table) -> Option<MicrophoneId> {
+    MicrophoneId::new(table.get(VOICE)?.as_table()?.get(MICROPHONE)?.as_str()?).ok()
 }
 
 fn shortcut_of(table: &Table) -> ShortcutView {

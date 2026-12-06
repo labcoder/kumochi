@@ -22,7 +22,7 @@ use kumochi_protocol::message::{
     DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
     Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
     RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewState,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -979,10 +979,11 @@ impl Shared {
                 && self.queue_voice_control(out, message);
         }
         let generation = session.generation;
-        if let ControlToBrain::VoicePreview { request, play } = message {
-            return (!play || input.hold.is_none() && input.consent_answers == 0)
-                && self.output.queued_preview(generation, request, play, || {
-                    out.try_send(ControlToBrain::VoicePreview { request, play })
+        if let ControlToBrain::VoicePreview { request, action } = message {
+            return (action == VoicePreviewAction::Stop
+                || input.hold.is_none() && input.consent_answers == 0)
+                && self.output.queued_preview(generation, request, action, || {
+                    out.try_send(ControlToBrain::VoicePreview { request, action })
                         .is_ok()
                 });
         }

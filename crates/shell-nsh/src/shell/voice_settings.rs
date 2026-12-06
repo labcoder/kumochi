@@ -3,7 +3,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use kumochi_protocol::message::{ControlToBrain, MicrophoneId, VoicePreviewState};
+use kumochi_protocol::message::{
+    ControlToBrain, MicrophoneId, VoicePreviewAction, VoicePreviewState,
+};
 use kumochi_shell_core::settings::{
     Microphone, MicrophoneDevice, Save, VoiceHost, VoicePlatformAction,
 };
@@ -155,7 +157,7 @@ impl Shell {
             session,
             ControlToBrain::VoicePreview {
                 request,
-                play: true,
+                action: VoicePreviewAction::Play,
             },
         );
         self.sample.request = request;
@@ -177,7 +179,7 @@ impl Shell {
                 session,
                 ControlToBrain::VoicePreview {
                     request: self.sample.request,
-                    play: false,
+                    action: VoicePreviewAction::Stop,
                 },
             );
             self.sample.view.stopping = stopped;
@@ -297,8 +299,11 @@ impl Shell {
                 let offered =
                     section.platform_action(VoicePlatformAction::SetMicrophone(id.as_ref()));
                 if offered.is_some() {
-                    self.prefs
-                        .apply_save(Save::Microphone(id), Some((&self.link, session)));
+                    self.devices.failed = self
+                        .prefs
+                        .apply_save(Save::Microphone(id), Some((&self.link, session)))
+                        .result
+                        != Ok(true);
                 } else {
                     self.devices.failed = true;
                 }

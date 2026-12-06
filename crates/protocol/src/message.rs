@@ -629,9 +629,18 @@ pub enum ControlToBrain {
     VoicePreview {
         /// Nonzero, strictly increasing for Play; Stop repeats the current Play's number.
         request: u32,
-        /// `true` requests playback, `false` stops it.
-        play: bool,
+        /// Whether to start or stop playback.
+        action: VoicePreviewAction,
     },
+}
+
+/// The requested change to the local Settings audition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoicePreviewAction {
+    /// Revoke the current request.
+    Stop,
+    /// Start one preview if the voice and output are ready.
+    Play,
 }
 
 /// The state of one Settings audition, without a conversation or transcript.
@@ -1347,10 +1356,10 @@ mod tests {
 
     #[test]
     fn voice_preview_appends_content_free_play_stop_and_output_state() {
-        use super::VoicePreviewState;
+        use super::{VoicePreviewAction, VoicePreviewState};
 
-        for (play, byte) in [(true, 1), (false, 0)] {
-            let msg = ControlToBrain::VoicePreview { request: 7, play };
+        for (action, byte) in [(VoicePreviewAction::Play, 1), (VoicePreviewAction::Stop, 0)] {
+            let msg = ControlToBrain::VoicePreview { request: 7, action };
             let bytes = frame::encode(&msg, Pipe::Control).unwrap();
             assert_eq!(&bytes[HEADER_LEN..], &[43, 7, byte]);
             assert_eq!(

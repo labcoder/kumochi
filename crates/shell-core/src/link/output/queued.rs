@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::{
-    ControlToBrain, Narration, RunOrigin, SegmentId, SettingsView, VoicePreviewState,
+    ControlToBrain, Narration, RunOrigin, SegmentId, SettingsView, VoicePreviewAction,
+    VoicePreviewState,
 };
 
 use super::{
@@ -412,7 +413,7 @@ impl OutputOwner {
         &self,
         session: u64,
         request: u32,
-        play: bool,
+        action: VoicePreviewAction,
         send: impl FnOnce() -> bool,
     ) -> bool {
         let mut state = self.lock();
@@ -420,7 +421,7 @@ impl OutputOwner {
         let Some((_, owner)) = state.queue(session) else {
             return false;
         };
-        if play {
+        if action == VoicePreviewAction::Play {
             if request == 0 || captured || !owner.preview_ready() || !send() {
                 return false;
             }

@@ -168,10 +168,6 @@ impl Coordinator {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one router for every speech input, a released run's decision receipt included"
-    )]
     pub(super) fn speech_input(
         &mut self,
         input: Input,

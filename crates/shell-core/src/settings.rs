@@ -216,7 +216,6 @@ pub struct Settings {
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
     appearance_send_failed: bool,
-    microphone_send_failed: bool,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
     /// The newest default model sent and not yet answered.
@@ -371,7 +370,7 @@ impl Settings {
     }
 
     pub fn microphone_not_saved(&self) -> bool {
-        self.microphone_send_failed || self.notice_slot == Some(Slot::Microphone)
+        self.notice_slot == Some(Slot::Microphone)
     }
 
     fn send_microphone(
@@ -382,8 +381,7 @@ impl Settings {
         if self.microphone_saving() || self.view.as_ref().is_none_or(|v| v.microphone == id) {
             return false;
         }
-        self.microphone_send_failed = !send(SettingsOp::SetMicrophone(id));
-        if self.microphone_send_failed {
+        if !send(SettingsOp::SetMicrophone(id)) {
             return false;
         }
         self.pending.push_back(Pending {
@@ -869,7 +867,6 @@ impl Settings {
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
         self.appearance_send_failed = false;
-        self.microphone_send_failed = false;
         self.pending.clear();
         self.models.clear();
         self.model_queued = None;

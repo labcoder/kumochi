@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{ControlToShell, DataToShell, RunId, VoicePreviewState};
+use kumochi_protocol::message::{
+    ControlToShell, DataToShell, RunId, VoicePreviewAction, VoicePreviewState,
+};
 
 use crate::voice::reply::{Reply, ReportMode, Revoker};
 
@@ -28,11 +30,11 @@ impl Coordinator {
     pub(crate) fn preview_request(
         &mut self,
         request: u32,
-        play: bool,
+        action: VoicePreviewAction,
         sentence: Option<String>,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if !play {
+        if action == VoicePreviewAction::Stop {
             if let Some(active) = self
                 .preview
                 .active
@@ -173,13 +175,14 @@ mod tests {
     use kumochi_protocol::message::{Narration, OutputGeneration, SegmentId, ThreadId};
 
     use super::*;
+    use VoicePreviewAction::{Play, Stop};
 
     #[test]
     fn voice_preview_is_a_single_use_audio_owner_that_stops_without_storing_a_turn() {
         let mut core = Coordinator::new(ThreadId(1), ThreadId(1), RunId(8), Vec::new());
         let preview = || Some("This is a short voice sample.".to_owned());
         assert!(matches!(
-            core.preview_request(1, true, preview()).as_slice(),
+            core.preview_request(1, Play, preview()).as_slice(),
             [Effect::Control(ControlToShell::VoicePreview {
                 request: 1,
                 state: VoicePreviewState::Unavailable
@@ -187,8 +190,8 @@ mod tests {
         ));
         core.register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
             .unwrap();
-        assert!(core.preview_request(1, true, preview()).is_empty());
-        let effects = core.preview_request(2, true, preview());
+        assert!(core.preview_request(1, Play, preview()).is_empty());
+        let effects = core.preview_request(2, Play, preview());
         assert!(matches!(
             effects.first(),
             Some(Effect::Control(ControlToShell::VoicePreview {
@@ -215,16 +218,16 @@ mod tests {
                 | Effect::Control(ControlToShell::VoicePreview { .. })
         )));
         assert!(core.current_run().is_none());
-        assert!(core.preview_request(1, false, None).is_empty());
+        assert!(core.preview_request(1, Stop, None).is_empty());
         assert!(
-            core.preview_request(2, false, None)
+            core.preview_request(2, Stop, None)
                 .iter()
                 .any(|effect| matches!(
                     effect,
                     Effect::Control(ControlToShell::SpeechRevoked { run: RunId(9) })
                 ))
         );
-        assert!(core.preview_request(2, false, None).is_empty());
+        assert!(core.preview_request(2, Stop, None).is_empty());
         let late = core
             .handle(Input::Tts {
                 run: RunId(9),
@@ -256,6 +259,6 @@ mod tests {
                 Effect::Data(DataToShell::RunEnd { run: RunId(9) })
             ))
         );
-        assert!(core.preview_request(2, true, preview()).is_empty());
+        assert!(core.preview_request(2, Play, preview()).is_empty());
     }
 }

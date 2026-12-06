@@ -379,16 +379,8 @@ impl Brain {
             registration.set(Registration::Applied(output));
             return Ok(None);
         }
-        if let ControlToBrain::VoicePreview { request, play } = message {
-            let sentence = (play
-                && !self.erase_fenced()
-                && link.registration.is_some_and(|registration| {
-                    matches!(registration.get(), Registration::Applied(_))
-                }))
-            .then(|| self.preview_sentence())
-            .flatten();
-            let effects = self.coordinator.preview_request(request, play, sentence);
-            self.apply(effects, Some(link))?;
+        if let ControlToBrain::VoicePreview { request, action } = message {
+            self.voice_preview(request, action, link)?;
             return Ok(None);
         }
         let hold = self.hold_control(&message, link);
