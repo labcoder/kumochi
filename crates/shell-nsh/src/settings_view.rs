@@ -27,6 +27,7 @@ mod voice;
 use connections_view::Mode;
 pub(crate) use voice::{VoiceDisplay, VoicePress};
 
+#[derive(Clone, Copy)]
 pub(super) enum PreferencePress {
     Appearance(AppearanceChange),
     Voice(VoicePress),
