@@ -917,11 +917,11 @@ impl Shell {
                 None
             }
             NativeEvent::Exclusion(mut answer) => {
-                // A shown panel the UI thread can't find would stay uncovered: the lease fails.
+                // Refusing a show or hiding a pop-out does not prove the native window is gone.
                 if answer.reply == Reply::Read(None)
                     && match answer.ask.slot {
                         Slot::Text => self.panel().is_some_and(|panel| panel.shown),
-                        Slot::Threads => self.popout().is_some() || self.window_hiding(),
+                        Slot::Threads => self.expects_window_binding(),
                         _ => false,
                     }
                 {

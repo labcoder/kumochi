@@ -649,23 +649,22 @@ fn a_minimized_popout_without_its_binding_refuses_capture() {
         Err(Refusal::TypingChanging)
     );
     shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
-    shell.window_event(
-        WindowEvent::Report(generation, WindowReport::Minimized),
-        now,
-    );
-    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
-    let mut snapshots = asks(&mut shell);
-    let window = snapshots
-        .iter()
-        .position(|(ask, _)| ask.slot == Slot::Threads)
-        .expect("window snapshot");
-    reply(&mut shell, snapshots.remove(window), Reply::Read(None), now);
-    read(&mut shell, snapshots, 0, now);
-    assert_eq!(shell.capture.stand(), Stand::Idle);
-    assert!(
-        asks(&mut shell).is_empty(),
-        "late valid replies cannot grant"
-    );
+    for state in [WindowReport::Minimized, WindowReport::Closed] {
+        shell.window_event(WindowEvent::Report(generation, state), now);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+        let mut snapshots = asks(&mut shell);
+        let window = snapshots
+            .iter()
+            .position(|(ask, _)| ask.slot == Slot::Threads)
+            .expect("window snapshot");
+        reply(&mut shell, snapshots.remove(window), Reply::Read(None), now);
+        read(&mut shell, snapshots, 0, now);
+        assert_eq!(shell.capture.stand(), Stand::Idle, "{state:?}");
+        assert!(
+            asks(&mut shell).is_empty(),
+            "late valid replies cannot grant"
+        );
+    }
     assert!(sent(&heard).is_empty());
 }
 

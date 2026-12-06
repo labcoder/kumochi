@@ -910,8 +910,10 @@ receipt. Every other slot answers that it has no window.
   Back to the dock and placement revoke the lease before requesting the new surface.
 - The pop-out has its own pinned marker and is covered on the same HWND even while minimized,
   so a taskbar restore does not depend on a new show notice. Its changing lifetime refuses capture.
-  If Windows can't identify the expected window or read back its excluded affinity, the lease
-  fails before any capture is released. The real-hold capture run is not proved by these checks.
+  After the first pop-out request the binding is required even across hides; a logical close is
+  not proof that the HWND is gone. If Windows can't identify it or read back its excluded
+  affinity, the lease fails before any capture is released. The real-hold capture run is not
+  proved by these checks.
 - A failed snapshot or exclude, one still out at the 250 ms acquire bound, a lost UI route, the
   link's failure or reconnect, the quit and the lease's 3 s deadline each revoke it. Its restores
   are asked; a failed one stays as debt, which refuses the next lease until the deadline, or a

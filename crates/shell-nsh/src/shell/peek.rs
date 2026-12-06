@@ -132,6 +132,7 @@ pub(super) struct Peek {
     mask: Option<Mask>,
     hiding: Option<u64>,
     window_hiding: Option<Generation>,
+    window_binding_expected: bool,
     shortcut: Option<(u64, super::ShortcutLease)>,
 }
 
@@ -148,6 +149,7 @@ impl Default for Peek {
             mask: None,
             hiding: None,
             window_hiding: None,
+            window_binding_expected: false,
             shortcut: None,
         }
     }
@@ -333,6 +335,7 @@ impl Shell {
                     })
                 }
                 Effect::ShowWindow { generation, tab } => {
+                    peek.window_binding_expected = true;
                     Next::Window(WindowAsk::Show { generation, tab })
                 }
                 Effect::HideWindow(generation) => {
@@ -411,6 +414,10 @@ impl Shell {
         self.peek
             .as_ref()
             .is_some_and(|p| p.window_hiding.is_some())
+    }
+
+    pub(super) fn expects_window_binding(&self) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.window_binding_expected)
     }
 
     /// Ends the host once; late receipts and requests cannot revive it.
