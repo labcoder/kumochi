@@ -409,7 +409,7 @@ fn segment_hint(run: &mut Run, segment: SegmentId, effects: &mut Vec<Effect>) {
     }
 }
 
-fn carry_data(run: &mut Run, frame: DataToShell, effects: &mut Vec<Effect>) {
+pub(super) fn carry_data(run: &mut Run, frame: DataToShell, effects: &mut Vec<Effect>) {
     if let Some(behind) = run.held.back_mut() {
         behind.push(frame);
     } else {

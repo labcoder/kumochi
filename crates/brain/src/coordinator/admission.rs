@@ -350,11 +350,13 @@ impl Coordinator {
     }
 
     /// A delete was accepted: the current build may have read its thread.
-    pub(super) fn expose(&mut self, thread: ThreadId) {
+    pub(super) fn expose(&mut self, thread: ThreadId, effects: &mut Vec<Effect>) {
         self.expose_job(thread);
-        if let Some(run) = &mut self.current
-            && let Some(build) = &mut run.build
-        {
+        let Some(run) = &mut self.current else {
+            return;
+        };
+        let mut retract_mood = run.sent.contains(&thread);
+        if let Some(build) = &mut run.build {
             build.exposed.insert(thread);
             let carried = if run.key_granted {
                 run.sent.as_slice()
@@ -363,7 +365,11 @@ impl Coordinator {
             };
             if build.work_voided(carried) {
                 run.withdraw_work();
+                retract_mood = true;
             }
+        }
+        if retract_mood {
+            super::reply_mood::withdraw(run, effects);
         }
     }
 
@@ -586,6 +592,7 @@ impl Coordinator {
         build.blocked = voided & pending;
         let ready = build.blocked.is_empty();
         current.withdraw_work();
+        super::reply_mood::withdraw(current, effects);
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);
         if let Ok(current) = self.current(key.run) {
