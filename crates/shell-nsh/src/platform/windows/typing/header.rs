@@ -41,7 +41,7 @@ impl Panel {
                 if let Some(opening) = pressed.opening.get() {
                     match press {
                         ViewPress::Settings(press) => {
-                            pressed.tell(TypingEvent::Settings(opening, press))
+                            pressed.tell(TypingEvent::Settings(opening, press));
                         }
                         ViewPress::Connections(input) => drop(
                             pressed
