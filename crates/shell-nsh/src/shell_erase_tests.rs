@@ -1277,7 +1277,6 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     use super::voice_settings::Observation;
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::MicrophoneId;
-    use kumochi_shell_core::settings::MicrophoneDevice;
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
@@ -1285,14 +1284,7 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     pick(&mut shell, Pick::Settings);
     let opening = shell.screen.opening.unwrap();
     let id = MicrophoneId::new("endpoint-sentinel").unwrap();
-    let found = || Observation::Available {
-        devices: vec![MicrophoneDevice {
-            id: id.clone(),
-            name: "friendly-sentinel".into(),
-        }]
-        .into(),
-        access_unverified: true,
-    };
+    let found = || microphone_found(id.clone());
     let choose = |shell: &mut Shell, intent| {
         press(
             shell,
@@ -1379,6 +1371,19 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     let diagnostics = format!("{shell:?}");
     assert!(!diagnostics.contains("endpoint-sentinel"));
     assert!(!diagnostics.contains("friendly-sentinel"));
+}
+
+fn microphone_found(
+    id: kumochi_protocol::message::MicrophoneId,
+) -> super::voice_settings::Observation {
+    super::voice_settings::Observation::Available {
+        devices: vec![kumochi_shell_core::settings::MicrophoneDevice {
+            id,
+            name: "friendly-sentinel".into(),
+        }]
+        .into(),
+        access_unverified: true,
+    }
 }
 
 #[test]

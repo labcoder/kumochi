@@ -346,25 +346,6 @@ pub(crate) fn content(
                 Page::Settings => {
                     let refs = settings_view::section_refs();
                     let connect = tell.clone();
-                    let preference = move |generation, press| {
-                        let opening = screen.with_untracked(|s| {
-                            s.opening.filter(|_| {
-                                s.window == window && s.appearance_generation == Some(generation)
-                            })
-                        });
-                        if let Some(opening) = opening {
-                            tell(match press {
-                                settings_view::PreferencePress::Appearance(change) => {
-                                    Press::Appearance { opening, change }
-                                }
-                                settings_view::PreferencePress::Voice(press) => Press::Voice {
-                                    opening,
-                                    generation,
-                                    press,
-                                },
-                            });
-                        }
-                    };
                     view()
                         .size_full()
                         .p(pad)
@@ -382,7 +363,7 @@ pub(crate) fn content(
                                 section.set(target);
                                 settings_view::focus_section(refs, target);
                             },
-                            preference,
+                            preference_at(window, screen, tell),
                             move || {
                                 consent.set(
                                     screen.with_untracked(|s| {
@@ -411,6 +392,32 @@ pub(crate) fn content(
             },
             move || confirmation(screen, consent, tell.clone()),
         ))
+}
+
+fn preference_at(
+    window: u64,
+    screen: Signal<Screen>,
+    tell: impl Fn(Press) + Clone,
+) -> impl Fn(u64, settings_view::PreferencePress) + Clone {
+    move |generation, press| {
+        let opening = screen.with_untracked(|screen| {
+            screen.opening.filter(|_| {
+                screen.window == window && screen.appearance_generation == Some(generation)
+            })
+        });
+        if let Some(opening) = opening {
+            tell(match press {
+                settings_view::PreferencePress::Appearance(change) => {
+                    Press::Appearance { opening, change }
+                }
+                settings_view::PreferencePress::Voice(press) => Press::Voice {
+                    opening,
+                    generation,
+                    press,
+                },
+            });
+        }
+    }
 }
 
 fn stop_sample_key(
