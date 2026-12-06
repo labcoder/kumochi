@@ -768,10 +768,12 @@ the delivered `AssistantText`, including paragraph breaks and text released afte
 Speech for a drawing that is not in the reply has no range hint.
 
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
-speech is revoked, or a range cannot be placed in the delivered text. These are display hints;
-audio ingress does not read them. The current shell credits and ignores them. A pacing consumer
-must drop pacing for that run if the segment or byte offset does not advance or the end is past
-the text received. The two frames append tags 26 and 27; the audio and control bootstrap are unchanged.
+speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
+run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
+for it. Audio ingress does not read these display hints. The current shell credits and ignores
+them. A pacing consumer must drop pacing for that run if the segment or byte offset does not
+advance or the end is past the text received. The two frames append tags 26 and 27; the audio and
+control bootstrap are unchanged.
 
 ## Thread ops
 

@@ -225,7 +225,7 @@ fn run_synthesis_failure_ends_hints_without_dropping_the_audio_final() {
 #[test]
 fn reaching_the_segment_cap_ends_hints_after_the_last_queued_range() {
     let mut core = queued();
-    let body = "Hi. ".repeat(257);
+    let body = "Hi. ".repeat(256);
     let frames = reply_frames(say(&mut core, &body));
     assert_eq!(frames.len(), 515);
     assert_eq!(frames[0], START_HINT);
@@ -239,10 +239,10 @@ fn reaching_the_segment_cap_ends_hints_after_the_last_queued_range() {
     assert_eq!(frames[512], range_hint(255, 1023));
     assert_eq!(frames[514], STOP_HINT);
     assert_eq!(
-        reply_frames(say(&mut core, "Still text. ")),
+        reply_frames(say(&mut core, "Hi. ")),
         [DataToShell::AssistantText {
             run: R,
-            delta: "Still text. ".into()
+            delta: "Hi. ".into()
         }],
     );
 }
