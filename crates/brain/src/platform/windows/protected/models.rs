@@ -94,7 +94,10 @@ pub(crate) fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
 }
 
 pub(crate) fn open_model_write(path: &Path) -> Result<File, Untrusted> {
-    checked_write(open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?, path)
+    let file = open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?;
+    check_marker(&file, path)?;
+    file.try_lock().map_err(|_| Untrusted::Io)?;
+    Ok(file)
 }
 
 pub(crate) fn model_final(path: &Path) -> Result<File, Untrusted> {
@@ -140,18 +143,12 @@ pub(crate) fn create_model_write(path: &Path) -> Result<File, Untrusted> {
         .create_new(true)
         .open(path)
         .map_err(|_| Untrusted::Io)?;
-    // Locked first, so a refusal removes only a file no other holder has.
+    // Locked first, as on macOS: a file another process has locked is never removed.
     file.try_lock().map_err(|_| Untrusted::Io)?;
     match check_marker(&file, path) {
         Ok(()) => Ok(file),
         Err(refused) => unlink_on_close(&file).and(Err(refused)),
     }
-}
-
-fn checked_write(file: File, path: &Path) -> Result<File, Untrusted> {
-    check_marker(&file, path)?;
-    file.try_lock().map_err(|_| Untrusted::Io)?;
-    Ok(file)
 }
 
 /// Deletes through the held handle, which already guards the name, so the parent and name go unused.
