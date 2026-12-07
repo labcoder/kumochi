@@ -946,6 +946,12 @@ fn string_records_in_any_other_shape_stay_malformed_and_draw_nothing() {
         format!("{array}}}]"),
         array.to_owned(),
         format!("{array}}}}}"),
+        // Recorded live, plus the stray `}`: a number array closed by `}`; a full-width comma.
+        format!("{}}}", array.replacen("10,10]", "10,10}", 1)),
+        format!(
+            "{}}}",
+            array.replacen(r#""s1","put""#, "\"s1\"\u{ff0c}\"put\"", 1)
+        ),
     ] {
         let args = serde_json::json!({ "records": records }).to_string();
         let scratch = Scratch::new("string-records-refused");
