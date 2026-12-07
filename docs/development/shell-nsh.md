@@ -642,7 +642,10 @@ While the peek is open, Kumo sits on the card's top edge with its state's word i
 it, drawn by a shader in the same overlay ([kumo.md](kumo.md#the-shader-kumo)). Neither takes
 input: the proxy's rows are the card's and the corridor's, as before. The pump tells the root
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
-hop with what follows it, and the standing notice. Before the first `Connected` the root holds
+hop with what follows it, the standing notice, and the main chat reply's
+[expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
+completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
+at it ([kumo.md](kumo.md#expressions)). Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its
@@ -837,7 +840,8 @@ space drags it too.
 ### Chat
 
 Both hosts render one transcript projection from `Threads::bounded_pair()` and the bounded
-answer prefix from `Runs`. Each admission to the Chat tab starts its own visit, identified by
+answer prefix from `Runs`, which also takes the reply's mood hints (`ReplyMood`) and credits them
+like its text. Each admission to the Chat tab starts its own visit, identified by
 the panel opening or window generation and a fresh token. The pump accepts history actions
 only from the current confirmed host and visit, and credits replies to their own session.
 Outbox contention defers admission without reserving a request. A hidden or replaced host
