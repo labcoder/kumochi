@@ -264,8 +264,40 @@ cycle committed before key-up is kept. The shared sequence then stops the
 source and checks it again, so a permission revoked before the receipt still
 discards the whole hold.
 
-Nothing builds a `Source` outside tests yet: `MicOwner::start_reserved` still
-refuses on macOS.
+`platform::macos::microphone::core_audio` is that seam over Core Audio itself.
+Each call is one property read on the pinned device or one step of its IO
+proc, and any status but `noErr` becomes a fixed error kind that is never
+logged. The block is registered with no dispatch queue, so it runs on the IO
+thread. Core Audio keeps its own copy of the block until the proc is destroyed.
+The proc's stream usage turns every output stream off and the one input stream
+on, then is read back. Only device ids, rates, formats and flags are read: no
+device names or UIDs.
+
+Nothing builds a `Source` in product builds yet: `MicOwner::start_reserved`
+still refuses on macOS. The `test-support` feature adds
+`start_reserved_native_for_tests`, which runs the real adapter for native
+checks.
+
+### Native checks
+
+These open the microphone, so they run only with the owner at the Mac and
+Kumo's word. Microphone access must be granted to the process that runs them.
+`cargo xtask mac-bundle` gives the bundled shell its usage text and audio-input
+entitlement. Only N1 is a test today:
+
+```
+cargo test -p kumochi-shell-core --lib platform::macos::microphone::core_audio::tests::native -- --ignored
+```
+
+- **N1:** a one-second hold on the default input releases contiguous packets.
+- **N2:** with access undetermined or denied, a hold refuses before any device
+  opens: no prompt and no orange indicator.
+- **N3:** unplugging a USB input mid-hold ends it `Unavailable`, or
+  `Unconfirmed`, after which holds refuse until the shell restarts.
+- **N4:** revoking access in System Settings mid-hold, then key-up, must end
+  `Discarded(Permission)`. Mac capture stays unadmitted until it does.
+- **N5:** killing the shell mid-hold clears the indicator.
+- **N6:** AirPods and other Bluetooth inputs are recorded as they behave.
 
 The capture worker drains the ring in order. Each published cycle must carry a
 host time and a whole, forward sample time, or the hold fails and later cycles
