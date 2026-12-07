@@ -93,18 +93,10 @@ unsafe impl Send for Lib {}
 fn lib() -> Option<&'static Lib> {
     static LIB: OnceLock<Option<Lib>> = OnceLock::new();
     LIB.get_or_init(|| {
-        // SAFETY: loading a system library by name, then a plain call whose
-        // usage is held for the process, like the library, then reading the
-        // library's exports: a function with CreateTextServices' signature
-        // and GUID data.
-        unsafe {
+        // SAFETY: loading a system library by name and reading its exports:
+        // a function with CreateTextServices' signature and GUID data.
+        let lib = unsafe {
             let module = LoadLibraryW(w!("msftedit.dll")).ok()?;
-            if let Err(error) = CoIncrementMTAUsage() {
-                log::warn!(
-                    "COM may unload RichEdit's components: {:#010x}",
-                    error.code().0
-                );
-            }
             let create = GetProcAddress(module, windows::core::s!("CreateTextServices"))?;
             let guid = |name: windows::core::PCSTR| {
                 GetProcAddress(module, name).map(|p| *(p as *const GUID))
@@ -125,7 +117,16 @@ fn lib() -> Option<&'static Lib> {
                 host2: guid(windows::core::s!("IID_ITextHost2"))
                     .unwrap_or(GUID::from_u128(0x13e670f5_1a5a_11cf_abeb_00aa00b65ea1)),
             })
+        };
+        // SAFETY: a plain call; the usage is held for the process, like the
+        // library.
+        if let Err(error) = unsafe { CoIncrementMTAUsage() } {
+            log::warn!(
+                "COM may unload RichEdit's components: {:#010x}",
+                error.code().0
+            );
         }
+        lib
     })
     .as_ref()
 }

@@ -450,7 +450,7 @@ index a38f04b..39051f6 100644
          }
          surface.resized(size, 1.0);
 diff --git a/src/richedit.rs b/src/richedit.rs
-index f39ac5fcdb..dc65077c40 100644
+index f39ac5fcdb..94b41e2107 100644
 --- a/src/richedit.rs
 +++ b/src/richedit.rs
 @@ -42,7 +42,10 @@ use windows::{
@@ -465,7 +465,7 @@ index f39ac5fcdb..dc65077c40 100644
          UI::{
              Controls::RichEdit::{
                  CHARFORMAT2W, CHARFORMATW, CHARRANGE, EM_EXGETSEL, EM_EXSETSEL, EM_GETSCROLLPOS,
-@@ -84,14 +87,24 @@ unsafe impl Sync for Lib {}
+@@ -84,13 +87,15 @@ unsafe impl Sync for Lib {}
  unsafe impl Send for Lib {}
  
  /// Loads `msftedit.dll` once (`None`: it is missing, which no supported
@@ -476,24 +476,31 @@ index f39ac5fcdb..dc65077c40 100644
  fn lib() -> Option<&'static Lib> {
      static LIB: OnceLock<Option<Lib>> = OnceLock::new();
      LIB.get_or_init(|| {
--        // SAFETY: loading a system library by name and reading its exports:
--        // a function with CreateTextServices' signature and GUID data.
-+        // SAFETY: loading a system library by name, then a plain call whose
-+        // usage is held for the process, like the library, then reading the
-+        // library's exports: a function with CreateTextServices' signature
-+        // and GUID data.
-         unsafe {
+         // SAFETY: loading a system library by name and reading its exports:
+         // a function with CreateTextServices' signature and GUID data.
+-        unsafe {
++        let lib = unsafe {
              let module = LoadLibraryW(w!("msftedit.dll")).ok()?;
-+            if let Err(error) = CoIncrementMTAUsage() {
-+                log::warn!(
-+                    "COM may unload RichEdit's components: {:#010x}",
-+                    error.code().0
-+                );
-+            }
              let create = GetProcAddress(module, windows::core::s!("CreateTextServices"))?;
              let guid = |name: windows::core::PCSTR| {
-                 GetProcAddress(module, name).map(|p| *(p as *const GUID))
-@@ -1899,6 +1912,29 @@ mod tests {
+@@ -112,7 +117,16 @@ fn lib() -> Option<&'static Lib> {
+                 host2: guid(windows::core::s!("IID_ITextHost2"))
+                     .unwrap_or(GUID::from_u128(0x13e670f5_1a5a_11cf_abeb_00aa00b65ea1)),
+             })
++        };
++        // SAFETY: a plain call; the usage is held for the process, like the
++        // library.
++        if let Err(error) = unsafe { CoIncrementMTAUsage() } {
++            log::warn!(
++                "COM may unload RichEdit's components: {:#010x}",
++                error.code().0
++            );
+         }
++        lib
+     })
+     .as_ref()
+ }
+@@ -1899,6 +1913,29 @@ mod tests {
          e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      }
  
@@ -3098,7 +3105,7 @@ index 0000000..c168267
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index a4734bb..6f23735 100644
+index a4734bb..34fae7f 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -4375,6 +4375,9 @@ mod tests {
@@ -3111,6 +3118,17 @@ index a4734bb..6f23735 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
+@@ -4923,6 +4926,10 @@ mod tests {
+ 
+     #[test]
+     fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
++        // It needs `font_generation` unchanged, which a registering test bumps.
++        let _fonts = crate::text::tests::REGISTERING
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
+         let surface = Surface::new(Default::default());
+         surface.resized((400, 200), 1.0);
+         let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
 diff --git a/src/window.rs b/src/window.rs
 index 245fd192b95a..ed163555b56e 100644
 --- a/src/window.rs
