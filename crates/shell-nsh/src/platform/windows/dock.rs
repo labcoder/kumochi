@@ -391,7 +391,7 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             }
             Change::Present(want) => {
                 ui.picture.request(want);
-                if want.peek.is_none() {
+                if want.ends_drag() {
                     ui.pointer.cancel();
                 }
             }
@@ -407,17 +407,15 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
-            let preview = ui.pointer.preview();
-            let Some(mut g) = DockGeometry::new(
-                preview.unwrap_or(position),
+            let Some(g) = DockGeometry::shown(
+                position,
+                ui.pointer.preview(),
                 old.area,
                 old.scale,
                 ui.picture.current().peek,
             ) else {
                 return ui.failed(window);
             };
-            g.position = position;
-            g.preview = preview;
             let mut g = ui.picture.current().place(g);
             g.peek_opening = old.peek_opening.filter(|_| g.peek_open());
             if shown && old == g && !matches!(change, Change::Present(_)) {
