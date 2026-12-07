@@ -279,19 +279,22 @@ impl Drawings {
     }
 
     /// The drawing owner and its stage route when a build with `report` draws ([`draws`]), its
-    /// preparations' completions posted to `natives`; none when it doesn't, or when a preparation
-    /// thread won't start.
-    pub(crate) fn started(report: Roles, natives: &Sender<NativeEvent>) -> Option<(Self, Events)> {
+    /// preparations' completions posted to `natives`; none when it doesn't.
+    ///
+    /// # Errors
+    /// The OS refused a preparation thread, so drawings are refused.
+    pub(crate) fn started(
+        report: Roles,
+        natives: &Sender<NativeEvent>,
+    ) -> Option<io::Result<(Self, Events)>> {
         if !draws::<GATE_IDENTITY>(report) {
             return None;
         }
         let natives = natives.clone();
         // A closed route means the pump has ended, and nothing is left to settle the completion.
-        Self::start(move |done| drop(natives.try_send(NativeEvent::Prepared(Box::new(done)))))
-            .inspect_err(|_| {
-                tracing::warn!("a preparation thread didn't start; drawings are refused");
-            })
-            .ok()
+        Some(Self::start(move |done| {
+            drop(natives.try_send(NativeEvent::Prepared(Box::new(done))));
+        }))
     }
 
     /// A presenter on the overlay surface staged by the renderer's `Stager`, a painter that shapes
