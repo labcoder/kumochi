@@ -1673,7 +1673,7 @@ normally. If the platform has not released any of the snapshots, publishing make
 full copy rather than waiting on the platform. On Windows the text engine keeps the
 reply's settled lines and typesets again only its last few; each cut it settles is first
 checked against a standalone layout of the same text. Each frame's layout shares those
-settled lines rather than copying them, though drawing still visits every line.
+settled lines rather than copying them, and drawing skips the lines the window doesn't show.
 Right-to-left text, bidi controls, a new width or a replacement take the full path. Reuse
 needs the text measured and laid out at one width, so while it writes the reply row is
 85% of the list wide instead of shrinking to its text.
