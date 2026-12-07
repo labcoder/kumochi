@@ -20,8 +20,7 @@ use nsh_core::element::{
 use nsh_core::geometry::Length;
 
 use super::row::caption;
-use crate::platform::settings_view::length;
-use crate::ui::theme::{Size, Tone};
+use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];

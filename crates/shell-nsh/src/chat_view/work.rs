@@ -11,9 +11,8 @@ use nsh_core::element::{
 };
 
 use super::{Conversation, List};
-use crate::platform::settings_view::length;
 use crate::ui::control::{Pressable, clear};
-use crate::ui::theme::Size;
+use crate::ui::theme::{Size, length};
 
 pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
     let c = list.conversation;

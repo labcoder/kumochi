@@ -18,13 +18,13 @@ use nsh_core::element::{
     scroll, signal, text, view, when, window,
 };
 
-use super::settings_view::{
-    Kind, Settings, VoiceDisplay, VoicePress, action, body, heading, length, muted,
-};
+use super::settings_view::{Settings, VoiceDisplay, VoicePress};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
+use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
-use crate::ui::theme::Size;
+use crate::ui::text::{body, heading, muted};
+use crate::ui::theme::{Size, length};
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

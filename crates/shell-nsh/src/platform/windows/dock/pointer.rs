@@ -6,10 +6,7 @@ use std::rc::Rc;
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::platform::keys::dispatch::{DESKTOP_SWITCHED, EscapeHotkey, Keys};
 use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, signed_words};
-use kumochi_shell_core::presence::drag::{
-    Event,
-    bar::{Action, BarDrag},
-};
+use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
     peek::{Press, Visibility},
@@ -24,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{KeysUi, Preview, binding};
-use crate::platform::shell::pointer::PeekPointer;
+use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 thread_local! {
@@ -68,7 +65,6 @@ pub(super) struct Pointer {
     // Its hover is apart from the leave tracking: a promoted press needs the tracking, but
     // doesn't hold the peek open.
     rules: PeekPointer,
-    drag: RefCell<BarDrag>,
     keys: Rc<Keys>,
     lease: RefCell<Option<Hold>>,
 }
@@ -84,7 +80,6 @@ impl Pointer {
             geometry: Cell::default(),
             tracked: HoverBoundary::default(),
             rules: PeekPointer::default(),
-            drag: RefCell::default(),
             lease: RefCell::default(),
         }
     }
@@ -175,16 +170,15 @@ impl Pointer {
     }
 
     pub(super) fn preview(&self) -> Option<Position> {
-        self.drag.borrow().preview()
+        self.rules.preview()
     }
 
     pub(super) fn settle(&self, stamp: u64) -> bool {
-        self.drag.borrow_mut().settle(stamp)
+        self.rules.settle(stamp)
     }
 
     pub(super) fn cancel(&self) -> bool {
-        let moved = self.drag.borrow_mut().cancel();
-        self.rules.drop_press();
+        let moved = self.rules.cancel();
         self.release();
         moved
     }
@@ -215,18 +209,18 @@ impl Pointer {
         }
         let stamp = input(Input::stamp);
         let Some(timer) = timer_id(stamp) else { return };
-        if !self.drag.borrow_mut().press(point, g.area, g.scale, stamp) {
+        if !self.rules.press_bar(point, g.area, g.scale, stamp) {
             return;
         }
         let Some(escape) = native::escape(hwnd, &self.keys) else {
-            self.drag.borrow_mut().cancel();
+            self.rules.cancel_drag();
             return;
         };
         let armed = native::start_timer(hwnd, timer);
-        let current = self.drag.borrow().held_stamp() == Some(stamp);
+        let current = self.rules.held_stamp() == Some(stamp);
         if !armed || !current {
             if current {
-                self.drag.borrow_mut().cancel();
+                self.rules.cancel_drag();
             }
             if !self.disarm(hwnd, armed.then_some(timer), escape) {
                 self.refuse_live_proxy(hwnd);
@@ -240,11 +234,11 @@ impl Pointer {
             deferred_up: false,
         }));
         native::take(hwnd);
-        if self.drag.borrow().held_stamp() != Some(stamp) {
+        if self.rules.held_stamp() != Some(stamp) {
             return;
         }
         if native::owner() != hwnd {
-            self.drag.borrow_mut().cancel();
+            self.rules.cancel_drag();
             self.release();
         }
     }
@@ -255,7 +249,7 @@ impl Pointer {
         sample: impl FnOnce() -> Option<bool>,
         queued_up: impl FnOnce() -> bool,
     ) {
-        if self.drag.borrow().held_stamp() != Some(stamp) {
+        if self.rules.held_stamp() != Some(stamp) {
             return;
         }
         let deferred = self
@@ -264,7 +258,7 @@ impl Pointer {
             .as_ref()
             .is_some_and(|hold| hold.deferred_up);
         let state = if deferred { None } else { sample() };
-        if self.drag.borrow().held_stamp() != Some(stamp) {
+        if self.rules.held_stamp() != Some(stamp) {
             return;
         }
         if state == Some(true) {
@@ -272,7 +266,7 @@ impl Pointer {
         }
         let defer = state == Some(false) && queued_up();
         // Peeking may dispatch sent messages, including a loss and a newer press.
-        if self.drag.borrow().held_stamp() != Some(stamp) {
+        if self.rules.held_stamp() != Some(stamp) {
             return;
         }
         if defer && let Some(hold) = self.lease.borrow_mut().as_mut() {
@@ -301,32 +295,22 @@ impl Pointer {
             },
             _ => Event::Preempt,
         };
-        let action = self.drag.borrow_mut().handle(event);
-        let (effect, release) = match action {
-            Action::None => return,
-            Action::Preview => {
-                self.rules.drop_press();
+        let (effect, release) = match self.rules.dragged(event, target, Some(g)) {
+            Dragged::Still => return,
+            Dragged::Previewed => {
                 super::preview(Preview::Refresh);
                 return;
             }
-            Action::Click => (self.button(WM_LBUTTONUP, target), None),
-            Action::Save { stamp, position } => (
-                Some(NativeEvent::BarReleased {
-                    from: g.position,
-                    position,
-                    stamp,
-                }),
-                Some(stamp),
-            ),
-            Action::Lost => {
+            Dragged::Lost => {
                 self.lost();
                 return;
             }
+            Dragged::Clicked(told) => (told, None),
+            Dragged::Dropped { told, stamp } => (Some(told), Some(stamp)),
         };
-        self.rules.drop_press();
         let delivered = self.release()
             && self.geometry.get() == Some(g)
-            && self.drag.borrow().awaiting_replay() == release
+            && self.rules.awaiting_replay() == release
             && effect.is_some_and(binding::try_tell);
         // A delivered drop is settled by replay, including a snap to the saved place.
         if !delivered && release.is_some_and(|stamp| self.settle(stamp)) {
@@ -335,7 +319,7 @@ impl Pointer {
     }
 
     fn timer(&self, hwnd: HWND, id: usize) -> bool {
-        let Some(stamp) = self.drag.borrow().held_stamp() else {
+        let Some(stamp) = self.rules.held_stamp() else {
             return false;
         };
         if timer_id(stamp) != Some(id) {
@@ -359,7 +343,7 @@ impl Pointer {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        let stamp = self.drag.borrow().held_stamp();
+        let stamp = self.rules.held_stamp();
         let held = stamp.is_some();
         if held && self.keys.plain_escape(msg, wparam) {
             self.interrupt();
@@ -383,8 +367,7 @@ impl Pointer {
                     seq: input(Input::stamp),
                     released: None,
                 };
-                let action = self.drag.borrow_mut().handle(loss);
-                if action == Action::Lost {
+                if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
                     self.lost();
                 }
                 return None;
@@ -399,7 +382,7 @@ impl Pointer {
             _ => return None,
         }
         let g = self.geometry.get()?;
-        if self.drag.borrow().awaiting_replay().is_some() {
+        if self.rules.awaiting_replay().is_some() {
             return Some(LRESULT(0));
         }
         let promoted = is_promoted_mouse();
@@ -429,7 +412,7 @@ impl Pointer {
         if held {
             let current =
                 msg != WM_LBUTTONUP || (native::mouse_message() && native::can_release(hwnd));
-            if self.drag.borrow().held_stamp() != stamp || self.geometry.get() != Some(g) {
+            if self.rules.held_stamp() != stamp || self.geometry.get() != Some(g) {
                 return Some(LRESULT(0));
             }
             if native::owner() == hwnd && !promoted && current {
@@ -650,30 +633,37 @@ mod tests {
         let pointer = Pointer::new(DOCK_SURFACE, None);
         let press = |stamp| {
             pointer
-                .drag
-                .borrow_mut()
-                .press([300, 4], [0, 0, 800, 600], 1.0, stamp)
+                .rules
+                .press_bar([300, 4], [0, 0, 800, 600], 1.0, stamp)
         };
         assert!(press(7));
-        pointer.drag.borrow_mut().handle(Event::Move {
-            at: [799, 310],
-            pressed: Some(Button::Left),
-        });
+        pointer.rules.dragged(
+            Event::Move {
+                at: [799, 310],
+                pressed: Some(Button::Left),
+            },
+            None,
+            None,
+        );
         pointer.tick(7, || Some(true), || panic!("a down never peeks for an up"));
-        assert_eq!(pointer.drag.borrow().held_stamp(), Some(7));
+        assert_eq!(pointer.rules.held_stamp(), Some(7));
         pointer.tick(
             7,
             || None,
             || panic!("an unreadable desktop cannot release"),
         );
         assert_eq!(pointer.preview(), None);
-        assert_eq!(
-            pointer.drag.borrow_mut().handle(Event::Up {
-                button: Button::Left,
-                at: [799, 310]
-            }),
-            Action::None
-        );
+        assert!(matches!(
+            pointer.rules.dragged(
+                Event::Up {
+                    button: Button::Left,
+                    at: [799, 310]
+                },
+                None,
+                None
+            ),
+            Dragged::Still
+        ));
         pointer.tick(
             7,
             || panic!("no input sampled at rest"),
@@ -685,7 +675,7 @@ mod tests {
             || panic!("the old timer cannot sample a newer press"),
             || panic!("no stale peek"),
         );
-        assert_eq!(pointer.drag.borrow().held_stamp(), Some(8));
+        assert_eq!(pointer.rules.held_stamp(), Some(8));
         pointer.tick(
             8,
             || Some(false),
@@ -695,7 +685,7 @@ mod tests {
                 true
             },
         );
-        assert_eq!(pointer.drag.borrow().held_stamp(), Some(9));
+        assert_eq!(pointer.rules.held_stamp(), Some(9));
         pointer.tick(
             9,
             || {
@@ -705,7 +695,7 @@ mod tests {
             },
             || panic!("the previous press must not peek a newer queue"),
         );
-        assert_eq!(pointer.drag.borrow().held_stamp(), Some(10));
+        assert_eq!(pointer.rules.held_stamp(), Some(10));
     }
 
     #[test]
@@ -740,7 +730,7 @@ mod tests {
         ] {
             let start = [400, y];
             pointer.begin(HWND::default(), start, g, press);
-            assert_eq!(pointer.drag.borrow().held_stamp(), None);
+            assert_eq!(pointer.rules.held_stamp(), None);
             pointer.rules.retain_tap(Some(press), [405, y], g);
             assert!(matches!(
                 (pointer.button(WM_LBUTTONUP, Some(press)), click),
