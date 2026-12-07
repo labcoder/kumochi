@@ -61,6 +61,7 @@ fn day_at(ms: i64, local_date: impl FnOnce(UtcDateTime) -> Option<Date>) -> Day 
 }
 
 #[expect(
+    clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "a wall clock in milliseconds fits i64, and `as` saturates past it"
 )]
@@ -250,18 +251,19 @@ impl Conversation {
 
     fn follow_today(self) {
         let refresh = move || {
-            let today = self.chat.with(|chat| chat.day(now_ms()));
-            if self.today.get_untracked() != today {
-                self.today.set(today);
-            }
+            let now = now_ms();
+            self.today.set(self.chat.with(|chat| chat.day(now)));
+            now
         };
-        refresh();
+        let mut now = refresh();
         spawn(async move {
             loop {
                 // Every zone's midnight falls on a quarter hour, so each date change is seen on time.
-                let left = QUARTER_HOUR_MS - now_ms().rem_euclid(QUARTER_HOUR_MS);
+                // shortcut: timers don't count sleep, so after resume or a clock or zone change a label
+                // can lag up to a quarter hour; also refresh on resume once nsh reports it.
+                let left = QUARTER_HOUR_MS - now.rem_euclid(QUARTER_HOUR_MS);
                 timer(Duration::from_millis(left.unsigned_abs())).await;
-                refresh();
+                now = refresh();
             }
         });
     }
