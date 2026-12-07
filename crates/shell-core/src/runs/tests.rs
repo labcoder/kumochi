@@ -1602,6 +1602,41 @@ fn a_hold_s_run_a_newer_one_replaced_still_tells_its_end_once() {
     }
 }
 
+/// A typed run a newer one replaced keeps no live record, so its late call can't show running.
+#[test]
+fn a_replaced_typed_run_s_late_call_never_shows_running() {
+    use kumochi_protocol::message::{Tool, Work};
+
+    let call = || DataToShell::Work {
+        run: RunId(5),
+        work: Work::CallStarted {
+            call: 0,
+            tool: Tool::Draw,
+        },
+    };
+    // The replaced run ends before the newer one is named, or after it.
+    for ended_first in [true, false] {
+        let mut runs = answering(5);
+        if ended_first {
+            state(&mut runs, 5, Phase::Done, None);
+        }
+        state(&mut runs, 6, Phase::Thinking, None);
+        if !ended_first {
+            state(&mut runs, 5, Phase::Interrupted, None);
+        }
+        data(&mut runs, call());
+        assert_eq!(
+            runs.shown().and_then(|shown| shown
+                .turn
+                .groups()
+                .iter()
+                .find_map(|(_, group)| group.running())),
+            None,
+            "ended first: {ended_first}"
+        );
+    }
+}
+
 #[test]
 fn only_the_newest_hold_s_run_is_kept_once_replaced() {
     // A third run doesn't take the hold's run's place, and a typed run isn't kept at all.

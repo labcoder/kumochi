@@ -300,6 +300,9 @@ pub struct Runs {
     /// were in. The screen watch may still show its marks or expect them, so its end is still
     /// told; a newer hold has reset that watch, so one run is all it can need.
     replaced: Option<Live>,
+    /// The typed run a newer run replaced as the live one. Its end isn't told, but a view it
+    /// starts late must still know whether its state ended.
+    superseded: Option<Live>,
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
     clear: clear::Clear,
@@ -349,6 +352,7 @@ impl fmt::Debug for Runs {
             .field("turns_sent", &self.turns_sent)
             .field("live", &self.live)
             .field("replaced", &self.replaced)
+            .field("superseded", &self.superseded)
             .field("fence", &self.fence)
             .field("answered", &self.answered)
             .field("submitted", &self.submitted)
@@ -1288,6 +1292,7 @@ impl Runs {
         }
         self.live = None;
         self.replaced = None;
+        self.superseded = None;
         self.selected_admission = None;
         self.pending_stops.clear();
         self.ended = None;
@@ -1409,8 +1414,12 @@ impl Runs {
                     state_ended: false,
                     data_ended: false,
                 };
-                if let Some(old) = self.live.replace(live).filter(|old| old.held) {
-                    self.replaced = Some(old);
+                if let Some(old) = self.live.replace(live) {
+                    if old.held {
+                        self.replaced = Some(old);
+                    } else {
+                        self.superseded = Some(old);
+                    }
                 }
             }
         }
@@ -1437,6 +1446,9 @@ impl Runs {
         }
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
+            if let Some(old) = self.superseded.as_mut().filter(|old| old.run == run) {
+                old.state_ended = true;
+            }
             if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
                 shown.turn.end();
             }
@@ -1681,7 +1693,7 @@ impl Runs {
                 ..Shown::default()
             };
             if self.ended == Some(run)
-                || [self.live, self.replaced]
+                || [self.live, self.replaced, self.superseded]
                     .into_iter()
                     .flatten()
                     .any(|live| live.run == run && live.state_ended)
