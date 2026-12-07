@@ -121,6 +121,16 @@ impl Runs {
             .map(|expression| expression.mood);
         facts
     }
+
+    /// When the Done window of the expression `facts` show ends; no event marks that change.
+    #[must_use]
+    pub fn reply_expression_ends(&self, facts: &Facts) -> Option<Instant> {
+        facts.reply_expression?;
+        match self.expression?.phase {
+            Display::Done(until) => Some(until),
+            Display::Waiting | Display::Answering => None,
+        }
+    }
 }
 
 #[cfg(test)]

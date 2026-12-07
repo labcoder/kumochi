@@ -944,10 +944,10 @@ fn a_v6_copy_with_damaged_metadata_is_not_reseeded() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn fresh_windows_authorities_use_inline_hosts_by_default() {
-    let setup = Setup::new("authority-inline-windows");
+fn fresh_native_authorities_use_inline_hosts_by_default() {
+    let setup = Setup::new("authority-inline-native");
     let opened = Authority::open(&setup.lock, Missing::Create).unwrap();
     let host = opened.inline_host().unwrap().expect("a fresh inline host");
     assert_eq!(opened.schema_version, host::VERSION);

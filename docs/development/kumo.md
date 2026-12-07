@@ -243,8 +243,10 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 ## Expressions
 
 `Presenter::present` takes what the surface was told (`Told`: the current facts, and what follows a
-completion's hop and when), monotonic time, motion preference and voice level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
+completion's hop or a reply's Done window, and when), monotonic time, motion preference and voice level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
 a request for a paced frame, a single absolute wake deadline, or no wake until the facts change.
+The deadline is the earliest of a blink, a still Done's end and what was told to follow, so a
+change no event marks still lands without a frame loop.
 Renderers can read the body, eyes, light (sRGB), opacity, saturation, mouth and rain directly;
 they don't have to infer a state from a color or sample a rendered image.
 
@@ -538,5 +540,8 @@ only inside their window; with reduced motion each mood shows its still pose at 
 this path allocates per frame, and the NativeShell view needs no new words: smile, lid, droop and
 the eye sizes already reach `kumo.wgsl`.
 
-NativeShell doesn't feed conversation runs into its reducer yet, so its facts never carry an
-expression outside a fixture; turning that on is the later host activation.
+NativeShell's Chat model feeds the main chat's runs and their mood hints into the same `Runs`,
+and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before telling them
+([shell-nsh.md](shell-nsh.md#kumo-on-the-peek)). Nothing plays a reply there yet, so only the
+written reply's Answering and Done window show a mood. `Runs::reply_expression_ends` gives the
+Done window's end, which no event marks; the pump tells it as `Told.then`.
