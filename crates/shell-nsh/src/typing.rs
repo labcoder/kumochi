@@ -270,9 +270,9 @@ pub(crate) fn field(
 
 #[cfg(test)]
 mod tests {
+    use crate::platform::TextEngine;
     use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, element_ref, signal};
     use nsh_core::{Core, MountItem, Points, Size as Extent};
-    use nsh_platform_windows::DWriteTextEngine;
 
     use super::*;
     use crate::ui::theme::{self as palette, Look};
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn only_the_selected_tab_label_is_underlined_without_focus() {
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Extent::new(Points(520.0), Points(60.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn the_moving_glass_clips_the_final_size_composer_in_panel_coordinates() {
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn chat_opens_on_a_composer_a_screen_reader_can_name() {
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn the_focused_composer_draws_a_two_point_outline_with_a_two_point_gap() {
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
@@ -552,7 +552,7 @@ mod tests {
                 (Look::Dusk, 0xF5F3_FFFF, 0xF5F3_FFBF),
             ] {
                 let mut core = Core::new(
-                    DWriteTextEngine::default(),
+                    TextEngine::default(),
                     Extent::new(Points(520.0), Points(600.0)),
                 );
                 core.set_environment(Environment {

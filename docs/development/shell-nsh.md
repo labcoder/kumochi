@@ -101,6 +101,12 @@ own tasks there, and hands anything that waits to the blocking pool. If the dock
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
+The root's helpers that name no system live in `app.rs`: the dock's and app window's attributes,
+the capability grant, `ask` (the root's, panel's and pop-out's way to the UI thread) and the
+shortcut section's host. `clipboard.rs`, `surface_view.rs` and the `typing.rs` view are shared
+modules too. All of them compile on every system, though only the Windows root uses them yet, and
+their headless tests run on Windows and macOS with `platform::TextEngine`.
+
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
 couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
@@ -1304,6 +1310,13 @@ the `updater` feature's code can leave work to run at exit.
 
 That isn't the same as no network code in the binary. `nsh-core` still compiles its native
 networking module (`runtime/net.rs`, on Tokio's `net`), but this root doesn't call it.
+
+The root's capabilities grant no network or web view host, so NativeShell's shared core refuses
+a remote image, video or web view source before any backend sees it. `app.rs`'s tests mount all
+three under `app_capabilities()` on Windows and macOS and expect no source, beside a root that
+declares nothing and loads them. On the Mac that refusal is the only guard (the macOS backend has
+no features to turn the loading code off; see the pin below), so a change that grants a host turns
+that test red.
 `nsh-updater` is now optional and isn't in this graph.
 
 ## The NativeShell pin
@@ -1382,7 +1395,9 @@ doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its 
 ## Shared shortcut section
 
 The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
-gets its own opening. Leaving panel Settings unmounts the editor rather than
+gets its own opening. Its host, in `app.rs`, hands each press to the system's `Keys::press` on the
+UI thread; off Windows no key listener is wired, so a press is dropped, as it is on Windows before
+wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the

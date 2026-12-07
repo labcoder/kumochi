@@ -26,7 +26,6 @@ mod binding;
     )
 )]
 mod capture;
-pub(super) mod clipboard;
 #[cfg_attr(
     test,
     expect(
@@ -44,16 +43,13 @@ mod dock_view;
 mod fullscreen;
 mod keys;
 mod popout;
-pub(super) mod shortcut;
-mod surface_view;
+mod shortcut;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
 )]
 mod tray;
 mod typing;
-#[path = "../typing.rs"]
-pub(super) mod typing_view;
 #[expect(
     unsafe_code,
     reason = "reads Windows audio endpoint metadata and hands a fixed privacy URI to the OS"
@@ -81,10 +77,7 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
-use nsh_core::access::{Capabilities, WindowsGrant};
-use nsh_core::desktop::{
-    QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
-};
+use nsh_core::desktop::{QuitMode, WindowKind};
 use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
 };
@@ -95,12 +88,16 @@ use nsh_core::element::{
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
+use super::app::{
+    APP_SHOWN_BY, app_capabilities, app_window_attributes, ask, dock_window_attributes,
+};
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
 use super::shortcut::Section as ShortcutSection;
+use super::{clipboard, surface_view, typing_view};
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
@@ -313,22 +310,6 @@ impl Component for EmptyApp {
     }
 }
 
-/// The app window's frame: a normal, resizable window with a taskbar entry, whose close press the
-/// pump decides.
-fn app_window_attributes() -> WindowAttributes {
-    let mut attrs = WindowAttributes::default();
-    attrs.title = Some(constants::DISPLAY_NAME.to_owned());
-    attrs.min_size = Some(Some(nsh_core::element::size(px(520.0), px(480.0))));
-    attrs.close_on_press = Some(false);
-    attrs.taskbar = Some(true);
-    attrs.resizable = Some(true);
-    attrs
-}
-
-/// How long the app window may take to appear before the pump hears it never will.
-// shortcut: a budget, not a measured bound; a window normally opens within a frame or two.
-const APP_SHOWN_BY: Duration = Duration::from_secs(5);
-
 /// The open app window, under the pump's id for it.
 type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 
@@ -514,34 +495,6 @@ async fn record_cleanups<F: Future<Output = ()>>(
         record(failure).await;
     }
     let _logged = done.try_send(());
-}
-
-/// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds
-/// open, then hands `then` its answer from a task `root` owns: `Some(None)` if it never comes
-/// back, and `None` if `due` comes first, which ends the task there; the closure still runs, and
-/// whatever the pump asks next is queued behind it.
-fn ask<T: Send + 'static>(
-    task: impl FnOnce() -> Option<T> + Clone + Send + 'static,
-    due: Option<Instant>,
-    root: Owner,
-    then: impl FnOnce(Option<Option<T>>) + 'static,
-) {
-    let mut reply = Box::pin(run_on_main_thread(task.clone()));
-    root.run(|| {
-        spawn(async move {
-            let answered = loop {
-                let answered = match due {
-                    Some(due) => before(reply.as_mut(), timer_until(due)).await,
-                    None => Some(reply.as_mut().await),
-                };
-                match answered {
-                    Some(Ok(None)) => reply = Box::pin(run_on_main_thread(task.clone())),
-                    answered => break answered.map(|answer| answer.ok().flatten()),
-                }
-            };
-            then(answered);
-        })
-    });
 }
 
 /// Runs `next` on the UI thread and hands its answer to the pump, as `Lost` if it never comes back,
@@ -777,44 +730,6 @@ fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), 
     Ok((launch, lock))
 }
 
-/// The main window, the dock: hidden until its first placement, frameless, never focused or
-/// activated, above the dock level, click-through, transparent and off the taskbar, and fixed but
-/// for where the shell puts it.
-fn dock_window_attributes() -> WindowAttributes {
-    let mut attributes = WindowAttributes::default();
-    // A close press asks the one quit instead of closing at once.
-    attributes.close_on_press = Some(false);
-    attributes.frame = Some(WindowFrameStyle::None);
-    for off in [
-        &mut attributes.resizable,
-        &mut attributes.movable,
-        &mut attributes.minimizable,
-        &mut attributes.maximizable,
-        &mut attributes.focusable,
-        &mut attributes.activate,
-        &mut attributes.taskbar,
-        &mut attributes.shadow,
-    ] {
-        *off = Some(false);
-    }
-    attributes.level = Some(WindowLevel::AboveDock);
-    attributes.pointer_events = Some(WindowPointerEvents::None);
-    attributes.transparent = Some(true);
-    attributes
-}
-
-pub(super) fn app_capabilities() -> Capabilities {
-    let mut windows = WindowsGrant::default();
-    windows.overlay = true;
-    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(4);
-    let mut capabilities = Capabilities::default();
-    capabilities.application = true;
-    capabilities.clipboard = true;
-    capabilities.windows = Some(windows);
-    capabilities
-}
-
 /// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
 fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     BACKSTOP
@@ -961,71 +876,6 @@ mod tests {
         assert_eq!(
             concat!(env!("CARGO_BIN_NAME"), ".exe"),
             constants::NSH_SHELL_EXE
-        );
-    }
-
-    #[test]
-    fn the_window_grant_admits_the_click_through_dock_and_its_typing_panel() {
-        let access = nsh_core::access::Access {
-            declared: app_capabilities(),
-            granted: None,
-        };
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &dock_window_attributes(), 0),
-            Ok(())
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Panel, &WindowAttributes::default(), 1),
-            Ok(())
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &app_window_attributes(), 2),
-            Ok(()),
-            "the setup and maintenance host still has a slot"
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
-            Ok(()),
-            "the pop-out has a separate normal window slot"
-        );
-        assert!(access.allows_application(), "the root owns explicit quit");
-    }
-
-    #[test]
-    fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
-        let a = dock_window_attributes();
-        assert_eq!(
-            (
-                a.close_on_press,
-                a.frame,
-                a.level,
-                a.pointer_events,
-                a.transparent
-            ),
-            (
-                Some(false),
-                Some(WindowFrameStyle::None),
-                Some(WindowLevel::AboveDock),
-                Some(WindowPointerEvents::None),
-                Some(true)
-            )
-        );
-        assert_eq!(
-            [
-                a.resizable,
-                a.movable,
-                a.minimizable,
-                a.maximizable,
-                a.focusable,
-                a.activate,
-                a.taskbar,
-                a.shadow
-            ],
-            [Some(false); 8]
-        );
-        assert_eq!(
-            a.closable, None,
-            "the quit's close route is the framework's own"
         );
     }
 
