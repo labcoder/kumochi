@@ -108,7 +108,7 @@ pub(crate) enum Pick {
 
 #[path = "shell/copy.rs"]
 mod copy;
-pub(crate) use copy::PeekCopy;
+pub(crate) use copy::{Hint, PeekCopy};
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
