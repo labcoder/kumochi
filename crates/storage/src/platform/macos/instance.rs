@@ -57,7 +57,7 @@ pub enum ItemError {
     /// This edition has no item, or this process isn't entitled to its group.
     #[error("this process isn't admitted to the Keychain item")]
     NotAdmitted,
-    /// The item isn't the plain, protected item of the expected size, or its name isn't one.
+    /// The item isn't one protected item of the expected size, or its name isn't one.
     #[error("the Keychain item isn't the expected item")]
     Ineligible,
     /// Any other Security status.
@@ -137,7 +137,7 @@ impl InstanceItem {
     /// Inspects an existing item's attributes, without its data.
     ///
     /// # Errors
-    /// Status refusals, and `Ineligible` for anything but a plain protected item.
+    /// Status refusals, and `Ineligible` for anything but a protected item.
     pub fn inspect(&self) -> Result<(), ItemError> {
         let item = copy(&self.inspect_query())?;
         protection(&item).map(drop)
@@ -271,8 +271,9 @@ pub(super) fn protection(item: &CFType) -> Result<&CFDictionary<CFString, CFType
 }
 
 /// An item's attributes when its accessibility is exactly `class`. Security returns an access
-/// control (`accc`) on plain items too, so its presence isn't refused: an item whose access
-/// control asks for user presence can't hand back data under `UIFail`.
+/// control (`accc`) on plain items too, so one isn't refused. Under `UIFail` an item whose access
+/// control asks for user presence can't hand back its data (`Unavailable`); an attributes-only
+/// inspect still passes it.
 pub(super) fn protected<'a>(
     item: &'a CFType,
     class: &CFString,
@@ -282,8 +283,9 @@ pub(super) fn protected<'a>(
         .ok_or(ItemError::Ineligible)?;
     // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation values.
     let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
-    item.get(keys().accessible)
-        .is_some_and(|found| *found == *class.as_ref())
+    let k = keys();
+    item.get(k.accessible)
+        .is_some_and(|class| *class == *k.protection.as_ref())
         .then_some(item)
         .ok_or(ItemError::Ineligible)
 }

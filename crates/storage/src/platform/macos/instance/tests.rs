@@ -240,7 +240,7 @@ fn attributes(pairs: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary<CFStrin
 }
 
 #[test]
-fn only_a_plain_protected_item_passes_and_reads_back_exactly_32_bytes() {
+fn only_an_item_of_the_exact_class_passes_and_reads_back_exactly_32_bytes() {
     let accessible = constant!(kSecAttrAccessible);
     let access_control = constant!(kSecAttrAccessControl);
     let data = constant!(kSecValueData);
@@ -269,7 +269,11 @@ fn only_a_plain_protected_item_passes_and_reads_back_exactly_32_bytes() {
     let refused = [
         (
             "migratable class",
-            attributes(&[(accessible, migratable.as_ref()), (data, value.as_ref())]),
+            attributes(&[
+                (accessible, migratable.as_ref()),
+                accc,
+                (data, value.as_ref()),
+            ]),
         ),
         ("no class", attributes(&[(data, value.as_ref())])),
         (
