@@ -57,6 +57,11 @@ pub(super) fn place(
         return Outcome::Failed(Failure::Os);
     }
     window.orderFrontRegardless();
+    if window.frame() != frame || !window.isVisible() {
+        window.orderOut(None);
+        hidden();
+        return Outcome::Failed(Failure::Os);
+    }
     super::tray::placed(geometry.position.standard_index());
     draw(geometry);
     Outcome::Done
@@ -66,6 +71,9 @@ pub(super) fn place(
 pub(super) fn hide(window: &NSWindow) -> Outcome {
     window.orderOut(None);
     forget();
+    if window.isVisible() {
+        return Outcome::Failed(Failure::Os);
+    }
     Outcome::Done
 }
 
