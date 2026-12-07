@@ -53,11 +53,21 @@ impl Shell {
                 state,
                 maintenance,
             } => {
-                // `Runs` keeps what the answer changed; the page reads it from there.
-                let _status_kept =
-                    self.chat
-                        .runs_mut()
-                        .profile_erased(generation, request, state, maintenance);
+                // `Runs` keeps what the answer changed; the page reads it from there. A refusal
+                // reads in the host that asked, or in the app window once that host has closed.
+                let answered = self
+                    .chat
+                    .runs_mut()
+                    .profile_erased(generation, request, state, maintenance)
+                    .is_some();
+                if answered
+                    && matches!(self.erase_status(), EraseStatus::Refused(_))
+                    && self.page == Page::Hidden
+                    && self.panel().is_none()
+                    && self.popout().is_none()
+                {
+                    self.show(Page::Refused);
+                }
             }
             _ => {}
         }
@@ -160,6 +170,11 @@ impl Shell {
 
     /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
     pub(super) fn show(&mut self, page: Page) {
+        // Maintenance owns the profile: a typing panel shown or asked is refused, the pop-out is
+        // hidden and a hovered peek is left.
+        if page == Page::Maintenance && self.page != page {
+            self.withdraw_profile_surfaces(Instant::now());
+        }
         if self.page != page {
             self.welcome_name_advance = NameAdvance::default();
             if self.page == Page::Welcome(Welcome::Voice) {
@@ -285,7 +300,6 @@ impl Shell {
             .runs_mut()
             .confirm_erase(remove_models, &KeyPaste::default(), send);
         self.issue_opening();
-        self.refusal_owed = self.erase_status() == EraseStatus::Requesting;
     }
 
     /// The page the erase status asks for, and the screen handed to the root when it changed.
@@ -294,22 +308,6 @@ impl Shell {
             return;
         }
         let status = self.erase_status();
-        // The profile is the erase's now: a typing panel shown or asked is refused, the pop-out
-        // is hidden and a hovered peek is left.
-        if matches!(status, EraseStatus::Maintenance(_)) && self.page != Page::Maintenance {
-            self.withdraw_profile_surfaces(Instant::now());
-        }
-        // A refusal reads in the host that asked; once that host has closed, the app window
-        // shows it, once.
-        if status != EraseStatus::Requesting && std::mem::take(&mut self.refusal_owed) {
-            let shown_elsewhere = self.panel().is_some() || self.popout().is_some();
-            if matches!(status, EraseStatus::Refused(_))
-                && self.page == Page::Hidden
-                && !shown_elsewhere
-            {
-                self.show(Page::Refused);
-            }
-        }
         self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
             _ if self.page == Page::Maintenance => Page::Hidden,

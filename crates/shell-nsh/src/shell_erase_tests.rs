@@ -907,6 +907,22 @@ fn a_refusal_after_the_host_closed_shows_in_the_app_window() {
     assert_eq!(shell.screen.page, Page::Hidden);
     shell.erase_screen();
     assert_eq!(shell.screen.page, Page::Hidden, "shown once");
+
+    let (mut shell, _heard) = confirmed_in_panel(now);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    shell.apply(refused(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Refused);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.page,
+        Page::Hidden,
+        "the page leaves once the status moves on"
+    );
 }
 
 /// The pop-out window confirms in place too, and only while the pump admits it.
@@ -1086,7 +1102,7 @@ fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
 /// Once an erase is asked, the profile's surfaces stop answering: hovering or tapping the dock
 /// opens no peek, and an open typing panel stays, shown or asked, until maintenance withdraws it.
 #[test]
-fn an_erase_request_withdraws_the_profile_s_surfaces() {
+fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
     let now = Instant::now();
     let (mut ordinary, _) = placed_with_settings(now);
     ordinary.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
