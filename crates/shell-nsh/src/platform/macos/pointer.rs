@@ -1,7 +1,7 @@
-//! The dock's pointer on the Mac, on the UI thread: a borderless panel over the rectangle around
-//! the rows the confirmed dock owns, which takes the pointer there and nowhere else, and tells the
-//! pump the hover and clicks shell-core's peek rules find in it. The rest of the dock, Kumo
-//! included, passes the pointer through.
+//! The dock's pointer on the Mac, on the UI thread: borderless panels over the rectangles that
+//! hold the rows the confirmed dock owns, which take the pointer there and nowhere else, and tell
+//! the pump the hover and clicks shell-core's peek rules find in them. The rest of the dock passes
+//! the pointer through.
 
 use std::cell::RefCell;
 use std::sync::Weak;
@@ -11,7 +11,6 @@ use kumochi_shell_core::presence::geometry::peek::{Click, Press, Visibility};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use nsh_platform_macos::objc2_foundation::NSPoint;
 
-use super::binding;
 use crate::platform::shell::{DockGeometry, NativeEvent, Pick};
 
 /// What the pointer did, at a point in physical pixels.
@@ -38,17 +37,16 @@ thread_local! {
     static POINTER: RefCell<Pointer> = RefCell::default();
 }
 
-/// The rectangle the pointer owns over `g`: the open card's bounds, else the band, which a panel
-/// grown from the peek never covers; none while the dock shows nothing.
-// shortcut: a rectangle, so the card's rounded corners take the pointer too; a native input
+/// The rectangles the pointer owns over `g`: the open corridor and card, else the band, which a
+/// panel grown from the peek never covers; none while the dock shows nothing.
+// shortcut: rectangles, so the card's rounded corners take the pointer too; a native input
 // region would let them through (OSC-435).
-fn owned(g: &DockGeometry) -> Option<[i32; 4]> {
-    g.visibility?;
-    Some(g.shapes.owned_bounds(if g.peek_open() {
-        Visibility::Open
-    } else {
-        Visibility::Rest
-    }))
+fn owned(g: &DockGeometry) -> [Option<[i32; 4]>; 2] {
+    match g.visibility {
+        None => [None; 2],
+        Some(_) if g.peek_open() => g.shapes.owned_rects(Visibility::Open),
+        Some(_) => g.shapes.owned_rects(Visibility::Rest),
+    }
 }
 
 fn contains([x, y, width, height]: [i32; 4], [px, py]: [i32; 2]) -> bool {
@@ -73,10 +71,14 @@ impl Pointer {
         self.hover(at.and_then(|at| self.target(at)), holds_peek)
     }
 
-    /// What the pointer at `at` would press: only a shape the owned rectangle holds.
+    /// What the pointer at `at` would press: only a shape an owned rectangle holds.
     fn target(&self, at: [i32; 2]) -> Option<Press> {
         let g = self.geometry?;
-        if !owned(&g).is_some_and(|rect| contains(rect, at)) {
+        if !owned(&g)
+            .into_iter()
+            .flatten()
+            .any(|rect| contains(rect, at))
+        {
             return None;
         }
         let retry = self.retry.upgrade().map(|id| *id);
@@ -167,15 +169,12 @@ fn physical(at: NSPoint, scale: f32, primary: f64) -> Option<[i32; 2]> {
         .then(|| point.map(|v| v as i32))
 }
 
-/// Puts the pointer's panel over what the confirmed dock `g` owns, or orders it out for none,
-/// then tells the pump whether the pointer is over it now.
-pub(super) fn set(g: Option<DockGeometry>) {
+/// Puts the pointer's panels over what the confirmed dock `g` owns, or orders them out for
+/// none; what to tell the pump about the pointer over them now, once it knows the dock.
+#[must_use]
+pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
     let at = native::show(g);
-    let told =
-        POINTER.with_borrow_mut(|pointer| pointer.set(g, at, crate::platform::app::holds_peek));
-    if let Some(event) = told {
-        binding::tell(event);
-    }
+    POINTER.with_borrow_mut(|pointer| pointer.set(g, at, crate::platform::app::holds_peek))
 }
 
 /// The confirmed dock the pointer acts on now.
@@ -197,7 +196,7 @@ pub(super) fn retry(offer: Weak<u64>) {
     reason = "the pointer panel's own view class, the view's initializer and its tracking area"
 )]
 mod native {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::{AnyObject, NSObjectProtocol};
@@ -211,11 +210,15 @@ mod native {
     };
     use nsh_platform_macos::objc2_foundation::{NSObject, NSPoint, NSRect};
 
+    use super::super::binding;
     use super::super::dock;
-    use super::{Contact, DockGeometry, POINTER, binding, owned, physical};
+    use super::{Contact, DockGeometry, POINTER, owned, physical};
 
     thread_local! {
-        static PANEL: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
+        /// One panel per owned rectangle, made as first needed.
+        static PANELS: RefCell<[Option<Retained<NSPanel>>; 2]> = const { RefCell::new([None, None]) };
+        /// The primary display's height in points the panels were framed with.
+        static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
     }
 
     define_class!(
@@ -262,9 +265,10 @@ mod native {
                 heard(self, Contact::Moved, event);
             }
 
+            /// Where it went: from one panel into the other is no leave.
             #[unsafe(method(mouseExited:))]
             fn mouse_exited(&self, event: &NSEvent) {
-                heard(self, |_| Contact::Left, event);
+                heard(self, Contact::Moved, event);
             }
         }
     );
@@ -295,7 +299,7 @@ mod native {
 
     /// A clear panel that never activates the app or takes the keyboard, above the dock on every
     /// workspace, taking the pointer over all of itself.
-    fn panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
+    fn new_panel(mtm: MainThreadMarker) -> Retained<NSPanel> {
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             NSRect::ZERO,
@@ -314,7 +318,8 @@ mod native {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
-        // Said outright, so the clear pixels take the pointer too.
+        // Said outright, so the clear pixels take the pointer too, which AppKit does only after
+        // an explicit no; if a launch shows them passing it through, fill at about 0.01 alpha.
         panel.setIgnoresMouseEvents(false);
         panel.setContentView(Some(&view(mtm)));
         panel
@@ -324,35 +329,45 @@ mod native {
         Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
     }
 
-    /// Frames the panel over what `g` owns and shows it, or orders it out for none; where the
-    /// pointer is now, in physical pixels.
+    /// Frames a panel over each rectangle `g` owns and shows it, and orders the rest out; where
+    /// the pointer is now, in physical pixels.
     pub(super) fn show(g: Option<DockGeometry>) -> Option<[i32; 2]> {
         let mtm = MainThreadMarker::new()?;
         let primary = primary(mtm);
-        let frame = g
-            .zip(primary)
-            .and_then(|(g, primary)| dock::frame(owned(&g)?, g.scale, primary));
-        let Some(frame) = frame else {
-            if let Some(panel) = PANEL.with_borrow(Clone::clone) {
-                panel.orderOut(None);
+        if let Some(height) = primary {
+            PRIMARY.set(height);
+        }
+        let rects = g.map_or([None; 2], |g| owned(&g));
+        let mut panels = PANELS.with_borrow(Clone::clone);
+        for (slot, rect) in panels.iter_mut().zip(rects) {
+            let frame = g
+                .zip(rect)
+                .zip(primary)
+                .and_then(|((g, rect), primary)| dock::frame(rect, g.scale, primary));
+            let Some(frame) = frame else {
+                if let Some(panel) = slot {
+                    panel.orderOut(None);
+                }
+                continue;
+            };
+            let panel = slot.get_or_insert_with(|| new_panel(mtm));
+            if panel.frame() != frame {
+                panel.setFrame_display(frame, false);
             }
-            return None;
-        };
-        let panel = PANEL.with_borrow_mut(|slot| slot.get_or_insert_with(|| panel(mtm)).clone());
-        if panel.frame() != frame {
-            panel.setFrame_display(frame, false);
+            if !panel.isVisible() {
+                panel.orderFrontRegardless();
+            }
         }
-        if !panel.isVisible() {
-            panel.orderFrontRegardless();
-        }
+        PANELS.with_borrow_mut(|slots| *slots = panels);
         physical(NSEvent::mouseLocation(), g?.scale, primary?)
     }
 
     /// Acts on `event` in `view` as `contact` at its point, or as leaving where it has none.
     fn heard(view: &View, contact: fn([i32; 2]) -> Contact, event: &NSEvent) {
-        let Some((window, primary)) = view.window().zip(primary(view.mtm())) else {
+        let Some(window) = view.window() else {
             return;
         };
+        let primary = PRIMARY.get();
         let at: NSPoint = window.convertPointToScreen(event.locationInWindow());
         let told = POINTER.with_borrow_mut(|pointer| {
             let g = pointer.geometry?;
@@ -365,13 +380,19 @@ mod native {
     }
 }
 
-/// Without `AppKit`: no panel, and no pointer over it.
+/// Without `AppKit`: no panels, and a pointer where the test puts it.
 #[cfg(test)]
-mod native {
+pub(super) mod native {
+    use std::cell::Cell;
+
     use super::DockGeometry;
 
+    thread_local! {
+        pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
+    }
+
     pub(super) fn show(_g: Option<DockGeometry>) -> Option<[i32; 2]> {
-        None
+        AT.get()
     }
 }
 
@@ -417,6 +438,10 @@ mod tests {
         fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
             told(self.set(g, at, AWAY))
         }
+
+        fn held_to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
+            told(self.set(g, at, HELD))
+        }
     }
     /// On the band, in the corridor, on the card, and right of the band at rest.
     const BAND: [i32; 2] = [700, 10];
@@ -448,19 +473,23 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_owns_the_band_at_rest_and_the_open_cards_bounds_unless_a_panel_grew() {
-        assert_eq!(owned(&placed(Visibility::Rest)), Some([672, 0, 96, 24]));
-        assert_eq!(owned(&placed(Visibility::Open)), Some([550, 0, 340, 156]));
+    fn the_pointer_owns_the_band_at_rest_and_the_open_corridor_and_card_unless_a_panel_grew() {
+        let band = Some([672, 0, 96, 24]);
+        assert_eq!(owned(&placed(Visibility::Rest)), [band, None]);
+        assert_eq!(
+            owned(&placed(Visibility::Open)),
+            [Some([672, 0, 96, 64]), Some([550, 64, 340, 92])]
+        );
         let grown = DockGeometry {
             panel: Some(3),
             ..placed(Visibility::Open)
         };
-        assert_eq!(owned(&grown), Some([672, 0, 96, 24]));
+        assert_eq!(owned(&grown), [band, None]);
         let hidden = DockGeometry {
             visibility: None,
             ..placed(Visibility::Open)
         };
-        assert_eq!(owned(&hidden), None);
+        assert_eq!(owned(&hidden), [None, None]);
     }
 
     #[test]
@@ -583,6 +612,75 @@ mod tests {
         };
         open.to(Some(reopened), Some(CARD));
         assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "the peek reopened");
+    }
+
+    #[test]
+    fn beside_the_open_corridor_above_the_card_nothing_is_owned() {
+        let mut open = pointer(Visibility::Open);
+        assert_eq!(open.target([671, 10]), None);
+        assert_eq!(open.target([768, 63]), None);
+        assert_eq!(open.target([600, 30]), None);
+        assert_eq!(open.at(Contact::Moved([600, 30]), AWAY), None);
+        assert_eq!(click(&mut open, [600, 30], [600, 30]), None);
+    }
+
+    #[test]
+    fn a_held_peek_hides_the_leave_a_new_dock_reads() {
+        let mut pointer = Pointer::default();
+        assert_eq!(
+            pointer.held_to(Some(placed(Visibility::Rest)), Some(BAND)),
+            ENTERED
+        );
+        assert_eq!(
+            pointer.held_to(Some(placed(Visibility::Rest)), Some(BESIDE)),
+            None
+        );
+        assert_eq!(
+            pointer.to(Some(placed(Visibility::Rest)), Some(BAND)),
+            ENTERED
+        );
+    }
+
+    #[test]
+    fn at_2x_a_tap_and_the_retry_link_scale() {
+        let doubled = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2880, 1800],
+            2.0,
+            Some(Visibility::Open),
+        )
+        .expect("a geometry");
+        let mut open = Pointer::default();
+        open.to(Some(doubled), None);
+        assert_eq!(
+            click(&mut open, [1400, 80], [1411, 80]),
+            CLICKED,
+            "11 px is a tap"
+        );
+        assert_eq!(
+            click(&mut open, [1400, 80], [1412, 80]),
+            None,
+            "12 px is not"
+        );
+        let offer = Arc::new(4);
+        open.retry = Arc::downgrade(&offer);
+        let retried = Some(Told::Retry(4));
+        assert_eq!(click(&mut open, [1360, 228], [1519, 275]), retried);
+        assert_eq!(click(&mut open, [1360, 228], [1520, 275]), None);
+        assert_eq!(click(&mut open, [1359, 228], [1359, 228]), CLICKED);
+    }
+
+    #[test]
+    fn only_a_live_offer_replaces_the_one_kept() {
+        let offer = Arc::new(9);
+        POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Open)), None));
+        retry(Arc::downgrade(&offer));
+        retry(Weak::new());
+        let mut kept = POINTER.take();
+        assert_eq!(
+            click(&mut kept, [680, 114], [680, 114]),
+            Some(Told::Retry(9))
+        );
     }
 
     #[test]

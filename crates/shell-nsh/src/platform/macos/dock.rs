@@ -132,21 +132,27 @@ pub(super) fn busy() -> bool {
     PLACING.get()
 }
 
-/// Confirms the dock shows as `g`, telling the pump if that changed.
+/// Confirms the dock shows as `g`, telling the pump if that changed, then whether the pointer
+/// is over it, which the pump hears only of a dock it knows.
 fn confirm(g: DockGeometry) {
     let before = PLACED.get();
     let g = g.confirmed_after(before);
     PLACED.set(Some(g));
-    pointer::set(Some(g));
+    let hover = pointer::set(Some(g));
     told(before, Some(g));
+    if let Some(hover) = hover {
+        binding::tell(hover);
+    }
 }
 
-/// Records the dock hidden: a Place still running is superseded, and the pump is told if it was
-/// placed.
+/// Records the dock hidden: a Place still running is superseded, and the pump is told the
+/// pointer left, then that it was hidden if it was placed.
 fn hidden() {
     begin();
     let before = PLACED.take();
-    pointer::set(None);
+    if let Some(left) = pointer::set(None) {
+        binding::tell(left);
+    }
     told(before, None);
 }
 
@@ -208,6 +214,7 @@ mod tests {
 
     use async_channel::Receiver;
     use kumochi_shell_core::presence::geometry::peek::Visibility;
+    use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
 
@@ -320,6 +327,36 @@ mod tests {
     }
 
     #[test]
+    fn the_pump_hears_the_dock_before_the_hover_over_it_and_the_leave_before_the_hide() {
+        let (placed, heard) = a_placed_dock();
+        pointer::native::AT.set(Some([1260, 10]));
+        present(OPEN);
+        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                told.as_slice(),
+                [NativeEvent::DockPlaced(Some(g)), NativeEvent::Pointer(PeekEvent::HoverEntered)]
+                    if *g == opened(placed, 1)
+            ),
+            "{} told",
+            told.len()
+        );
+        hidden();
+        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        assert!(
+            matches!(
+                told.as_slice(),
+                [
+                    NativeEvent::Pointer(PeekEvent::HoverLeft),
+                    NativeEvent::DockPlaced(None)
+                ]
+            ),
+            "{} told",
+            told.len()
+        );
+    }
+
+    #[test]
     fn a_pump_hide_forgets_the_picture_and_a_failed_place_keeps_it() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
@@ -385,5 +422,8 @@ mod tests {
         assert_eq!(frame([0, 0, 0, 10], 1.0, 900.0), None);
         assert_eq!(frame([0, 0, 10, -1], 1.0, 900.0), None);
         assert_eq!(frame([0, 0, 10, 10], 0.0, 900.0), None);
+        assert_eq!(frame([0, 0, 10, 10], -1.0, 900.0), None);
+        assert_eq!(frame([0, 0, 10, 10], f32::NAN, 900.0), None);
+        assert_eq!(frame([0, 0, 10, 10], f32::INFINITY, 900.0), None);
     }
 }

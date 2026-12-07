@@ -213,12 +213,13 @@ impl Shapes {
         ]
     }
 
-    /// The rectangle around every row owned at `visibility`: the band at rest, the corridor and
-    /// card when open.
-    pub fn owned_bounds(&self, visibility: Visibility) -> [i32; 4] {
+    /// The rectangles that hold every row owned at `visibility`, for an input surface made of
+    /// rectangles: the band at rest; the corridor and the card when open, which own every pixel
+    /// of the rows but the card's rounded corners.
+    pub fn owned_rects(&self, visibility: Visibility) -> [Option<[i32; 4]>; 2] {
         match visibility {
-            Visibility::Rest => self.band,
-            Visibility::Open => self.bounds(),
+            Visibility::Rest => [Some(self.band), None],
+            Visibility::Open => [Some(self.corridor), Some(self.card.rect)],
         }
     }
 
@@ -361,22 +362,26 @@ mod tests {
     const NONE: RowSpans = [None; 4];
 
     #[test]
-    fn the_owned_bounds_are_the_band_at_rest_and_hold_every_owned_row_open() {
+    fn the_owned_rects_are_the_band_at_rest_and_the_corridor_and_card_open_and_hold_every_row() {
         let shapes = Position::TopCenter
             .peek_shapes([0, 0, 1440, 900], 1.0)
             .expect("fits");
-        assert_eq!(shapes.owned_bounds(Visibility::Rest), [672, 0, 96, 24]);
-        assert_eq!(shapes.owned_bounds(Visibility::Open), [550, 0, 340, 156]);
+        assert_eq!(
+            shapes.owned_rects(Visibility::Rest),
+            [Some([672, 0, 96, 24]), None]
+        );
+        assert_eq!(
+            shapes.owned_rects(Visibility::Open),
+            [Some([672, 0, 96, 64]), Some([550, 64, 340, 92])]
+        );
         for visibility in [Visibility::Rest, Visibility::Open] {
-            let [x, y, width, height] = shapes.owned_bounds(visibility);
+            let rects = shapes.owned_rects(visibility);
             for row in -1..=900 {
-                let spans = shapes.row_spans(row, visibility);
-                let inside = (y..y + height).contains(&row);
-                for [left, right] in spans.into_iter().flatten() {
-                    assert!(
-                        inside && x <= left && right <= x + width,
-                        "row {row} at {visibility:?}"
-                    );
+                for [left, right] in shapes.row_spans(row, visibility).into_iter().flatten() {
+                    let held = rects.into_iter().flatten().any(|[x, y, width, height]| {
+                        (y..y + height).contains(&row) && x <= left && right <= x + width
+                    });
+                    assert!(held, "row {row} at {visibility:?}");
                 }
             }
         }
