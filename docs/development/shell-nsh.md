@@ -869,6 +869,8 @@ the local date of the UTC instant. Windows uses its configured dynamic time zone
 `SystemTimeToTzSpecificLocalTimeEx` so past events use the rules for their date, not
 today's DST rules. If conversion fails or the instant is outside the supported range
 (Win32 `SYSTEMTIME` starts in 1601), the shared calendar uses the UTC day.
+Today's date comes from the same conversion on the engine's clock. A mounted list re-reads it
+on each quarter hour, where every zone's midnight falls, so the labels turn over at midnight.
 Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
