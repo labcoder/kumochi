@@ -137,9 +137,8 @@ watch below on the brain, its parent, and holds it for life. A dedicated thread 
 the first loss verdict, or for the watch to close, and calls `_exit(70)`. If the watch can't be
 armed or its thread can't start, the worker exits unserved. It's dormant: no worker loop arms it
 yet. A test kills a fixture brain and sees its fixture worker end within two seconds. This is
-no kernel guarantee: a worker stopped when the brain dies can't run
-its watch, and nothing signals the group after the brain is gone, so it survives until something
-resumes or kills it.
+no kernel guarantee: a worker stopped when the brain dies can't run its watch, and nothing
+signals the group after the brain is gone, so it survives until something resumes or kills it.
 
 The dormant Darwin parent watch supplies exit evidence for a future parent-bound session. It
 registers just the original parent, verifies the kernel's receipt and checks lineage again
