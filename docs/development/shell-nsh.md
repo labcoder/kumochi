@@ -1378,6 +1378,14 @@ upgrade, re-vendor the packages and their Apache licence, reapply or retire the 
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
 
+The Windows backend's patch keeps the process's multithreaded apartment alive
+(`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
+such as the spell checker for the whole process; without that hold, when the last apartment
+ends COM unloads their DLLs while msftedit still uses them. The backend's three SVG image
+tests run only with the `svg` feature, which Kumochi's build leaves off. CI doesn't run the
+vendored tests: `cargo test -p nsh-platform-windows --lib` does, with NativeShell's
+`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
+
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
 named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host

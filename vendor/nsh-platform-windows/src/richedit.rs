@@ -42,7 +42,10 @@ use windows::{
             ClientToScreen, GetDC, GetDeviceCaps, GetSysColor, HBITMAP, HDC, HPALETTE, HRGN,
             LOGPIXELSY, ReleaseDC, SYS_COLOR_INDEX, ScreenToClient,
         },
-        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+        System::{
+            Com::CoIncrementMTAUsage,
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
+        },
         UI::{
             Controls::RichEdit::{
                 CHARFORMAT2W, CHARFORMATW, CHARRANGE, EM_EXGETSEL, EM_EXSETSEL, EM_GETSCROLLPOS,
@@ -84,14 +87,24 @@ unsafe impl Sync for Lib {}
 unsafe impl Send for Lib {}
 
 /// Loads `msftedit.dll` once (`None`: it is missing, which no supported
-/// Windows is).
+/// Windows is), and keeps COM up for as long: msftedit holds COM objects,
+/// such as the spell checker, for the process, so the last apartment ending
+/// must not unload their DLLs under it.
 fn lib() -> Option<&'static Lib> {
     static LIB: OnceLock<Option<Lib>> = OnceLock::new();
     LIB.get_or_init(|| {
-        // SAFETY: loading a system library by name and reading its exports:
-        // a function with CreateTextServices' signature and GUID data.
+        // SAFETY: loading a system library by name, then a plain call whose
+        // usage is held for the process, like the library, then reading the
+        // library's exports: a function with CreateTextServices' signature
+        // and GUID data.
         unsafe {
             let module = LoadLibraryW(w!("msftedit.dll")).ok()?;
+            if let Err(error) = CoIncrementMTAUsage() {
+                log::warn!(
+                    "COM may unload RichEdit's components: {:#010x}",
+                    error.code().0
+                );
+            }
             let create = GetProcAddress(module, windows::core::s!("CreateTextServices"))?;
             let guid = |name: windows::core::PCSTR| {
                 GetProcAddress(module, name).map(|p| *(p as *const GUID))
@@ -1897,6 +1910,29 @@ mod tests {
     fn type_in(e: &Editor, text: &str) {
         let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
         e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
+    }
+
+    /// COM stays up once an editor's thread has ended: a thread that never
+    /// initialized it is in the process's multithreaded apartment. Another
+    /// test's thread in the MTA can hide the old failure, so check that alone
+    /// (`--exact`).
+    #[test]
+    fn com_outlives_the_threads_that_made_editors() {
+        use windows::Win32::System::Com::{
+            APTTYPE, APTTYPE_MTA, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA,
+            CoGetApartmentType,
+        };
+        std::thread::spawn(|| drop(editor()))
+            .join()
+            .expect("editor thread");
+        let apartment = std::thread::spawn(|| {
+            let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+            // SAFETY: both outputs are writable.
+            unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.map(|()| (kind, qualifier))
+        })
+        .join()
+        .expect("probe thread");
+        assert_eq!(apartment, Ok((APTTYPE_MTA, APTTYPEQUALIFIER_IMPLICIT_MTA)));
     }
 
     /// Where the ink of "MMMM" lands (pixels: left, top, right, bottom),
