@@ -282,9 +282,20 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
         .collect()
 }
 
-/// The full hint at rest, word by word, as its row lays it out.
-const HINT: [&str; 10] = [
-    "Hold", "Ctrl", "+", "Alt", "to", "speak,", "double", "tap", "to", "write",
+/// The full hint at rest, word by word as its row lays it out, then the glance row it carries.
+const HINT: [&str; 12] = [
+    "Hold",
+    "Ctrl",
+    "+",
+    "Alt",
+    "to",
+    "speak,",
+    "double",
+    "tap",
+    "to",
+    "write",
+    "Voice on",
+    "Example model",
 ];
 
 /// The words mounted, in mount order.
@@ -425,7 +436,6 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
     assert_eq!(
         texts(&first),
         [
-            "Voice off",
             "Double",
             "tap",
             "Ctrl",
@@ -433,6 +443,7 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
             "Alt",
             "to",
             "write",
+            "Voice off",
             "Example model"
         ]
     );
@@ -566,6 +577,36 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
                     == Some("Hold Ctrl + Alt to speak, double tap to write"))),
         "the hint is one element read as its sentence"
     );
+    let row = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref()
+                    == Some("Hold Ctrl + Alt to speak, double tap to write") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the hint row");
+    let column = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == row => Some(*parent),
+            _ => None,
+        })
+        .expect("the hint's column");
+    let voice = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if &*text.text == "Voice on" => Some(*id),
+            _ => None,
+        })
+        .expect("the glance row's word");
+    assert!(
+        subtree(&ready, [column].into()).contains(&voice),
+        "the glance row follows the hint in flow, so a wrapped hint pushes it down"
+    );
     assert!(
         announcements(&ready).is_empty(),
         "the mounted polite region owns updates"
@@ -587,7 +628,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
 /// The peek's words, whose keycaps and dot are not Kumo's fills.
 fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
     let open = Strings::english().with_app(Text::OpenApp);
-    let mut ids: std::collections::HashSet<u32> = items
+    let ids: std::collections::HashSet<u32> = items
         .iter()
         .filter_map(|item| match item {
             MountItem::ViewProps { id, props }
@@ -604,6 +645,14 @@ fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
         })
         .collect();
     assert_eq!(ids.len(), 1, "one canvas holds the peek's lines");
+    subtree(items, ids)
+}
+
+/// The views under `ids`, by the inserts that mounted them.
+fn subtree(
+    items: &[MountItem],
+    mut ids: std::collections::HashSet<u32>,
+) -> std::collections::HashSet<u32> {
     loop {
         let before = ids.len();
         for item in items {

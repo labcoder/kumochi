@@ -71,9 +71,9 @@ impl PeekCopy {
             .unwrap_or((&self.first, ""))
     }
 
-    /// Whether the second line has anything to show.
+    /// Whether the second line stands on its own: under a hint, the hint's column carries it.
     pub(crate) fn glance(&self) -> bool {
-        !self.second.is_empty() || !self.model.is_empty()
+        self.hint.is_none() && (!self.second.is_empty() || !self.model.is_empty())
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {

@@ -100,8 +100,10 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
         })
 }
 
-/// The hint's words and keycaps as items of one row, so a narrow peek wraps between words.
-fn hint_line(hint: &Hint) -> View {
+/// The hint's words and keycaps as items of one row, so a narrow peek or larger text wraps
+/// between words. The glance row follows it in flow, so a wrapped hint pushes it down and the
+/// card's clip lets it give way instead of overlapping.
+fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
     let words = |part: &str| {
         part.split_whitespace()
             .map(|word| text(word.to_owned()).into_element())
@@ -114,11 +116,7 @@ fn hint_line(hint: &Hint) -> View {
         }
         keys.push(keycap(key.clone()).into_element());
     }
-    view()
-        .absolute()
-        .top(px(27.0))
-        .left(px(12.0))
-        .right(px(12.0))
+    let row = view()
         .flex_row()
         .flex_wrap()
         .justify_center()
@@ -131,16 +129,39 @@ fn hint_line(hint: &Hint) -> View {
         .text_color(|| theme().foreground)
         .children(words(&hint.before))
         .children(keys)
-        .children(words(&hint.after))
+        .children(words(&hint.after));
+    let word = text(move || copy.with(|c| c.second.clone()))
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground);
+    let glance = view()
+        .mt(|| px(RETRY_TOP - 27.0 - length(Size::LeadingBody, 20.0)))
+        .h(px(RETRY_HEIGHT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(voice(copy, word))
+        .child(when(
+            move || copy.with(|c| !c.model.is_empty()),
+            move || model(copy),
+        ));
+    view()
+        .absolute()
+        .top(px(27.0))
+        .left(px(12.0))
+        .right(px(12.0))
+        .child(row)
+        .child(glance)
 }
 
 fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
     let hint = computed(move || copy.with(|c| c.hint.clone()));
     dynamic(move || {
-        hint.with(|hint| hint.as_ref().map(hint_line)).map_or_else(
-            || state_line(copy).into_element(),
-            IntoElement::into_element,
-        )
+        hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
+            .map_or_else(
+                || state_line(copy).into_element(),
+                IntoElement::into_element,
+            )
     })
 }
 
