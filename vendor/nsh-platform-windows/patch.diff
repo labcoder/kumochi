@@ -1595,7 +1595,7 @@ index a7d8d35c09..2a70c858d0 100644
          let _ = CloseClipboard();
          ok
 diff --git a/src/text.rs b/src/text.rs
-index 89ceede..55a8da5 100644
+index 89ceede..a5164a2 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -95,6 +95,10 @@ use crate::{
@@ -1609,24 +1609,49 @@ index 89ceede..55a8da5 100644
  /// The line pitch DirectWrite lays lines out on, and the baseline in each
  /// line: any constant works, since lines are stacked again from their
  /// spans; a fixed pitch makes `numberOfLines` lines exactly
-@@ -684,6 +688,7 @@ impl Run {
+@@ -684,12 +688,19 @@ impl Run {
  }
  
  /// One line of a final layout.
 +#[derive(Clone)]
  struct Line {
      info: TextLine,
-     /// Its runs in [`WinLayout::runs`].
-@@ -715,7 +720,7 @@ struct Stop {
+-    /// Its runs in [`WinLayout::runs`].
++    /// Its runs in its segment's runs ([`WinLayout::runs`] or a [`Segment`]'s).
+     runs: std::ops::Range<usize>,
+ }
+ 
++/// Lines laid out for good at one width, shared by every later layout of an append chain.
++struct Segment {
++    runs: Vec<Arc<Run>>,
++    lines: Vec<Line>,
++}
++
+ /// An attachment as placed in a final layout.
+ struct Inline {
+     /// Its placeholder (UTF-16 offset).
+@@ -699,6 +710,9 @@ struct Inline {
+     width: f32,
+ }
+ 
++/// A line of a final layout with its runs.
++type Row<'a> = (&'a Line, &'a [Arc<Run>]);
++
+ /// A box on a line a caret sits next to: a glyph, or an attachment.
+ struct Stop {
+     /// Left edge (content coordinates).
+@@ -715,7 +729,9 @@ struct Stop {
  /// A final layout: plain data, drawn on the main thread.
  #[derive(Default)]
  pub(crate) struct WinLayout {
 -    runs: Vec<Run>,
++    /// The lines above this layout's own, shared rather than copied ([`crate::text_append`]).
++    settled: Option<Arc<[Arc<Segment>]>>,
 +    runs: Vec<Arc<Run>>,
      lines: Vec<Line>,
      attachments: Vec<Option<(f32, f32)>>,
      /// The attachments placed, to hit test lines that hold them (the text
-@@ -1213,7 +1218,7 @@ fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>)
+@@ -1213,7 +1229,7 @@ fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>)
  }
  
  /// What [`DWriteTextEngine::prepare`] makes.
@@ -1635,7 +1660,7 @@ index 89ceede..55a8da5 100644
      text: Vec<u16>,
      /// The text a layout is made of: the block's own, with a leading margin
      /// in front of every non-empty paragraph when it has a `textIndent`.
-@@ -1241,13 +1246,14 @@ pub struct Prepared {
+@@ -1241,13 +1257,14 @@ pub struct Prepared {
      attributed: Option<Box<AttributedText>>,
      /// Line metrics of the last configuration (a reused buffer).
      lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
@@ -1651,7 +1676,7 @@ index 89ceede..55a8da5 100644
      /// The text its layout is made of.
      fn laid(&self) -> &[u16] {
          self.indented.laid(&self.text)
-@@ -1618,18 +1624,22 @@ impl DWriteTextEngine {
+@@ -1618,18 +1635,22 @@ impl DWriteTextEngine {
  
      /// Sets `p`'s layout up for `width` (`None`: unbounded) and returns
      /// how many of its lines show; their metrics are in `p.lines`.
@@ -1683,7 +1708,7 @@ index 89ceede..55a8da5 100644
          match p.max_lines {
              0 => lines.len(),
              n => lines.len().min(n as usize),
-@@ -1655,7 +1665,7 @@ impl DWriteTextEngine {
+@@ -1655,7 +1676,7 @@ impl DWriteTextEngine {
      /// True when the last of `shown` configured lines of `p` ends a
      /// paragraph that lines after it continue: it gets an ellipsis of its
      /// own ([`DWriteTextEngine::paragraph_cut`]).
@@ -1692,7 +1717,7 @@ index 89ceede..55a8da5 100644
          let lines = p.lines.borrow();
          p.ellipsis_width > 0.0
              && lines.len() > shown
-@@ -1666,7 +1676,7 @@ impl DWriteTextEngine {
+@@ -1666,7 +1687,7 @@ impl DWriteTextEngine {
      /// The extents above and below the baseline of the line of `p` from
      /// `start` to `end` (UTF-16): those of the spans in it (spans that only
      /// hold attachments there aside) and of its attachments.
@@ -1701,7 +1726,7 @@ index 89ceede..55a8da5 100644
          let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
          let placeholders = |a: u32, b: u32| {
              p.attachments
-@@ -1712,7 +1722,7 @@ impl DWriteTextEngine {
+@@ -1712,7 +1733,7 @@ impl DWriteTextEngine {
  
      /// The width of the first `shown` lines of `p`'s configured layout,
      /// the last one `extra` wider.
@@ -1710,7 +1735,7 @@ index 89ceede..55a8da5 100644
          let Some(layout) = &p.layout else { return 0.0 };
          let lines = p.lines.borrow();
          let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
-@@ -1885,7 +1895,7 @@ impl DWriteTextEngine {
+@@ -1885,7 +1906,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s text up to `end` (the end of the paragraph its
      /// last shown line ends) with an ellipsis, `shown` lines high.
@@ -1719,7 +1744,7 @@ index 89ceede..55a8da5 100644
          let t = p.attributed.as_deref()?;
          let format = p.format.as_ref()?;
          // The piece the cut ends in, and where it ends in the layout's
-@@ -1952,7 +1962,7 @@ impl DWriteTextEngine {
+@@ -1952,7 +1973,7 @@ impl DWriteTextEngine {
  
      /// A layout of `p`'s single line with its middle or head cut out for
      /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
@@ -1728,7 +1753,7 @@ index 89ceede..55a8da5 100644
          let t = p.attributed.as_deref()?;
          let format = p.format.as_ref()?;
          let head = t.ellipsize == EllipsizeMode::Head;
-@@ -2081,7 +2091,7 @@ impl DWriteTextEngine {
+@@ -2081,7 +2102,7 @@ impl DWriteTextEngine {
          t: &AttributedText,
          alignments: &nsh_core::AttachmentAlignments,
          indent: Option<Points>,
@@ -1737,7 +1762,7 @@ index 89ceede..55a8da5 100644
          let text: Vec<u16> = t.text.encode_utf16().collect();
          let rtl = t
              .writing_direction
-@@ -2159,7 +2169,7 @@ impl DWriteTextEngine {
+@@ -2159,7 +2180,7 @@ impl DWriteTextEngine {
              Some(f) if ellipsis && paragraphs => self.ellipsis_width(f),
              _ => 0.0,
          };
@@ -1746,7 +1771,7 @@ index 89ceede..55a8da5 100644
              text,
              indented,
              layout,
-@@ -2202,48 +2212,26 @@ impl DWriteTextEngine {
+@@ -2202,48 +2223,26 @@ impl DWriteTextEngine {
              cut,
              attributed: (cut || ellipsis && paragraphs).then(|| Box::new(t.clone())),
              lines: RefCell::default(),
@@ -1803,7 +1828,7 @@ index 89ceede..55a8da5 100644
          let mut start = 0;
          let total = {
              let lines = p.lines.borrow();
-@@ -2276,28 +2264,17 @@ impl TextEngine for DWriteTextEngine {
+@@ -2276,28 +2275,17 @@ impl TextEngine for DWriteTextEngine {
          Size::new(Points(width.ceil()), Points(height.ceil()))
      }
  
@@ -1836,7 +1861,7 @@ index 89ceede..55a8da5 100644
                  .flatten()
          } else if Self::ends_paragraph(p, shown) {
              // DirectWrite (as Pango) only trims a line its paragraph goes
-@@ -2305,7 +2282,7 @@ impl TextEngine for DWriteTextEngine {
+@@ -2305,7 +2293,7 @@ impl TextEngine for DWriteTextEngine {
              // of the line break.
              let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                  - metrics.last().map_or(0, |l| l.newlineLength);
@@ -1845,7 +1870,7 @@ index 89ceede..55a8da5 100644
          } else {
              None
          };
-@@ -2332,8 +2309,13 @@ impl TextEngine for DWriteTextEngine {
+@@ -2332,8 +2320,13 @@ impl TextEngine for DWriteTextEngine {
          let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
          // Where each line's trailing whitespace and line break start, in
          // the drawn layout's text (a cut one has its own).
@@ -1861,7 +1886,7 @@ index 89ceede..55a8da5 100644
          let mut at = 0;
          let ends: Vec<(u32, u32)> = ends
              .iter()
-@@ -2470,7 +2452,7 @@ impl TextEngine for DWriteTextEngine {
+@@ -2470,7 +2463,7 @@ impl TextEngine for DWriteTextEngine {
                      em = run.font.size;
                      cap_x = Some(run.font.cap_x);
                  }
@@ -1870,7 +1895,7 @@ index 89ceede..55a8da5 100644
              }
              for (i, o) in objects.iter().enumerate() {
                  if let Some((line, x)) = o
-@@ -2508,7 +2490,61 @@ impl TextEngine for DWriteTextEngine {
+@@ -2508,12 +2501,66 @@ impl TextEngine for DWriteTextEngine {
                  runs: first..out.runs.len(),
              });
          }
@@ -1924,7 +1949,7 @@ index 89ceede..55a8da5 100644
 +
 +    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
 +        let layout = self.layout(p, self.measure(p, Some(width)));
-+        let first = &layout.downcast::<WinLayout>()?.lines.first()?.info;
++        let first = &layout.downcast::<WinLayout>()?.rows().next()?.0.info;
 +        Some(first.y + first.ascender)
 +    }
 +
@@ -1933,7 +1958,13 @@ index 89ceede..55a8da5 100644
      }
  
      fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
-@@ -2577,6 +2613,8 @@ pub(crate) struct DrawnText {
+         layout.downcast::<WinLayout>().map_or_else(Vec::new, |l| {
+-            l.lines.iter().map(|l| l.info.clone()).collect()
++            l.rows().map(|(l, _)| l.info.clone()).collect()
+         })
+     }
+ 
+@@ -2577,6 +2624,8 @@ pub(crate) struct DrawnText {
      pub(crate) content: Bounds<Points>,
      /// The selection of selectable text, kept across new content.
      selection: Option<Rc<Selection>>,
@@ -1942,7 +1973,7 @@ index 89ceede..55a8da5 100644
      /// The part of a selectable view's selection in this text (UTF-16,
      /// `start < end`), which [`crate::selectable_view`] sets.
      pub(crate) area_range: Cell<Option<(u32, u32)>>,
-@@ -2599,17 +2637,31 @@ pub(crate) fn set(
+@@ -2599,17 +2648,31 @@ pub(crate) fn set(
      content: Bounds<Points>,
  ) {
      let old = view.state_mut().text.take();
@@ -1982,7 +2013,7 @@ index 89ceede..55a8da5 100644
              }
              Some(s)
          }
-@@ -2625,6 +2677,7 @@ pub(crate) fn set(
+@@ -2625,6 +2688,7 @@ pub(crate) fn set(
          layout: layout.clone(),
          content,
          selection,
@@ -1990,7 +2021,25 @@ index 89ceede..55a8da5 100644
          area_range: Cell::new(area_range),
          shadow: RefCell::new(None),
      });
-@@ -3375,6 +3428,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -2940,7 +3004,7 @@ impl Painter<'_> {
+                 .get(span_at(&text.spans, index))
+                 .map_or(&default, |s| &s.style)
+         };
+-        for run in &layout.runs {
++        for run in layout.runs() {
+             let baseline = self.snap_y(oy + run.baseline);
+             let rtl = run.rtl();
+             let n = run.glyphs.len();
+@@ -3181,7 +3245,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+             });
+         }
+     }
+-    if layout.runs.is_empty() {
++    if layout.runs().next().is_none() {
+         return;
+     }
+     let Some(res) = resources(cx.gfx) else { return };
+@@ -3375,6 +3439,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -2022,7 +2071,7 @@ index 89ceede..55a8da5 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3405,6 +3483,57 @@ pub(crate) struct Selection {
+@@ -3405,6 +3494,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -2080,7 +2129,7 @@ index 89ceede..55a8da5 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3430,7 +3559,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3430,7 +3570,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -2089,7 +2138,7 @@ index 89ceede..55a8da5 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3504,6 +3633,9 @@ pub(crate) fn pointer(
+@@ -3504,6 +3644,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -2099,7 +2148,7 @@ index 89ceede..55a8da5 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -3627,7 +3759,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3627,7 +3770,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -2108,7 +2157,7 @@ index 89ceede..55a8da5 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -3636,9 +3768,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3636,9 +3779,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -2124,7 +2173,7 @@ index 89ceede..55a8da5 100644
                      }
                  }),
              },
-@@ -3647,6 +3782,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3647,6 +3793,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -2134,7 +2183,7 @@ index 89ceede..55a8da5 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -3657,7 +3795,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3657,7 +3806,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -2146,7 +2195,7 @@ index 89ceede..55a8da5 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -3665,9 +3806,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -3665,9 +3817,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -2173,7 +2222,7 @@ index 89ceede..55a8da5 100644
      })
  }
  
-@@ -3676,6 +3833,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -3676,6 +3844,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -2191,7 +2240,7 @@ index 89ceede..55a8da5 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -3684,18 +3852,14 @@ pub(crate) fn key(
+@@ -3684,18 +3863,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -2213,7 +2262,222 @@ index 89ceede..55a8da5 100644
              }
          }
          VK_A if ctrl => {
-@@ -4058,7 +4222,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -3797,28 +3972,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+ }
+ 
+ impl WinLayout {
+-    /// The glyphs of `line` with their left edge and advance (content
+-    /// coordinates), cluster offset and whether their run is right to
+-    /// left.
+-    fn line_glyphs<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
+-        self.runs
+-            .get(line.runs.clone())
+-            .unwrap_or_default()
++    /// Every line in order, with its runs.
++    fn rows(&self) -> impl Iterator<Item = Row<'_>> + Clone {
++        let settled = self.settled.as_deref().unwrap_or_default();
++        settled
+             .iter()
+-            .flat_map(|run| {
+-                let (rtl, sign) = (run.rtl(), run.sign);
+-                run.boxes().map(move |(x, width, index)| Stop {
+-                    x,
+-                    width,
+-                    index,
+-                    rtl,
+-                    sign,
+-                })
++            .map(|s| (&s.lines, &s.runs))
++            .chain([(&self.lines, &self.runs)])
++            .flat_map(|(lines, runs)| {
++                lines
++                    .iter()
++                    .map(|l| (l, runs.get(l.runs.clone()).unwrap_or_default()))
++            })
++    }
++
++    /// Every glyph run in order.
++    fn runs(&self) -> impl Iterator<Item = &Arc<Run>> {
++        let settled = self.settled.as_deref().unwrap_or_default();
++        settled.iter().flat_map(|s| &s.runs).chain(&self.runs)
++    }
++
++    /// The glyphs of a line's `runs` with their left edge and advance
++    /// (content coordinates), cluster offset and whether their run is right
++    /// to left.
++    fn line_glyphs(runs: &[Arc<Run>]) -> impl Iterator<Item = Stop> + '_ {
++        runs.iter().flat_map(|run| {
++            let (rtl, sign) = (run.rtl(), run.sign);
++            run.boxes().map(move |(x, width, index)| Stop {
++                x,
++                width,
++                index,
++                rtl,
++                sign,
+             })
++        })
+     }
+ 
+     /// The glyphs and the attachments of `line`: what a caret sits next to.
+-    fn line_stops<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
++    fn line_stops<'a>(&'a self, (line, runs): Row<'a>) -> impl Iterator<Item = Stop> + 'a {
+         let (start, end) = (line.info.start, line.info.end);
+         let objects = self
+             .inline
+@@ -3831,21 +4022,20 @@ impl WinLayout {
+                 rtl: false,
+                 sign: false,
+             });
+-        self.line_glyphs(line).chain(objects)
++        Self::line_glyphs(runs).chain(objects)
+     }
+ 
+     /// The line at height `y`, if any.
+-    fn line_at(&self, y: f32) -> Option<&Line> {
+-        self.lines
+-            .iter()
+-            .find(|l| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
++    fn line_at(&self, y: f32) -> Option<Row<'_>> {
++        self.rows()
++            .find(|(l, _)| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
+     }
+ 
+     /// The UTF-16 offset of the character at `(x, y)` (content
+     /// coordinates).
+     fn char_at(&self, x: f32, y: f32) -> Option<u32> {
+-        let line = self.line_at(y)?;
+-        self.line_glyphs(line)
++        let (_, runs) = self.line_at(y)?;
++        Self::line_glyphs(runs)
+             .find(|s| x >= s.x && x < s.x + s.width)
+             .map(|s| s.index)
+     }
+@@ -3855,20 +4045,20 @@ impl WinLayout {
+     /// the last below it), at the cluster edge nearest x. A hit that ends
+     /// a soft-wrapped line is its end, [`Affinity::Upstream`].
+     fn hit_test(&self, x: f32, y: f32) -> TextPosition {
+-        let Some(k) = self
+-            .lines
+-            .iter()
+-            .position(|l| y < (l.info.y + l.info.height).0)
+-            .or_else(|| self.lines.len().checked_sub(1))
+-        else {
+-            return TextPosition::default();
+-        };
+-        let Some(line) = self.lines.get(k) else {
++        let (mut rows, mut row, mut next) = (self.rows(), None, None);
++        while let Some(r) = rows.next() {
++            row = Some(r);
++            if y < (r.0.info.y + r.0.info.height).0 {
++                next = rows.next();
++                break;
++            }
++        }
++        let Some(row @ (line, _)) = row else {
+             return TextPosition::default();
+         };
+         // Distance, the cluster, the caret goes after it.
+         let mut best: Option<(f32, u32, bool)> = None;
+-        for s in self.line_stops(line) {
++        for s in self.line_stops(row) {
+             for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
+                 let d = (x - edge).abs();
+                 if best.is_none_or(|b| d < b.0) {
+@@ -3880,7 +4070,7 @@ impl WinLayout {
+             None => line.info.start,
+             Some((_, index, false)) => index,
+             Some((_, index, true)) => self
+-                .line_stops(line)
++                .line_stops(row)
+                 .map(|s| s.index)
+                 .filter(|&i| i > index)
+                 .min()
+@@ -3888,11 +4078,8 @@ impl WinLayout {
+         };
+         // A hard break leaves a gap before the next line's start: only a
+         // soft wrap has the offset on both lines.
+-        let wrapped = offset == line.info.end
+-            && self
+-                .lines
+-                .get(k.saturating_add(1))
+-                .is_some_and(|next| next.info.start == offset);
++        let wrapped =
++            offset == line.info.end && next.is_some_and(|(next, _)| next.info.start == offset);
+         let affinity = if wrapped {
+             Affinity::Upstream
+         } else {
+@@ -3903,28 +4090,28 @@ impl WinLayout {
+ 
+     /// The line a caret at `position` is on (the rule of
+     /// [`TextPosition::line`], without copying the lines out).
+-    fn line_of(&self, position: TextPosition) -> Option<&Line> {
+-        let i = position.line_in(self.lines.iter().map(|l| l.info.start..l.info.end))?;
+-        self.lines.get(i)
++    fn line_of(&self, position: TextPosition) -> Option<Row<'_>> {
++        let i = position.line_in(self.rows().map(|(l, _)| l.info.start..l.info.end))?;
++        self.rows().nth(i)
+     }
+ 
+     /// The x (content coordinates) of the caret at `offset` on `line`: the
+     /// leading edge of the cluster that starts there (the one it is in,
+     /// when inside one), the trailing edge of the last one at the line's end.
+-    fn caret_x(&self, line: &Line, offset: u32) -> f32 {
++    fn caret_x(&self, row @ (line, _): Row<'_>, offset: u32) -> f32 {
+         let cluster = self
+-            .line_stops(line)
++            .line_stops(row)
+             .map(|s| s.index)
+             .filter(|&i| i <= offset)
+             .max()
+-            .or_else(|| self.line_stops(line).map(|s| s.index).min());
++            .or_else(|| self.line_stops(row).map(|s| s.index).min());
+         let Some(cluster) = cluster else {
+             return line.info.x.0;
+         };
+         let trailing = cluster < offset && offset >= line.info.end;
+         let mut edge: Option<f32> = None;
+         // A cluster can have several glyphs: the outermost edge of them.
+-        for s in self.line_stops(line).filter(|s| s.index == cluster) {
++        for s in self.line_stops(row).filter(|s| s.index == cluster) {
+             let right = trailing != s.rtl;
+             let e = if right { s.x + s.width } else { s.x };
+             edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
+@@ -3935,9 +4122,9 @@ impl WinLayout {
+     /// The caret at `position` (content coordinates): zero wide, as high as
+     /// its line. `None` when there are no lines.
+     fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
+-        let line = self.line_of(position)?;
++        let row @ (line, _) = self.line_of(position)?;
+         Some(Bounds::new(
+-            nsh_core::geometry::point(Points(self.caret_x(line, position.offset)), line.info.y),
++            nsh_core::geometry::point(Points(self.caret_x(row, position.offset)), line.info.y),
+             nsh_core::geometry::size(Points(0.0), line.info.height),
+         ))
+     }
+@@ -3950,8 +4137,7 @@ impl WinLayout {
+         mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
+     ) {
+         let mut pieces = Vec::new();
+-        for line in &self.lines {
+-            let runs = &self.runs[line.runs.clone()];
++        for (line, runs) in self.rows() {
+             let Some(baseline) = runs.first().map(|r| r.baseline) else {
+                 continue;
+             };
+@@ -4002,10 +4188,10 @@ impl WinLayout {
+     /// trimming ellipsis is never selected.
+     fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
+         let mut spans: Vec<(f32, f32)> = Vec::new();
+-        for line in &self.lines {
++        for row @ (line, _) in self.rows() {
+             let (y, h) = (line.info.y.0, line.info.height.0);
+             spans.clear();
+-            for s in self.line_stops(line) {
++            for s in self.line_stops(row) {
+                 if !s.sign && s.index >= a && s.index < b {
+                     spans.push((s.x, s.x + s.width));
+                 }
+@@ -4058,7 +4244,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -2222,7 +2486,7 @@ index 89ceede..55a8da5 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4220,7 +4384,7 @@ mod tests {
+@@ -4220,7 +4406,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -2231,7 +2495,7 @@ index 89ceede..55a8da5 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -4738,8 +4902,14 @@ mod tests {
+@@ -4738,8 +4924,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -2246,7 +2510,7 @@ index 89ceede..55a8da5 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -4903,6 +5073,8 @@ mod tests {
+@@ -4903,6 +5095,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
@@ -2255,7 +2519,7 @@ index 89ceede..55a8da5 100644
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -4931,6 +5103,247 @@ mod tests {
+@@ -4931,6 +5125,247 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -2503,12 +2767,23 @@ index 89ceede..55a8da5 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
+@@ -4950,7 +5385,9 @@ mod tests {
+         let mid = at((size.width / 2.0).0, 2.0);
+         assert!(mid > 3 && mid < 12, "{mid}");
+         // Nearest glyph edge: just right of a glyph's start is before it.
+-        let g = l.line_glyphs(&l.lines[0]).nth(2).unwrap();
++        let g = WinLayout::line_glyphs(l.rows().next().unwrap().1)
++            .nth(2)
++            .unwrap();
+         assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
+         assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
+         assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
 diff --git a/src/text_append.rs b/src/text_append.rs
 new file mode 100644
-index 0000000..c168267
+index 0000000..13388b7
 --- /dev/null
 +++ b/src/text_append.rs
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,599 @@
 +//! Per-owner retained layouts. DirectWrite still owns shaping and wrapping of the editable tail.
 +
 +use std::cell::{OnceCell, RefCell};
@@ -2561,8 +2836,8 @@ index 0000000..c168267
 +    utf16: u32,
 +    width: Points,
 +    height: Points,
-+    runs: Vec<Arc<Run>>,
-+    lines: Vec<Line>,
++    /// Each layout shares these: a frame adds no copy that grows with the text.
++    settled: Arc<[Arc<Segment>]>,
 +}
 +
 +impl Prepared {
@@ -2686,9 +2961,7 @@ index 0000000..c168267
 +                append.promote(engine, native, &suffix, prefix, width);
 +            }
 +        }
-+        if let Some(prefix) = prefix {
-+            prefix.join(&mut suffix);
-+        }
++        suffix.settled = prefix.map(|p| Arc::clone(&p.settled));
 +        suffix
 +    }
 +}
@@ -2719,20 +2992,6 @@ index 0000000..c168267
 +        for inline in &mut suffix.inline {
 +            inline.index += self.utf16;
 +        }
-+    }
-+
-+    fn join(&self, suffix: &mut WinLayout) {
-+        let mut runs = Vec::with_capacity(self.runs.len() + suffix.runs.len());
-+        let mut lines = Vec::with_capacity(self.lines.len() + suffix.lines.len());
-+        runs.extend(self.runs.iter().cloned());
-+        runs.append(&mut suffix.runs);
-+        lines.extend(self.lines.iter().cloned());
-+        lines.extend(suffix.lines.drain(..).map(|mut line| {
-+            line.runs.start += self.runs.len();
-+            line.runs.end += self.runs.len();
-+            line
-+        }));
-+        (suffix.runs, suffix.lines) = (runs, lines);
 +    }
 +}
 +
@@ -2805,17 +3064,14 @@ index 0000000..c168267
 +                utf16: 0,
 +                width: px(0.0),
 +                height: px(0.0),
-+                runs: Vec::new(),
-+                lines: Vec::new(),
++                settled: Arc::new([]),
 +            },
 +        };
-+        let base = prefix.runs.len();
-+        prefix.runs.extend(self.runs);
-+        prefix.lines.extend(self.lines.into_iter().map(|mut line| {
-+            line.runs.start += base;
-+            line.runs.end += base;
-+            line
-+        }));
++        let segment = Arc::new(Segment {
++            runs: self.runs,
++            lines: self.lines,
++        });
++        prefix.settled = prefix.settled.iter().cloned().chain([segment]).collect();
 +        prefix.width = prefix.width.max(self.width);
 +        prefix.height = self.height;
 +        prefix.bytes += self.bytes;
@@ -2986,6 +3242,15 @@ index 0000000..c168267
 +        Arc::new(text)
 +    }
 +
++    fn first_run(layout: &TextLayout) -> &Arc<Run> {
++        layout
++            .downcast::<WinLayout>()
++            .unwrap()
++            .runs()
++            .next()
++            .unwrap()
++    }
++
 +    fn compare(
 +        engine: &DWriteTextEngine,
 +        text: &AttributedText,
@@ -3053,8 +3318,8 @@ index 0000000..c168267
 +            prepared =
 +                engine.prepare_append(Some(prepared), &text, &alignments, &options, unchanged);
 +            let next = compare(&engine, &text, &prepared, width);
-+            let old_run = &previous.downcast::<WinLayout>().unwrap().runs[0];
-+            let new_run = &next.downcast::<WinLayout>().unwrap().runs[0];
++            let old_run = first_run(&previous);
++            let new_run = first_run(&next);
 +            assert!(
 +                Arc::ptr_eq(old_run, new_run),
 +                "the first native glyph run was not recorded again"
@@ -3075,10 +3340,7 @@ index 0000000..c168267
 +                "reply punctuation keeps the chain"
 +            );
 +            let next = compare(&engine, &text, &prepared, width);
-+            assert!(Arc::ptr_eq(
-+                &previous.downcast::<WinLayout>().unwrap().runs[0],
-+                &next.downcast::<WinLayout>().unwrap().runs[0],
-+            ));
++            assert!(Arc::ptr_eq(first_run(&previous), first_run(&next),));
 +            previous = next;
 +        }
 +        let settled = prepared.append.as_ref().and_then(|a| a.prefix.as_ref());
@@ -3086,13 +3348,16 @@ index 0000000..c168267
 +            settled.is_some_and(|p| p.bytes > ordinary),
 +            "cuts settle in reply punctuation"
 +        );
++        assert!(
++            settled
++                .zip(previous.downcast::<WinLayout>().unwrap().settled.as_ref())
++                .is_some_and(|(prefix, laid_out)| Arc::ptr_eq(&prefix.settled, laid_out)),
++            "a layout shares the settled lines instead of copying them"
++        );
 +        let text = source(&body, style);
 +        let resized = compare(&engine, &text, &prepared, px(128.0));
 +        assert!(
-+            !Arc::ptr_eq(
-+                &previous.downcast::<WinLayout>().unwrap().runs[0],
-+                &resized.downcast::<WinLayout>().unwrap().runs[0],
-+            ),
++            !Arc::ptr_eq(first_run(&previous), first_run(&resized),),
 +            "resizing must run native layout at the new width"
 +        );
 +        let mut replacement = body.clone();
@@ -3102,10 +3367,7 @@ index 0000000..c168267
 +            engine.prepare_append(Some(prepared), &replaced, &alignments, &options, body.len());
 +        let replaced_layout = compare(&engine, &replaced, &prepared, width);
 +        assert!(
-+            !Arc::ptr_eq(
-+                &previous.downcast::<WinLayout>().unwrap().runs[0],
-+                &replaced_layout.downcast::<WinLayout>().unwrap().runs[0],
-+            ),
++            !Arc::ptr_eq(first_run(&previous), first_run(&replaced_layout),),
 +            "an equal-length replacement cannot reuse its predecessor's glyphs"
 +        );
 +        body = replacement;
