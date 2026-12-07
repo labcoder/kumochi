@@ -30,6 +30,7 @@ use kumochi_protocol::constants::{self, ProductIdentity};
 
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Ending, GRACE, Limit, START_LIMIT};
+use crate::platform::{Host as _, Os};
 
 /// The exit code for a build or system this shell doesn't run on, as the brain's.
 const UNSUPPORTED: u8 = 69;
@@ -54,7 +55,7 @@ fn main() -> ExitCode {
         return ExitCode::from(refused);
     }
     let launch = Launch::parse(std::env::args_os().skip(1));
-    let (launch, lock) = match platform::start(launch) {
+    let (launch, lock) = match Os::start(launch) {
         Ok(started) => started,
         Err(code) => return code,
     };
@@ -86,7 +87,7 @@ fn main() -> ExitCode {
     );
     // NativeShell usually ends the process itself, so the lock is held until it does.
     let _lock = lock;
-    platform::run(deadline, backstop)
+    Os::run(deadline, backstop)
 }
 
 #[cfg(test)]

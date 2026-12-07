@@ -55,7 +55,7 @@ On Windows, `main` goes in this order:
 
 1. The release identity exits 69, as above.
 2. It reads the flags and keeps the result.
-3. `platform::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
+3. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
@@ -63,10 +63,12 @@ On Windows, `main` goes in this order:
    in this session` and exits 0.
 4. It arms the backstop (below), before anything else can block.
 5. It logs `shell started` with the build, the identity and the edition.
-6. `platform::run` runs the app, whose root starts the link.
+6. `Os::run` runs the app, whose root starts the link.
 
-Off Windows, `platform::start` exits 69 (unsupported) at step 3, before anything is admitted,
-opened or logged: there's no NativeShell backend here for other systems yet.
+`Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
+it only through the `Host` trait there. Off Windows, the Mac included, `Os` is `Unsupported`, whose
+`start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
+no NativeShell backend here for other systems yet.
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -118,7 +120,7 @@ written on the blocking pool, as is `a retry is already pending`, since the Retr
 
 The theme is `crates/shell-nsh/theme.json`, compiled in, in the shadcn `cssVars` form NativeShell
 reads: `theme` holds what both looks share, `dark` is Dusk and `light` is Day. On the main
-thread, before `run_app`, `platform::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
+thread, before `run_app`, `Os::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
 (`ui::theme::tokens`) and gives the root its tokens and the appearance of `Look::default()`,
 Match system. If the file isn't JSON, the root keeps NativeShell's default tokens and the shell
 logs `can't read the theme; drawing with NativeShell's default`.
@@ -462,7 +464,7 @@ flowchart LR
 
 ## The hidden window's binding
 
-Before `run_app`, `platform::run` fixes the roles' `Report`
+Before `run_app`, `Os::run` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
 as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
@@ -1313,6 +1315,15 @@ kept. The pin is written in three `[workspace.dependencies]` entries in the root
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
 
+A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
+features off and `shader` on. It's a macOS dev-dependency only, so the Mac's tests lay out text
+with Core Text (`platform::TextEngine`, the platform's engine in headless tests on each system)
+while the refused Mac binary links nothing from it. `deny.toml` bans its `updater`,
+`websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
+`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
+remote image or web view is refused only by the capabilities the root declares, which grant no
+network host, so keep them that way. It's used from the git source, not carried under `vendor/`.
+
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
@@ -1365,7 +1376,7 @@ or second loss refuses shaders until restart. A fresh window cannot reset that a
 Restoring availability waits for the surface to apply the fallback and for the new device
 to return the expected bytes from a GPU copy.
 
-Move all three together in a dedicated change. This app embeds NativeShell directly; it
+Move all four together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.
 
 ## Shared shortcut section
