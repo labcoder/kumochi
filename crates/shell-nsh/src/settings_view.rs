@@ -6,19 +6,20 @@ use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
+use nsh_base::{radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
-    IntoElement, IntoReactive, ParentElement, Signal, Styled, computed, dynamic, effect,
-    element_ref, px, scroll, text, view, when,
+    Accessible, AnyElement, ComponentBuilder, Element, ElementRef, IntoElement, IntoReactive,
+    ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 
-use super::erase::{Screen, row};
+use super::erase::{self, Screen, row};
 use super::shell::connections::{Input, Projection};
+use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, clear};
-use crate::ui::theme::{LiveAppearance, Size};
+use crate::ui::text::{body, heading, muted};
+use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
 mod connections_view;
@@ -87,7 +88,7 @@ pub(super) fn content(
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    delete: impl Fn() + Clone + 'static,
+    erase: impl Fn(u64, bool) + Clone + 'static,
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn(Input) + Clone + 'static,
@@ -104,6 +105,7 @@ pub(super) fn content(
     let active = move || visible() && section() == Section::Connections;
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
+    let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -179,11 +181,12 @@ pub(super) fn content(
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
-                        Section::Privacy => privacy(screen, delete.clone()).into_element(),
+                        Section::Privacy => privacy(screen, delete).into_element(),
                     }
                 }))),
         )
         .child(confirmation)
+        .child(erase_confirmation)
 }
 
 fn section_tabs(
@@ -268,81 +271,6 @@ pub(super) fn welcome_voice(
         }
     });
     voice::content(screen, press, Mode::Welcome)
-}
-
-pub(super) fn length(size: Size, fallback: f32) -> f32 {
-    theme().number(size.token()).unwrap_or(fallback)
-}
-
-pub(super) fn body(content: String) -> impl IntoElement {
-    text(content)
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
-        .text_color(|| theme().foreground)
-}
-
-pub(super) fn muted(content: String) -> impl IntoElement {
-    text(content)
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
-        .text_color(|| theme().muted_foreground)
-}
-
-pub(super) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
-    text(content)
-        .role(AccessibilityRole::Header)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(move || px(length(size, 20.0)))
-        .line_height(move || px(length(leading, 26.0)))
-        .text_color(|| theme().foreground)
-}
-
-/// How a button looks: the destructive commit is filled red, and its opener only red text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Plain,
-    Primary,
-    Danger,
-    Destructive,
-}
-
-/// A button that never submits anything but its own press.
-pub(super) fn action(
-    label: String,
-    kind: Kind,
-    disabled: impl Fn() -> bool + Clone + 'static,
-    pressed: impl Fn() + 'static,
-) -> ButtonElement {
-    action_button(label, kind, disabled).on_press(pressed)
-}
-
-pub(super) fn action_button(
-    label: String,
-    kind: Kind,
-    disabled: impl Fn() -> bool + Clone + 'static,
-) -> ButtonElement {
-    let (dim_fill, dim_text) = (disabled.clone(), disabled.clone());
-    let ink = move || match kind {
-        _ if dim_text() => theme().muted_foreground,
-        Kind::Primary | Kind::Destructive => theme().primary_foreground,
-        Kind::Danger => theme().destructive,
-        Kind::Plain => theme().foreground,
-    };
-    button()
-        .disabled(disabled)
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .pressable(
-            move || match kind {
-                _ if dim_fill() => theme().muted,
-                Kind::Primary => theme().primary,
-                Kind::Destructive => theme().destructive,
-                Kind::Plain | Kind::Danger => theme().secondary,
-            },
-            ink.clone(),
-        )
-        .child(text(label).text_color(ink))
 }
 
 fn appearance_section(
@@ -483,33 +411,18 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
         screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
     let row_state = row(status, link);
     let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let under = row_state.status.map_or_else(
+        || muted(strings.get(Text::EraseRowHelp)).into_element(),
+        |status| erase::status_line(erase::Line::Status(status)),
+    );
     let erase_row = view()
         .gap(gap)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .child(body(strings.get(Text::EraseTitle)))
-                        .child(muted(strings.get(Text::EraseRowHelp))),
-                )
-                .children(row_state.open.map(|enabled| {
-                    action(
-                        strings.get(Text::EraseOpen),
-                        Kind::Danger,
-                        move || !enabled,
-                        open,
-                    )
-                    .accessibility_label(format!(
-                        "{}, {}",
-                        strings.get(Text::EraseTitle),
-                        strings.get(Text::EraseOpen)
-                    ))
-                })),
-        )
+        .child(erase::erase_row(
+            under,
+            row_state
+                .open
+                .map(|enabled| erase::delete_button(move || !enabled, open)),
+        ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)

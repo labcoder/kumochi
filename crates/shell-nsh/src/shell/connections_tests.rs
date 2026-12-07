@@ -15,8 +15,8 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
-    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, signal,
-    spawn, view,
+    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
+    signal, spawn, view,
 };
 use nsh_core::platform::Os;
 use nsh_core::time::{Clock, ClockGuard};
@@ -30,9 +30,9 @@ use super::{
     WriteKey,
 };
 use crate::platform::app::app_capabilities;
-use crate::platform::erase::{self, Page, Press, Screen};
-use crate::platform::settings_view::Settings;
-use crate::platform::shell::NativeEvent;
+use crate::platform::erase::Page;
+use crate::platform::settings_view::{self, Settings};
+use crate::platform::shell::{NativeEvent, TypingEvent};
 use crate::platform::{TextEngine, clipboard, typing_view};
 
 struct Fixture {
@@ -43,6 +43,20 @@ struct Fixture {
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+}
+
+/// The activated typing panel the inputs come from, as the pump admits it.
+const PANEL: Host = Host::Panel(1);
+
+/// Connection 1 with its typing panel open and activated.
+fn with_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, controls) = crate::platform::shell::capture_tests::connected(now);
+    shell.native(NativeEvent::OpenTyping, now);
+    for event in [TypingEvent::Shown(1), TypingEvent::Activated(1)] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    assert!(shell.panel().is_some_and(|panel| panel.activated));
+    (shell, controls)
 }
 
 fn publish(shell: &mut Shell, settings: Settings, now: Instant) {
@@ -65,11 +79,6 @@ impl Component for App {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let Fixture { shell, links, now } = FIXTURE.take().expect("one mounted fixture");
         let settings = Settings::new(crate::platform::shortcut_section);
-        settings.screen.set(Screen {
-            page: Page::Settings,
-            window: shell.window,
-            ..Screen::default()
-        });
         let shell = Rc::new(RefCell::new(shell));
         let feed = Rc::clone(&shell);
         let clock = Rc::clone(&now);
@@ -91,7 +100,7 @@ impl Component for App {
                 publish(&mut shell, settings, clock.get());
             }
         });
-        let id = shell.borrow().window;
+        let section = signal(Section::Appearance);
         view()
             .child(typing_view::header(
                 signal(Navigation::default()),
@@ -102,18 +111,21 @@ impl Component for App {
                 |_, _| {},
                 (view(), view()),
             ))
-            .child(erase::content(
-                id,
+            .child(settings_view::content(
                 settings,
-                signal(Section::Appearance),
-                move |press: Press| {
-                    let mut shell = shell.borrow_mut();
-                    shell.native(NativeEvent::Erase(press), now.get());
-                    publish(&mut shell, settings, now.get());
-                },
-                |_, _, _, _| {},
-                || {},
-                |_| {},
+                move || section.get(),
+                (px(160.0), settings_view::section_refs()),
+                move |target| section.set(target),
+                |_, _| {},
+                |_, _| {},
+                (
+                    || true,
+                    move |input| {
+                        let mut shell = shell.borrow_mut();
+                        shell.native(NativeEvent::Connections(PANEL, input), now.get());
+                        publish(&mut shell, settings, now.get());
+                    },
+                ),
             ))
     }
 }
@@ -130,13 +142,10 @@ struct Mounted {
 
 impl Mounted {
     fn new() -> (Self, Vec<MountItem>) {
-        let mut link = LinkHandle::detached();
-        let controls = link.record_controls();
-        let mut shell = Shell::new(link);
-        shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-        shell.open_settings(None);
+        let start = Instant::now();
+        let (shell, controls) = with_panel(start);
         let (links, events) = async_channel::unbounded();
-        let now = Rc::new(Cell::new(Instant::now()));
+        let now = Rc::new(Cell::new(start));
         FIXTURE.replace(Some(Fixture {
             shell,
             links: events,
@@ -423,14 +432,10 @@ fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
 
 #[test]
 fn connections_mount_rejects_a_press_from_a_replaced_visit_even_if_the_row_is_current() {
-    let mut link = LinkHandle::detached();
-    let controls = link.record_controls();
-    let mut shell = Shell::new(link);
-    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-    shell.open_settings(None);
-    shell.apply(listed());
     let now = Instant::now();
-    let host = Host::App(shell.window);
+    let (mut shell, controls) = with_panel(now);
+    shell.apply(listed());
+    let host = PANEL;
     let retired = Visit::default();
     shell.connections_input(host, Input::Enter(retired.clone()), now);
     let action = shell.connections.model.rows(now)[3]
@@ -548,15 +553,11 @@ fn only_the_mac_acceptance_build_offers_paste_by_default() {
 
 #[test]
 fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
-    let mut link = LinkHandle::detached();
-    let controls = link.record_controls();
-    let mut shell = Shell::new(link);
-    shell.connections.model.admit_key_paste();
-    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-    shell.open_settings(None);
-    shell.apply(key_row(KeyView::Missing));
     let now = Instant::now();
-    let host = Host::App(shell.window);
+    let (mut shell, controls) = with_panel(now);
+    shell.connections.model.admit_key_paste();
+    shell.apply(key_row(KeyView::Missing));
+    let host = PANEL;
     let visit = Visit::default();
     shell.connections_input(host, Input::Enter(visit.clone()), now);
     let paste = shell.connections.model.rows(now)[2]
@@ -630,15 +631,11 @@ fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
 
 #[test]
 fn settle_expires_a_paste_at_its_deadline() {
-    let mut link = LinkHandle::detached();
-    let controls = link.record_controls();
-    let mut shell = Shell::new(link);
-    shell.connections.model.admit_key_paste();
-    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-    shell.open_settings(None);
-    shell.apply(key_row(KeyView::Missing));
     let now = Instant::now();
-    let host = Host::App(shell.window);
+    let (mut shell, controls) = with_panel(now);
+    shell.connections.model.admit_key_paste();
+    shell.apply(key_row(KeyView::Missing));
+    let host = PANEL;
     let visit = Visit::default();
     shell.connections_input(host, Input::Enter(visit.clone()), now);
     let paste = shell.connections.model.rows(now)[2].actions[0].clone();

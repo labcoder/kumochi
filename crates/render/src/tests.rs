@@ -49,7 +49,10 @@ use kumochi_scene::{
     limits::{MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_OUTLINE_POINTS},
     record::{Align, Rgb},
 };
-use kumochi_shell_core::presenter::{SceneCache, Stage};
+use kumochi_shell_core::presenter::{
+    SceneCache, Stage,
+    fixture::{drained, hold_dropper},
+};
 
 use crate::{
     BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
@@ -661,6 +664,9 @@ fn no_debug_output_carries_a_label() {
 
 #[test]
 fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
+    // The fixture's activation queues its prepared step, which shares the list, on the scene
+    // dropper another test may have started; holding the dropper fixes the counts until it drains.
+    let release = hold_dropper();
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
     let (_, _, prims) = view.shared_sources().next().expect("an object");
     let held = Arc::clone(prims);
@@ -686,11 +692,8 @@ fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
     before.extend(&input).expect("built while the cache lives");
     drop(boxed);
     drop(view);
-    assert_eq!(
-        Arc::strong_count(&held),
-        1,
-        "nothing but this test holds the list"
-    );
+    drop(release);
+    assert!(drained(&held, 1), "nothing but this test holds the list");
     let mut after = Mesh::new();
     after.begin(id);
     after

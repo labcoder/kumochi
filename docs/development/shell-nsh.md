@@ -116,6 +116,11 @@ window:
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
   (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
   pump sends one only after this Place's deadline, so the newer ask wins.
+- **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
+  its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
+  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
+  still reads back visible. Unlike Windows, it checks once, with no retries, and reads neither the
+  window level nor the pointer panels.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.
@@ -161,8 +166,13 @@ keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
-follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
-again yet. Capture exclusion still answers `Failed`.
+follows a Space switch and sits over a full-screen app. A display change (plugged in, unplugged,
+arranged again, a new resolution or primary display) places the dock again where the pump last
+asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop` observes
+`NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
+cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
+the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
+The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
 
 **The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
 panel's marker names the window it sits in, never the host's or the dock's. Its window never
@@ -189,8 +199,14 @@ The pop-out and the quit question still answer dormant.
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
-  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
+  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
+  window began letting clicks through), the mouse's screen location in that same root view. A
+  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
+  crossed the dock rather than under the item (a first-light check). The pick goes
+  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
+  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
   Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
@@ -322,6 +338,10 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+`ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
+`ui::theme::length`, which reads a size token.
+
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
   colour, so a primary button tints toward its own text in both looks.
@@ -365,6 +385,13 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
 is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
 4.1:1 on Dusk glass over a white desktop.
+
+At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
+out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
+tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
+chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
+with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+model name truncates.
 
 The root owns three values:
 
@@ -441,8 +468,9 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-Tray Settings, the typing panel and the pop-out mount the same Voice rows. `Settings::voice_section`
-projects the current model status, progress and available operations; the pump checks the opening
+The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows.
+`Settings::voice_section` projects the current model status, progress and available operations;
+the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
 device rechecks it before sending the profile save. A pending or refused save does not change the
@@ -777,7 +805,18 @@ to check the current time. Only the explicit typing route can take the foregroun
 Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
 with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
 that stays on the band or corridor within six logical pixels. Each system's input surface finds
-the target and feeds it.
+the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
+
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin the first three.
+- `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
+
+The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
+system.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
@@ -1024,12 +1063,11 @@ the hidden field keeps its text. Tasks shows a neutral line until the task list 
 panel. There is no task count yet. The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
-The panel, pop-out, and maintenance window render the same section views.
+The panel and pop-out render the same section views.
 Each host can save Appearance through the profile settings authority. A panel save carries
 both the current activated panel's ticket and the generation whose settings were shown.
-Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
-nor confirms an erase.
-The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
+Delete… confirms where it was pressed, in the panel or the pop-out, with the same Cancel-first
+dialog ([Delete everything](#delete-everything)).
 Settings updates reach every mounted view without moving the foreground.
 
 The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
@@ -1549,7 +1587,7 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 `finish_quit`, since the link already ended and must send no `Quitting`. The link decides the
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
-the window's restarting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
+the window's deleting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
 proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
 because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
 request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
@@ -1571,30 +1609,28 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 
 ## Delete everything
 
-The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
-maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The panel and app share
-Appearance and Privacy's "Your data" group.
+The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
+and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the
+panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: Delete… opens Privacy
-    Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
-    Settings --> Maintenance: maintenance status
     Maintenance --> Hidden: ordinary onboarded profile
     Maintenance --> Welcome: ordinary profile owes onboarding
     Hidden --> Welcome: ordinary profile owes onboarding
-    Settings --> Welcome: first ordinary snapshot owes onboarding
     Welcome --> Hidden: Finish later, Close or authoritative completion
+    Hidden --> Refused: a refusal after the host that asked closed
+    Refused --> Hidden: Close press, or the status moves on
 ```
 
 **Who owns what.**
 
 - shell-core's `Runs` holds admission, correlation, the retry offer and the status ([ipc.md](ipc.md#the-shells-side)).
-- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry and whether a confirmation can go. Only while the window shows, or as it closes.
+- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry, the erase opening and whether a confirmation can go. Only while the app window, the panel or the pop-out shows, or as one closes.
 - The root opens, focuses or closes the one window for it.
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
@@ -1602,12 +1638,13 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- In the panel, **Delete…** only opens or raises the app window on Privacy. In the app window, **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
-- The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
-- The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
+- The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
+- After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
-- The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
+- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
 confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
@@ -1616,15 +1653,34 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never visited Settings. Nothing then reveals Settings: the close press and Escape
-do nothing there.
+launch that never showed Settings. The close press and Escape do nothing there. The erase itself
+runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
+the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
+Kumochi window shows between the asking shell's exit and the fresh shell's first frame: the old
+brain settles and the next start runs the first attempt before it publishes. A complete first
+attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
+row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
+lists what's left under it, `Busy` offers nothing, and a link failure offers Retry and Quit below.
+While a retry runs the row reads "Deleting…" with Delete… disabled.
+
+```mermaid
+flowchart LR
+    A[Settings row: Requesting deletion…] --> B[Settings row: Deleting…]
+    B -- Restarting: shell exits, first attempt runs --> F[Welcome, first step]
+    B -- first attempt left something --> D[Window row: problem line + Try again]
+    D -- Try again --> R[Requesting another deletion attempt…]
+    R --> C[Window row: Deleting…]
+    C --> D
+    C --> E[Opening the new profile…]
+    E --> F
+```
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
 - **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
-- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when the request goes is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
+- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
