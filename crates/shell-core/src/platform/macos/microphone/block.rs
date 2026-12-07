@@ -1,6 +1,8 @@
 //! The IO block's side of Mac capture: per call, one cycle validated against the pin and copied
-//! into the ring while collecting, with no allocation, lock, wait, clock read or formatting on
-//! Core Audio's real-time thread. The worker times stalls by watching `valid_cycles`.
+//! into the ring while collecting, with no allocation, lock, wait or formatting on Core Audio's
+//! real-time thread. Its only clock read is the hold deadline's `Instant::now`, which on macOS is
+//! `clock_gettime(CLOCK_UPTIME_RAW)`: `mach_absolute_time`, a lock-free read of the commpage
+//! timebase (Libc `gen/clock_gettime.c`, xnu `libsyscall/wrappers/mach_absolute_time.s`).
 
 use std::ptr::NonNull;
 use std::sync::Arc;
