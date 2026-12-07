@@ -59,10 +59,18 @@ fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
     heard.hear(&[i16::MIN; 960]);
     // An RMS of 0.1 is -20 dBFS.
     spoken.play(&[0.1; 960]);
-    assert_eq!(following(Mood::Listening, &heard, &spoken).to_bits(), 1.0f32.to_bits());
+    assert_eq!(
+        following(Mood::Listening, &heard, &spoken).to_bits(),
+        1.0f32.to_bits(),
+        "listening"
+    );
     let speaking = following(Mood::Speaking, &heard, &spoken);
     assert!(close(speaking, 0.75), "{speaking}");
     for mood in [Mood::Ready, Mood::Thinking, Mood::Working, Mood::Offline] {
-        assert_eq!(following(mood, &heard, &spoken).to_bits(), 0.0f32.to_bits(), "{mood:?}");
+        assert_eq!(
+            following(mood, &heard, &spoken).to_bits(),
+            0.0f32.to_bits(),
+            "{mood:?}"
+        );
     }
 }

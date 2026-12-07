@@ -40,13 +40,19 @@ fn only_an_owned_chunk_sets_the_level_and_the_end_clears_it() {
     let mut cx = Context::from_waker(Waker::noop());
 
     pcm.try_send(chunk(i16::MIN)).expect("queued");
-    assert!(running.as_mut().poll(&mut cx).is_pending(), "still forwarding");
+    assert!(
+        running.as_mut().poll(&mut cx).is_pending(),
+        "still forwarding"
+    );
     assert_eq!(level.read().to_bits(), 0.0f32.to_bits(), "a zeroized chunk");
 
     link.track_input(GestureId(1));
     // 3277 of 32768 is -20 dBFS, three quarters of the way from -50 to -10.
     pcm.try_send(chunk(3277)).expect("queued");
-    assert!(running.as_mut().poll(&mut cx).is_pending(), "still forwarding");
+    assert!(
+        running.as_mut().poll(&mut cx).is_pending(),
+        "still forwarding"
+    );
     assert!((level.read() - 0.75).abs() < 1e-4, "{}", level.read());
 
     drop(pcm);

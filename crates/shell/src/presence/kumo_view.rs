@@ -579,13 +579,17 @@ mod tests {
         );
         assert_eq!(shaded(cx, &view), opened + 1);
         let before = shaded(cx, &view);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx)
+        });
         assert_eq!(settle(cx, &view), 1, "Listening shows one still pose");
         assert_eq!(shaded(cx, &view), before + 1);
         cx.update(|cx| cx.set_reduce_motion(false));
         let motion = cx.update(super::motion);
         assert_eq!(motion, Motion::Full);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx)
+        });
         assert_eq!(
             step_up_to(cx, &view, 10),
             10,
@@ -593,7 +597,9 @@ mod tests {
         );
         cx.update(|cx| cx.set_reduce_motion(true));
         let motion = cx.update(super::motion);
-        view.update(cx, |view, cx| view.set_mood(Mood::Ready, motion, VoiceLevel::default(), cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Ready, motion, VoiceLevel::default(), cx)
+        });
         assert_eq!(
             settle(cx, &view),
             1,
