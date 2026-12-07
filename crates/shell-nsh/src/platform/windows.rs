@@ -204,9 +204,7 @@ impl Component for EmptyApp {
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let speech = announce::start(link.clone(), root);
-        if let Some(link) = &link {
-            playback_wakes(link, &natives, root);
-        }
+        super::app::playback_wakes(link.as_ref(), &natives, root);
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -589,19 +587,6 @@ fn hold_peek(placed: Option<DockGeometry>, natives: &Sender<NativeEvent>) {
             .try_send(NativeEvent::Pointer(PeekEvent::HoverEntered))
             .ok();
     }
-}
-
-/// Tells the pump `Tick` whenever the output owner changes, so the chat reads the playback
-/// frontier the speaker worker published.
-fn playback_wakes(link: &LinkHandle, natives: &Sender<NativeEvent>, root: Owner) {
-    let (changes, natives) = (link.output().changes(), natives.clone());
-    root.run(|| {
-        spawn(async move {
-            while changes.recv().await.is_ok() {
-                natives.try_send(NativeEvent::Tick).ok();
-            }
-        })
-    });
 }
 
 /// Tells the pump `Tick` at `at`, from a task `root` owns.

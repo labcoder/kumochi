@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants;
 use kumochi_shell_core::input::shortcut::binding::Action;
+use kumochi_shell_core::link::LinkHandle;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
@@ -19,7 +20,7 @@ use nsh_core::element::{
 };
 
 use crate::platform::chat_view::LINK_SCHEMES;
-use crate::platform::shell::before;
+use crate::platform::shell::{NativeEvent, before};
 use crate::platform::shortcut::{self, Section};
 use crate::platform::{Keys as _, Os};
 
@@ -144,6 +145,24 @@ pub(crate) fn shortcut_section() -> AnyElement {
         }));
     })
     .into_element()
+}
+
+/// Tells the pump `Tick` whenever the output owner changes, so the chat reads the playback
+/// frontier the speaker worker published.
+pub(crate) fn playback_wakes(
+    link: Option<&LinkHandle>,
+    natives: &async_channel::Sender<NativeEvent>,
+    root: Owner,
+) {
+    let Some(link) = link else { return };
+    let (changes, natives) = (link.output().changes(), natives.clone());
+    root.run(|| {
+        spawn(async move {
+            while changes.recv().await.is_ok() {
+                natives.try_send(NativeEvent::Tick).ok();
+            }
+        })
+    });
 }
 
 #[cfg(test)]
