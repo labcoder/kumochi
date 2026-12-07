@@ -1,8 +1,9 @@
 //! The IO block's side of Mac capture: per call, one cycle validated against the pin and copied
 //! into the ring while collecting, with no allocation, lock, wait or formatting on Core Audio's
-//! real-time thread. Its only clock read is the hold deadline's `Instant::now`, which on macOS is
+//! real-time thread. Its only clock reads are `Generation::mode`'s `Instant::now`, which on macOS is
 //! `clock_gettime(CLOCK_UPTIME_RAW)`: `mach_absolute_time`, a lock-free read of the commpage
-//! timebase (Libc `gen/clock_gettime.c`, xnu `libsyscall/wrappers/mach_absolute_time.s`).
+//! timebase, or a Mach trap where the kernel offers none (Libc `gen/clock_gettime.c`, xnu
+//! `libsyscall/wrappers/mach_absolute_time.s`).
 
 use std::ptr::NonNull;
 use std::sync::Arc;
