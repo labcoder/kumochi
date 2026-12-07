@@ -57,11 +57,13 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
 /// Direct2D draws text at.
-const RENDER_DEPENDENCIES: [&str; 9] = [
+const RENDER_DEPENDENCIES: [&str; 11] = [
     "kumochi-protocol",
+    "kumochi-render",
     "kumochi-scene",
     "kumochi-shell-core",
     "lyon",
+    "lyon_tessellation",
     "thiserror",
     "wgpu",
     "windows",

@@ -1537,7 +1537,7 @@ fn a_worker_publishes_which_vault_it_opened_for_delete_everything() {
                     let session = Arc::new(SessionLock::try_acquire(&lock)?);
                     Vault::with_lock(
                         store.clone(),
-                        None,
+                        crate::platform::credential::PasteStage::Shared,
                         "test-account-custody",
                         session,
                         authority::Missing::Create,

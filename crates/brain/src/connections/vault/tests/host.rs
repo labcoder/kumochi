@@ -18,7 +18,7 @@ fn open_inline(
     )?;
     Ok(Vault::with_authority(
         store.clone(),
-        None,
+        crate::platform::credential::PasteStage::Shared,
         service,
         session,
         authority,

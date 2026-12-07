@@ -82,10 +82,12 @@ visible bounds and does not cross this boundary.
 
 Shell Core's `presence/desktop.rs` holds the geometry a Mac presence will place with. Its Mac
 reader, `platform/macos/desktop.rs`, lists the active displays from Quartz and reads the first
-`NSScreen`'s `visibleFrame` on the main thread, and the Mac dock places with it. Quartz is live
-while AppKit's screens change only when its run loop delivers the screen-parameters notification,
-so the dock reads again on that notification (`DisplayWatch`); AppKit updates its screens before
-it posts it. The mapping takes Quartz
+`NSScreen`'s `frame` and `visibleFrame` on the main thread, and the Mac dock places with it.
+Quartz is live while AppKit's screens change only when its run loop delivers the
+screen-parameters notification, so the reader refuses as `Lagging` a primary screen whose frame
+isn't Quartz's primary display at the origin, and the dock reads again on that notification
+(`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
+points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
 displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
@@ -684,8 +686,8 @@ leaves the drawing up. The teardown can be applied before the press is:
   its run's `Answering`, `Done`, `Failed` or `Interrupted`.
 
 So `Voice.ended` is a receipt for the pending hold torn down last, whichever road tore it
-down, with the run the hold became once a run state has named it. `end_voice` writes it
-where it takes the hold, and `voice_run` where the held run's state removes it.
+down, with the run the hold became once a run state has named it. The hold owner's `end`
+writes it where it takes the hold, and `voice_run` where the held run's state removes it.
 `native_escape` takes only the receipt matching the captured gesture. A press naming it does three
 things at most:
 
@@ -897,7 +899,7 @@ frame ends the line when the pending hold is no longer this one, was released or
 reads the pointer without blocking and skips a failed read. It repaints only when the line
 changed. So once the eased line has caught up with a pointer that rests, about 45 ms and up
 to 3 more points, a frame keeps no point and asks for no paint. The line also stops in
-`end_voice`, which every cancel and failure reaches, and as soon
+the hold owner's `end` (its `StopLine` step), which every cancel and failure reaches, and as soon
 as the standing notice stops being `On` (`screen_changed`, after every batch of link events).
 That last stop is the gesture's one ask about its release, so the release sends nothing even
 if the notice comes back, and the hold's line says why.
@@ -1046,7 +1048,7 @@ selection revision, whether the hold asked for a picture, and the words once a m
 `HoldWords` arrives on the same session.
 
 - A matching `HoldStored` consumes it. Thinking doesn't.
-- `end_voice` discards its pending gesture's copy before any cancel goes to the brain;
+- The hold owner's `end` discards its pending gesture's copy before any cancel goes to the brain;
   `cancel_voice` discards recovery as part of ordinary cancellation, so
   Esc, a cancel, a typed submit, a target change, deleting the thread, quitting and the brain's
   Empty, Cancelled and failures (Busy and ChoiceChanged included) all drop it. `escape` also

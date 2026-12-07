@@ -14,7 +14,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::Axis;
 
-use super::erase::{Screen, row};
+use super::erase::{self, Screen, row};
 use super::shell::connections::{Input, Projection};
 use crate::ui::button::{Kind, action};
 use crate::ui::radio::choice;
@@ -365,33 +365,18 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
         screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
     let row_state = row(status, link);
     let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let under = row_state.status.map_or_else(
+        || muted(strings.get(Text::EraseRowHelp)).into_element(),
+        |status| erase::status_line(erase::Line::Status(status)),
+    );
     let erase_row = view()
         .gap(gap)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .child(body(strings.get(Text::EraseTitle)))
-                        .child(muted(strings.get(Text::EraseRowHelp))),
-                )
-                .children(row_state.open.map(|enabled| {
-                    action(
-                        strings.get(Text::EraseOpen),
-                        Kind::Danger,
-                        move || !enabled,
-                        open,
-                    )
-                    .accessibility_label(format!(
-                        "{}, {}",
-                        strings.get(Text::EraseTitle),
-                        strings.get(Text::EraseOpen)
-                    ))
-                })),
-        )
+        .child(erase::erase_row(
+            under,
+            row_state
+                .open
+                .map(|enabled| erase::delete_button(move || !enabled, open)),
+        ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)

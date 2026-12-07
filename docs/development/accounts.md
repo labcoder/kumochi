@@ -43,9 +43,16 @@ admits itself from its own entitlements first, as the instance item does.
 `StageWriter` (the shell) only adds, and a duplicate is refused, never updated. `StageReader` (the
 brain) only reads and deletes, and a read passes only with that protection. The chunk reaches
 Security as a no-copy view over a zeroizing copy, which is wiped on release.
-The brain reaches the stage through `MacCredentialStore::staging()`, the vault's staging store:
-it gets and deletes chunks through `StageReader`, and refuses every write. It's dormant: nothing
-opens it until the Mac paste is activated.
+The brain reaches the stage through `StageStore`, a store type of its own that the vault takes
+only as its paste stage, never as its private store: it gets and deletes chunks through
+`StageReader`, and refuses every write. `platform::credential::admitted_stage()` gives the vault a
+`PasteStage`: `Shared` on Windows, where Credential Manager is both; `Own(StageStore)` on the Mac
+once the instance group admits this process as the brain; `Refused` otherwise. A refused stage
+refuses every paste before a plan is minted, and its retired pastes stay owed, never recorded as
+swept, until a later open reaches the stage. A refused open leaves those rows untouched, not even
+marked as tried, so only lifetimes that reach the stage count toward the two that prove a paste
+gone. Every vault open, the erase's included, takes it. The
+Mac paste stays dormant: only the acceptance build's shell offers it.
 One 30-second deadline starts at the click and includes the read, the write and
 the save reply. Disconnect or expiry discards the read and prevents late
 replies or writes from triggering adoption. One native clipboard read can be
@@ -207,7 +214,8 @@ key's length fits. The paste plan's settle read, its deletes after a failed
 adoption or Remove, and both the delete and the read-back when a retired paste
 is swept use the staging store. Candidate writes, active reads, predecessors
 and legacy names stay private. On Windows both are the same Credential Manager
-store; a refused staging store never falls back to the private one.
+store; on the Mac the stage is its own store, and an unreachable or refusing one never falls back
+to the private one.
 
 A lost notification or failed operation leaves Pending until another begin
 or the next open retires it. Startup never resumes a paste. A shell write can
@@ -944,9 +952,9 @@ On macOS, `platform::macos::credential::MacCredentialStore` is the native store,
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
 not-found reads can never pass for an empty store. macOS still refuses every brain mode, so no product
-path opens it yet. The rest of this paragraph describes that private store; its dormant paste stage,
-`MacCredentialStore::staging`, reaches the instance group through storage's selector with UI set to
-Fail, and only reads and deletes (see the paste stage above). It uses the data protection keychain, never the
+path opens it yet. The rest of this paragraph describes that private store; the paste stage,
+`StageStore`, reaches the instance group through storage's selector with UI set to Fail, and only
+reads and deletes (see the paste stage above). It uses the data protection keychain, never the
 file-based login keychain: one generic password per exact target, as the account under
 `CREDENTIAL_SERVICE`, not synchronizable, readable only while unlocked on this device. Every query
 pins one access group, the `com.apple.application-identifier` the process claims;

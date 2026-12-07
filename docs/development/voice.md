@@ -1497,10 +1497,12 @@ The shell (`presence/voice.rs`, `voice/source.rs`) samples windows, settings and
 the GPUI tasks, timers and microphone worker, applies each step, and reads the state again after
 anything that changes it: a screen release checks the Hold, its pair and its lease again after
 showing the display and again after telling the screen watch, right before the send, each time
-through `permits`, which reads the input, Esc trust and lease fresh and never caches them. Packet
-forwarding, zeroizing a rejected packet and the order "proof to the gate, then
-`VoiceHoldStopped`, then the receipt's step" stay on the source's own task. The capture
-inhibit's gates below and their dispatcher's decisions live in shell-core.
+through `permits`, which reads the input, Esc trust and lease fresh and never caches them. The
+order "proof to the gate, then `VoiceHoldStopped`, then the receipt's step" stays on the source's
+own task. What the source's events decide (a failed start, the near-limit warning, a lost mode, a
+refused running receipt, the receipt and the `KeyUp` after it) is the hold owner's `source` in
+shell-core's `voice/source.rs`, beside `forward`, which forwards packets and zeroizes a rejected
+one. The capture inhibit's gates below and their dispatcher's decisions live in shell-core.
 
 Key-down, recognition, the brain's status and a hold's end go through shell-core's hold owner
 (`voice/owner.rs`), which borrows the state, gates, link, session and runs for one call. It

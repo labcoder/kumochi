@@ -339,7 +339,8 @@ Code names a token and never writes a raw colour, length or timing:
   `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
-`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+`ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
+`ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
   control on the right, and a `border` divider below.
@@ -393,6 +394,13 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
 is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
 4.1:1 on Dusk glass over a white desktop.
+
+At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
+out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
+tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
+chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
+with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+model name truncates.
 
 The root owns three values:
 
@@ -1579,7 +1587,7 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 `finish_quit`, since the link already ended and must send no `Quitting`. The link decides the
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
-the window's restarting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
+the window's deleting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
 proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
 because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
 request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
@@ -1634,9 +1642,9 @@ isn't built here), and the Delete everything row.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
-- After it the profile is inert, and the host that asked stays up: its row reads Requesting, its controls are disabled and Delete… is gone. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
+- After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
-- The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
+- The row then reads the status: requesting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". On the brain's `Restarting` it reads Paper's "Deleting…", the asking shell's last frame before it exits.
 
 **Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
 confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
@@ -1645,7 +1653,27 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never showed Settings. The close press and Escape do nothing there.
+launch that never showed Settings. The close press and Escape do nothing there. The erase itself
+runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
+the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
+Kumochi window shows between the asking shell's exit and the fresh shell's first frame: the old
+brain settles and the next start runs the first attempt before it publishes. A complete first
+attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
+row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
+lists what's left under it, `Busy` offers nothing, and a link failure offers Retry and Quit below.
+While a retry runs the row reads "Deleting…" with Delete… disabled.
+
+```mermaid
+flowchart LR
+    A[Settings row: Requesting deletion…] --> B[Settings row: Deleting…]
+    B -- Restarting: shell exits, first attempt runs --> F[Welcome, first step]
+    B -- first attempt left something --> D[Window row: problem line + Try again]
+    D -- Try again --> R[Requesting another deletion attempt…]
+    R --> C[Window row: Deleting…]
+    C --> D
+    C --> E[Opening the new profile…]
+    E --> F
+```
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
