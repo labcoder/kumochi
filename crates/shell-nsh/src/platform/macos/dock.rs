@@ -10,7 +10,9 @@ use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
 #[cfg(not(test))]
 use nsh_platform_macos::objc2::rc::Retained;
-use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow};
+#[cfg(not(test))]
+use nsh_platform_macos::objc2_app_kit::NSScreen;
+use nsh_platform_macos::objc2_app_kit::NSWindow;
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
@@ -316,12 +318,14 @@ pub(super) fn retire(window: &NSWindow) {
 
 /// The dock's geometry at `position` on the desktop now, and its frame in `AppKit`'s points.
 fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, NSRect)> {
-    let (area, scale) = desktop::primary_work_area(mtm).ok()?;
-    let geometry = placing(position, area, f32::from(u16::try_from(scale).ok()?))?;
-    Some((
-        geometry,
-        frame(geometry.envelope, geometry.scale, primary(mtm)?)?,
-    ))
+    let work = desktop::primary_work_area(mtm).ok()?;
+    let geometry = placing(
+        position,
+        work.area,
+        f32::from(u16::try_from(work.scale).ok()?),
+    )?;
+    let primary = f64::from(work.primary_height);
+    Some((geometry, frame(geometry.envelope, geometry.scale, primary)?))
 }
 
 /// The dock's geometry at `position` in `area` at `scale` for a Place, which ends the bar's drag.
@@ -331,6 +335,7 @@ fn placing(position: Position, area: [i32; 4], scale: f32) -> Option<DockGeometr
 }
 
 /// The primary display's height in points.
+#[cfg(not(test))]
 pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
     Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
 }
