@@ -1321,6 +1321,7 @@ mod tests {
                     text: sentinel.into(),
                     cut: true,
                     done: false,
+                    ..Shown::default()
                 }),
                 cx,
             );
@@ -1356,6 +1357,7 @@ mod tests {
                     text: "A new live answer".into(),
                     cut: false,
                     done: false,
+                    ..Shown::default()
                 }),
                 cx,
             );
@@ -1492,6 +1494,7 @@ mod tests {
             text: "before after".into(),
             cut: true,
             done: false,
+            ..Shown::default()
         };
         view.update(cx, |view, cx| view.live(Some(&answer), cx));
         cx.run_until_parked();
@@ -1623,6 +1626,7 @@ mod tests {
             text: "Long wrapping answer. ".repeat(15),
             cut: false,
             done: false,
+            ..Shown::default()
         };
         view.update(cx, |view, cx| view.live(Some(&answer), cx));
         model.update(cx, |state, cx| {
@@ -1700,6 +1704,7 @@ mod tests {
             text: "Short live answer.".into(),
             cut: false,
             done: false,
+            ..Shown::default()
         };
         view.update(cx, |view, cx| view.live(Some(&answer), cx));
         cx.run_until_parked();
@@ -1756,6 +1761,7 @@ mod tests {
             text: "A long answer with wrapping words. ".repeat(500),
             cut: false,
             done: false,
+            ..Shown::default()
         };
         view.update(cx, |view, cx| view.live(Some(&answer), cx));
         cx.run_until_parked();

@@ -322,6 +322,12 @@ pub(crate) fn field(
                 .border_1()
                 .border_color(|| theme().border)
                 .bg(|| theme().card)
+                // The ring is the box's, so it goes around Send and Stop and keeps the card's corners.
+                .focus_within(|s| {
+                    s.outline(px(2.0))
+                        .outline_offset(px(2.0))
+                        .outline_color(|| theme().primary)
+                })
                 .child(
                     text_input()
                         .element_ref(&field)
@@ -359,12 +365,7 @@ pub(crate) fn field(
                         })
                         // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
                         .placeholder_color(|| color(theme().foreground.opacity(0.75)))
-                        .rounded(px(16.0))
-                        .focus(|s| {
-                            s.outline(px(2.0))
-                                .outline_offset(px(2.0))
-                                .outline_color(|| theme().primary)
-                        }),
+                        .rounded(px(16.0)),
                 )
                 .child(send_row(state, field, compose)),
         )
@@ -757,6 +758,21 @@ mod tests {
         );
     }
 
+    /// Whether the mounted tree puts `node` somewhere inside `frame`.
+    fn holds(items: &[MountItem], frame: nsh_core::NodeId, mut node: nsh_core::NodeId) -> bool {
+        loop {
+            let parent = items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == node => Some(*parent),
+                _ => None,
+            });
+            match parent {
+                Some(p) if p == frame => return true,
+                Some(p) => node = p,
+                None => return false,
+            }
+        }
+    }
+
     #[test]
     fn the_focused_composer_draws_a_two_point_outline_with_a_two_point_gap() {
         let mut core = Core::new(
@@ -779,20 +795,23 @@ mod tests {
             panic!("the composer should be the only input");
         };
         let input = *input;
-        let send = initial.items.iter().find_map(|item| match item {
-            MountItem::ViewProps { id, props }
-                if props.accessibility.label.as_deref() == Some("Send") =>
-            {
-                Some(*id)
-            }
-            _ => None,
-        });
-        assert!(send.is_some(), "the box has its Send button");
+        let send = initial
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some("Send") =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the box has its Send button");
         assert!(
             !initial.items.iter().any(|item| {
                 let id = match item {
                     MountItem::ViewProps { id, .. } | MountItem::Events { id, .. }
-                        if *id != input && Some(*id) != send =>
+                        if *id != input && *id != send =>
                     {
                         id
                     }
@@ -820,23 +839,32 @@ mod tests {
         );
         core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         let focused = core.commit().expect("the focused style");
-        let outline = focused
+        let ringed: Vec<_> = focused
             .items
             .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id == input => Some(style.outline),
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { id, style } if style.outline.is_visible() => {
+                    Some((*id, style.outline, style.border_radius))
+                }
                 _ => None,
             })
-            .expect("the editor's outline");
+            .collect();
+        let [(frame, outline, radius)] = ringed.as_slice() else {
+            panic!("one ring while the field edits: {ringed:?}");
+        };
+        assert!(
+            holds(&initial.items, *frame, input) && holds(&initial.items, *frame, send),
+            "the ring goes around the whole box, so it never crosses Send"
+        );
         assert_eq!((outline.width, outline.offset), (Points(2.0), Points(2.0)));
         assert_eq!(outline.color.0, 0x4F48_C9FF);
+        assert_eq!(*radius, Points(16.0), "the ring follows the card's corners");
 
         core.set_states(input, 0);
         core.run_frame(nsh_core::time::now());
         let unfocused = core.commit().expect("the unfocused style");
         assert!(unfocused.items.iter().any(|item| matches!(
-            item, MountItem::ViewStyle { id, style } if *id == input && !style.outline.is_visible()
+            item, MountItem::ViewStyle { id, style } if id == frame && !style.outline.is_visible()
         )));
     }
 

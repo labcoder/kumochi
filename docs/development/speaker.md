@@ -123,6 +123,18 @@ The predicted tail's p95 is under its 100 ms bar. Stop to quiet receipt adds the
 
 "First sound" and the tail come from the stream's playback timestamps, mapped onto the worker's clock. They're predictions: they include the latency the endpoint reports, but not the wireless link or the room. Nothing here is a loopback or a recording, and whether speech is heard whole, or echoes into the next hold, is the owner's listening check. Only one device on Windows has been measured.
 
+## Playback frontier
+
+The worker publishes how far one run's playback has got, for the shell to pace the reply's text
+(`speaker::Frontier`, read with `Session::frontier`). `started` is the latest segment whose
+presentation observation came due on a physical route, `finished` the latest segment that is
+over (played, empty or discarded), and `silent` says no sound is coming: the run plays on no
+physical route, or its playback stopped. All three only move forward. The worker packs them into
+one atomic beside the speech evidence after each step and wakes the output owner's changes
+channel only when the value changed; the audio callback is untouched and nothing allocates.
+`started` is an observation after the fact: a reveal follows the first sound by the worker's
+step, the shell's wake and a paint.
+
 ## Segment gate
 
 A hold blocks native staging and virtual pacing at one segment, not its predecessor.

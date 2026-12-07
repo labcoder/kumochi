@@ -586,12 +586,16 @@ impl Threads {
     /// Stored conversation rows, oldest first. Adjacent drawing markers in the same group
     /// use the newest event as their row, so loading older markers keeps its key.
     pub fn history_rows(&self) -> impl Iterator<Item = &PageEvent> {
+        self.history_groups().map(|group| &group[0])
+    }
+
+    /// The history rows' events, oldest row first: one drawing's steps share a row.
+    pub fn history_groups(&self) -> impl Iterator<Item = &[PageEvent]> {
         self.events
             .chunk_by(|left, right| {
                 drawing_group(left).is_some_and(|group| drawing_group(right) == Some(group))
             })
             .rev()
-            .map(|group| &group[0])
     }
 
     pub fn connected(&mut self) {

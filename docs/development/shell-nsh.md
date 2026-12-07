@@ -63,11 +63,11 @@ On Windows, `main` goes in this order:
    in this session` and exits 0.
 4. It arms the backstop (below), before anything else can block.
 5. It logs `shell started` with the build, the identity and the edition.
-6. `Os::run` runs the app, whose root starts the link.
+6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
-it only through the `Host` trait there. Off Windows, the Mac included, `Os` is `Unsupported`, whose
-`start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
+it only through `Host::start`, and the root through the traits [below](#platform-contract). Off
+Windows, the Mac included, `Os` is `Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
 no NativeShell backend here for other systems yet.
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -101,11 +101,56 @@ own tasks there, and hands anything that waits to the blocking pool. If the dock
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
-The root's helpers that name no system live in `app.rs`: the dock's and app window's attributes,
-the capability grant, `ask` (the root's, panel's and pop-out's way to the UI thread) and the
-shortcut section's host. `clipboard.rs`, `surface_view.rs` and the `typing.rs` view are shared
-modules too. All of them compile on every system, though only the Windows root uses them yet, and
-their headless tests run on Windows and macOS with `platform::TextEngine`.
+The root is shared code in `app.rs`, with the helpers that name no system: the dock's and app
+window's attributes, the capability grant, `ask` (the root's, panel's and pop-out's way to the UI
+thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
+`typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
+compile on every system, though only Windows runs them yet, and their headless tests run on
+Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
+typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
+
+Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
+shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
+announcements' openings, the dock's picture and placement, the microphone list and privacy
+launch, a destroyed window's capture receipt, and the chat fixtures of Windows-only tests.
+`platform/mod.rs` expects that for the four modules that hold them (`capture`, `panel`, `shell`,
+`shortcut`), each naming the Mac step that ends it; a Mac backend that reports them turns the
+expectation into an error, so it goes then.
+
+### Platform contract
+
+The root reaches the system through `Os` and the traits in `platform/mod.rs`, each a set of
+static functions with no state of its own: each backend keeps its state in its own thread-locals.
+"UI" is the UI thread, reached with `run_on_main_thread` or `ask`; "engine" is the engine thread,
+where the root runs. Shared code calls a UI function only through `ask` or `run_on_main_thread`,
+never from an effect or a task: a backend keeps its state in UI-thread locals, which the engine
+thread doesn't see. Each Windows `impl` sits beside the module it delegates to. The marker names
+(`DOCK_MARKER`, `PANEL_MARKER`, `WINDOW_MARKER`, `QUIT_MARKER`) are shared; each backend
+registers its own components under them in `Host::run`.
+
+| Trait | Functions | Thread |
+|---|---|---|
+| `Host` | `REPORT`, `start`, `run(root)` | `main` |
+| `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
+| | `tray_menu(ticket, at, root, natives)` | engine |
+| `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
+| | `route(to)` | engine |
+| `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
+| `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
+| | `microphones(natives, work)` | engine, working on a thread of its own |
+
+What a backend reports from the UI thread, which writes no log, is a `Log`: the dock's cleanup
+failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
+type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
+
+`Unsupported` answers every trait, though `start` refuses before the root runs. Its `REPORT`
+wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
+lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
+screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
+are `Unavailable` and the panels and the quit question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
@@ -126,7 +171,7 @@ written on the blocking pool, as is `a retry is already pending`, since the Retr
 
 The theme is `crates/shell-nsh/theme.json`, compiled in, in the shadcn `cssVars` form NativeShell
 reads: `theme` holds what both looks share, `dark` is Dusk and `light` is Day. On the main
-thread, before `run_app`, `Os::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
+thread, before `Os::run`, `app::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
 (`ui::theme::tokens`) and gives the root its tokens and the appearance of `Look::default()`,
 Match system. If the file isn't JSON, the root keeps NativeShell's default tokens and the shell
 logs `can't read the theme; drawing with NativeShell's default`.
@@ -470,12 +515,12 @@ flowchart LR
 
 ## The hidden window's binding
 
-Before `run_app`, `Os::run` fixes the roles' `Report`
+The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
-`AppOptions::components`, the
-marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
+as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
+question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
 The bind resolves the marker element's window after the mount batch and reparents the marker
 from that host to the dock if needed, without waiting for paint. It refuses the host as a dock.
@@ -886,6 +931,30 @@ Local day keys and the live-to-stored handoff keep row identity stable. The view
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
 
+A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
+live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
+it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
+has started or finished. The first time speech doesn't lead, the run opens for good and shows
+everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
+brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voice with a
+segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
+finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
+session's frontier and the run's one deadline, and asks to be woken at it. A run with no
+`ReplySpeech` streams as before. Not yet: while Kumochi speaks a reply, a screen reader still hears its paced
+reveals, so it can hear the reply twice (OSC-1410).
+
+A turn's work shows in an activity row (`chat_view/work.rs`, projected in
+[chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
+expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'
+message cursor moves between messages only. It has no title (the owner's
+call): while a call runs it names it ("Drawing"), and otherwise it counts what happened ("2 tool
+calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text, then calls with
+their outcome and drawing steps; arguments, results and error text never reach the shell. The
+reader's open and closed rows are kept per key until the reading life ends. The chat takes
+`Work` frames from the pump like reply text; a note fragment republishes the open live row
+without reprojecting the list. A stored row reads its entries when it opens and again only when
+the page changes.
+
 A native reader movement names the committed visit, viewport and row mapping. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
 the last measured message or end across host changes until it can be measured. While following,
@@ -938,7 +1007,8 @@ The box sits under the conversation: the field, named and hinted "Message Kumo" 
 growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
 turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
-never clears itself.
+never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
+included, at the card's corners.
 
 ```mermaid
 sequenceDiagram

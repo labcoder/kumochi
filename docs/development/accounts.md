@@ -1224,7 +1224,9 @@ outside the profile and its erase roots. It doesn't depend on packaging, hardwar
 the credential store's visibility. Windows uses the same trusted-owner check as other protected
 folders, while only the current user and SYSTEM may read the anchor. macOS keeps the anchor
 folder in Application Support, admits it and the profile folder only through private folders
-(this user's, mode 0700, no ACL) on Application Support's volume, and seals the anchor at 0400.
+(this user's, mode 0700, no ACL) on Application Support's volume, and publishes the anchor
+through storage's private partial and sealed, no-replacement publish at 0400, the same path voice
+models take. A creator that loses the race discards its partial.
 Its custody is the volume UUID, inode and birth time of the anchor folder and the database file;
 a database with a second hard link, a dataless placeholder, another owner or another volume
 has none. The authority binds the UUID

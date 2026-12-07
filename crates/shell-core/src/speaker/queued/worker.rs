@@ -422,6 +422,12 @@ impl Worker {
             {
                 route.transport.control().record_presented_prefix(through);
             }
+            self.speech.reached(crate::speaker::Frontier {
+                run: self.engine.queue.run,
+                started: self.engine.started,
+                finished: self.engine.finished(),
+                silent: self.virtual_route,
+            });
             if again.is_none() || !receipts.publish(&self.engine, now, &mut report) {
                 port.closed.store(true, Ordering::Release);
                 let now = origin.elapsed();
@@ -790,6 +796,7 @@ impl Worker {
 
     fn stop(&mut self, now: Duration, give: &mut impl FnMut(Credit)) {
         self.speech.clear();
+        self.speech.silenced();
         if let Some(Request::Open(_, control)) = &self.job {
             control.stop();
         }

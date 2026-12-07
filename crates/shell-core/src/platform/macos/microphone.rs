@@ -1,7 +1,12 @@
 //! Mac input through the Core Audio HAL: the pinned stream format, the IO cycle bound, the
 //! acceptance edge and cycle positions. The IO block and device ownership build on these.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+
+use async_channel::Sender;
+use kumochi_protocol::message::MicPcm;
 
 use objc2_core_audio::AudioGetCurrentHostTime;
 use objc2_core_audio_types::{
@@ -9,10 +14,11 @@ use objc2_core_audio_types::{
     kAudioFormatFlagIsPacked, kAudioFormatLinearPCM,
 };
 
-use crate::platform::microphone::{Format, MicError, Sample};
+use crate::platform::microphone::{Finalization, Format, Generation, MicError, Running, Sample};
 
 mod block;
 mod collect;
+mod core_audio;
 mod drain;
 #[cfg(test)]
 mod fake;
@@ -24,6 +30,16 @@ const MAX_CYCLE: Duration = Duration::from_millis(100);
 const STALL_SLACK: Duration = Duration::from_millis(100);
 /// Sample times convert to whole frames exactly only up to 2^53.
 const EXACT_FRAMES: f64 = 9_007_199_254_740_992.0;
+
+/// One hold on this Mac's default input, run by the worker a `MicOwner` starts.
+pub(in crate::platform) fn capture(
+    token: &Generation,
+    session: &Arc<AtomicBool>,
+    running: &Sender<Running>,
+    output: &Sender<MicPcm>,
+) -> Result<Finalization, MicError> {
+    collect::capture_with(&core_audio::CoreAudio, token, session, running, output)
+}
 
 /// The acceptance edge on the clock `AudioTimeStamp.mHostTime` uses.
 pub(in crate::platform) fn collection_start() -> Result<u64, MicError> {

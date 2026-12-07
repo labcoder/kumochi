@@ -1,23 +1,9 @@
-//! What differs by platform: how the shell starts and the app it runs. The backstop and the
-//! link's reducer are shared code, declared here because only the Windows app uses all of them
-//! yet, and the OS conditions that say so belong here.
+//! What differs by platform: the backend each system's `Os` names and the contract it answers.
+//! The root and the modules it shows are shared code, declared here because some of what they
+//! receive is reported only by Windows' backend yet, and the OS conditions that say so belong here.
 
-#[cfg_attr(
-    not(windows),
-    expect(
-        dead_code,
-        reason = "only the Windows app opens its windows and asks the UI thread"
-    )
-)]
 #[path = "../app.rs"]
 pub(crate) mod app;
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(
-        dead_code,
-        reason = "only the Windows app tells the backstop of a connection or a quit"
-    )
-)]
 #[path = "../backstop.rs"]
 pub(crate) mod backstop;
 #[cfg(windows)]
@@ -29,16 +15,15 @@ pub(crate) mod backstop;
 mod calendar;
 #[cfg_attr(
     all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows app follows the link yet")
+    expect(
+        dead_code,
+        reason = "only Windows' backend sees an excluded window destroyed until the Mac's (C7)"
+    )
 )]
 #[path = "../capture.rs"]
 pub(crate) mod capture;
 #[cfg(windows)]
 use calendar::local_date;
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows app copies a connection code")
-)]
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
@@ -48,10 +33,6 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     Some(utc.checked_to_offset(offset)?.date())
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows shell mounts Chat")
-)]
 #[path = "../chat_view.rs"]
 pub(crate) mod chat_view;
 #[cfg(all(test, windows))]
@@ -60,33 +41,31 @@ pub(crate) mod chat_view;
     reason = "the test build's allocator forwards to the system's"
 )]
 pub(crate) mod counting;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the app window")
-)]
+#[path = "../dock.rs"]
+pub(crate) mod dock_view;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
 #[cfg_attr(
     not(windows),
-    expect(dead_code, reason = "only the Windows app opens the typing panel")
+    expect(
+        dead_code,
+        reason = "only Windows' backend shapes the panel or follows its foreground until B6"
+    )
 )]
 #[path = "../panel.rs"]
 pub(crate) mod panel;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the pop-out")
-)]
 #[path = "../popout.rs"]
 pub(crate) mod popout;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows shell mounts Settings")
-)]
+#[path = "../quit_question.rs"]
+pub(crate) mod quit_question;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
     not(windows),
-    expect(dead_code, reason = "only the Windows app follows the link yet")
+    expect(
+        dead_code,
+        reason = "only Windows' backend reports some of its events (shell-nsh.md) until B and C"
+    )
 )]
 #[path = "../shell.rs"]
 pub(crate) mod shell;
@@ -95,28 +74,16 @@ pub(crate) mod shell;
     not(windows),
     expect(
         dead_code,
-        reason = "the focused adapter and view host are Windows-only"
+        reason = "only Windows' shortcut listener reports its events until the Mac's (C1)"
     )
 )]
 pub(crate) mod shortcut;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app shows the shared views")
-)]
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app shows the shared views")
-)]
 #[path = "../typing.rs"]
 pub(crate) mod typing_view;
 #[cfg(not(windows))]
 mod unsupported;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the app window")
-)]
 #[path = "../welcome_view.rs"]
 pub(crate) mod welcome_view;
 #[cfg(windows)]
@@ -130,36 +97,56 @@ pub(crate) use windows::Windows as Os;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 
-use kumochi_shell_core::input::shortcut::binding::Action;
+use async_channel::Sender;
+use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::role::Report;
+use kumochi_shell_core::presence::surface::{Receipt, Request};
 use nsh_core::NodeId;
+use nsh_core::element::{Owner, Root};
 
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(unused_imports, reason = "only the Windows app shows the shared views")
-)]
 pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
+use capture::{Held, Op, Reply};
 use panel::{Location, Placement, Shaped};
-use shell::{DockGeometry, TypingAsk, TypingEvent};
+use shell::tray::Ticket;
+use shell::voice_settings::Work;
+use shell::{
+    Announcement, DockGeometry, NativeEvent, Presentation, TypingAsk, TypingEvent, WatchAsk,
+};
 
-/// The process's edges, which each system's backend answers: `main` calls each once, in order.
+/// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
+    /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
+    const REPORT: Report;
+
     /// Admits the launch and takes the session lock, which `main` holds for the process's life,
     /// before the backstop arms; an `Err` is the process's exit code.
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode>;
 
-    /// Runs the app until it quits.
-    fn run(deadline: Option<Instant>, backstop: backstop::Backstop) -> ExitCode;
+    /// Registers the backend's marker components and runs `root` until the app quits.
+    fn run(root: Root) -> ExitCode;
 }
 
-/// The dock's keys, as the shared views reach them.
+/// The dock's keys and their shortcut listener, on the UI thread unless a function says otherwise.
 pub(crate) trait Keys {
+    /// Keeps the link and the route to the pump for the dock's keys; queued before the first bind.
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>);
+
+    /// Keeps where the shortcut listener reports; queued before the first bind.
+    fn wire(route: Sender<NativeEvent>);
+
+    /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last. It also
+    /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
+    fn route(to: Route);
+
     /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
     /// the UI thread. `live` is cleared when a newer action in that section supersedes it.
     fn press(
@@ -171,12 +158,115 @@ pub(crate) trait Keys {
     );
 }
 
+/// Something a backend reports from the UI thread, which writes no log: the root writes it from
+/// the blocking pool.
+pub(crate) trait Log: Send + 'static {
+    /// Writes fixed text with kinds and codes only, never content.
+    fn log(self);
+}
+
+/// Nothing to report, for a backend with nothing to clean up or watch.
+impl Log for () {
+    fn log(self) {}
+}
+
+/// The windows the pump binds and places, and their capture exclusion, on the UI thread.
+pub(crate) trait Surfaces {
+    /// Keeps where the bound marker's end is told; queued before the first bind.
+    fn watch(route: Sender<NativeEvent>);
+
+    /// Carries out the pump's `request` against the window that the root's marker `node` sits in;
+    /// `None` to ask again after a dock turn.
+    fn answer(request: Request, node: Option<NodeId>) -> Option<Receipt>;
+
+    /// Applies one capture-exclusion `op` to `slot`.
+    fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply;
+}
+
+/// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
+pub(crate) trait Dock {
+    /// A dock resource that couldn't be released, reported as it happens.
+    type CleanupFailure: Log;
+
+    /// Shows the dock as the pump wants it.
+    fn present(want: Presentation);
+
+    /// Settles the bar's preview `id`.
+    fn settle(id: u64);
+
+    /// Offers the tray's Retry under `id`, or withdraws it; whether an offer is shown.
+    fn offer(id: Option<u64>) -> Option<bool>;
+
+    /// Sets the tray's status text.
+    fn tooltip(text: &str);
+
+    /// Opens the tray menu for `ticket` at `at`, on the engine thread, from a task `root` owns,
+    /// telling `natives` if it never opens.
+    fn tray_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>);
+
+    /// Reports each cleanup failure on `reports` from now; queued before the first bind.
+    fn watch_cleanup(reports: Sender<Self::CleanupFailure>);
+
+    /// Drops the cleanup reports' sender, once a dock still held by a turn has its own.
+    fn finish_cleanup();
+
+    /// Keeps the peek's visible Retry `offer`, so the dock's pointer can press it while it lives.
+    fn peek_retry(offer: Weak<u64>);
+}
+
+/// What the dock watches on the system, on the UI thread.
+pub(crate) trait Watch {
+    /// What fullscreen observation found by the time it stopped.
+    type Summary: Log;
+
+    /// Why the system's transparency setting isn't followed; the dock stays Solid.
+    type Unwatched: Log;
+
+    /// Readies the pointer's screen watch before the dock's snapshot.
+    fn screen_prepare(route: &Sender<NativeEvent>);
+
+    /// Carries out the pump's screen-watch `ask`.
+    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>);
+
+    /// Ends the screen watch.
+    fn screen_shutdown();
+
+    /// Starts watching for fullscreen on the primary display.
+    fn fullscreen_start();
+
+    /// Stops watching for fullscreen.
+    fn fullscreen_stop() -> Option<Self::Summary>;
+
+    /// Tells `route` the richest backdrop the system can draw, now and at each change.
+    fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Self::Unwatched>;
+
+    /// Ends the backdrop's subscription.
+    fn backdrop_stop();
+}
+
+/// What the system lends a person beyond the windows: a screen reader's announcements and the
+/// microphone's devices.
+pub(crate) trait Aids {
+    /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
+    /// `root` owns, until its deadline.
+    fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)>;
+
+    /// Carries out microphone settings `work` off the UI and engine threads, telling `natives`.
+    fn microphones(natives: &Sender<NativeEvent>, work: Work);
+}
+
 /// The marker component a window's content mounts so its backend can find that window. Each backend
 /// registers its own component under this name.
 pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
 
 /// The typing panel's marker, which its content mounts.
 pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
+
+/// The dock's marker, which the root's dock window mounts.
+pub(crate) const DOCK_MARKER: &str = "shell/marker";
+
+/// The quit question's marker, which its window mounts.
+pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
 
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
@@ -231,6 +321,12 @@ pub(crate) trait Panels {
 
     /// Whether the identified panel is shown; `None` when no panel is identified.
     fn panel_shown() -> Option<bool>;
+
+    /// Whether the quit question `ticket` is confirmed hidden; `false` leaves it unproved.
+    fn quit_hidden(ticket: u64) -> bool;
+
+    /// Brings the shown quit question `ticket` to the front; whether one was there to ask.
+    fn quit_activate(ticket: u64) -> bool;
 }
 
 /// The text engine the platform's views lay out with, for headless tests.

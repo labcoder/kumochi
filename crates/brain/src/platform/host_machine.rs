@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos"))]
 #[cfg_attr(
     all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
@@ -88,7 +88,7 @@ impl Machine {
     not(any(test, all(debug_assertions, feature = "test-support")))
 ))]
 pub(crate) fn current(authority_path: &Path, access: Access) -> Option<Machine> {
-    native::in_root(authority_path, &native::local_root()?, access)
+    anchor::in_root(authority_path, &native::local_root()?, access)
 }
 
 /// Test builds, including dependents' fixtures, never touch an installed anchor or depend on

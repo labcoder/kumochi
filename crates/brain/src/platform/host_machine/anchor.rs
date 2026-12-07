@@ -4,9 +4,12 @@
 use std::{
     fs::File,
     io::{self, Read as _},
+    path::Path,
 };
 
-use super::Access;
+use kumochi_protocol::constants::HOST_ANCHOR_DIR;
+
+use super::{Access, Machine};
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -14,11 +17,38 @@ pub(super) mod native;
 #[cfg(windows)]
 #[path = "windows.rs"]
 pub(super) mod native;
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-#[path = "unix.rs"]
-pub(super) mod unix;
 
 pub(super) const ANCHOR: &str = "host.anchor";
+
+/// Whether an adapter makes the anchor folder or only holds the one already there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Folder {
+    Create,
+    Hold,
+}
+
+/// Takes custody of the authority at `authority_path` and loads the anchor below `root`, through
+/// the platform's adapter. Ordinary startup creates the anchor folder, may publish a missing
+/// anchor and refuses without a valid one; Maintenance creates nothing and can hold custody alone.
+pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
+    let ordinary = access == Access::Ordinary;
+    let folder = if ordinary {
+        Folder::Create
+    } else {
+        Folder::Hold
+    };
+    let held = native::Held::new(authority_path, root, &root.join(HOST_ANCHOR_DIR), folder)?;
+    let custody = held.custody()?;
+    let anchor = load_anchor(access, || held.read_anchor(), |bytes| held.publish(bytes)).ok();
+    if ordinary && anchor.is_none() {
+        return None;
+    }
+    Some(Machine {
+        anchor,
+        custody,
+        held: Some(held),
+    })
+}
 
 pub(super) fn load_anchor(
     access: Access,

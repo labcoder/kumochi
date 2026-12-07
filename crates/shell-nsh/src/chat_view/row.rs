@@ -26,6 +26,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     let visit = list.visit.get();
     match (key, row) {
         (_, Row::Mine(_) | Row::Kumo(_)) => message(list, assistant, key, row),
+        (_, Row::Work(work)) => super::work::row(list, key, work),
         (RowKey::Day(_), _) => view()
             .flex_row()
             .items_center()
@@ -66,7 +67,6 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         }
         (RowKey::Notice(kind, _), _) => {
             let fallback = SharedString::from(strings.get(match kind {
-                Notice::Drawing => Text::ThreadNoVisual,
                 Notice::Issue => Text::ChatIssue,
                 Notice::Screen => Text::ChatScreen,
                 _ => unreachable!("status notices have their own rows"),
@@ -86,9 +86,10 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
         )),
-        (RowKey::Answer(_) | RowKey::Event(_), _) => {
+        (RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Event(_), _) => {
             unreachable!("message keys are paired with message rows")
         }
+        (RowKey::Work(..), _) => unreachable!("work keys are paired with work rows"),
     }
 }
 
@@ -109,9 +110,16 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     }
     .map(|key| strings.with_names(key, assistant));
     let writing = match (key, row, c.life.get()) {
-        (RowKey::Answer(run), Row::Kumo(Answer::Writing), Some(life)) => {
-            Some(LiveText { c, life, run })
-        }
+        (
+            RowKey::Answer(run) | RowKey::AnswerAfter(run, _),
+            Row::Kumo(Answer::Writing),
+            Some(life),
+        ) => Some(LiveText {
+            c,
+            life,
+            run,
+            part: part(key),
+        }),
         _ => None,
     };
     let body = writing.is_none().then(|| words(c, key));
@@ -163,7 +171,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 || body.is_some_and(|body| body.with(|(_, cut)| *cut)),
                 |live| {
                     live.c.live.get();
-                    live.read(|shown| shown.is_some_and(|s| s.cut))
+                    live.read(|shown| shown.is_some_and(|s| s.part(live.part).1))
                 },
             )
         },
@@ -201,7 +209,9 @@ fn message_text(
                 focus.get();
                 current.get();
                 live.read(|shown| {
-                    shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
+                    shown.map_or_else(String::new, |s| {
+                        strings.chat_message(&speaker, s.part(live.part).0)
+                    })
                 })
             } else if rich.is_some() {
                 body.map_or_else(String::new, |body| {
@@ -233,7 +243,9 @@ fn message_text(
             |live| {
                 append_text(move |prior| {
                     live.c.live.get();
-                    live.read(|shown| stream_update(prior, shown.map_or("", |s| s.text.as_str())))
+                    live.read(|shown| {
+                        stream_update(prior, shown.map_or("", |s| s.part(live.part).0))
+                    })
                 })
             },
         )
@@ -302,6 +314,15 @@ struct LiveText {
     c: Conversation,
     life: (u64, ThreadId),
     run: RunId,
+    part: usize,
+}
+
+/// Which of the live answer's text parts a key shows: the first, or the one after work row `n`.
+pub(super) fn part(key: RowKey) -> usize {
+    match key {
+        RowKey::AnswerAfter(_, n) => usize::try_from(n).map_or(usize::MAX, |n| n + 1),
+        _ => 0,
+    }
 }
 
 impl LiveText {

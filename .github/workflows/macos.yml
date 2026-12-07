@@ -67,6 +67,10 @@ jobs:
       - name: Shell logging tests
         run: >-
           cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib platform::logging::
+      - name: Host anchor and custody tests
+        run: >-
+          cargo test --locked --offline --no-fail-fast
+          -p kumochi-brain --lib platform::host_machine::
       - name: Unix product-folder tests
         run: >-
           cargo test --locked --offline -p kumochi-brain --lib platform::unix::
