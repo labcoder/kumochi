@@ -2,12 +2,16 @@
 //!
 //! The native store, reached only through `platform::credential::admitted_store`; only a
 //! `first-light` Dev brain opens it, after checking every name earlier builds wrote is absent.
+//! `MacCredentialStore::staging` is its dormant paste stage instead: the instance group through
+//! storage's selector, read and delete only.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
+use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::CREDENTIAL_SERVICE;
+use kumochi_storage::StageReader;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
@@ -27,6 +31,8 @@ use zeroize::Zeroizing;
 
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
 
+mod stage;
+
 /// Windows' generic credential blob limit, kept so both stores accept the same blobs.
 const MAX_BLOB: usize = 2_560;
 
@@ -45,7 +51,16 @@ type Query = CFRetained<CFDictionary<CFString, CFType>>;
 /// group, with UI refused.
 #[derive(Debug, Clone)]
 pub(crate) struct MacCredentialStore {
-    group: String,
+    items: Items,
+}
+
+/// The items a store reaches.
+#[derive(Debug, Clone)]
+enum Items {
+    /// This process's private group, which holds every account item.
+    Private(String),
+    /// The paste stage in the instance group, which the shell writes: read and delete only.
+    Stage(Arc<dyn stage::Chunks>),
 }
 
 impl MacCredentialStore {
@@ -57,6 +72,26 @@ impl MacCredentialStore {
         #[cfg(feature = "first-light")]
         legacy_absent(&LEGACY, &mut || true, |target| store.status(target))?;
         Ok(store)
+    }
+
+    /// The paste stage, once this process is admitted as the brain from its own entitlements,
+    /// before any item call. It reads and deletes the chunks the shell added, and writes nothing.
+    ///
+    /// # Errors
+    /// `Unsupported` for a process the instance group doesn't admit as the brain.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "dormant: the Mac paste is wired only after the signed run (OSC-1131)"
+        )
+    )]
+    pub(crate) fn staging() -> Result<Self, CredentialStoreError> {
+        StageReader::admit()
+            .map(|stage| Self {
+                items: Items::Stage(Arc::new(stage)),
+            })
+            .map_err(|_| CredentialStoreError::Unsupported)
     }
 
     /// First light's legacy check on the admitted group, before any state opens: the check
@@ -83,7 +118,9 @@ impl MacCredentialStore {
         if group.is_empty() {
             return Err(CredentialStoreError::Unsupported);
         }
-        Ok(Self { group })
+        Ok(Self {
+            items: Items::Private(group),
+        })
     }
 
     /// The exact item's status alone: no data or attributes are asked for, and no result is
@@ -101,13 +138,16 @@ impl MacCredentialStore {
         target: &str,
         extra: &[(&CFString, &CFType)],
     ) -> Result<Query, CredentialStoreError> {
+        let Items::Private(group) = &self.items else {
+            return Err(CredentialStoreError::Unsupported);
+        };
         let keys = Keys::get();
         let context = no_ui_context()?;
         let context: *const AnyObject = &raw const *context;
         // SAFETY: this LAContext is an NSObject, which CoreFoundation retains and releases as a
         // CFType; the dictionary built below retains it before the owner above drops.
         let context = unsafe { &*context.cast::<CFType>() };
-        let group = CFString::from_str(&self.group);
+        let group = CFString::from_str(group);
         let service = CFString::from_str(CREDENTIAL_SERVICE);
         let account = CFString::from_str(target);
         let mut pairs = vec![
@@ -172,6 +212,9 @@ impl MacCredentialStore {
 
 impl CredentialStore for MacCredentialStore {
     fn get(&self, target: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
+        if let Items::Stage(chunks) = &self.items {
+            return stage::get(chunks.as_ref(), target);
+        }
         validate(target)?;
         let query = self.read_query(target)?;
         let mut result: *const CFType = ptr::null();
@@ -204,6 +247,9 @@ impl CredentialStore for MacCredentialStore {
     }
 
     fn delete(&self, target: &str) -> Result<(), CredentialStoreError> {
+        if let Items::Stage(chunks) = &self.items {
+            return stage::delete(chunks.as_ref(), target);
+        }
         // SAFETY: the query is a live CFString-keyed dictionary that names one exact item.
         self.delete_by(target, |query| unsafe { SecItemDelete(query.as_opaque()) })
     }

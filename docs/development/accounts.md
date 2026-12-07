@@ -41,6 +41,9 @@ admits itself from its own entitlements first, as the instance item does.
 `StageWriter` (the shell) only adds, and a duplicate is refused, never updated. `StageReader` (the
 brain) only reads and deletes, and a read passes only with that protection. The chunk reaches
 Security as a no-copy view over a zeroizing copy, which is wiped on release.
+The brain reaches the stage through `MacCredentialStore::staging()`, the vault's staging store:
+it gets and deletes chunks through `StageReader`, and refuses every write. It's dormant: nothing
+opens it until the Mac paste is activated.
 One 30-second deadline starts at the click and includes the read, the write and
 the save reply. Disconnect or expiry discards the read and prevents late
 replies or writes from triggering adoption. One native clipboard read can be
@@ -925,7 +928,9 @@ On macOS, `platform::macos::credential::MacCredentialStore` is the native store,
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
 not-found reads can never pass for an empty store. macOS still refuses every brain mode, so no product
-path opens it yet. It uses the data protection keychain, never the
+path opens it yet. The rest of this paragraph describes that private store; its dormant paste stage,
+`MacCredentialStore::staging`, reaches the instance group through storage's selector with UI set to
+Fail, and only reads and deletes (see the paste stage above). It uses the data protection keychain, never the
 file-based login keychain: one generic password per exact target, as the account under
 `CREDENTIAL_SERVICE`, not synchronizable, readable only while unlocked on this device. Every query
 pins one access group, the `com.apple.application-identifier` the process claims;
