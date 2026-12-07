@@ -166,6 +166,29 @@ fn a_turn_that_ends_stops_the_calls_still_running() {
 }
 
 #[test]
+fn a_call_whose_start_arrives_after_the_terminal_state_shows_stopped() {
+    for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        runs.apply_data(text("Drawing it."), 1);
+        runs.apply_state(RunId(1), ThreadId(1), phase, None);
+        runs.apply_data(
+            work(Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            }),
+            1,
+        );
+        let shown = runs.shown().expect("the run shows");
+        assert_eq!(
+            shown.turn.groups()[0].1.entries(),
+            [call(0, Some(CallOutcome::Stopped))],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
 fn the_rows_change_on_each_frame_but_a_continued_note_or_growing_text() {
     let mut turn = Turn::default();
     let mut seen = turn.rows();

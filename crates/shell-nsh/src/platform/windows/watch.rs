@@ -89,6 +89,39 @@ pub(super) fn shutdown() {
     SOURCES.with_borrow_mut(Option::take);
 }
 
+impl crate::platform::Watch for super::Windows {
+    type Summary = super::fullscreen::Summary;
+    type Unwatched = super::backdrop::Unwatched;
+
+    fn screen_prepare(route: &Sender<NativeEvent>) {
+        prepare(route);
+    }
+
+    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
+        run(ask, route);
+    }
+
+    fn screen_shutdown() {
+        shutdown();
+    }
+
+    fn fullscreen_start() {
+        super::fullscreen::start();
+    }
+
+    fn fullscreen_stop() -> Option<super::fullscreen::Summary> {
+        super::fullscreen::stop()
+    }
+
+    fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), super::backdrop::Unwatched> {
+        super::backdrop::start(route)
+    }
+
+    fn backdrop_stop() {
+        super::backdrop::stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::message::LeaseGeneration;

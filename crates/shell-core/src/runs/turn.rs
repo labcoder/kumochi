@@ -17,6 +17,8 @@ pub struct Turn {
     note_open: bool,
     /// Counts each change to what the turn's rows show; a growing part or note isn't one.
     rows: u32,
+    /// The run reached a terminal state; work frames still in flight arrive after it.
+    ended: bool,
 }
 
 /// One run of consecutive work, in the order it happened.
@@ -59,6 +61,15 @@ impl Turn {
         turn
     }
 
+    /// A turn that delivered `bytes` of reply and then ended.
+    #[cfg(test)]
+    #[must_use]
+    pub fn ended(bytes: usize) -> Self {
+        let mut turn = Self::replied(bytes);
+        turn.end();
+        turn
+    }
+
     /// Reply text of `bytes` arrived; it ends any note.
     pub fn text(&mut self, bytes: usize) {
         if bytes > 0 {
@@ -70,8 +81,10 @@ impl Turn {
         }
     }
 
-    /// The turn ended: a call that never reported its end stopped with it.
+    /// The turn ended: a call that never reported its end stopped with it, and so does one whose
+    /// start arrives after the end.
     pub fn end(&mut self) {
+        self.ended = true;
         self.note_open = false;
         for entry in self
             .work
@@ -109,11 +122,14 @@ impl Turn {
                     _ => group.entries.push(Entry::Note(text.into_string())),
                 }
             }
-            Work::CallStarted { call, tool } => self.current().entries.push(Entry::Call {
-                call,
-                tool,
-                outcome: None,
-            }),
+            Work::CallStarted { call, tool } => {
+                let outcome = self.ended.then_some(CallOutcome::Stopped);
+                self.current().entries.push(Entry::Call {
+                    call,
+                    tool,
+                    outcome,
+                });
+            }
             Work::CallEnded { call, outcome } => {
                 if let Some(ended) = self
                     .work
@@ -270,6 +286,7 @@ impl fmt::Debug for Turn {
             .field("work", &self.work)
             .field("note_open", &self.note_open)
             .field("rows", &self.rows)
+            .field("ended", &self.ended)
             .finish()
     }
 }
