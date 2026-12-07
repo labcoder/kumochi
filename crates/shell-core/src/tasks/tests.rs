@@ -1,0 +1,307 @@
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use kumochi_protocol::message::{
+    Phase, RunId, RunOrigin, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId,
+    ThreadKind, ThreadRow,
+};
+
+use super::{Card, Group, Line, List, Open, Pending, Sleeping, apply, overview, reconcile};
+use crate::link::LinkEvent;
+use crate::presence::kumo::task::Attention;
+use crate::presence::wanted::Tab;
+use crate::runs::{Runs, Target};
+use crate::threads::Threads;
+
+const GENERATION: u64 = 3;
+const MAIN: ThreadId = ThreadId(1);
+const AT: i64 = 1_000_000_000;
+
+fn wall() -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(u64::try_from(AT).expect("positive"))
+}
+
+fn row(id: u64, state: TaskState, activity: i64, said: &str) -> ThreadRow {
+    ThreadRow {
+        id: ThreadId(id),
+        title: format!("task {id}"),
+        updated_ms: activity,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: RunId(id),
+                outcome: TaskRunOutcome::Done,
+            }),
+            last_activity_ms: activity,
+            state,
+        }),
+        last_line: said.to_owned(),
+    }
+}
+
+fn kumo() -> ThreadRow {
+    ThreadRow {
+        kind: ThreadKind::Main,
+        task: None,
+        ..row(MAIN.0, TaskState::NeedsYou, AT, "")
+    }
+}
+
+fn listed(rows: Vec<ThreadRow>) -> Threads {
+    let mut browse = Threads::default();
+    browse.connected();
+    browse.rows = rows;
+    browse.listed = true;
+    browse
+}
+
+fn connected_runs() -> Runs {
+    let mut runs = Runs::default();
+    runs.connected(GENERATION);
+    runs.settings(MAIN);
+    runs.apply_scenes(&[]).expect("valid");
+    runs
+}
+
+fn ids(groups: &[(Group, Vec<Card<'_>>)]) -> Vec<(Group, Vec<u64>)> {
+    groups
+        .iter()
+        .map(|(group, cards)| (*group, cards.iter().map(|card| card.row.id.0).collect()))
+        .collect()
+}
+
+#[test]
+fn the_overview_groups_live_tasks_in_spec_order_newest_activity_first() {
+    let browse = listed(vec![
+        kumo(),
+        row(2, TaskState::NeedsYou, AT - 30, "Which folder?"),
+        row(3, TaskState::Done, AT - 10, "The report is ready."),
+        row(4, TaskState::NeedsYou, AT - 5, ""),
+        row(5, TaskState::Earlier, AT - 20, "Old words"),
+        row(6, TaskState::Sleeping, AT - 40, ""),
+        row(7, TaskState::Done, AT - 50, ""),
+        row(8, TaskState::Done, AT - 1, "Stale answer"),
+    ]);
+    let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
+    for phase in [Phase::Thinking, Phase::Answering] {
+        attention.apply(
+            &LinkEvent::RunState {
+                generation: GENERATION,
+                thread: ThreadId(8),
+                run: RunId(80),
+                phase,
+                origin: None,
+                error: None,
+            },
+            || panic!("run phases read no clock"),
+        );
+    }
+    let mut runs = connected_runs();
+    assert!(runs.confirm_delete(ThreadId(7)));
+    let now = (GENERATION, wall());
+
+    let shown = overview(
+        &browse,
+        &attention,
+        &runs,
+        Some(ThreadId(5)),
+        now,
+        Sleeping::Hidden,
+    );
+    assert_eq!(
+        ids(&shown.groups),
+        [
+            (Group::NeedsYou, vec![4, 2]),
+            (Group::Working, vec![8]),
+            (Group::Done, vec![3, 7]),
+            (Group::Earlier, vec![5]),
+        ]
+    );
+    let card = |group: usize, at: usize| shown.groups[group].1[at];
+    assert_eq!(card(0, 0).line, None);
+    assert_eq!(card(0, 1).line, Some(Line::Said("Which folder?")));
+    assert_eq!(card(1, 0).line, Some(Line::Phase(Phase::Answering)));
+    assert_eq!(
+        [card(2, 0).pending, card(2, 1).pending, card(3, 0).pending],
+        [Pending::None, Pending::Deleting, Pending::DeleteFailed]
+    );
+    assert_eq!(
+        (shown.list, shown.searching, shown.counts),
+        (List::Ready, false, None)
+    );
+
+    let all = overview(&browse, &attention, &runs, None, now, Sleeping::Shown);
+    assert_eq!(
+        all.groups.last().map(|(group, _)| *group),
+        Some(Group::Sleeping)
+    );
+    assert_eq!(ids(&all.groups[4..]), [(Group::Sleeping, vec![6])]);
+    assert_eq!(
+        overview(
+            &browse,
+            &attention,
+            &runs,
+            None,
+            (GENERATION + 1, wall()),
+            Sleeping::Shown
+        )
+        .groups
+        .len(),
+        0
+    );
+}
+
+#[test]
+fn a_search_shows_sleeping_hits_and_the_list_reports_why_it_is_empty() {
+    let mut browse = Threads::default();
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let now = (GENERATION, wall());
+    let list =
+        |browse: &Threads| overview(browse, &attention, &runs, None, now, Sleeping::Hidden).list;
+    assert_eq!(list(&browse), List::Offline);
+    browse.connected();
+    assert_eq!(list(&browse), List::Loading);
+    browse.failed = true;
+    assert_eq!(list(&browse), List::Failed);
+    browse.failed = false;
+    browse.search("report");
+    browse.rows = vec![row(6, TaskState::Sleeping, AT - 40, "")];
+    browse.listed = true;
+    let found = overview(&browse, &attention, &runs, None, now, Sleeping::Hidden);
+    assert_eq!((found.list, found.searching), (List::Ready, true));
+    assert_eq!(ids(&found.groups), [(Group::Sleeping, vec![6])]);
+}
+
+#[test]
+fn the_overview_carries_the_current_pairs_counts() {
+    let browse = listed(Vec::new());
+    let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let counts = TaskCounts {
+        needs_you: 2,
+        sleeping: 7,
+    };
+    attention.apply(
+        &LinkEvent::TaskCounts {
+            generation: GENERATION,
+            counts,
+        },
+        || panic!("counts read no clock"),
+    );
+    let shown = overview(
+        &browse,
+        &attention,
+        &connected_runs(),
+        None,
+        (GENERATION, wall()),
+        Sleeping::Hidden,
+    );
+    assert_eq!(shown.counts, Some(counts));
+}
+
+#[test]
+fn the_tasks_tab_addresses_its_open_task_and_every_other_view_addresses_kumo() {
+    let mut runs = connected_runs();
+    let mut browse = listed(vec![row(5, TaskState::Done, AT, "")]);
+    let task = Open::Task(ThreadId(5));
+
+    assert_eq!(apply(Tab::Tasks, task, &mut runs, &mut browse), task);
+    assert_eq!(
+        (runs.target(), browse.open),
+        (Target::Task(ThreadId(5)), Some(ThreadId(5)))
+    );
+    let revision = runs.revision();
+    assert_eq!(apply(Tab::Tasks, task, &mut runs, &mut browse), task);
+    assert_eq!(
+        runs.revision(),
+        revision,
+        "an unchanged intent selects nothing again"
+    );
+
+    assert_eq!(apply(Tab::Chat, task, &mut runs, &mut browse), task);
+    assert_eq!(
+        (runs.target(), browse.open),
+        (Target::Kumo, Some(ThreadId(5)))
+    );
+    assert_eq!(apply(Tab::Tasks, task, &mut runs, &mut browse), task);
+    assert_eq!(runs.target(), Target::Task(ThreadId(5)));
+
+    assert_eq!(
+        apply(Tab::Tasks, Open::Overview, &mut runs, &mut browse),
+        Open::Overview
+    );
+    assert_eq!((runs.target(), browse.open), (Target::Kumo, None));
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!((runs.target(), browse.open), (Target::New, None));
+}
+
+#[test]
+fn a_refused_open_and_a_confirmed_delete_hold_as_the_overview() {
+    let mut runs = connected_runs();
+    let mut browse = listed(Vec::new());
+    assert!(runs.confirm_delete(ThreadId(6)));
+    assert_eq!(
+        apply(Tab::Tasks, Open::Task(ThreadId(6)), &mut runs, &mut browse),
+        Open::Overview
+    );
+    assert_eq!((runs.target(), browse.open), (Target::Kumo, None));
+
+    let task = Open::Task(ThreadId(5));
+    assert_eq!(apply(Tab::Tasks, task, &mut runs, &mut browse), task);
+    assert!(runs.confirm_delete(ThreadId(5)));
+    assert_eq!(reconcile(&runs, &mut browse), Open::Overview);
+    assert_eq!(browse.open, None);
+}
+
+#[test]
+fn a_new_task_follows_its_naming_and_a_sent_one_left_behind_returns_as_its_card() {
+    let mut runs = connected_runs();
+    let mut browse = listed(Vec::new());
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    runs.submit("start a task", |_| true).expect("sent");
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    let _named = runs.apply_run_state(
+        RunId(11),
+        ThreadId(22),
+        Phase::Thinking,
+        None,
+        Some(RunOrigin::Typed { turn: 1 }),
+    );
+    assert_eq!(reconcile(&runs, &mut browse), Open::Task(ThreadId(22)));
+    assert_eq!(browse.open, Some(ThreadId(22)));
+
+    let mut runs = connected_runs();
+    let mut browse = listed(Vec::new());
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!(
+        apply(Tab::Chat, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    runs.submit("start another", |_| true).expect("sent");
+    assert_eq!(
+        apply(Tab::Chat, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!(runs.target(), Target::Kumo);
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::Overview
+    );
+    assert_eq!(runs.target(), Target::Kumo);
+}

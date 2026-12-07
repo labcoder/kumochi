@@ -444,6 +444,13 @@ impl Runs {
         self.target
     }
 
+    /// A turn typed to a new task is unanswered, so its task may still be named.
+    pub fn new_task_owed(&self) -> bool {
+        self.submitted
+            .iter()
+            .any(|submitted| submitted.thread.is_none())
+    }
+
     /// What the brain last answered about the target's model choice, Kumo's main chat included.
     pub fn model_choice(&self) -> Choice {
         if matches!(self.target, Target::Kumo) && self.main.is_none() {
