@@ -186,6 +186,36 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
 }
 
 #[test]
+fn an_unconfirmed_hide_closes_the_window_and_a_confirmed_one_keeps_it() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let popout = Popout::new(
+        Owner::detached(),
+        natives,
+        ViewState::new(),
+        signal(Mood::Ready),
+        Settings::new(crate::platform::shortcut_section),
+    );
+    let generation = generation();
+    for (hidden, kept) in [(true, true), (false, false)] {
+        // The framework's app-root ref has no platform window and ignores close requests.
+        popout
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Hiding,
+        }));
+        popout.finish_hide(generation, hidden);
+        assert_eq!(popout.window.borrow().is_some(), kept, "hidden: {hidden}");
+        assert!(
+            matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+        );
+    }
+}
+
+#[test]
 fn minimizing_a_window_before_its_first_focus_refuses_the_arrival() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
