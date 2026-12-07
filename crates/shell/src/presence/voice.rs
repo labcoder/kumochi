@@ -13,7 +13,7 @@ use kumochi_shell_core::presence::teardown::cancel_tracked_input;
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::{
-    Cancel, FailureReason, FailureStage, ReceiptStep, Release, RunStep, Source, State, VoiceOnly,
+    Cancel, FailureReason, FailureStage, ReceiptStep, Release, RunStep, State, VoiceOnly,
 };
 
 use super::gesture::ReleaseInput;
@@ -27,10 +27,6 @@ use crate::input::path::PathRecorder;
 use crate::platform::microphone::Generation;
 use crate::runs::{HoldRelease, ScreenNotice};
 use crate::strings::Text;
-
-mod barge_in;
-mod inhibit;
-mod source;
 
 pub(super) use barge_in::Cut;
 pub(super) use inhibit::{Gates, HoldBack, Offer};
@@ -50,6 +46,8 @@ use kumochi_protocol::message::{HoldFailure, MAX_TRANSCRIPT_BYTES};
 use kumochi_shell_core::voice::Hold;
 #[cfg(test)]
 use kumochi_shell_core::voice::Recovery;
+#[cfg(test)]
+use kumochi_shell_core::voice::Source;
 
 #[cfg(test)]
 #[path = "voice_source_tests.rs"]
@@ -79,6 +77,10 @@ macro_rules! owner {
         )
     };
 }
+
+mod barge_in;
+mod inhibit;
+mod source;
 
 #[derive(Default)]
 pub(super) struct Voice {

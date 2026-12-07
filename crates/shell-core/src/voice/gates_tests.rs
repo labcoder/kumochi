@@ -2,8 +2,14 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::GestureId;
 
-use super::{Authority, Gate, Gates, Stage};
+use super::{After, Authority, Gate, Gates, QUIET_WAIT, Stage};
+use crate::link::LinkHandle;
+use crate::link::policy::SpeakerStops;
 use crate::platform::microphone::CollectionGate;
+use crate::runs::Runs;
+use crate::strings::Text;
+use crate::voice::State;
+use crate::voice::owner::{Ctx, Owner};
 
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
@@ -65,4 +71,40 @@ fn an_admitted_hold_waits_two_seconds_for_quiet_once_and_the_earliest_wake_comes
     push(&gates, Gate::new(G2, 1, 1, None, Authority::Acquiring));
     gates.retain(|gate| gate.gesture != G2 || gate.recheck(t0));
     assert_eq!(gates.deadline(t0), Some(t0 + Duration::from_millis(10)));
+}
+
+/// An admitted hold stops waiting for quiet at exactly two seconds, and not a nanosecond
+/// before. Mutation: `due`'s `>=` becoming `>`.
+#[test]
+fn an_admitted_hold_ends_at_exactly_two_seconds_of_waiting_for_quiet() {
+    let (link, _data) = LinkHandle::recording();
+    let token = link.output().acquire(G1).expect("a quiet owner");
+    let gates = Gates::default();
+    let t0 = Instant::now();
+    push(
+        &gates,
+        Gate {
+            stage: Stage::Recognized,
+            mic: Some(CollectionGate::default().arm(G1).expect("a fresh gesture")),
+            bound: true,
+            ..Gate::new(G1, 1, 1, None, Authority::Held(token))
+        },
+    );
+    assert!(gates.admit(G1, t0));
+    let (mut state, mut runs, stops) = (State::default(), Runs::default(), SpeakerStops::default());
+    let owner = Owner {
+        state: &mut state,
+        gates: &gates,
+    };
+    let cx = Ctx {
+        link: &link,
+        session: None,
+        runs: &mut runs,
+    };
+    let early = t0 + Duration::from_nanos(1_999_999_999);
+    assert!(owner.dispatch(&cx, &stops, early).is_empty());
+    assert!(matches!(
+        owner.dispatch(&cx, &stops, t0 + QUIET_WAIT).as_slice(),
+        [After::End(G1, Text::HoldCancelled)]
+    ));
 }
