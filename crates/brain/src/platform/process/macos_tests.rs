@@ -3,7 +3,7 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Custody, Helper, Job, classify, faults, reaps_itself, settle};
+use super::{Custody, Helper, Job, classify, faults, lock, reaps_itself, settle};
 use crate::test_support::Scratch;
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -28,18 +28,21 @@ fn exists(pid: u32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Refuses the kill of one pid on every thread.
-fn refuse(pid: u32) {
+/// Refuses the kill of one pid on every thread until it drops, so a failing test can't leave the
+/// refusal for a later child that reuses the pid.
+#[must_use]
+struct Refusal(libc::pid_t);
+
+fn refuse(pid: u32) -> Refusal {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits");
-    faults::REFUSED.lock().expect("faults").push(pid);
+    lock(&faults::REFUSED).push(pid);
+    Refusal(pid)
 }
 
-fn allow(pid: u32) {
-    let pid = libc::pid_t::try_from(pid).expect("a pid fits");
-    faults::REFUSED
-        .lock()
-        .expect("faults")
-        .retain(|&other| other != pid);
+impl Drop for Refusal {
+    fn drop(&mut self) {
+        lock(&faults::REFUSED).retain(|&other| other != self.0);
+    }
 }
 
 /// Waits until the child has exited, leaving its status for the job to collect.
@@ -231,11 +234,11 @@ fn the_reaper_reaps_every_child_while_an_earlier_one_survives_its_kill() {
     let (first, first_pipes) = spawn(&job, &sleeper);
     let (second, second_pipes) = spawn(&job, &sleeper);
     let second_pid = second.pid();
-    refuse(first.pid());
+    let refusal = refuse(first.pid());
     drop((first_pipes, second, second_pipes, job));
     let second_gone = gone_within(second_pid, BOUND);
     let first_alive = !first.exits_within(Duration::ZERO).expect("wait");
-    allow(first.pid());
+    drop(refusal);
     first.terminate().expect("kill under custody");
     assert!(second_gone, "the second child was reaped");
     assert!(first_alive, "the refused kill left the first running");
@@ -292,10 +295,10 @@ fn a_worker_that_cant_be_killed_is_reported_not_counted_as_ended() {
     let scratch = Scratch::new("mac-job-unkillable");
     let job = Job::new().expect("job");
     let (helper, _pipes) = spawn(&job, &script(&scratch, "sleep.sh", "exec /bin/sleep 30\n"));
-    refuse(helper.pid());
+    let refusal = refuse(helper.pid());
     let terminated = job.terminate();
     let shut = job.shut_down();
-    allow(helper.pid());
+    drop(refusal);
     assert_eq!(
         terminated.expect_err("refused").kind(),
         std::io::ErrorKind::PermissionDenied
@@ -348,4 +351,17 @@ fn a_kernel_that_reaps_children_itself_refuses_spawns_and_signals() {
     );
     assert!(!helper.exits_within(Duration::ZERO).expect("wait"));
     job.terminate().expect("terminate");
+}
+
+#[test]
+fn a_refusal_ends_when_its_test_panics() {
+    // Above any pid macOS hands out, so no live child is affected.
+    let pid = 1 << 30;
+    let unwound = std::panic::catch_unwind(|| {
+        let _refusal = refuse(pid);
+        panic!("a failing assertion while the kill is refused");
+    });
+    assert!(unwound.is_err());
+    let refused = lock(&faults::REFUSED).contains(&(1 << 30));
+    assert!(!refused, "the unwind cleared the refusal");
 }
