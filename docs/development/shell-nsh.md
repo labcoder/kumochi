@@ -867,6 +867,17 @@ Local day keys and the live-to-stored handoff keep row identity stable. The view
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
 
+A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
+live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
+it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
+has started or finished. The first time speech doesn't lead, the run opens for good and shows
+everything received: no more segments, `RunEnd`, any stop of its speech (Esc, a hold, the
+brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voice with a
+segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
+finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
+session's frontier and the run's one deadline, and asks to be woken at it. A run with no
+`ReplySpeech` streams as before.
+
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
 expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'

@@ -82,6 +82,8 @@ struct Model {
     changed: bool,
     requests: bool,
     retry_at: Option<Instant>,
+    /// The pacing deadline the pump was last asked to wake for.
+    pace_at: Option<Instant>,
 }
 
 impl Model {
@@ -166,6 +168,7 @@ impl Chat {
             changed: false,
             requests: false,
             retry_at: None,
+            pace_at: None,
         })))
     }
 
@@ -333,6 +336,8 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. }
+            | DataToShell::ReplySpeech { .. }
+            | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
@@ -343,6 +348,28 @@ pub(super) fn takes(message: &DataToShell) -> bool {
 }
 
 impl Shell {
+    /// Shows the live reply as far as playback has reached, and asks to be woken at the run's
+    /// pacing deadline. The output owner's changes wake the pump with a `Tick`.
+    fn pace(&mut self, now: Instant) {
+        let level = self.session.as_ref().and_then(Session::frontier);
+        let mut m = self.chat.0.borrow_mut();
+        let shown = |m: &Model| m.runs.shown().map(rows);
+        let before = shown(&m);
+        if let Some(level) = level {
+            m.runs.frontier(level, now);
+        }
+        m.runs.pace(now);
+        if shown(&m) != before {
+            m.refresh();
+        }
+        let at = m.runs.pace_deadline();
+        if std::mem::replace(&mut m.pace_at, at) != at
+            && let Some(at) = at
+        {
+            self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+    }
+
     fn admits_chat(&self, host: Host) -> bool {
         !self.quit
             && !self.inert()
@@ -362,6 +389,7 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.pace(now);
         let host = self.chat.0.borrow().visit.as_ref().map(Visit::host);
         let Some(host) = host else { return };
         if !self.admits_chat(host) {
@@ -483,14 +511,16 @@ impl Shell {
             DataToShell::AssistantText { .. }
             | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
-            | DataToShell::ReplyMood { .. } => {
+            | DataToShell::ReplyMood { .. }
+            | DataToShell::ReplySpeech { .. }
+            | DataToShell::ReplySegment { .. } => {
                 let before = m.answer();
-                let prefix = |s: &Shown| (s.text.len(), s.cut);
+                let prefix = |s: &Shown| (s.text.len().min(s.pacing.revealed()), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
-                let old_rows = m.runs.shown().map(|s| s.turn.rows());
+                let old_rows = m.runs.shown().map(rows);
                 let note = matches!(message, DataToShell::Work { .. });
                 let credit = m.runs.apply_data(message, bytes);
-                if before == m.answer() && old_rows == m.runs.shown().map(|s| s.turn.rows()) {
+                if before == m.answer() && old_rows == m.runs.shown().map(rows) {
                     m.changed |= m.visit.is_some()
                         && before.is_some_and(|a| Some(a.thread) == m.threads.open)
                         && (note || old_prefix != m.runs.shown().map(prefix));
@@ -521,6 +551,15 @@ impl Shell {
             session.grant(credit);
         }
     }
+}
+
+/// What the turn's rows show: its work, and while paced, how far its text shows, since a part
+/// appears only once some of it does.
+fn rows(shown: &Shown) -> (u32, Option<usize>) {
+    (
+        shown.turn.rows(),
+        shown.pacing.paced().then(|| shown.pacing.revealed()),
+    )
 }
 
 fn now_ms() -> i64 {
@@ -603,6 +642,67 @@ mod tests {
         let _ = shell.apply(delta(8, "new profile", 17));
         assert_eq!(pair.granted(), 41);
         assert_eq!(shell.chat.runs().shown().unwrap().text, "new profile");
+    }
+
+    #[test]
+    fn a_spoken_reply_waits_for_speech_then_opens_at_its_deadline_or_end() {
+        use kumochi_protocol::message::SegmentId;
+
+        for ending in ["deadline", "run end"] {
+            let mut shell = Shell::new(LinkHandle::detached());
+            let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+            let _ = shell.apply(settings_at(1, DockPosition::Center));
+            let data = |message| LinkEvent::Data {
+                generation: 1,
+                message,
+                bytes: 8,
+            };
+            let run = RunId(7);
+            for event in [
+                LinkEvent::RunState {
+                    generation: 1,
+                    run,
+                    thread: ThreadId(1),
+                    phase: Phase::Answering,
+                    origin: None,
+                    error: None,
+                },
+                data(DataToShell::ReplySpeech { run, spoken: true }),
+                data(DataToShell::AssistantText {
+                    run,
+                    delta: "One. ".into(),
+                }),
+                data(DataToShell::ReplySegment {
+                    run,
+                    segment: SegmentId(0),
+                    text_end: 5,
+                }),
+            ] {
+                let _ = shell.apply(event);
+            }
+            let shown = |shell: &Shell| shell.chat.read(|_, _, s| s.unwrap().part(0).0.to_owned());
+            assert_eq!(shown(&shell), "");
+            shell.chat_settle(Instant::now());
+            let deadline = shell
+                .chat
+                .runs()
+                .pace_deadline()
+                .expect("a hidden sentence waits");
+            assert!(
+                shell
+                    .owed
+                    .iter()
+                    .any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == deadline)),
+                "the pump is woken at the deadline"
+            );
+            if ending == "run end" {
+                let _ = shell.apply(data(DataToShell::RunEnd { run }));
+            } else {
+                shell.chat_settle(deadline);
+            }
+            assert_eq!(shown(&shell), "One. ", "{ending}");
+            assert_eq!(shell.chat.runs().pace_deadline(), None, "{ending}");
+        }
     }
 
     #[test]

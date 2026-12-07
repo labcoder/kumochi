@@ -1,4 +1,4 @@
-//! How much of one live run's reply may show while Kumo speaks it (response-flow.md §2). No
+//! How much of one live run's reply may show while Kumo speaks it. No
 //! clock reads and no I/O: time is passed in, and `revealed` changes only on an input or the
 //! one deadline.
 
@@ -144,6 +144,12 @@ impl Pacing {
             State::Start | State::Open => self.received,
             State::Paced => self.revealed_paced(),
         }
+    }
+
+    /// Text shows as playback reaches it, so it can change with no text arriving.
+    #[must_use]
+    pub fn paced(&self) -> bool {
+        self.state == State::Paced
     }
 
     /// When to call `tick` next.
