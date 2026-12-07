@@ -29,6 +29,7 @@ pub(super) fn place(window: &NSWindow, position: Position, mtm: MainThreadMarker
     };
     window.setFrame_display(frame, true);
     window.orderFrontRegardless();
+    super::tray::placed(geometry.position.standard_index());
     told(PLACED.replace(Some(geometry)), Some(geometry));
     Outcome::Done
 }

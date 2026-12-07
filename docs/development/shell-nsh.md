@@ -116,7 +116,20 @@ window:
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. A display change doesn't place the dock again yet. Capture exclusion
-still answers `Failed`, and every other role answers dormant (below).
+still answers `Failed`.
+
+**The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
+`Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
+from the root's mount, while the link is still starting.
+- **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
+  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
+  pointer. The pick goes back as `MenuClosed` once the menu closes.
+- **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
+  Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
+- **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
+  model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
+  re-exports it.
+- **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -182,8 +195,8 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
-| | `tray_menu(ticket, at, root, natives)` | engine |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
+| | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
@@ -197,8 +210,8 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces` has its own marker, `DormantSurfaces`, which only `Unsupported` carries, since the
-Mac binds the dock's window. A dormant `REPORT` wires none of those roles, so the pump fails the
+runs. `Surfaces` and `Dock` have their own markers, `DormantSurfaces` and `DormantDock`, which only
+`Unsupported` carries, since the Mac binds the dock's window and shows the menu bar item. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the

@@ -633,13 +633,13 @@ fn bar_status(
     preset: Option<Preset>,
     route: Sender<NativeEvent>,
 ) -> Signal<Mood> {
+    let tick = route.clone();
     let mood = dock_view::mood(facts, preset, move || {
-        route.try_send(NativeEvent::Tick).ok();
+        tick.try_send(NativeEvent::Tick).ok();
     });
     let strings = kumochi_shell_core::strings::Strings::english();
     effect(move || {
-        let tip = strings.dock_tooltip(mood.get().word());
-        drop(run_on_main_thread(move || Os::tooltip(&tip)));
+        Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });
     mood
 }
