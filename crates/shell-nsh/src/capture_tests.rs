@@ -1084,8 +1084,34 @@ fn a_host_opened_under_an_acquiring_lease_holds_the_grant_until_its_own_cover_la
         exclude,
         Asked::Exclude { host: covered, lease: LeaseGeneration(1), .. } if covered == host
     ));
-    report(&mut shell, excluded(&stage, exclude, true), now);
+    shell.stage(excluded(&stage, exclude, true));
+    settle(&mut shell, &mut |_| {}, &mut |_| {});
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Granted,
+        "the pump's end of turn takes the stage's receipt"
+    );
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn an_open_that_fails_under_the_lease_in_force_revokes_it() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = drawing(now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
     assert_eq!(shell.capture.stand(), Stand::Granted);
+    let (host, request) = open_host(&mut shell, &stage, now);
+    let failed = StageReport::Opened {
+        request,
+        host,
+        result: Err(OpenFailure {
+            kind: HostFailure::Window,
+            gone: false,
+        }),
+    };
+    report(&mut shell, stage.report(failed), now);
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
     assert_eq!(sent(&heard).len(), 0);
 }
 

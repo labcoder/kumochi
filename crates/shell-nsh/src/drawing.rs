@@ -407,6 +407,8 @@ impl Drawings {
 
     /// Sends `ask`'s exclude or restore of `host` under `lease`; false when the renderer refuses
     /// it, with one of its kind still out or for a host not unproved.
+    // shortcut: an earlier lease's exclude still out fails this one's at once, closed but transient;
+    // queue the ask behind it if holds start failing on it.
     pub(crate) fn cover(&mut self, ask: Ask, host: HostId, lease: LeaseGeneration) -> bool {
         let (sent, out) = match ask.op {
             Op::Exclude => (self.painter.exclude(host, lease), &mut self.covers.exclude),

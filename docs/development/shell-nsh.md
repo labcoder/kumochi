@@ -1274,7 +1274,7 @@ main window the binding adopted, which its placements show), its hit proxy, the 
 and the pop-out (the normal conversation window, in `Slot::Threads`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
-receipt. Every other slot answers that it has no window.
+receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
@@ -1299,6 +1299,8 @@ receipt. Every other slot answers that it has no window.
 - The pump wakes once for each instant, the bound and then the deadline, and again for one whose
   tick came early.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
+  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
+  protecting capture before its capture ended.
 
 The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
 snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
@@ -1307,8 +1309,10 @@ request was sent for, so a stale `Excluded` never answers a later lease; a send 
 refuses, with one of its kind still out, fails the ask at once. The host opens covered under the
 lease in force, and that open binds the slot, so the lease isn't granted again until the stage
 confirms the host's cover. An open that fails revokes only the lease it was asked under, and a
-host proved gone frees its slot with nothing to restore. Each pump turn ends with that exchange
-(`Shell::exclusion_turn`), in at most four passes, after the drawing's settle.
+host proved gone, by its retire or by a stage that destroyed it as it stopped, frees its slot
+with nothing to restore. A host the stage left behind holds its slot as debt until it is proved
+gone. Each pump turn ends with that exchange (`Shell::exclusion_turn`), after the drawing's
+settle.
 
 ```mermaid
 sequenceDiagram
@@ -1326,8 +1330,6 @@ sequenceDiagram
     D-->>S: Bound::Answered(ask, Done)
     S->>C: drawing_answered: Granted
 ```
-  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
-  protecting capture before its capture ended.
 
 Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
 refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no

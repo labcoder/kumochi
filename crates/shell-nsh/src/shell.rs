@@ -1418,15 +1418,23 @@ impl Shell {
         self.tell_lapse(lapse);
     }
 
-    /// The exclusion's end of every pump turn, after the drawing's settle: the drawing slot and
-    /// the capture owner trade what moved until nothing does, then the asks and wake go out. Says
-    /// which published lease lapsed, once.
+    /// The exclusion's end of every pump turn, after the drawing's settle: what the host owes the
+    /// drawing slot, then the asks, the drawing slot's answered in place, then the lease the host
+    /// is counted under and the wake. Says which published lease lapsed, once.
     fn exclusion_turn(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
-        // Each pass settles what the last one moved; the drawing slot's few steps fit in four.
-        for _ in 0..4 {
-            if !self.exclusion_pass(now) {
-                break;
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            for bound in drawings.take_bound() {
+                match bound {
+                    Bound::Bind(lease) => self.capture.bound(lease),
+                    Bound::Revoke(lease) => self.capture.revoked(lease),
+                    Bound::Gone(host) => self.capture.host_gone(host, now),
+                    Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),
+                }
             }
+        }
+        self.route_asks(now);
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.set_lease(self.capture.lease(), now);
         }
         let lapse = self.capture.lapsed(now);
         if let Some(at) = self.capture.wake() {
@@ -1458,24 +1466,10 @@ impl Shell {
         }
     }
 
-    /// One pass between the capture owner and the drawing host: what the host owes the drawing
-    /// slot, the lease the host is counted under, then the asks. Says whether anything moved.
-    fn exclusion_pass(&mut self, now: Instant) -> bool {
-        let mut moved = false;
-        if let Scenes::Drawn(drawings) = &mut self.scenes {
-            for bound in drawings.take_bound() {
-                moved = true;
-                match bound {
-                    Bound::Bind(lease) => self.capture.bound(lease),
-                    Bound::Revoke(lease) => self.capture.revoked(lease),
-                    Bound::Gone(host) => self.capture.host_gone(host, now),
-                    Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),
-                }
-            }
-            drawings.set_lease(self.capture.lease(), now);
-        }
+    /// Hands the root the window asks and answers the drawing slot's in place, until none is left:
+    /// an answer here can ask again, as a refused cover's revoke asks its restores.
+    fn route_asks(&mut self, now: Instant) {
         while let Some(route) = self.capture.next() {
-            moved = true;
             let (ask, host, lease) = match route {
                 Toward::Window(ask, held) => {
                     self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
@@ -1501,7 +1495,6 @@ impl Shell {
             };
             self.capture.drawing_answered(ask, reply, now);
         }
-        moved
     }
 
     /// The request for the UI thread, with its deadline; a placement, which can make the dock's
