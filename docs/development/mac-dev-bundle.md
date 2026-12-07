@@ -8,10 +8,12 @@ Developer ID profiles instead, for beta artifacts; notarization is separate and 
 It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
 ([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
 the NativeShell shell's default-off `first-light` features; that flag is for first light only,
-needs `--shell nsh`, and is refused with `--beta`.
+needs `--shell nsh`, and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
+turns on the NativeShell shell's `key-paste-acceptance`, so the owner's acceptance run can paste a key
+on the Anthropic key row ([accounts.md](accounts.md#anthropic-api-key)).
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 ```mermaid
@@ -77,7 +79,9 @@ flowchart LR
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
   signing, K-8 checks and launch check are the Dev mode's. It's for first light only, never a
   beta, and only with `--shell nsh`: the GPUI shell has no first-light link. Without the feature,
-  the NativeShell shell exits 69 on the Mac.
+  the NativeShell shell exits 69 on the Mac. `--key-paste` adds
+  `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
+  without `--first-light` or when given twice.
 - **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
   Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
   for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same. Shortcut:

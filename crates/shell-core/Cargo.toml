@@ -117,6 +117,8 @@ kumochi-brain = { path = "../brain", features = ["test-support"] }
 test-support = []
 # First light's link: first touch at READY and no relaunch. Debug builds only.
 first-light = []
+# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+key-paste-acceptance = []
 
 [lints]
 workspace = true

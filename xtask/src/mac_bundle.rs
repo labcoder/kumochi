@@ -43,15 +43,18 @@ const BUILD_WAIT: Duration = Duration::from_mins(30);
 const MAX_CERTIFICATES: usize = 64;
 /// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
+/// First light's features and the key row's Paste, for the owner's key paste acceptance run.
+const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
 /// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     build the Dev shell and brain (--shell nsh: the NativeShell shell, as a
                     menu bar app; --first-light: with its and the brain's first-light features,
-                    for first light only, so only with --shell nsh and never with --beta), nest the brain
+                    for first light only, so only with --shell nsh and never with --beta;
+                    --key-paste: also the shell's key-paste-acceptance), nest the brain
                     in the shell app as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
@@ -103,6 +106,7 @@ struct Args {
     mode: Mode,
     shell: Shell,
     first_light: bool,
+    key_paste: bool,
     identity: String,
     shell_profile: PathBuf,
     brain_profile: PathBuf,
@@ -183,7 +187,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
 
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
-    let built = build(args.shell, args.first_light.then_some(FIRST_LIGHT))?;
+    let built = build(args.shell, args.features())?;
     let shell_app = args
         .out
         .join(format!("{}.app", ProductIdentity::DEV.data_dir));
@@ -252,6 +256,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let mut first_light = false;
+    let mut key_paste = false;
     let mut shell_kind = None;
     while let Some(flag) = args.next() {
         if flag == "--beta" {
@@ -262,6 +267,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         if flag == "--first-light" {
             ensure!(!first_light, "--first-light given twice");
             first_light = true;
+            continue;
+        }
+        if flag == "--key-paste" {
+            ensure!(!key_paste, "--key-paste given twice");
+            key_paste = true;
             continue;
         }
         if flag == "--shell" {
@@ -292,6 +302,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
     );
+    ensure!(
+        !key_paste || first_light,
+        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
+    );
     let shell_kind = shell_kind.unwrap_or(Shell::Gpui);
     ensure!(
         !first_light || shell_kind == Shell::Nsh,
@@ -307,11 +321,23 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         mode,
         shell: shell_kind,
         first_light,
+        key_paste,
         identity: identity.to_ascii_uppercase(),
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),
         out: out.context("mac-bundle needs --out")?.into(),
     })
+}
+
+impl Args {
+    /// The default-off features the Dev build turns on, if any.
+    fn features(&self) -> Option<&'static str> {
+        match (self.first_light, self.key_paste) {
+            (true, true) => Some(FIRST_LIGHT_KEY_PASTE),
+            (true, false) => Some(FIRST_LIGHT),
+            (false, _) => None,
+        }
+    }
 }
 
 fn decode(bytes: Vec<u8>) -> Result<Profile> {

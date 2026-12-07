@@ -16,7 +16,7 @@ use nsh_core::{
     LiveRegion,
     element::{
         AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
-        ParentElement, Signal, Styled, cleanup, dynamic, element_ref, px, signal, text, view,
+        ParentElement, Signal, Styled, cleanup, element_ref, px, signal, text, view,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
@@ -144,15 +144,9 @@ pub(crate) fn section(
         (Text::ShortcutRestore, Action::Restore),
     ]
     .map(|(label, action)| {
-        let label = strings.get(label);
         let press = press.clone();
-        dynamic(move || {
-            let serial = model.get().route.serial;
-            let press = press.clone();
-            action_button(label.clone(), move || !model.get().can_press(action))
-                .key(serial.to_string())
-                .on_press(move || press(serial, action))
-        })
+        action_button(strings.get(label), move || !model.get().can_press(action))
+            .on_press(move || press(model.get().route.serial, action))
     });
     let leave = press.clone();
     area.on_focus_out(move || {
@@ -386,6 +380,95 @@ mod tests {
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
             )
         }
+    }
+
+    thread_local! {
+        static START: RefCell<Option<Section>> = const { RefCell::new(None) };
+        static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct Writes;
+
+    impl Component for Writes {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let start = START.take().expect("a starting section");
+            let model = signal(start);
+            section(model, element_ref(), move |serial, action| {
+                PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
+                // The binding's answer to a write: its Check route, saving.
+                if matches!(action, Action::Save | Action::Restore) {
+                    model.set(Section {
+                        route: Route {
+                            serial: start.route.serial + 1,
+                            target: Target::Check(1, ShortcutChord::DEFAULT),
+                        },
+                        candidate: None,
+                        saving: true,
+                        ..start
+                    });
+                }
+            })
+        }
+    }
+
+    /// Focuses the control labelled `label`, presses it and lets the binding answer.
+    fn press_focused(start: Section, label: &str) -> Vec<(u64, Action)> {
+        START.set(Some(start));
+        PRESSES.take();
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
+        core.mount_root(&Root::new::<Writes>(|| ()));
+        let mounted = core.commit().expect("section mounted");
+        let text = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .expect("control label");
+        let control = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == text => Some(*parent),
+                _ => None,
+            })
+            .expect("control");
+        core.set_states(control, FOCUSED);
+        core.commit();
+        assert!(core.component_event(control, EventKind::Press, &EventPayload::None));
+        core.commit();
+        PRESSES.take()
+    }
+
+    #[test]
+    fn a_focused_write_neither_leaves_the_section_nor_loses_its_route() {
+        let candidate = Section {
+            route: Route {
+                serial: 5,
+                target: Target::Off,
+            },
+            saved: Some(ShortcutView::Default),
+            candidate: Some(ShortcutChord::DEFAULT),
+            saving: false,
+            feedback: None,
+        };
+        assert_eq!(
+            press_focused(candidate, "Save shortcut"),
+            [(5, Action::Save)]
+        );
+        let custom = Section {
+            saved: Some(ShortcutView::Custom(ShortcutChord::DEFAULT)),
+            candidate: None,
+            ..candidate
+        };
+        assert_eq!(
+            press_focused(custom, "Restore default"),
+            [(5, Action::Restore)]
+        );
     }
 
     #[test]
