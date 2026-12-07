@@ -1623,9 +1623,10 @@ impl Shell {
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::TextReady { .. }
-            // The rest answer flows this shell never starts: holds, queued audio, requests.
+            // Focus and drawing notices wait for this shell's drawing (N-4).
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
+            // The rest answer flows this shell never starts: holds, queued audio, requests.
             | LinkEvent::NarrationReady(_)
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::HoldScreen { .. }

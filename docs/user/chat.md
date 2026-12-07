@@ -64,8 +64,9 @@ switching tabs, opening it as a window or losing the connection keeps them. If a
 be sent, a line above the box says why and your words stay. While Kumochi isn't connected,
 **Send** is unavailable and the line says so.
 
-While Kumo answers, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the panel.
-What he already wrote stays.
+While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
+panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
+the question instead and stops nothing.
 
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops

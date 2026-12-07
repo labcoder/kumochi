@@ -284,7 +284,7 @@ pub(crate) fn field(
         })
     };
     let strings = Strings::english();
-    let hint = strings.get(Text::ChatEmpty);
+    let hint = strings.get(Text::MessageHint);
     let submit = compose.clone();
     view()
         .size_full()
@@ -356,7 +356,7 @@ pub(crate) fn field(
                                 .outline_color(|| theme().primary)
                         }),
                 )
-                .child(send_row(state, compose)),
+                .child(send_row(state, field, compose)),
         )
 }
 
@@ -371,9 +371,11 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
 }
 
 /// Row two: Send, or Stop while Kumo works. Send is pressable only with words, a pair and no
-/// open question, and its name says why it can't be.
+/// open question, and its name says why it can't be. A press hands the focus back to the field,
+/// since the pressed button leaves as Kumo starts or stops.
 fn send_row(
     state: BoxState,
+    field: ElementRef,
     compose: impl Fn(compose::Input) + Clone + 'static,
 ) -> impl IntoElement {
     let BoxState {
@@ -427,6 +429,7 @@ fn send_row(
                     if sendable() {
                         send(compose::Input::Send(draft.get_untracked()));
                     }
+                    field.focus();
                 })
             },
         ))
@@ -438,7 +441,10 @@ fn send_row(
                 move || !admitted.get(),
             )
             .py(px(4.0))
-            .on_press(move || stop(compose::Input::Stop))
+            .on_press(move || {
+                stop(compose::Input::Stop);
+                field.focus();
+            })
         }))
 }
 
@@ -499,7 +505,7 @@ fn question(
                 settings_view::action_button(
                     Strings::english().get(Text::TaskReplaceNotNow),
                     settings_view::Kind::Plain,
-                    || false,
+                    move || !admitted.get(),
                 )
                 .element_ref(&not_now)
                 .on_press(move || declined(compose::Input::NotNow)),
@@ -508,7 +514,7 @@ fn question(
                 settings_view::action_button(
                     Strings::english().get(Text::TaskReplaceConfirm),
                     settings_view::Kind::Destructive,
-                    || false,
+                    move || !admitted.get(),
                 )
                 .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),
             )
@@ -718,7 +724,7 @@ mod tests {
         });
         assert_eq!(
             label.as_deref(),
-            Some("Start a conversation."),
+            Some("Message Kumo"),
             "Narrator says only \"Edit\" for a field without a name"
         );
     }
@@ -901,7 +907,7 @@ mod tests {
                     focused: || {},
                     dismiss: || {},
                     compose: |input| {
-                        ASKED.with_borrow_mut(|asked| asked.push(format!("{input:?}")))
+                        ASKED.with_borrow_mut(|asked| asked.push(format!("{input:?}")));
                     },
                 },
             )
@@ -934,9 +940,7 @@ mod tests {
                 MountItem::ViewProps { props, .. } => {
                     props.accessibility.label.as_deref().map(str::to_owned)
                 }
-                MountItem::Text { text, .. } if !text.text.is_empty() => {
-                    Some(text.text.to_string())
-                }
+                MountItem::Text { text, .. } if !text.text.is_empty() => Some(text.text.clone()),
                 MountItem::InputValue { text, .. } => Some(text.clone()),
                 _ => None,
             })

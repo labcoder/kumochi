@@ -3,13 +3,14 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DockPosition, Phase, RunId, ScreenChoice, ThreadId, WorkingTask,
+    ControlToBrain, DataToBrain, DockPosition, Phase, RunId, RunOrigin, ScreenChoice, ThreadId,
+    WorkingTask,
 };
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
-use crate::platform::shell::chat::compose::{Composer, Input, Told};
+use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told};
 use crate::platform::shell::chat::{self, Host, Visit};
 
 struct Opened {
@@ -341,4 +342,99 @@ fn a_stale_visit_asks_nothing() {
     chat.ask(Input::Send("hello".into()));
     assert!(chat.step().1.is_empty());
     assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn esc_closes_the_question_first_and_stops_only_on_the_next_press() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        controls_of(&chat.controls),
+        [],
+        "the question's task keeps working"
+    );
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert!(told.is_empty(), "the words stay");
+    chat.ask(Input::Replace("my words".into()));
+    assert_eq!(chat.turns(), [], "the closed question can't be answered");
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert!(matches!(
+        controls_of(&chat.controls).as_slice(),
+        [ControlToBrain::Stop { run: RunId(2), .. }]
+    ));
+}
+
+#[test]
+fn another_tasks_run_keeps_send_so_a_send_can_ask() {
+    let mut chat = chat_open();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    let (composer, _) = chat.step();
+    assert_eq!(composer, None, "the box still shows Send, not Stop");
+}
+
+#[test]
+fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
+    let mut chat = chat_open();
+    chat.ask(Input::Send("hello".into()));
+    let (composer, told) = chat.step();
+    assert_eq!(answers(&told), [("hello", Submission::Sent)]);
+    assert_eq!(composer.map(|c| c.working), Some(true));
+    assert_eq!(chat.turns().len(), 1);
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(controls_of(&chat.controls), [], "no run to stop yet");
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    chat.step();
+    assert!(matches!(
+        controls_of(&chat.controls).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+}
+
+#[test]
+fn what_the_box_is_told_never_prints_its_words() {
+    const MARK: &str = "sentinel-7f3a";
+    let carried = [
+        Next::Compose(Told::Answered {
+            sent: MARK.into(),
+            submission: Submission::Sent,
+        }),
+        Next::Compose(Told::Restore(MARK.into())),
+        Next::Composer(Composer {
+            online: true,
+            working: false,
+            asking: Some(Asking {
+                task: Some(MARK.into()),
+            }),
+        }),
+    ];
+    for next in carried {
+        let shown = format!("{next:?}");
+        assert!(!shown.contains(MARK), "{shown}");
+        assert!(
+            !shown
+                .as_bytes()
+                .windows(MARK.len())
+                .any(|w| w == MARK.as_bytes())
+        );
+    }
 }

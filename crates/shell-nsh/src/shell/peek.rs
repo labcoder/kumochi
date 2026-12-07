@@ -260,7 +260,7 @@ impl Shell {
                 return;
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
-                if !self.stop_sample() {
+                if !self.close_question() && !self.stop_sample() {
                     self.stop_typed();
                 }
                 return;
@@ -404,7 +404,7 @@ impl Shell {
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
                 if self.panel().is_some_and(|panel| panel.opening.id() == id)
-                    && (self.stop_sample() || self.stop_typed())
+                    && (self.close_question() || self.stop_sample() || self.stop_typed())
                 {
                     return;
                 }

@@ -856,8 +856,10 @@ when it rewraps.
 
 ### The message box
 
-The box sits under the conversation: the field (14/20, one line growing to six, then scrolling
-inside), then a 28-point row with Send, or Stop while Kumo works. The draft is the root's, shared by
+The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
+growing to six, then scrolling
+inside), then a 28-point row with Send, or Stop while this chat's own turn works (another task's run
+leaves Send, which asks first). The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself.
 
@@ -898,16 +900,18 @@ sequenceDiagram
 - **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
-  input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc from
-  the field goes to the pump, which stops a working run (`Runs::stop`) before it dismisses, so the
-  first Esc stops and the second closes; the pop-out's Esc only stops. Buttons are nsh-base
-  buttons, which Enter and Space press.
+  input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
+  the pump in one order: an open question closes as Not now does, stopping nothing; else a working
+  run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
+  dismisses. The pop-out's Esc never dismisses. Buttons are nsh-base buttons, which Enter and Space
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
 shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
 which needs the chat's committed choice; + has nothing to offer before "Include my screen"
-(N-8.4) and "Screen settings…" (N-6.6). The Send/Stop swap has no cross-fade.
+(N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
+have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
 
 ### Connections
 

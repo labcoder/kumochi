@@ -133,6 +133,7 @@ texts! {
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
+    MessageHint => "message-hint",
     TaskReplaceAsk => "task-replace-ask",
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",

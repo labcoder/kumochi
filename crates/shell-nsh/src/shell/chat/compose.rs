@@ -184,6 +184,12 @@ impl Shell {
         });
     }
 
+    /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when
+    /// none is open.
+    pub(crate) fn close_question(&mut self) -> bool {
+        self.chat.0.borrow_mut().compose.asking.take().is_some()
+    }
+
     /// Esc's stop, ahead of a dismissal: cancels the turns sent and not answered and stops the
     /// moving run. False when nothing typed works.
     pub(crate) fn stop_typed(&mut self) -> bool {
@@ -267,7 +273,8 @@ impl Shell {
         }
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
-            working: online && m.runs.working(),
+            // Another task's run asks before it stops, so Send stays for it.
+            working: online && m.runs.working() && m.runs.hold_warning().is_none(),
             asking: m.compose.asking.as_ref().map(|(_, offer)| {
                 let working = offer.working();
                 Asking {

@@ -102,6 +102,7 @@ message-send = Send
 message-send-offline = Send, unavailable while the background process isn't connected
 message-stop = Stop
 message-offline = Not connected to the background process. Your message stays here.
+message-hint = Message Kumo
 task-replace-ask = { $task } is working. Sending this stops it.
 task-replace-ask-unnamed = A task is working. Sending this stops it.
 task-replace-not-now = Not now
