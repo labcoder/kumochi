@@ -496,9 +496,13 @@ impl Downloader {
                 Some(file) => file,
                 None => create_model_write(&partial).map_err(path_error)?,
             };
+            #[cfg(all(test, windows))]
+            crate::platform::paused(&partial);
             acquired.push((model, path, partial, final_file, file));
         }
-        // Only once every file is checked and every partial held may a stopped publish be unsealed.
+        // Only once every file is checked and every partial held, and while the download is still
+        // wanted, may a stopped publish be unsealed or an earlier final removed.
+        check_cancel(cancel)?;
         let mut ready = Vec::new();
         for (model, path, partial, final_file, file) in acquired {
             let file = resume_model_write(file, &partial).map_err(path_error)?;

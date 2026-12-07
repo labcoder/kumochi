@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::PathBuf;
 
-use crate::platform::macos::protected::tests::{Scratch, install_acl};
+use crate::platform::macos::protected::tests::{Scratch, carries_acl, install_acl};
 
 const DENY: &CStr = c"!#acl 1\ngroup:11111111-2222-3333-4444-555555555555:::deny:write\n";
 
@@ -342,6 +342,11 @@ fn native_an_acl_or_a_shared_mode_on_a_model_folder_refuses() {
     let acl = scratch.directory(c"acl");
     install_acl(&acl, DENY).expect("install fixed UUID deny fixture");
     assert_eq!(
+        carries_acl(&acl),
+        Ok(true),
+        "the volume test's ACL probe sees it"
+    );
+    assert_eq!(
         hold_private_chain(&support, &support.join("acl")).err(),
         Some(Untrusted::Unsafe),
         "a DENY-only ACL still refuses a model folder"
@@ -674,6 +679,10 @@ fn other_volume_native_a_model_folder_on_another_volume_refuses_and_survives() {
     assert_eq!(root.uid(), user, "this user's mount root");
     assert_eq!(mode(&part).0, 0o700, "the mount root passes the mode check");
     assert_eq!(mode(&kept), (0o600, 1));
+    for path in [&part, &kept] {
+        let file = File::open(path).expect("a mount fixture entry");
+        assert_eq!(carries_acl(&file), Ok(false), "only the volume can refuse");
+    }
     assert_eq!(
         hold_private_chain(&support, &support.join("product")).map(|held| held.len()),
         Ok(support.components().count() + 1),
@@ -690,6 +699,20 @@ fn other_volume_native_a_model_folder_on_another_volume_refuses_and_survives() {
     assert_eq!(
         open_private_write(&support, &kept).err(),
         Some(Untrusted::Unsafe)
+    );
+    let opened = File::options()
+        .read(true)
+        .write(true)
+        .open(&kept)
+        .expect("a descriptor opened outside the checks");
+    assert_eq!(
+        resume_private_write(&support, opened, &kept).err(),
+        Some(Untrusted::Unsafe)
+    );
+    assert_eq!(
+        mode(&kept),
+        (0o600, 1),
+        "the refused resume changes no mode"
     );
     assert_eq!(
         create_private_file(&support, &part.join("model.bin.part")).err(),

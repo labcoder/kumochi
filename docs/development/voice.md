@@ -159,7 +159,8 @@ and atomically moved into place.
 
 Cancellation, a short body, transport failure, 429, 5xx or a 30-second idle timeout keep the
 partial for the next explicit attempt. Size and hash failures delete it. Cancellation also
-interrupts prefix hashing. Connecting is bounded to 30 seconds; there is no total download
+interrupts prefix hashing, and is checked again once every partial is held, before a stopped
+publish is unsealed or an invalid earlier final is removed. Connecting is bounded to 30 seconds; there is no total download
 deadline. Progress carries a phase: `Verifying` while bytes already on disk are hashed, and
 `Downloading` from the first request. A phase change is sent at once; byte counts within a phase
 are coalesced to at most four updates a second, so a part that's already whole never shows
