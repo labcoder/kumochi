@@ -33,8 +33,8 @@ thread_local! {
 // shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
 // area and scale until the next Place; watch the screen-parameters notification (OSC-1432).
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on,
-/// or a window that doesn't read back at its frame and visible, hides it. A resize lays the root out at once, which runs other UI-thread asks inside it, so the
-/// dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
+/// or a window that doesn't read back at its frame and visible, hides it. A resize lays the root
+/// out at once, which runs other UI-thread asks inside it, so the dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
 pub(super) fn place(
     window: &NSWindow,
     surface: SurfaceId,
@@ -547,6 +547,7 @@ mod tests {
         pointer::drag(BAR, SIDE);
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1)), None]);
         assert_eq!(PLACED.get(), None);
+        assert_eq!(pointer::preview(), None);
     }
 
     #[test]
