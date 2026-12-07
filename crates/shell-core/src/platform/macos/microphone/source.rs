@@ -95,7 +95,9 @@ pub(super) fn live(token: &Generation, session: &AtomicBool) -> Result<(), MicEr
 
 #[derive(Clone, Copy)]
 enum Registration<P> {
-    Live(P),
+    Created(P),
+    /// Start was asked for, whether or not it succeeded, so teardown stops before destroying.
+    Started(P),
     Destroyed,
     /// A stop or destroy failed: Core Audio may still hold the block, so nothing touches the
     /// registration again and the hold ends `Unconfirmed`.
@@ -111,7 +113,6 @@ pub(super) struct Source<'h, H: Hal> {
     context: Arc<Context>,
     _block: IoBlock,
     registration: Registration<H::Proc>,
-    started: bool,
 }
 
 impl<'h, H: Hal> Source<'h, H> {
@@ -144,8 +145,7 @@ impl<'h, H: Hal> Source<'h, H> {
                 format,
                 context,
                 _block: block,
-                registration: Registration::Live(proc),
-                started: false,
+                registration: Registration::Created(proc),
             };
             match hal
                 .use_input_only(device, proc)
@@ -168,12 +168,12 @@ impl<'h, H: Hal> Source<'h, H> {
         self.pin.cycle_frames
     }
 
-    /// Starts IO. A failed start still counts as started, so teardown stops it.
+    /// Starts IO once. A failed start still counts as started, so teardown stops it.
     pub(super) fn start(&mut self) -> Result<(), MicError> {
-        let Registration::Live(proc) = self.registration else {
+        let Registration::Created(proc) = self.registration else {
             return Err(MicError::Stale);
         };
-        self.started = true;
+        self.registration = Registration::Started(proc);
         self.hal.start(self.device, proc)
     }
 
@@ -200,21 +200,28 @@ impl<H: Hal> Stream for Source<'_, H> {
         self.format
     }
 
-    /// Stops and destroys the registration once. Either failing is `Unconfirmed`, for good;
-    /// the ring is scrubbed either way.
+    /// Stops a started registration and destroys it, each at most once; a failed stop still
+    /// destroys. Either failing, or a cycle that never lets go of the ring, is `Unconfirmed` for
+    /// good. Cycles still published are wiped, not delivered: after release the shared cutoff
+    /// keeps none, as on Windows.
     fn stop(&mut self) -> Result<(), MicError> {
-        if let Registration::Live(proc) = self.registration {
-            self.registration = Registration::Unconfirmed;
-            let stopped = !self.started || self.hal.stop(self.device, proc).is_ok();
-            if stopped && self.hal.destroy(self.device, proc).is_ok() {
-                self.registration = Registration::Destroyed;
+        let (proc, started) = match self.registration {
+            Registration::Created(proc) => (proc, false),
+            Registration::Started(proc) => (proc, true),
+            Registration::Destroyed => return self.scrub(),
+            Registration::Unconfirmed => {
+                return self.scrub().and(Err(MicError::Unconfirmed));
             }
-        }
+        };
+        self.registration = Registration::Unconfirmed;
+        let stopped = !started || self.hal.stop(self.device, proc).is_ok();
+        let destroyed = self.hal.destroy(self.device, proc).is_ok();
         let scrubbed = self.scrub();
-        if matches!(self.registration, Registration::Unconfirmed) {
-            return Err(MicError::Unconfirmed);
+        if stopped && destroyed && scrubbed.is_ok() {
+            self.registration = Registration::Destroyed;
+            return Ok(());
         }
-        scrubbed
+        Err(MicError::Unconfirmed)
     }
 
     /// The permission still granted, and the device still matching its pin with no IO fault.
@@ -232,8 +239,12 @@ impl<H: Hal> Stream for Source<'_, H> {
 
 impl<H: Hal> Drop for Source<'_, H> {
     fn drop(&mut self) {
-        if matches!(self.registration, Registration::Live(_)) {
-            // shortcut: an unwinding worker has no one to tell; its generation is already lost.
+        if matches!(
+            self.registration,
+            Registration::Created(_) | Registration::Started(_)
+        ) {
+            // shortcut: a worker that ends without stopping, unwinding included, is already
+            // failing its hold and has no one to tell.
             let _unreported = self.stop();
         }
     }

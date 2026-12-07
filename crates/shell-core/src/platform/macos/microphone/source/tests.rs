@@ -89,6 +89,10 @@ impl Fake {
     }
 }
 
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "the fake asserts the device and proc it is handed"
+)]
 impl Hal for Fake {
     type Proc = u32;
 
@@ -136,6 +140,11 @@ fn hold() -> (CollectionGate, Generation, Arc<AtomicBool>) {
     let token = Generation::collecting_for_tests(&gate, GestureId(5), 1).unwrap();
     (gate, token, Arc::new(AtomicBool::new(true)))
 }
+
+/// A device change open must refuse, and the error it refuses with.
+type Shape = (&'static str, fn(&mut Device), MicError);
+/// A change after open that check must fail on, and the error.
+type Change = (&'static str, fn(&Fake), MicError);
 
 const OPENED: [&str; 4] = ["default", "read", "create", "usage"];
 
@@ -189,7 +198,7 @@ fn open_pins_the_default_input_and_registers_without_starting() {
 
 #[test]
 fn a_device_off_the_supported_shape_refuses_before_registering() {
-    let cases: [(&str, fn(&mut Device), MicError); 9] = [
+    let cases: [Shape; 9] = [
         ("dead", |d| d.alive = false, MicError::Unavailable),
         ("hogged", |d| d.hogged = true, MicError::Unavailable),
         ("no input", |d| d.inputs.clear(), MicError::Format),
@@ -282,7 +291,7 @@ fn stop_tears_down_once_and_scrubs_the_ring() {
 
 #[test]
 fn a_stop_or_destroy_error_is_unconfirmed_for_good() {
-    for (failing, ends) in [("stop", &["stop"][..]), ("destroy", &["stop", "destroy"])] {
+    for failing in ["stop", "destroy"] {
         let (_gate, token, session) = hold();
         let hal = Fake::new(&token);
         let mut source = Source::open(&hal, &token, &session).unwrap();
@@ -290,7 +299,7 @@ fn a_stop_or_destroy_error_is_unconfirmed_for_good() {
         assert_eq!(publish(&source), Some(Produced::Published));
         hal.failing.borrow_mut().push(failing);
         assert_eq!(source.stop(), Err(MicError::Unconfirmed), "{failing}");
-        let calls = [&OPENED[..], &["start"], ends].concat();
+        let calls = [&OPENED[..], &["start", "stop", "destroy"]].concat();
         assert_eq!(hal.calls(), calls, "{failing}");
         assert_eq!(publish(&source), None, "{failing}");
         assert_eq!(source.context().ring().pop(|_, _| ()), None, "{failing}");
@@ -315,7 +324,7 @@ fn a_source_dropped_while_registered_still_tears_down() {
 
 #[test]
 fn check_fails_closed_on_any_change() {
-    let cases: [(&str, fn(&Fake), MicError); 8] = [
+    let cases: [Change; 9] = [
         (
             "revoked",
             |h| h.permission.set(Permission::Denied),
@@ -360,6 +369,7 @@ fn check_fails_closed_on_any_change() {
             |h| h.device.borrow_mut().cycle_frames = 256,
             MicError::Format,
         ),
+        ("a block fault", |_| {}, MicError::Format),
     ];
     for (why, change, error) in cases {
         let (_gate, token, session) = hold();
@@ -367,6 +377,9 @@ fn check_fails_closed_on_any_change() {
         let source = Source::open(&hal, &token, &session).unwrap();
         assert_eq!(source.check(), Ok(()), "{why}");
         change(&hal);
+        if why == "a block fault" {
+            source.context().fault_for_tests();
+        }
         assert_eq!(source.check(), Err(error), "{why}");
     }
 }
@@ -384,4 +397,32 @@ fn a_cycle_that_never_lets_go_of_the_ring_leaves_teardown_unconfirmed() {
     assert_eq!(hal.calls(), [&OPENED[..], &["destroy"]].concat());
     drop(paused);
     assert_eq!(context.ring().pop(|_, bytes| bytes[0]), Some(0x5a));
+    assert_eq!(source.stop(), Err(MicError::Unconfirmed));
+    assert_eq!(hal.calls(), [&OPENED[..], &["destroy"]].concat());
+}
+
+#[test]
+fn a_cancel_before_registering_creates_nothing() {
+    let (_gate, token, session) = hold();
+    let hal = Fake::new(&token);
+    hal.cancel_on.set(Some("read"));
+    assert_eq!(
+        Source::open(&hal, &token, &session).err(),
+        Some(MicError::Cancelled)
+    );
+    assert_eq!(hal.calls(), ["default", "read"]);
+}
+
+#[test]
+fn a_failed_start_is_stopped_before_it_is_destroyed() {
+    let (_gate, token, session) = hold();
+    let hal = Fake::new(&token);
+    hal.failing.borrow_mut().push("start");
+    let mut source = Source::open(&hal, &token, &session).unwrap();
+    assert_eq!(source.start(), Err(MicError::Unavailable));
+    assert_eq!(source.stop(), Ok(()));
+    assert_eq!(
+        hal.calls(),
+        [&OPENED[..], &["start", "stop", "destroy"]].concat()
+    );
 }

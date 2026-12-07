@@ -75,6 +75,12 @@ impl Context {
         }
     }
 
+    /// What a malformed cycle leaves, for the worker's tests.
+    #[cfg(test)]
+    pub(super) fn fault_for_tests(&self) {
+        self.fault.fetch_max(FORMAT, Ordering::AcqRel);
+    }
+
     pub(super) fn valid_cycles(&self) -> u64 {
         self.valid_cycles.load(Ordering::Acquire)
     }
