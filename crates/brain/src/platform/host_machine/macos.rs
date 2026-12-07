@@ -28,7 +28,8 @@ pub(in crate::platform::host_machine) struct Held {
     authority_parent: PathBuf,
     authority_name: std::ffi::OsString,
     authority_chain: Vec<File>,
-    directory_chain: Vec<File>,
+    directory: File,
+    _directory_ancestors: Vec<File>,
     directory_path: PathBuf,
     root: PathBuf,
 }
@@ -45,40 +46,39 @@ impl Held {
         let authority_parent = authority_path.parent()?.to_path_buf();
         let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
         let authority_name = authority_path.file_name()?.to_os_string();
-        let directory_chain = if folder == Folder::Create {
+        let mut directory_chain = if folder == Folder::Create {
             create_private_dir(root, directory_path)
         } else {
             hold_private_chain(root, directory_path)
         }
         .ok()?;
+        let directory = directory_chain.pop()?;
         Some(Self {
             authority_parent,
             authority_name,
             authority_chain,
-            directory_chain,
+            directory,
+            _directory_ancestors: directory_chain,
             directory_path: directory_path.to_path_buf(),
             root: root.to_path_buf(),
         })
     }
 
     pub(in crate::platform::host_machine) fn read_anchor(&self) -> io::Result<File> {
-        let directory = self.directory()?;
-        read_anchor(&self.root, &self.directory_path.join(ANCHOR), directory)
+        read_anchor(
+            &self.root,
+            &self.directory_path.join(ANCHOR),
+            &self.directory,
+        )
     }
 
     pub(in crate::platform::host_machine) fn publish(&self, bytes: &[u8; 32]) -> io::Result<()> {
-        publish(&self.root, &self.directory_path, self.directory()?, bytes)
-    }
-
-    fn directory(&self) -> io::Result<&File> {
-        self.directory_chain
-            .last()
-            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+        publish(&self.root, &self.directory_path, &self.directory, bytes)
     }
 
     pub(in crate::platform::host_machine) fn custody(&self) -> Option<[u8; 32]> {
         let parent = self.authority_chain.last()?;
-        let directory = self.directory_chain.last()?;
+        let directory = &self.directory;
         for (name, held) in [
             (&self.authority_parent, parent),
             (&self.directory_path, directory),
