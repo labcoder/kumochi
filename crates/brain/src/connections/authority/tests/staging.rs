@@ -189,7 +189,7 @@ fn retired_rows_keep_the_store_they_were_minted_in() {
     let staged = authority.begin_paste(1, 16).expect("paste").generation();
     setup.save(&mut authority, Kind::AnthropicKey, &secret(2, 16));
     let retired: BTreeMap<String, Store> = authority
-        .retired(16)
+        .retired(16, None)
         .expect("retired")
         .into_iter()
         .map(|row| (row.generation.hex(), row.store()))
@@ -200,6 +200,16 @@ fn retired_rows_keep_the_store_they_were_minted_in() {
             (saved.generation.hex(), Store::Private),
             (staged.hex(), Store::Staging),
         ])
+    );
+    assert_eq!(
+        authority
+            .retired(16, Some(Store::Staging))
+            .expect("retired")
+            .iter()
+            .map(|row| row.generation.hex())
+            .collect::<Vec<_>>(),
+        [saved.generation.hex()],
+        "an unreachable store's rows stay out of the batch"
     );
     assert_eq!(
         authority
@@ -219,7 +229,7 @@ fn retired_rows_keep_the_store_they_were_minted_in() {
         )
         .expect("a staged row no key fits");
     assert!(matches!(
-        setup.open().retired(16),
+        setup.open().retired(16, None),
         Err(AuthorityError::Corrupt)
     ));
 }

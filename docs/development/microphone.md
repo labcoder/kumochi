@@ -73,7 +73,8 @@ the owner through cleanup; the nonblocking polling/explicit-release helpers are 
 Normal release freezes collection immediately, stops the device, finalizes the
 already-packetized samples and reports only the successfully queued packet count.
 The parent sends that count and source receipt over control, with PCM on data;
-neither cross-pipe order is assumed. Cancel/reset, session loss, permission/device
+neither cross-pipe order is assumed. shell-core's `voice::source::forward` sends the PCM, and the
+hold owner's `source` decides what the receipt means (voice.md). Cancel/reset, session loss, permission/device
 loss, deadline, format failure and overflow use discard, not KeyUp submission.
 The transport reserves one stop slot before recognition and retains real completion until
 the Brain accepts it. A late completion uses the current outbox rather than its ended

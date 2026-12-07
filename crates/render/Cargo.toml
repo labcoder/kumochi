@@ -13,6 +13,8 @@ kumochi-scene.workspace = true
 kumochi-shell-core.workspace = true
 # Main's painter tessellates with lyon at this pin; only the stage side's mesh build calls it.
 lyon = "=1.0.19"
+# Its arc flattening sets the round line's vertex bounds (limits.rs), and `lyon` doesn't pin it.
+lyon_tessellation = "=1.0.23"
 thiserror.workspace = true
 wgpu = { version = "=29.0.4", default-features = false, features = ["std", "parking_lot", "wgsl"] }
 
@@ -54,6 +56,8 @@ test-support = []
 [dev-dependencies]
 # The presenter fixtures the painter's tests drive.
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
+# The round line fixture the workloads build.
+kumochi-render = { path = ".", features = ["test-support"] }
 
 # The measurement tests read thread cycles and process memory; nothing shipped calls them.
 [target.'cfg(windows)'.dev-dependencies]
