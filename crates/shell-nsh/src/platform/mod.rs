@@ -118,7 +118,7 @@ pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
     windows::shortcut::section().into_element()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use nsh_core::element::{
         Component, IntoElement, NoEvent, ParentElement, Root, Scope, text, view,

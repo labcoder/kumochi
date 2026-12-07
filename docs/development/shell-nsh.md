@@ -1317,8 +1317,8 @@ network features are banned (above). `deny.toml` allows that one git source.
 
 A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
 features off and `shader` on. It's a macOS dev-dependency only, so the Mac's tests lay out text
-with Core Text (`platform::TextEngine`, the platform's engine in headless tests on each system)
-while the refused Mac binary links nothing from it. `deny.toml` bans its `updater`,
+with Core Text (`platform::TextEngine`, the platform's engine in headless tests on Windows and
+macOS) while the refused Mac binary links nothing from it. `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
