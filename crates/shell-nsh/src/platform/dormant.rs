@@ -25,8 +25,14 @@ use super::shell::{
 use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 
 /// A backend that serves none of the roles below yet, so each answers as this module does. Its
-/// `REPORT` wires no role: the pump asks no bind, and fails the keys and the screen watch.
+/// `REPORT` wires none of them: the pump fails the keys and the screen watch.
 pub(crate) trait Dormant {}
+
+/// A backend that binds no window yet.
+pub(crate) trait DormantSurfaces {}
+
+/// A backend that presents no dock and shows no tray yet.
+pub(crate) trait DormantDock {}
 
 /// The system's transparency setting isn't followed here: the dock stays Solid.
 pub(crate) struct Unwatched;
@@ -38,7 +44,7 @@ impl Log for Unwatched {
 }
 
 /// No window is bound here: the pump asks nothing, since Surfaces isn't in `REPORT`.
-impl<T: Dormant> Surfaces for T {
+impl<T: DormantSurfaces> Surfaces for T {
     fn watch(_route: Sender<NativeEvent>) {}
 
     fn answer(request: Request, _node: Option<NodeId>) -> Option<Receipt> {
@@ -53,7 +59,7 @@ impl<T: Dormant> Surfaces for T {
 }
 
 /// No dock is bound to present, and no tray is shown.
-impl<T: Dormant> Dock for T {
+impl<T: DormantDock> Dock for T {
     type CleanupFailure = ();
 
     fn present(_want: Presentation) {}
@@ -64,7 +70,7 @@ impl<T: Dormant> Dock for T {
         Some(false)
     }
 
-    fn tooltip(_text: &str) {}
+    fn tooltip(_text: String, _natives: &Sender<NativeEvent>) {}
 
     fn tray_menu(ticket: Ticket, _at: [i32; 2], _root: Owner, natives: &Sender<NativeEvent>) {
         drop(natives.try_send(NativeEvent::Tray(tray::Reply::MenuClosed(ticket, None))));
@@ -270,15 +276,16 @@ mod tests {
         );
     }
 
+    /// A backend that binds no window and shows no tray.
+    struct Idle;
+
+    impl DormantSurfaces for Idle {}
+
+    impl DormantDock for Idle {}
+
     #[test]
-    fn no_role_is_wired() {
-        for role in [
-            Role::Surfaces,
-            Role::Pointer,
-            Role::Dock,
-            Role::Tray,
-            Role::Keys,
-        ] {
+    fn no_role_but_the_docks_window_is_wired() {
+        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),
@@ -293,26 +300,27 @@ mod tests {
             .bind(Report::wired(&[Role::Surfaces]), Instant::now())
             .expect("wired");
         assert_eq!(
-            Os::answer(bind, None),
+            Idle::answer(bind, None),
             Some(bind.answer(Outcome::Failed(Failure::Refused)))
         );
         for op in [Op::Snapshot, Op::Exclude, Op::Restore] {
+            assert_eq!(Idle::exclude(Slot::Dock, op, None), Reply::Failed);
             assert_eq!(Os::exclude(Slot::Dock, op, None), Reply::Failed);
         }
     }
 
     #[test]
     fn the_tray_offers_nothing_and_its_menu_closes_unpicked() {
-        assert_eq!(Os::offer(Some(3)), Some(false));
+        assert_eq!(Idle::offer(Some(3)), Some(false));
         let (natives, heard) = async_channel::unbounded();
         let ticket = Ticket::new(9);
-        Os::tray_menu(ticket, [0, 0], Owner::detached(), &natives);
+        Idle::tray_menu(ticket, [0, 0], Owner::detached(), &natives);
         assert!(matches!(
             heard.try_recv(),
             Ok(NativeEvent::Tray(tray::Reply::MenuClosed(closed, None))) if closed == ticket
         ));
         let (reports, cleanups) = async_channel::unbounded();
-        Os::watch_cleanup(reports);
+        Idle::watch_cleanup(reports);
         assert!(cleanups.is_closed(), "the cleanup writer ends at once");
     }
 

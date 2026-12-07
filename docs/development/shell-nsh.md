@@ -91,7 +91,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and no marker components yet. The root asks NativeShell for
+with NativeShell's image cache off and the dock's marker as its one native component. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -99,8 +99,44 @@ worker is dropped. Closing joins the log's writer, which only the backstop's qui
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
-`main` holds its lock, and empties it if the quit didn't. Every other role answers dormant
-(below), so nothing is bound or drawn on the Mac yet.
+`main` holds its lock, and empties it if the quit didn't.
+
+**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. `run_app`'s window is
+an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
+root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
+with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
+the first bind counts, and a refusal counts too. The window stays the surface's until the surface retires or the marker
+ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
+window:
+- **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
+  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
+  points. It sets that frame and orders the window front without activating it. The pump is told
+  `DockPlaced` when the geometry changes.
+- **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
+  UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
+  (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
+  pump sends one only after this Place's deadline, so the newer ask wins.
+- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
+- **Retire** forgets the binding, then hides.
+
+NativeShell sets a window's frame only when it opens the window and on an explicit window request,
+so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
+follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
+again yet. Capture exclusion still answers `Failed`.
+
+**The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
+`Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
+from the root's mount, while the link is still starting.
+- **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
+  menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
+  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
+  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+- **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
+  Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
+- **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
+  model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
+  re-exports it.
+- **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -166,8 +202,8 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
-| | `tray_menu(ticket, at, root, natives)` | engine |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
+| | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
@@ -181,7 +217,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. Their `REPORT` wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+runs. `Surfaces` and `Dock` have their own markers, `DormantSurfaces` and `DormantDock`, which only
+`Unsupported` carries, since the Mac binds the dock's window and shows the menu bar item. A dormant `REPORT` wires none of those roles, so the pump fails the
+keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
@@ -1008,13 +1046,16 @@ row once it settles (the handoff keeps the key); live formatting waits on an app
 pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
 gets a shorter leading, so its monospace face can't make its line taller), and a
 `MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
-switch only adds what formatting adds. A row's accessible name is its plain text, without the
-Markdown's marks. Each list cell is drawn from a memo of its own row's inputs, so a publish that
+switch only adds what formatting adds. A row reads its Markdown once (`answer::read`), when its
+body changes. The view draws a copy of that document (the pin's `document` prop takes it by
+value) and the row's accessible name is its plain text, without the Markdown's marks, so a long
+answer isn't parsed a second time on the UI thread for its name (OSC-1434). Each list cell is drawn from a memo of its own row's inputs, so a publish that
 leaves a row alone doesn't rebuild its text view.
 
 ```mermaid
 flowchart LR
-  md[stored Markdown] --> tv[TextView]
+  md[stored Markdown] --> read[answer::read: one parse] --> tv[TextView]
+  read -->|plain_text| name[accessible name]
   tv -->|raw HTML| lit[shown as its text]
   tv -->|picture| hook[render_image: a line of text]
   tv -->|link or picture press| opener{Kumochi's opener}
@@ -1048,7 +1089,9 @@ state, `Focus` and `Blur`), Return presses it through the same opener and scheme
 and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
 element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
 into a primary chip, because a part's typed style has no focus state. A modal that closes gives
-the focus back to the link it took it from.
+the focus back to the link it took it from. A batch that removes the focused link, or makes it or
+a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
+anything reads the focus.
 
 ### The message box
 

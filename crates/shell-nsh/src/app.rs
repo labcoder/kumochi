@@ -25,6 +25,7 @@ use kumochi_shell_core::presence::wanted::PeekEvent;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
+    Workspaces,
 };
 use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode,
@@ -101,8 +102,8 @@ pub(crate) fn ask<T: Send + 'static>(
 }
 
 /// The main window, the dock: hidden until its first placement, frameless, never focused or
-/// activated, above the dock level, click-through, transparent and off the taskbar, and fixed but
-/// for where the shell puts it.
+/// activated, above the dock level, click-through, transparent, off the taskbar and on every
+/// workspace, and fixed but for where the shell puts it.
 pub(crate) fn dock_window_attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     // A close press asks the one quit instead of closing at once.
@@ -123,6 +124,7 @@ pub(crate) fn dock_window_attributes() -> WindowAttributes {
     attributes.level = Some(WindowLevel::AboveDock);
     attributes.pointer_events = Some(WindowPointerEvents::None);
     attributes.transparent = Some(true);
+    attributes.workspaces = Some(Workspaces::All);
     attributes
 }
 
@@ -633,13 +635,13 @@ fn bar_status(
     preset: Option<Preset>,
     route: Sender<NativeEvent>,
 ) -> Signal<Mood> {
+    let tick = route.clone();
     let mood = dock_view::mood(facts, preset, move || {
-        route.try_send(NativeEvent::Tick).ok();
+        tick.try_send(NativeEvent::Tick).ok();
     });
     let strings = kumochi_shell_core::strings::Strings::english();
     effect(move || {
-        let tip = strings.dock_tooltip(mood.get().word());
-        drop(run_on_main_thread(move || Os::tooltip(&tip)));
+        Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });
     mood
 }

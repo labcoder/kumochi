@@ -84,6 +84,9 @@ pub(crate) mod shell;
 pub(crate) mod shortcut;
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "../tray_menu.rs"]
+pub(crate) mod tray_menu;
 #[path = "../typing.rs"]
 pub(crate) mod typing_view;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -215,8 +218,9 @@ pub(crate) trait Dock {
     /// Offers the tray's Retry under `id`, or withdraws it; whether an offer is shown.
     fn offer(id: Option<u64>) -> Option<bool>;
 
-    /// Sets the tray's status text.
-    fn tooltip(text: &str);
+    /// Sets the tray's status text, on the engine thread from the root's effect, which first runs
+    /// as the root mounts.
+    fn tooltip(text: String, natives: &Sender<NativeEvent>);
 
     /// Opens the tray menu for `ticket` at `at`, on the engine thread, from a task `root` owns,
     /// telling `natives` if it never opens.

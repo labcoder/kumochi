@@ -5,9 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::text_view::{
-    Image, Inline, MarkdownPlugin, MarkdownPlugins, ParseContext, Parser, mdast,
-};
+use nsh_base::text_view::{Document, Image, Inline, MarkdownPlugin, ParseContext, Parser, mdast};
 use nsh_base::{
     MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
     TextViewImageContext, TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart,
@@ -16,8 +14,8 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ClipboardWrite, InContext, IntoElement, Memo, ParentElement, SharedString, Signal,
-    Styled, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal, spawn,
-    text, view,
+    Styled, computed, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal,
+    spawn, text, view,
 };
 use nsh_core::geometry::Length;
 
@@ -142,23 +140,25 @@ fn options() -> MarkdownOptions {
     }
 }
 
-/// The answer's text as a reader hears it: what the view shows, without the Markdown's marks.
-pub(super) fn plain(markdown: &str) -> String {
+/// The answer's Markdown read once, for the view that shows it and the name a reader hears
+/// (its `plain_text`, without the marks).
+pub(super) fn read(markdown: &str) -> Document {
     Parser::new()
         .options(options())
         .plugin(LineBreaks)
         .markdown(markdown)
-        .plain_text()
 }
 
-/// The stored Markdown as one text view, with the note under it. Raw HTML shows as its text, a
-/// picture as a line of text, and a link or picture press only reports, to Kumochi's opener.
-pub(super) fn rich(
-    body: Memo<(SharedString, bool)>,
-    strings: &Rc<Strings>,
-) -> impl IntoElement + use<> {
+/// A settled row's answer, read again only when its body changes.
+pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
+    computed(move || body.with(|(s, _)| read(s)))
+}
+
+/// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows
+/// as its text, a picture as a line of text, and a link or picture press only reports, to
+/// Kumochi's opener.
+pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let notes = Notes(signal((0, None)));
-    provide_context(MarkdownPlugins::new().with(LineBreaks));
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -198,8 +198,7 @@ pub(super) fn rich(
     view()
         .child(
             text_view()
-                .markdown(move || Some(body.with(|(s, _)| s.clone())))
-                .options(options())
+                .document(move || Some(document.with(Clone::clone)))
                 .selectable(true)
                 .links(TextViewLinks::Report)
                 // A link Tab reached shows it: a part's styles have no focus state, its classes do.
@@ -335,12 +334,13 @@ mod tests {
     #[test]
     fn a_reader_hears_the_text_without_its_marks_and_with_its_line_breaks() {
         assert_eq!(
-            plain(
+            read(
                 "# Plan\n\nName: **Kumo**\nRole: `helper` [docs](https://x.example)\n\n- one\n- two"
-            ),
+            )
+            .plain_text(),
             "Plan\n\nName: Kumo\nRole: helper docs\n\none\ntwo"
         );
-        assert_eq!(plain("<b>raw</b>"), "<b>raw</b>");
-        assert_eq!(plain(""), "");
+        assert_eq!(read("<b>raw</b>").plain_text(), "<b>raw</b>");
+        assert_eq!(read("").plain_text(), "");
     }
 }

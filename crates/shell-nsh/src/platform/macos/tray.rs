@@ -1,0 +1,440 @@
+//! The menu bar item, through `NativeShell`'s tray. It's set as the root mounts with no menu of its
+//! own: a click asks the pump, which admits the menu, and with it holds capture, before the menu
+//! opens at the pointer, and hears the pick when it closes. Its rows match Windows' tray menu.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use async_channel::Sender;
+use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
+use nsh_core::element::desktop::{MenuItem, popup_menu, set_tray, tray};
+use nsh_core::element::{Owner, spawn};
+
+use crate::platform::shell::NativeEvent;
+use crate::platform::shell::tray::{Reply, Ticket};
+use crate::platform::tray_menu::{Labels, picked};
+
+/// What the next menu shows: `set` is written on the engine thread, the rest on the UI thread, and
+/// the engine thread reads it all when a menu opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shown {
+    /// The item is in the menu bar.
+    set: bool,
+    /// The placed position's index; `usize::MAX`, which checks nothing, before the first.
+    position: usize,
+    retry: Option<u64>,
+}
+
+static SHOWN: Mutex<Shown> = Mutex::new(Shown {
+    set: false,
+    position: usize::MAX,
+    retry: None,
+});
+
+fn shown() -> MutexGuard<'static, Shown> {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// shortcut: NativeShell sends a secondary click to the item's own menu, which it doesn't have, so
+// only a primary click asks; route both once NativeShell reports it (OSC-1433).
+/// Sets the item with `text` as its tooltip, on the engine thread. A click asks the pump for the
+/// menu; the point is unused, since the menu opens at the pointer.
+pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
+    let natives = natives.clone();
+    set_tray(tray().tooltip(text).on_click(move |_| {
+        natives.try_send(NativeEvent::TrayMenu([0, 0])).ok();
+    }));
+    shown().set = true;
+}
+
+/// Enables Retry for the offer `id`, or omits it for `None`, and says whether a menu can offer it.
+// shortcut: "shown" means the item was set, not that the menu bar shows it (a full bar hides it);
+// read the status item's visibility once a Mac link can retry and so offer.
+pub(super) fn offer(id: Option<u64>) -> bool {
+    let mut shown = shown();
+    shown.retry = id;
+    shown.set
+}
+
+/// Checks the placed position's index in the next menu.
+pub(super) fn placed(position: usize) {
+    shown().position = position;
+}
+
+/// Opens the admitted menu for `ticket` at the pointer, on the engine thread, from a task `root`
+/// owns, and tells `natives` what was picked once it closes; with no item, it closes unpicked.
+pub(super) fn menu(ticket: Ticket, root: Owner, natives: &Sender<NativeEvent>) {
+    let now = *shown();
+    let natives = natives.clone();
+    if !now.set {
+        natives
+            .try_send(NativeEvent::Tray(Reply::MenuClosed(ticket, None)))
+            .ok();
+        return;
+    }
+    let chosen = Rc::new(Cell::new(None));
+    let items = rows(&Labels::english().menu(now.position, now.retry))
+        .into_iter()
+        .map(|row| item(row, &chosen))
+        .collect();
+    root.run(|| {
+        let closed = popup_menu(items);
+        spawn(async move {
+            closed.await;
+            let pick = chosen.get().and_then(|pick| picked(pick, now.retry));
+            natives
+                .try_send(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)))
+                .ok();
+        })
+    });
+}
+
+/// One row of the menu.
+#[derive(Debug, PartialEq, Eq)]
+enum Row<'a> {
+    Item {
+        label: &'a str,
+        pick: TrayPick,
+        enabled: bool,
+    },
+    Positions {
+        label: &'a str,
+        items: Vec<(&'a str, TrayPick, bool)>,
+    },
+    Separator,
+}
+
+/// `menu`'s rows in Windows' order: an enabled Retry first, the opens, the positions with the
+/// placed one checked, then a disabled Retry and Quit below a separator.
+fn rows<'a>(menu: &TrayMenu<'a>) -> Vec<Row<'a>> {
+    let item = |label, pick| Row::Item {
+        label,
+        pick,
+        enabled: true,
+    };
+    let retry = menu.retry.map(|label| Row::Item {
+        label,
+        pick: TrayPick::Retry,
+        enabled: menu.retry_enabled,
+    });
+    let (first, last) = if menu.retry_enabled {
+        (retry, None)
+    } else {
+        (None, retry)
+    };
+    let mut rows: Vec<Row<'a>> = first.into_iter().collect();
+    rows.extend(menu.open.map(|label| item(label, TrayPick::Open)));
+    rows.extend(
+        menu.open_window
+            .map(|label| item(label, TrayPick::OpenWindow)),
+    );
+    rows.extend(menu.settings.map(|label| item(label, TrayPick::Settings)));
+    rows.push(Row::Positions {
+        label: menu.position_menu,
+        items: (0..)
+            .zip(menu.positions.iter())
+            .map(|(index, label)| {
+                (
+                    label.as_str(),
+                    TrayPick::Position(index),
+                    index == menu.position,
+                )
+            })
+            .collect(),
+    });
+    rows.push(Row::Separator);
+    rows.extend(last);
+    rows.push(item(menu.quit, TrayPick::Quit));
+    rows
+}
+
+fn item(row: Row<'_>, chosen: &Rc<Cell<Option<TrayPick>>>) -> MenuItem {
+    let choose = |label: &str, pick| {
+        let chosen = Rc::clone(chosen);
+        MenuItem::new(label).on_select(move || chosen.set(Some(pick)))
+    };
+    match row {
+        Row::Item {
+            label,
+            pick,
+            enabled,
+        } => choose(label, pick).disabled(!enabled),
+        Row::Positions { label, items } => MenuItem::submenu(
+            label,
+            items
+                .into_iter()
+                .map(|(label, pick, checked)| choose(label, pick).checked(checked)),
+        ),
+        Row::Separator => MenuItem::separator(),
+    }
+}
+
+impl crate::platform::Dock for super::Mac {
+    type CleanupFailure = ();
+
+    fn present(_want: crate::platform::shell::Presentation) {}
+
+    fn settle(_id: u64) {}
+
+    fn offer(id: Option<u64>) -> Option<bool> {
+        Some(offer(id))
+    }
+
+    fn tooltip(text: String, natives: &Sender<NativeEvent>) {
+        tooltip(text, natives);
+    }
+
+    fn tray_menu(ticket: Ticket, _at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
+        menu(ticket, root, natives);
+    }
+
+    /// Drops `reports`, so the root's cleanup writer ends at once: the Mac's dock frees nothing
+    /// that can fail.
+    fn watch_cleanup(_reports: Sender<()>) {}
+
+    fn finish_cleanup() {}
+
+    fn peek_retry(_offer: std::sync::Weak<u64>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use async_channel::Receiver;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::element::{
+        Component, Environment, IntoElement, NoEvent, Root, Scope, effect, view,
+    };
+    use nsh_core::platform::Os;
+    use nsh_core::{
+        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Points,
+        ROOT_ID, Size,
+    };
+
+    use super::*;
+    use crate::platform::TextEngine;
+    use crate::platform::shell::Pick;
+
+    fn positions(labels: &[String; 9], checked: usize) -> Row<'_> {
+        Row::Positions {
+            label: "Dock position",
+            items: (0..)
+                .zip(labels.iter())
+                .map(|(index, label)| (label.as_str(), TrayPick::Position(index), index == checked))
+                .collect(),
+        }
+    }
+
+    fn menu<'a>(labels: &'a [String; 9], retry: Option<&'a str>) -> TrayMenu<'a> {
+        TrayMenu {
+            open: Some("Open"),
+            open_window: Some("Open as window"),
+            settings: Some("Settings"),
+            position_menu: "Dock position",
+            positions: labels,
+            retry,
+            quit: "Quit",
+            position: 4,
+            retry_enabled: retry.is_some(),
+        }
+    }
+
+    fn item(label: &str, pick: TrayPick) -> Row<'_> {
+        Row::Item {
+            label,
+            pick,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn an_enabled_retry_leads_and_the_placed_position_is_checked() {
+        let labels: [String; 9] = std::array::from_fn(|index| format!("P{index}"));
+        assert_eq!(
+            rows(&menu(&labels, Some("Retry"))),
+            [
+                item("Retry", TrayPick::Retry),
+                item("Open", TrayPick::Open),
+                item("Open as window", TrayPick::OpenWindow),
+                item("Settings", TrayPick::Settings),
+                positions(&labels, 4),
+                Row::Separator,
+                item("Quit", TrayPick::Quit),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disabled_retry_sits_above_quit_and_none_is_omitted() {
+        let labels: [String; 9] = std::array::from_fn(|index| format!("P{index}"));
+        assert_eq!(
+            rows(&TrayMenu {
+                retry_enabled: false,
+                ..menu(&labels, Some("Retry"))
+            }),
+            [
+                item("Open", TrayPick::Open),
+                item("Open as window", TrayPick::OpenWindow),
+                item("Settings", TrayPick::Settings),
+                positions(&labels, 4),
+                Row::Separator,
+                Row::Item {
+                    label: "Retry",
+                    pick: TrayPick::Retry,
+                    enabled: false,
+                },
+                item("Quit", TrayPick::Quit),
+            ]
+        );
+        let rows = rows(&menu(&labels, None));
+        assert!(!rows.iter().any(|row| matches!(
+            row,
+            Row::Item {
+                pick: TrayPick::Retry,
+                ..
+            }
+        )));
+        assert_eq!(rows.len(), 6);
+    }
+
+    /// A root that sets the item as the app's does, from an effect on the engine thread, and opens
+    /// each admitted menu from a task it owns, as the app's serve task does.
+    struct WithItem;
+
+    impl Component for WithItem {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let natives = NATIVES.with_borrow(Clone::clone).expect("the test's route");
+            let asks = ASKS.take().expect("the test's asks");
+            let root = Owner::current();
+            let told = natives.clone();
+            spawn(async move {
+                while let Ok(ticket) = asks.recv().await {
+                    super::menu(ticket, root, &told);
+                }
+            });
+            effect(move || tooltip("Kumochi".to_owned(), &natives));
+            view()
+        }
+    }
+
+    thread_local! {
+        static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
+        static ASKS: RefCell<Option<Receiver<Ticket>>> = const { RefCell::new(None) };
+    }
+
+    fn desktop(batch: Option<MountBatch>) -> Vec<DesktopCommand> {
+        batch
+            .expect("a batch")
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    command: Command::Desktop(command),
+                    ..
+                } => Some(*command),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chosen(core: &mut Core<TextEngine>, fields: Vec<(&'static str, PayloadValue)>) {
+        core.component_event(ROOT_ID, EventKind::Menu, &EventPayload::Map(fields));
+    }
+
+    fn closed(
+        core: &mut Core<TextEngine>,
+        heard: &Receiver<NativeEvent>,
+    ) -> (Ticket, Option<Pick>) {
+        chosen(
+            core,
+            vec![
+                ("id", PayloadValue::Number(0.0)),
+                ("closed", PayloadValue::Bool(true)),
+            ],
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            core.run_component_tasks();
+            if let Ok(NativeEvent::Tray(Reply::MenuClosed(ticket, pick))) = heard.try_recv() {
+                return (ticket, pick);
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "the menu's close was never told"
+            );
+        }
+    }
+
+    #[test]
+    fn the_item_asks_the_pump_and_its_menu_tells_the_pick_once_closed() {
+        *shown() = Shown {
+            set: false,
+            position: usize::MAX,
+            retry: None,
+        };
+        assert!(!offer(Some(3)), "no item yet");
+        let (natives, heard) = async_channel::unbounded();
+        NATIVES.set(Some(natives));
+        let (ask, asks) = async_channel::unbounded();
+        ASKS.set(Some(asks));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.set_environment(Environment {
+            os: Os::MacOs,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::of::<WithItem>());
+        let item = desktop(core.commit())
+            .into_iter()
+            .find_map(|command| match command {
+                DesktopCommand::SetTray(Some(tray)) => Some(tray),
+                _ => None,
+            })
+            .expect("the item");
+        assert_eq!((item.tooltip.as_str(), item.menu.len()), ("Kumochi", 0));
+        assert!(offer(Some(5)), "the item is set");
+
+        chosen(
+            &mut core,
+            vec![("id", PayloadValue::Number(f64::from(item.click)))],
+        );
+        assert!(matches!(heard.try_recv(), Ok(NativeEvent::TrayMenu(_))));
+
+        ask.try_send(Ticket::new(1)).expect("asked");
+        core.run_component_tasks();
+        let items = desktop(core.commit())
+            .into_iter()
+            .find_map(|command| match command {
+                DesktopCommand::PopupMenu { items, .. } => Some(items),
+                _ => None,
+            })
+            .expect("the menu");
+        let MenuItem::Action(retry) = &items[0] else {
+            panic!("Retry leads: {items:?}");
+        };
+        assert!(retry.enabled);
+        chosen(
+            &mut core,
+            vec![("id", PayloadValue::Number(f64::from(retry.id)))],
+        );
+        assert!(matches!(
+            closed(&mut core, &heard),
+            (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
+        ));
+
+        ask.try_send(Ticket::new(2)).expect("asked");
+        core.run_component_tasks();
+        assert!(core.commit().is_some(), "the second menu opens");
+        assert!(matches!(
+            closed(&mut core, &heard),
+            (ticket, None) if ticket == Ticket::new(2)
+        ));
+    }
+}

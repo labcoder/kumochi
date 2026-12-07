@@ -11,12 +11,16 @@ use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 
 use super::Host;
-use super::dormant::Dormant;
+use super::dormant::{Dormant, DormantDock, DormantSurfaces};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
 
 impl Dormant for Unsupported {}
+
+impl DormantSurfaces for Unsupported {}
+
+impl DormantDock for Unsupported {}
 
 impl Host for Unsupported {
     const REPORT: Report = Report::wired(&[]);

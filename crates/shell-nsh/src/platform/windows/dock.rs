@@ -650,8 +650,10 @@ impl crate::platform::Dock for super::Windows {
         offer(id)
     }
 
-    fn tooltip(text: &str) {
-        super::tray::tooltip(text);
+    fn tooltip(text: String, _natives: &Sender<NativeEvent>) {
+        drop(nsh_core::element::run_on_main_thread(move || {
+            super::tray::tooltip(&text);
+        }));
     }
 
     fn tray_menu(
