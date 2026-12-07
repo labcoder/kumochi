@@ -16,7 +16,7 @@ const PRESS: f32 = 0.12;
 /// How far a press settles the control.
 const PRESS_SCALE: f32 = 0.98;
 /// How long a state takes to settle, in milliseconds.
-const SETTLE_MS: f32 = 120.0;
+pub(super) const SETTLE_MS: f32 = 120.0;
 
 /// The shared hover, press and focus states, for any pressable control.
 pub(crate) trait Pressable: ComponentBuilder + Styled + Sized {

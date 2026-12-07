@@ -1,12 +1,13 @@
 //! The app's button: one look per kind, with the shared states from `ui::control`.
 
 use nsh_base::{ButtonElement, button, theme};
-use nsh_core::element::{ParentElement, Styled, px, text};
+use nsh_core::element::{IntoReactive, ParentElement, SharedString, Styled, px, text};
 
-use super::control::Pressable;
+use super::control::{Pressable, clear};
 use super::theme::{Size, length};
 
-/// How a button looks: the destructive commit is filled red, and its opener only red text.
+/// How a button looks: a plain button is outlined, the destructive commit is filled red, and its
+/// opener (or a removal) only red text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Plain,
@@ -26,11 +27,11 @@ pub(crate) fn action(
 }
 
 pub(crate) fn action_button(
-    label: String,
+    label: impl IntoReactive<SharedString>,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let (dim_fill, dim_text) = (disabled.clone(), disabled.clone());
+    let (dim_fill, dim_text, dim_edge) = (disabled.clone(), disabled.clone(), disabled.clone());
     let ink = move || match kind {
         _ if dim_text() => theme().muted_foreground,
         Kind::Primary | Kind::Destructive => theme().primary_foreground,
@@ -39,15 +40,21 @@ pub(crate) fn action_button(
     };
     button()
         .disabled(disabled)
-        .px(px(14.0))
-        .py(px(8.0))
+        .px(px(13.0))
+        .py(px(7.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
+        .border_1()
+        .border_color(move || match kind {
+            Kind::Plain if dim_edge() => theme().border,
+            Kind::Plain => theme().input,
+            Kind::Primary | Kind::Destructive | Kind::Danger => clear(),
+        })
         .pressable(
             move || match kind {
+                Kind::Plain | Kind::Danger => clear(),
                 _ if dim_fill() => theme().muted,
                 Kind::Primary => theme().primary,
                 Kind::Destructive => theme().destructive,
-                Kind::Plain | Kind::Danger => theme().secondary,
             },
             ink.clone(),
         )

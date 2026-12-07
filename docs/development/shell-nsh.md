@@ -340,6 +340,18 @@ Code names a token and never writes a raw colour, length or timing:
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
 `ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+Settings is drawn as Paper lays it out, from four more:
+- `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
+  control on the right, and a `border` divider below.
+- `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
+  while the thumb slides to its end, without the slide under reduced motion.
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
+  that shows the choice. Its items are named by their place in the list.
+- `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
+  fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
+
+A plain button is outlined: no fill and one point of `input`. `Kind::Danger`, an opener of a
+destructive commit or a removal such as Remove model, is only `destructive` text.
 
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -1368,7 +1380,7 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The selected tab label stays underlined when focus moves into the body; an outer ring
+The selected tab keeps its `accent` pill when focus moves into the body; an outer ring
 marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel

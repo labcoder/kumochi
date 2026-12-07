@@ -6,18 +6,19 @@ use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{radio, radio_group, tab, tabs, theme};
+use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, AnyElement, ComponentBuilder, Element, ElementRef, IntoElement, IntoReactive,
-    ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
+    Accessible, AnyElement, Element, ElementRef, IntoElement, IntoReactive, ParentElement, Signal,
+    Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::erase::{Screen, row};
 use super::shell::connections::{Input, Projection};
 use crate::ui::button::{Kind, action};
-use crate::ui::control::{Pressable, clear};
+use crate::ui::radio::choice;
+use crate::ui::tab::section_tab;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{LiveAppearance, Size, length};
 
@@ -206,34 +207,11 @@ fn section_tabs(
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {
-            let label = strings.get(label);
             let select = select.clone();
-            let selected = move || section() == target;
             list.child(
-                tab()
+                section_tab(strings.get(label), move || section() == target)
                     .element_ref(&control)
-                    .accessibility_label(Some(label.clone().into()))
-                    .selected(selected)
-                    .focusable(selected)
-                    .on_press(move || select(target))
-                    .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .pressable(
-                        move || {
-                            if selected() {
-                                theme().secondary
-                            } else {
-                                clear()
-                            }
-                        },
-                        || theme().foreground,
-                    )
-                    .child(
-                        view()
-                            .accessibility_elements_hidden(true)
-                            .child(body(label)),
-                    ),
+                    .on_press(move || select(target)),
             )
         },
     )
@@ -371,36 +349,12 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                 .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                 .children(choices.into_iter().map(|(value, text)| {
                     let save = save.clone();
-                    let checked = move || selected() == value;
-                    let ink = move || {
-                        if checked() {
-                            theme().primary_foreground
-                        } else if disabled() {
-                            theme().muted_foreground
-                        } else {
-                            theme().foreground
-                        }
-                    };
-                    radio()
-                        .checked(checked)
-                        .disabled(disabled)
-                        .on_change(move |_: &bool| save(value))
-                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .pressable(
-                            move || {
-                                if checked() {
-                                    theme().primary
-                                } else if disabled() {
-                                    theme().muted
-                                } else {
-                                    theme().secondary
-                                }
-                            },
-                            ink,
-                        )
-                        .child(nsh_core::element::text(strings.get(text)).text_color(ink))
+                    choice(
+                        strings.get(text),
+                        move || selected() == value,
+                        disabled,
+                        move || save(value),
+                    )
                 })),
         )
 }

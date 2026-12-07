@@ -457,17 +457,20 @@ fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
 fn an_offline_rate_row_still_draws_its_saved_selection() {
     let (_, items) = mount::<BareSettings<true>>();
     let (balanced, uncapped) = rate_radios(&items);
-    let fill = |node| {
+    let fills = |node| {
         items
             .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id == node => Some(style.background_color),
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { id, style }
+                    if path_from_root(&items, *id).contains(&node) =>
+                {
+                    Some(style.background_color)
+                }
                 _ => None,
             })
-            .expect("mounted radio fill")
+            .collect::<Vec<_>>()
     };
-    assert_ne!(fill(balanced), fill(uncapped), "Uncapped remains visible");
+    assert_ne!(fills(balanced), fills(uncapped), "Uncapped remains visible");
 }
 
 #[test]
@@ -592,17 +595,17 @@ fn shortcut_editor_dims_the_disabled_save_action() {
         })
         .expect("save control label");
     let path = path_from_root(&items, label);
-    let fill = items.iter().rev().find_map(|item| match item {
+    let edge = items.iter().rev().find_map(|item| match item {
         MountItem::ViewStyle { id, style }
-            if path.contains(id) && style.background_color.0 & 0xff != 0 =>
+            if path.contains(id) && style.borders.widths.top.0 > 0.0 =>
         {
-            Some(style.background_color.0)
+            Some(style.borders.colors[0].0)
         }
         _ => None,
     });
     assert_eq!(
-        (text.spans[0].style.color.0, fill),
-        (0xB4B1_C9FF, Some(0xF5F3_FF0F))
+        (text.spans[0].style.color.0, edge),
+        (0xB4B1_C9FF, Some(0xF5F3_FF1A))
     );
 }
 

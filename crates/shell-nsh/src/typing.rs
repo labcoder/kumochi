@@ -83,82 +83,78 @@ pub(crate) fn header(
     (leading, trailing): (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let switch =
-        TABS.into_iter().zip(refs).fold(
-            tabs()
-                .orientation(Some(nsh_core::geometry::Axis::Horizontal))
-                .accessibility_label(Some(strings.get(Text::PanelSections).into()))
-                .indicator_class(Some("inset-y-[3px] rounded-[9px] bg-background".into()))
-                .flex_row()
-                .p(px(3.0))
-                .rounded(px(12.0))
-                .bg(|| theme().muted),
-            |list, ((shown, label), control)| {
-                let name = strings.get(label);
-                let keyed = choose.clone();
-                let pointed = choose.clone();
-                let selected = move || navigation.get().tab() == shown;
-                let marked = move || shown == Tab::Settings && needs_you();
-                let ordinary = name.clone();
-                let attention = strings.get(Text::ConnectionNeedsYou);
-                list.child(
-                    tab()
-                        .element_ref(&control)
-                        .selected(selected)
-                        .focusable(move || selected() && admitted.get())
-                        .rounded(px(9.0))
-                        .pressable(clear, move || {
-                            if selected() {
-                                clear()
-                            } else {
-                                theme().foreground
-                            }
-                        })
-                        .disabled(move || !admitted.get())
-                        .accessibility_label(move || {
-                            Some(if marked() { &attention } else { &ordinary }.clone().into())
-                        })
-                        // A key or a reader: moving onto another tab roves, the selected one activates.
-                        // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
-                        // pin tells a reader's activation from an arrow's.
-                        .on_press(move || {
-                            let intent = if navigation.get_untracked().tab() == shown {
-                                Intent::Activated
-                            } else {
-                                Intent::Roved
-                            };
-                            keyed(shown, intent);
-                        })
-                        .child(
-                            view()
-                                .relative()
-                                .h(px(30.0))
-                                .px(px(12.0))
-                                .items_center()
-                                .justify_center()
-                                .focusable(false)
-                                .accessibility_elements_hidden(true)
-                                // A pointer press lands here, before the tab list sees it.
-                                .on_press(move |e: &PressEvent| {
-                                    if admitted.get_untracked() && e.clicks > 0 {
-                                        pointed(shown, Intent::Activated);
-                                    }
-                                })
-                                .child(
-                                    text(name)
-                                        .text_size(px(14.0))
-                                        .line_height(px(20.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .style_with(move |style| {
-                                            if selected() { style.underline() } else { style }
-                                        })
-                                        .text_color(|| theme().foreground),
-                                )
-                                .child(when(marked, attention_dot)),
-                        ),
-                )
-            },
-        );
+    let switch = TABS.into_iter().zip(refs).fold(
+        tabs()
+            .orientation(Some(nsh_core::geometry::Axis::Horizontal))
+            .accessibility_label(Some(strings.get(Text::PanelSections).into()))
+            .indicator_class(Some("inset-y-[3px] rounded-[9px] bg-accent".into()))
+            .flex_row()
+            .p(px(3.0))
+            .rounded(px(12.0))
+            .bg(|| theme().muted),
+        |list, ((shown, label), control)| {
+            let name = strings.get(label);
+            let keyed = choose.clone();
+            let pointed = choose.clone();
+            let selected = move || navigation.get().tab() == shown;
+            let marked = move || shown == Tab::Settings && needs_you();
+            let ordinary = name.clone();
+            let attention = strings.get(Text::ConnectionNeedsYou);
+            list.child(
+                tab()
+                    .element_ref(&control)
+                    .selected(selected)
+                    .focusable(move || selected() && admitted.get())
+                    .rounded(px(9.0))
+                    .pressable(clear, move || {
+                        if selected() {
+                            clear()
+                        } else {
+                            theme().foreground
+                        }
+                    })
+                    .disabled(move || !admitted.get())
+                    .accessibility_label(move || {
+                        Some(if marked() { &attention } else { &ordinary }.clone().into())
+                    })
+                    // A key or a reader: moving onto another tab roves, the selected one activates.
+                    // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
+                    // pin tells a reader's activation from an arrow's.
+                    .on_press(move || {
+                        let intent = if navigation.get_untracked().tab() == shown {
+                            Intent::Activated
+                        } else {
+                            Intent::Roved
+                        };
+                        keyed(shown, intent);
+                    })
+                    .child(
+                        view()
+                            .relative()
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .items_center()
+                            .justify_center()
+                            .focusable(false)
+                            .accessibility_elements_hidden(true)
+                            // A pointer press lands here, before the tab list sees it.
+                            .on_press(move |e: &PressEvent| {
+                                if admitted.get_untracked() && e.clicks > 0 {
+                                    pointed(shown, Intent::Activated);
+                                }
+                            })
+                            .child(
+                                text(name)
+                                    .text_size(px(14.0))
+                                    .line_height(px(20.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(|| theme().foreground),
+                            )
+                            .child(when(marked, attention_dot)),
+                    ),
+            )
+        },
+    );
     view()
         .flex_row()
         .items_center()
@@ -600,7 +596,9 @@ mod tests {
     }
 
     #[test]
-    fn only_the_selected_tab_label_is_underlined_without_focus() {
+    fn the_selected_tab_is_marked_by_its_accent_pill_and_no_label_is_underlined() {
+        /// Day's `accent`, the look a fresh core draws.
+        const DAY_ACCENT: u32 = 0x1B1A_2B1A;
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(60.0)),
@@ -623,8 +621,17 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            [("Chat", false), ("Tasks", false), ("Settings", true)]
+            [("Chat", false), ("Tasks", false), ("Settings", false)]
         );
+        let accent = batch
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item, MountItem::ViewStyle { style, .. }
+                    if style.background_color.0 == DAY_ACCENT)
+            })
+            .count();
+        assert_eq!(accent, 1, "one pill, under the selected tab");
     }
 
     struct Withdrawing;
