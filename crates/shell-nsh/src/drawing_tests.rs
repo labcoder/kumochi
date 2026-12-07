@@ -1164,10 +1164,8 @@ fn only_a_gate_build_whose_platform_wires_the_stage_draws() {
     assert!(!draws::<true>(unstaged), "no stage, no drawings");
     assert!(!draws::<false>(staged), "not a Gate build");
     let (natives, _heard) = async_channel::unbounded();
-    assert!(
-        Drawings::started(staged, &natives).is_none(),
-        "the tests build without the Gate identity"
-    );
+    let started = Drawings::started(staged, &natives).map(|started| started.is_ok());
+    assert_eq!(started, GATE_IDENTITY.then_some(true));
 }
 
 #[path = "drawing_place_tests.rs"]

@@ -217,7 +217,17 @@ impl Component for EmptyApp {
         // an effect whose next run would cancel what it spawned.
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
-        let drawing = Drawings::started(Os::REPORT, &natives).map(|(drawings, events)| {
+        let started = Drawings::started(Os::REPORT, &natives).and_then(|started| {
+            // The engine thread writes no log; a refused thread is noted from the blocking pool.
+            started
+                .inspect_err(|_| {
+                    drop(blocking(|| {
+                        tracing::warn!("a preparation thread didn't start; drawings are refused");
+                    }));
+                })
+                .ok()
+        });
+        let drawing = started.map(|(drawings, events)| {
             let stage = shell::Stage {
                 events,
                 timer: timer_until,
