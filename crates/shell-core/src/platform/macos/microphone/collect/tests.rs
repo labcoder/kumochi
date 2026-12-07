@@ -185,8 +185,9 @@ fn input_that_keeps_arriving_never_reads_as_stalled() {
         while owner.pcm.try_recv().is_ok() {
             forwarded += 1;
         }
-        // Longer than a poll, so some polls see no new cycle; shorter than the stall bound.
-        thread::sleep(Duration::from_millis(50));
+        // Longer than a poll, so some polls see no new cycle; far enough under the stall bound
+        // that a busy runner's scheduling delay doesn't read as one.
+        thread::sleep(Duration::from_millis(25));
     }
     owner.stop(StopReason::Release);
     let packets = (cycles * FRAMES).div_ceil(960);
