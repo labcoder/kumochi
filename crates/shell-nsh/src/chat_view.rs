@@ -52,6 +52,7 @@ const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 16.0;
 const LIST_BOTTOM: f32 = 8.0;
 const LIST_SIDE: f32 = 20.0;
+const QUARTER_HOUR_MS: i64 = 900_000;
 
 pub(super) fn local_day(ms: i64) -> Day {
     day_at(ms, super::local_date)
@@ -67,9 +68,13 @@ fn day_at(ms: i64, local_date: impl FnOnce(UtcDateTime) -> Option<Date>) -> Day 
         )
 }
 
-fn date_label(day: Day, strings: &Strings) -> String {
-    let today = local_day(UtcDateTime::now().unix_timestamp() * 1_000);
-    date_label_on(day, today, strings)
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a wall clock in milliseconds fits i64, and `as` saturates past it"
+)]
+fn now_ms() -> i64 {
+    nsh_core::time::unix_ms() as i64
 }
 
 fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
@@ -138,11 +143,13 @@ pub(crate) struct Conversation {
     scheduled: Stored<bool>,
     visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
+    today: Signal<Day>,
 }
 
 impl Conversation {
     pub(crate) fn new(chat: Chat) -> Self {
         let page = signal(Self::page(&chat));
+        let today = signal(chat.day(now_ms()));
         Self {
             page,
             life: computed(move || page.with(|p| p.life)),
@@ -158,6 +165,7 @@ impl Conversation {
             scheduled: stored(false),
             visits: stored(0),
             strings: stored(Rc::new(Strings::english())),
+            today,
         }
     }
 
@@ -271,6 +279,25 @@ impl Conversation {
         self.live.update(|n| *n = n.wrapping_add(1));
     }
 
+    fn follow_today(self) {
+        let refresh = move || {
+            let now = now_ms();
+            self.today.set(self.chat.with(|chat| chat.day(now)));
+            now
+        };
+        let mut now = refresh();
+        spawn(async move {
+            loop {
+                // Every zone's midnight falls on a quarter hour, so each date change is seen on time.
+                // shortcut: timers don't count sleep, so after resume or a clock or zone change a label
+                // can lag up to a quarter hour; also refresh on resume once nsh reports it.
+                let left = QUARTER_HOUR_MS - now.rem_euclid(QUARTER_HOUR_MS);
+                timer(Duration::from_millis(left.unsigned_abs())).await;
+                now = refresh();
+            }
+        });
+    }
+
     fn body(self, key: RowKey) -> (SharedString, bool) {
         if self.life.get().is_none() {
             return Default::default();
@@ -280,7 +307,12 @@ impl Conversation {
         }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
-                RowKey::Day(day) => (self.strings.with(|s| date_label(day, s)).into(), false),
+                RowKey::Day(day) => (
+                    self.strings
+                        .with(|s| date_label_on(day, self.today.get(), s))
+                        .into(),
+                    false,
+                ),
                 RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => {
                     shown.filter(|s| s.run == run).map_or_default(|s| {
                         let (text, cut) = s.part(row::part(key));
@@ -656,6 +688,7 @@ pub(crate) fn content(
             }
         })),
     };
+    conversation.follow_today();
     list.observe_cursor();
     list.observe_layout(mapping);
     view()

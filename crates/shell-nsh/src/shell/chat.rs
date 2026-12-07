@@ -185,6 +185,10 @@ impl Chat {
         f(&model.threads, &model.rows, shown)
     }
 
+    pub(crate) fn day(&self, ms: i64) -> Day {
+        (self.0.borrow().day_at)(ms)
+    }
+
     pub(crate) fn version(&self) -> u64 {
         self.0.borrow().version
     }
