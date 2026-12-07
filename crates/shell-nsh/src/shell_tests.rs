@@ -693,6 +693,8 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
+            Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
+            Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
         })
         .collect()

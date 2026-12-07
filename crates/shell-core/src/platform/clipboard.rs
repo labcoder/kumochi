@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use kumochi_protocol::constants::ProductIdentity;
 use zeroize::Zeroizing;
 
 pub(crate) const MAX_KEY_CLIPBOARD_BYTES: usize = 2048;
@@ -22,9 +23,24 @@ pub enum ClipboardRefusal {
 
 pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
 
+/// Whether the key row offers Paste: only a Mac Dev debug build made for the owner's acceptance
+/// run, until the signed paste checks admit the product. Off on Windows until the new shell
+/// Connections ship; the GPUI shell's own Paste doesn't ask.
+pub fn key_paste_admitted() -> bool {
+    cfg!(all(
+        target_os = "macos",
+        debug_assertions,
+        feature = "first-light",
+        feature = "key-paste-acceptance"
+    )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
+}
+
 pub struct KeyClipboardRead {
     #[cfg(windows)]
     sequence: u32,
+    /// The general pasteboard's change count at the paste action.
+    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    change_count: isize,
 }
 
 impl KeyClipboardRead {
@@ -37,7 +53,12 @@ impl KeyClipboardRead {
         Ok(Self { sequence })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    pub fn capture() -> Result<Self, ClipboardRefusal> {
+        super::macos::clipboard::capture().map(|change_count| Self { change_count })
+    }
+
+    #[cfg(not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance"))))]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
         Err(ClipboardRefusal::Unsupported)
     }
@@ -47,14 +68,22 @@ impl KeyClipboardRead {
         super::windows::clipboard::read(self.sequence, deadline, is_current)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    pub fn read(self, deadline: Instant, is_current: impl Fn() -> bool) -> KeyClipboardResult {
+        super::macos::clipboard::read(self.change_count, deadline, is_current)
+    }
+
+    #[cfg(not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance"))))]
     pub fn read(self, _: Instant, _: impl Fn() -> bool) -> KeyClipboardResult {
         let Self {} = self;
         Err(ClipboardRefusal::Unsupported)
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(
+    test,
+    not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance")))
+))]
 mod tests {
     use super::*;
 

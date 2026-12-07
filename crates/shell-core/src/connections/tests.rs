@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     AccountRecovery, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin, KeyRecoveryRead,
-    KeyRejection, KeyRemovalFailure, SavedSignInFailure,
+    KeyRejection, KeyRemovalFailure, KeyStageId, KeyStagePlan, SavedSignInFailure,
 };
 use kumochi_scene::text::Bounded;
 
@@ -117,9 +117,13 @@ fn assert_row(
 fn absent_connections_are_empty_without_a_dot_or_an_openai_key_row() {
     let now = Instant::now();
     let mut model = opened();
-    model.receive(&account(CURRENT, CHAT_OUT), unexpected);
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Missing), unexpected);
-    model.receive(&github(CURRENT, GITHUB_OUT), unexpected);
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
     assert_eq!(
         model
             .rows(now)
@@ -146,7 +150,7 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
         checking: false,
         revocation_unconfirmed: false,
     };
-    model.receive(&account(CURRENT, broken), unexpected);
+    model.receive(&account(CURRENT, broken), now, unexpected);
     assert_row(&model, now, provider, Status::Failed, &[ActionKind::Check]);
     let check = action(&model, now, provider, ActionKind::Check);
     assert!(model.check(&check, |op| {
@@ -154,21 +158,21 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
         true
     }));
     assert!(!model.check(&check, unexpected));
-    model.receive(&account(CURRENT - 1, CHAT_READY), unexpected);
+    model.receive(&account(CURRENT - 1, CHAT_READY), now, unexpected);
     assert_row(&model, now, provider, Status::Checking, &[]);
     let recovered = AccountView::SignedIn {
         plan: PlanState::Enabled,
         email: None,
         recovery: Some(AccountRecovery::LoadModels),
     };
-    model.receive(&account(CURRENT, recovered), unexpected);
+    model.receive(&account(CURRENT, recovered), now, unexpected);
     assert!(
         model.check(&action(&model, now, provider, ActionKind::Check), |op| {
             assert_eq!(op, ControlToBrain::AccountOp(AccountOp::LoadModels));
             true
         })
     );
-    model.receive(&account(CURRENT, CHAT_READY), unexpected);
+    model.receive(&account(CURRENT, CHAT_READY), now, unexpected);
     assert_row(
         &model,
         now,
@@ -195,7 +199,7 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
         }
     ));
     assert_row(&model, now, provider, Status::Checking, &[]);
-    model.receive(&account(CURRENT, CHAT_OUT), unexpected);
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
     assert_row(&model, now, provider, Status::Empty, &[]);
 }
 
@@ -204,23 +208,34 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     let now = Instant::now();
     let provider = Provider::ClaudePlan;
     let mut model = opened();
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Missing), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
     assert_row(&model, now, provider, Status::Empty, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Finding, KeyView::Missing),
+        now,
         unexpected,
     );
     model.receive(
         &claude(CURRENT - 1, CLAUDE_READY, KeyView::Missing),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Failed, KeyView::Missing),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Failed, &[]);
-    model.receive(&claude(CURRENT, CLAUDE_READY, KeyView::Missing), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_READY, KeyView::Missing),
+        now,
+        unexpected,
+    );
     assert_row(
         &model,
         now,
@@ -240,16 +255,22 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
         );
         true
     }));
-    model.receive(&claude(CURRENT, CLAUDE_READY, KeyView::Ready), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_READY, KeyView::Ready),
+        now,
+        unexpected,
+    );
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Disconnecting, KeyView::Ready),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     assert!(!model.needs_you(now));
     model.receive(
         &claude(CURRENT, ClaudeCodeView::CleanupPending, KeyView::Ready),
+        now,
         unexpected,
     );
     assert_row(
@@ -268,16 +289,19 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     ));
     model.receive(
         &claude(CURRENT, ClaudeCodeView::CleanupPending, KeyView::Checking),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Disconnecting, KeyView::Missing),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
         &claude(CURRENT, ClaudeCodeView::TurnedOff, KeyView::Missing),
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Empty, &[]);
@@ -288,7 +312,11 @@ fn claude_key_rechecks_only_its_saved_key() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;
     let mut model = opened();
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Ready), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
     assert_row(
         &model,
         now,
@@ -309,9 +337,17 @@ fn claude_key_rechecks_only_its_saved_key() {
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     assert!(!model.disconnect_confirmed(&old_disconnect, unexpected));
-    model.receive(&claude(CURRENT - 1, CLAUDE_OUT, KeyView::Ready), unexpected);
+    model.receive(
+        &claude(CURRENT - 1, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
     assert_row(&model, now, provider, Status::Checking, &[]);
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Checking), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Checking),
+        now,
+        unexpected,
+    );
     model.receive(
         &LinkEvent::KeyStage {
             generation: CURRENT,
@@ -323,10 +359,15 @@ fn claude_key_rechecks_only_its_saved_key() {
                 }),
             },
         },
+        now,
         unexpected,
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Ready), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
     assert_row(
         &model,
         now,
@@ -336,6 +377,7 @@ fn claude_key_rechecks_only_its_saved_key() {
     );
     model.receive(
         &claude(CURRENT, CLAUDE_OUT, KeyView::Rejected(KeyRejection::Credit)),
+        now,
         unexpected,
     );
     assert_row(
@@ -360,6 +402,7 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
                 recovery: Some(AccountRecovery::Retry),
             },
         ),
+        now,
         unexpected,
     );
     assert_row(
@@ -372,6 +415,7 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
     model.set_session(Some(CURRENT + 1));
     model.receive(
         &claude(CURRENT + 1, ClaudeCodeView::InUse, KeyView::Unconfirmed),
+        now,
         unexpected,
     );
     assert_row(&model, now, Provider::ClaudePlan, Status::Failed, &[]);
@@ -391,6 +435,7 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
                 read: None,
             },
         },
+        now,
         unexpected,
     );
     assert_row(
@@ -407,7 +452,11 @@ fn claude_key_disconnect_needs_the_current_revision_and_a_matching_reply() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;
     let mut model = opened();
-    model.receive(&claude(CURRENT, CLAUDE_OUT, KeyView::Ready), unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
     let stale = action(&model, now, provider, ActionKind::Disconnect);
     model.receive(
         &LinkEvent::Connections {
@@ -418,6 +467,7 @@ fn claude_key_disconnect_needs_the_current_revision_and_a_matching_reply() {
                 claude_code: CLAUDE_OUT,
             },
         },
+        now,
         unexpected,
     );
     assert!(!model.disconnect_confirmed(&stale, unexpected));
@@ -442,14 +492,15 @@ fn claude_key_disconnect_needs_the_current_revision_and_a_matching_reply() {
         generation,
         reply: ControlToShell::AnthropicKeyRemoved { request, result },
     };
-    model.receive(&reply(CURRENT - 1, request, Ok(())), unexpected);
-    model.receive(&reply(CURRENT, request + 1, Ok(())), unexpected);
+    model.receive(&reply(CURRENT - 1, request, Ok(())), now, unexpected);
+    model.receive(&reply(CURRENT, request + 1, Ok(())), now, unexpected);
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(
         &reply(CURRENT, request, Err(KeyRemovalFailure::Unconfirmed)),
+        now,
         unexpected,
     );
-    model.receive(&reply(CURRENT, request, Ok(())), unexpected);
+    model.receive(&reply(CURRENT, request, Ok(())), now, unexpected);
     assert_row(
         &model,
         now,
@@ -470,7 +521,7 @@ fn claude_key_disconnect_needs_the_current_revision_and_a_matching_reply() {
             true
         }
     ));
-    model.receive(&reply(CURRENT, request + 1, Ok(())), unexpected);
+    model.receive(&reply(CURRENT, request + 1, Ok(())), now, unexpected);
     assert_row(&model, now, provider, Status::Empty, &[]);
 }
 
@@ -480,7 +531,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
     let provider = Provider::GitHub;
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
-    model.receive(&github(CURRENT, unlisted()), unexpected);
+    model.receive(&github(CURRENT, unlisted()), now, unexpected);
     assert_eq!(model.repositories(), None);
     model.open(|op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
@@ -507,6 +558,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
                 listing: true,
             },
         ),
+        now,
         unexpected,
     );
     assert_row(
@@ -516,7 +568,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
         Status::Checking,
         &[ActionKind::Disconnect],
     );
-    model.receive(&github(CURRENT, listed()), unexpected);
+    model.receive(&github(CURRENT, listed()), now, unexpected);
     assert_row(
         &model,
         now,
@@ -534,16 +586,17 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
 
 #[test]
 fn open_before_first_snapshot_lists_once_but_never_replays_on_a_replacement_link() {
+    let now = Instant::now();
     let mut model = Connections::default();
     model.open(unexpected);
     model.set_session(Some(CURRENT));
-    model.receive(&github(CURRENT - 1, unlisted()), unexpected);
-    model.receive(&github(CURRENT, unlisted()), |op| {
+    model.receive(&github(CURRENT - 1, unlisted()), now, unexpected);
+    model.receive(&github(CURRENT, unlisted()), now, |op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
         true
     });
     model.set_session(Some(CURRENT + 1));
-    model.receive(&github(CURRENT + 1, unlisted()), unexpected);
+    model.receive(&github(CURRENT + 1, unlisted()), now, unexpected);
     assert_eq!(model.repositories(), None);
 }
 
@@ -552,7 +605,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
     let now = Instant::now();
     let provider = Provider::GitHub;
     let mut model = opened();
-    model.receive(&github(CURRENT, listed()), unexpected);
+    model.receive(&github(CURRENT, listed()), now, unexpected);
     assert!(
         model.check(&action(&model, now, provider, ActionKind::Check), |op| {
             assert_eq!(op, ControlToBrain::GitHub(GitHubOp::RefreshRepos));
@@ -579,7 +632,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
         github(CURRENT, listed()),
         github(CURRENT - 1, GITHUB_OUT),
     ] {
-        model.receive(&event, unexpected);
+        model.receive(&event, now, unexpected);
         assert_row(&model, now, provider, Status::Checking, &[]);
         assert_eq!(model.repositories(), None);
     }
@@ -590,6 +643,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
                 cleanup: Some(Cleanup::Refused),
             },
         ),
+        now,
         unexpected,
     );
     assert_row(
@@ -607,7 +661,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
             true
         }
     ));
-    model.receive(&github(CURRENT, GITHUB_OUT), unexpected);
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
     assert_row(&model, now, provider, Status::Empty, &[]);
     assert!(!model.needs_you(now));
 }
@@ -625,7 +679,7 @@ fn copy_resolves_only_the_live_code_at_the_click_time_and_never_logs_it() {
         },
         now,
     );
-    model.receive(&challenge, unexpected);
+    model.receive(&challenge, now, unexpected);
     assert_row(
         &model,
         now,
@@ -642,7 +696,7 @@ fn copy_resolves_only_the_live_code_at_the_click_time_and_never_logs_it() {
         Some("ABCD-1234")
     );
     assert_eq!(model.copy_code(&click, now + Duration::from_secs(2)), None);
-    model.receive(&challenge, unexpected);
+    model.receive(&challenge, now, unexpected);
     assert_row(
         &model,
         now + Duration::from_secs(2),
@@ -673,12 +727,12 @@ fn a_new_github_attempt_has_its_own_deadline_but_old_copy_clicks_do_not_follow_i
             received_at,
         )
     };
-    model.receive(&challenge("ABCD-1234", now), unexpected);
+    model.receive(&challenge("ABCD-1234", now), now, unexpected);
     let old_copy = action(&model, now, provider, ActionKind::CopyCode);
     let later = now + Duration::from_secs(3);
-    model.receive(&github(CURRENT, GITHUB_OUT), unexpected);
-    model.receive(&github(CURRENT, GitHubView::Requesting), unexpected);
-    model.receive(&challenge("ABCD-5678", later), unexpected);
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
+    model.receive(&github(CURRENT, GitHubView::Requesting), now, unexpected);
+    model.receive(&challenge("ABCD-5678", later), now, unexpected);
     assert_eq!(model.copy_code(&old_copy, later), None);
     let copy = action(&model, later, provider, ActionKind::CopyCode);
     assert_eq!(
@@ -686,7 +740,7 @@ fn a_new_github_attempt_has_its_own_deadline_but_old_copy_clicks_do_not_follow_i
         Some("ABCD-5678")
     );
     model.set_session(Some(CURRENT + 1));
-    model.receive(&challenge("ABCD-5678", later), unexpected);
+    model.receive(&challenge("ABCD-5678", later), now, unexpected);
     assert_eq!(model.copy_code(&copy, later), None);
     assert_eq!(model.device_code(later), None);
 }
@@ -707,6 +761,7 @@ fn the_first_challenge_does_not_gain_time_while_waiting_in_the_ui_queue() {
             },
             received_at,
         ),
+        processed_at,
         unexpected,
     );
     assert_eq!(model.device_challenge(processed_at), None);
@@ -718,14 +773,14 @@ fn destructive_controls_expire_on_close_and_do_not_cross_sessions() {
     let now = Instant::now();
     let provider = Provider::ChatGptPlan;
     let mut model = opened();
-    model.receive(&account(CURRENT, CHAT_READY), unexpected);
+    model.receive(&account(CURRENT, CHAT_READY), now, unexpected);
     let before_close = action(&model, now, provider, ActionKind::Disconnect);
     model.close();
     model.open(unexpected);
     assert!(!model.disconnect_confirmed(&before_close, unexpected));
     let before_reconnect = action(&model, now, provider, ActionKind::Disconnect);
     model.set_session(Some(CURRENT + 1));
-    model.receive(&account(CURRENT + 1, CHAT_READY), unexpected);
+    model.receive(&account(CURRENT + 1, CHAT_READY), now, unexpected);
     assert!(!model.disconnect_confirmed(&before_reconnect, unexpected));
     assert_row(
         &model,
@@ -734,4 +789,230 @@ fn destructive_controls_expire_on_close_and_do_not_cross_sessions() {
         Status::Connected,
         &[ActionKind::Disconnect],
     );
+}
+
+const PLAN: KeyStageId = KeyStageId([17; 16]);
+
+fn pasted() -> zeroize::Zeroizing<String> {
+    zeroize::Zeroizing::new(format!("sk-ant-api{}", "x".repeat(90)))
+}
+
+fn key_reply(generation: u64, reply: ControlToShell) -> LinkEvent {
+    LinkEvent::KeyStage { generation, reply }
+}
+
+fn planned(request: u64) -> ControlToShell {
+    ControlToShell::AnthropicKeyStage {
+        request,
+        result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+    }
+}
+
+fn pasting(now: Instant, key: KeyView) -> Connections {
+    let mut model = opened();
+    model.admit_key_paste();
+    model.receive(&claude(CURRENT, CLAUDE_OUT, key), now, unexpected);
+    model
+}
+
+fn recorded(sent: &mut Vec<ControlToBrain>) -> impl FnOnce(ControlToBrain) -> bool + '_ {
+    |op| {
+        sent.push(op);
+        true
+    }
+}
+
+#[test]
+fn paste_is_offered_only_when_admitted_and_the_key_can_take_one() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_row(&model, now, provider, Status::Empty, &[]);
+    model.admit_key_paste();
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Empty,
+        &[ActionKind::PasteKey],
+    );
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::UnsupportedPlatform),
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Failed,
+        &[ActionKind::Disconnect],
+    );
+
+    let model = pasting(now, KeyView::Ready);
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Connected,
+        &[
+            ActionKind::PasteKey,
+            ActionKind::Check,
+            ActionKind::Disconnect,
+        ],
+    );
+}
+
+#[test]
+fn only_the_current_paste_action_starts_a_read() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = pasting(now, KeyView::Ready);
+    let check = action(&model, now, provider, ActionKind::Check);
+    assert!(model.paste(&check, now).is_none(), "a Check is not a Paste");
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    model.close();
+    model.open(unexpected);
+    assert!(model.paste(&paste, now).is_none(), "a closed visit's Paste");
+    let paste = action(&model, now, provider, ActionKind::PasteKey);
+    let read = model.paste(&paste, now).expect("the current Paste");
+    assert_eq!(read.attempt().session, CURRENT);
+    assert_eq!(read.attempt().deadline, now + Duration::from_secs(30));
+    assert!(model.paste(&paste, now).is_none(), "one read per press");
+    assert_row(&model, now, provider, Status::Checking, &[]);
+}
+
+#[test]
+fn a_paste_reads_asks_writes_and_saves_through_the_model() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = pasting(now, KeyView::Missing);
+    let read = model
+        .paste(&action(&model, now, provider, ActionKind::PasteKey), now)
+        .expect("the current Paste");
+    let mut sent = Vec::new();
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), now, recorded(&mut sent));
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(
+            ConnectionOp::BeginAnthropicKeyStage {
+                request: 1,
+                len: 100
+            }
+        )]
+    );
+    model.receive(&key_reply(CURRENT - 1, planned(1)), now, unexpected);
+    assert!(
+        model.take_key_write().is_none(),
+        "a replaced session's plan"
+    );
+    model.receive(&key_reply(CURRENT, planned(1)), now, unexpected);
+    let job = model.take_key_write().expect("the plan's write");
+    assert!(model.take_key_write().is_none(), "taken once");
+    assert_row(&model, now, provider, Status::Checking, &[]);
+
+    sent.clear();
+    model.key_written(&job.simulate_write(now), now, recorded(&mut sent));
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(
+            ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+        )]
+    );
+    model.receive(
+        &key_reply(
+            CURRENT,
+            ControlToShell::AnthropicKeyStageDone {
+                plan: PLAN,
+                result: Ok(()),
+            },
+        ),
+        now,
+        unexpected,
+    );
+    assert!(!model.expire_key(now + Duration::from_secs(30)), "settled");
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Connected,
+        &[
+            ActionKind::PasteKey,
+            ActionKind::Check,
+            ActionKind::Disconnect,
+        ],
+    );
+}
+
+#[test]
+fn a_paste_expires_at_its_deadline_with_any_untaken_write() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = pasting(now, KeyView::Missing);
+    let read = model
+        .paste(&action(&model, now, provider, ActionKind::PasteKey), now)
+        .expect("the current Paste");
+    let deadline = read.attempt().deadline;
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), now, |_| true);
+    model.receive(&key_reply(CURRENT, planned(1)), now, unexpected);
+    assert!(
+        !model.expire_key(
+            deadline
+                .checked_sub(Duration::from_nanos(1))
+                .expect("just before the deadline")
+        )
+    );
+    assert_row(&model, now, provider, Status::Checking, &[]);
+    assert!(model.expire_key(deadline));
+    assert!(
+        model.take_key_write().is_none(),
+        "an expired plan writes nothing"
+    );
+    assert!(!model.expire_key(deadline), "expires once");
+    assert_row(
+        &model,
+        deadline,
+        provider,
+        Status::Failed,
+        &[ActionKind::PasteKey],
+    );
+
+    let read = model
+        .paste(
+            &action(&model, deadline, provider, ActionKind::PasteKey),
+            deadline,
+        )
+        .expect("a new Paste");
+    let late = read.attempt().deadline;
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), deadline, |_| true);
+    model.receive(&key_reply(CURRENT, planned(2)), deadline, unexpected);
+    let job = model.take_key_write().expect("the plan's write");
+    model.key_written(&job.simulate_write(deadline), deadline, |_| true);
+    model.receive(
+        &key_reply(
+            CURRENT - 1,
+            ControlToShell::AnthropicKeyStageDone {
+                plan: PLAN,
+                result: Ok(()),
+            },
+        ),
+        deadline,
+        unexpected,
+    );
+    assert!(
+        model.expire_key(late),
+        "a replaced session's reply settles nothing"
+    );
+    assert_row(&model, late, provider, Status::Failed, &[ActionKind::Check]);
 }

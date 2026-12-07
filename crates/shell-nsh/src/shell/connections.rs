@@ -5,8 +5,10 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{RepoName, UserCode};
 use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row};
+use kumochi_shell_core::key_paste::{Attempt, ClipboardAttempt, KeyWriteJob, KeyWriteResult};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 
 use super::{Next, Owed, Shell};
 use crate::platform::erase::Page;
@@ -46,6 +48,24 @@ pub(crate) enum Input {
     Leave(Visit),
     Press(Visit, Action),
     ConfirmDisconnect(Visit, Action),
+}
+
+/// A paste's one clipboard read, for the app to capture and run off the UI thread.
+pub(crate) struct ReadKey(pub(crate) ClipboardAttempt);
+
+impl std::fmt::Debug for ReadKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReadKey")
+    }
+}
+
+/// The brain's plan for a paste, for the app to write off the UI thread. Holds the key.
+pub(crate) struct WriteKey(pub(crate) KeyWriteJob);
+
+impl std::fmt::Debug for WriteKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WriteKey")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,11 +153,34 @@ impl Shell {
                 | LinkEvent::GitHub { .. }
                 | LinkEvent::GitHubError { .. }
         ) {
-            mounted.model.receive(event, |message| {
+            mounted.model.receive(event, Instant::now(), |message| {
                 session.is_some_and(|s| self.link.send_control(s, message))
             });
             mounted.dirty = true;
+            if let Some(job) = mounted.model.take_key_write() {
+                self.owed.push(Owed::Next(Next::WriteKey(WriteKey(job))));
+            }
         }
+    }
+
+    /// The paste's clipboard read returned from the blocking pool.
+    pub(super) fn key_clipboard(&mut self, at: Attempt, result: KeyClipboardResult, now: Instant) {
+        let session = self.session.as_ref().filter(|s| s.open());
+        self.connections
+            .model
+            .key_clipboard_read(at, result, now, |message| {
+                session.is_some_and(|s| self.link.send_control(s, message))
+            });
+        self.connections.dirty = true;
+    }
+
+    /// The paste's staged write returned from the blocking pool.
+    pub(super) fn key_written(&mut self, result: &KeyWriteResult, now: Instant) {
+        let session = self.session.as_ref().filter(|s| s.open());
+        self.connections.model.key_written(result, now, |message| {
+            session.is_some_and(|s| self.link.send_control(s, message))
+        });
+        self.connections.dirty = true;
     }
 
     pub(super) fn connections_input(&mut self, host: Host, input: Input, now: Instant) {
@@ -181,6 +224,13 @@ impl Shell {
                                 })));
                         }
                     }
+                    ActionKind::PasteKey => {
+                        if let Some(read) = model.paste(&action, now) {
+                            let deadline = read.attempt().deadline;
+                            self.owed.push(Owed::Next(Next::ReadKey(ReadKey(read))));
+                            self.owed.push(Owed::Next(Next::Wake(deadline)));
+                        }
+                    }
                     ActionKind::Disconnect => {}
                 }
             }
@@ -212,6 +262,7 @@ impl Shell {
                 .filter(|s| s.open())
                 .map(Session::generation),
         );
+        mounted.dirty |= mounted.model.expire_key(now);
         let expired = mounted
             .last
             .challenge

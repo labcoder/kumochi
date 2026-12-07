@@ -5,9 +5,12 @@ use std::time::{Duration, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
-    ControlToBrain, ErrorKey, GitHubLogin, GitHubOp, GitHubView, Incarnation, RepoName, UserCode,
+    ClaudeCodeView, ConnectionOp, ConnectionsView, ControlToBrain, ControlToShell, ErrorKey,
+    GitHubLogin, GitHubOp, GitHubView, Incarnation, KeyStageId, KeyStagePlan, KeyView, RepoName,
+    UserCode,
 };
 use kumochi_scene::text::Bounded;
+use kumochi_shell_core::connections::{Connections, Provider, Status};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
@@ -22,7 +25,10 @@ use nsh_core::{
     PressEvent, Size,
 };
 
-use super::{ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Session, Shell, Visit};
+use super::{
+    ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, ReadKey, Session, Shell, Visit,
+    WriteKey,
+};
 use crate::platform::app::app_capabilities;
 use crate::platform::erase::{self, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
@@ -477,4 +483,182 @@ fn welcome_connections_cannot_confirm_disconnect_even_with_a_current_action() {
         controls.try_recv(),
         Ok(ControlToBrain::GitHub(GitHubOp::RefreshRepos))
     );
+}
+
+const PLAN: KeyStageId = KeyStageId([17; 16]);
+const MARKER: &str = "sk-ant-api-SENTINEL";
+
+fn key_row(view: KeyView) -> LinkEvent {
+    LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic: view,
+            anthropic_revision: None,
+            claude_code: ClaudeCodeView::NotFound,
+        },
+    }
+}
+
+fn paste_kinds(model: &Connections, now: Instant) -> Vec<ActionKind> {
+    model.rows(now)[2]
+        .actions
+        .iter()
+        .map(kumochi_shell_core::connections::Action::kind)
+        .collect()
+}
+
+/// The marker key, as the pasteboard would give it: 100 bytes.
+fn marked() -> String {
+    format!("{MARKER}{}", "x".repeat(100 - MARKER.len()))
+}
+
+fn assert_unmarked(debug: &str) {
+    assert!(!debug.contains(MARKER), "{debug}");
+    assert!(
+        !debug.contains(&format!("{:?}", MARKER.as_bytes())),
+        "{debug}"
+    );
+    assert!(
+        !debug.contains(&format!("{:?}", marked().as_bytes())),
+        "{debug}"
+    );
+}
+
+#[test]
+fn only_the_mac_acceptance_build_offers_paste_by_default() {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.open(|_| false);
+    model.receive(&key_row(KeyView::Missing), now, |_| false);
+    let acceptance = cfg!(all(
+        feature = "first-light",
+        feature = "key-paste-acceptance"
+    ));
+    assert_eq!(
+        paste_kinds(&model, now),
+        if acceptance {
+            vec![ActionKind::PasteKey]
+        } else {
+            vec![]
+        }
+    );
+}
+
+#[test]
+fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.connections.model.admit_key_paste();
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.open_settings(None);
+    shell.apply(key_row(KeyView::Missing));
+    let now = Instant::now();
+    let host = Host::App(shell.window);
+    let visit = Visit::default();
+    shell.connections_input(host, Input::Enter(visit.clone()), now);
+    let paste = shell.connections.model.rows(now)[2]
+        .actions
+        .iter()
+        .find(|action| action.kind() == ActionKind::PasteKey)
+        .expect("the admitted Paste")
+        .clone();
+    shell.owed.clear();
+    shell.connections_input(host, Input::Press(visit.clone(), paste.clone()), now);
+    let owed = std::mem::take(&mut shell.owed);
+    let debug = format!("{owed:?}");
+    let [
+        Owed::Next(Next::ReadKey(ReadKey(read))),
+        Owed::Next(Next::Wake(deadline)),
+    ] = <[Owed; 2]>::try_from(owed).expect("a read and its wake")
+    else {
+        panic!("expected ReadKey then Wake, got {debug}");
+    };
+    assert_eq!(deadline, now + Duration::from_secs(30));
+    assert_eq!(read.attempt().deadline, deadline);
+    shell.connections_input(host, Input::Press(visit, paste), now);
+    assert!(shell.owed.is_empty(), "one read per press");
+
+    let pasted = NativeEvent::KeyClipboard(read.attempt(), Ok(marked().into()));
+    assert_eq!(format!("{pasted:?}"), "KeyClipboard");
+    assert_unmarked(&format!("{pasted:?}"));
+    shell.native(pasted, now);
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::Connection(
+            ConnectionOp::BeginAnthropicKeyStage {
+                request: 1,
+                len: 100
+            }
+        ))
+    );
+    assert!(controls.is_empty());
+
+    shell.owed.clear();
+    shell.apply(LinkEvent::KeyStage {
+        generation: 1,
+        reply: ControlToShell::AnthropicKeyStage {
+            request: 1,
+            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
+        },
+    });
+    let debug = format!("{:?}", shell.owed);
+    assert_unmarked(&debug);
+    let job = shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::WriteKey(WriteKey(job))) => Some(job),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the plan owes a write: {debug}"));
+    assert!(debug.contains("WriteKey"), "{debug}");
+
+    let written = NativeEvent::KeyWritten(job.simulate_write(now));
+    assert_eq!(format!("{written:?}"), "KeyWritten");
+    shell.native(written, now);
+    assert_eq!(
+        controls.try_recv(),
+        Ok(ControlToBrain::Connection(
+            ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+        ))
+    );
+    assert!(controls.is_empty());
+}
+
+#[test]
+fn settle_expires_a_paste_at_its_deadline() {
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let mut shell = Shell::new(link);
+    shell.connections.model.admit_key_paste();
+    shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    shell.open_settings(None);
+    shell.apply(key_row(KeyView::Missing));
+    let now = Instant::now();
+    let host = Host::App(shell.window);
+    let visit = Visit::default();
+    shell.connections_input(host, Input::Enter(visit.clone()), now);
+    let paste = shell.connections.model.rows(now)[2].actions[0].clone();
+    assert_eq!(paste.kind(), ActionKind::PasteKey);
+    shell.connections_input(host, Input::Press(visit, paste), now);
+    let deadline = now + Duration::from_secs(30);
+    shell.connections_settle(
+        deadline
+            .checked_sub(Duration::from_nanos(1))
+            .expect("just before the deadline"),
+    );
+    assert_eq!(shell.connections.last.rows[2].status, Status::Checking);
+    shell.connections_settle(deadline);
+    let row = &shell.connections.last.rows[2];
+    assert_eq!(
+        (row.provider, row.status),
+        (Provider::ClaudeKey, Status::Failed)
+    );
+    assert_eq!(
+        paste_kinds(&shell.connections.model, deadline),
+        [ActionKind::PasteKey]
+    );
+    assert!(controls.is_empty(), "an expired read sends nothing");
 }

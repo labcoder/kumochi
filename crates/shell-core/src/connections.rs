@@ -11,8 +11,11 @@ use kumochi_protocol::message::{
 use crate::accounts::Accounts;
 use crate::claude_accounts::ClaudeAccounts;
 use crate::github_connections::GitHubConnections;
-use crate::key_paste::{KeyPaste, Removal, RemovalConfirmation};
+use crate::key_paste::{
+    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, Removal, RemovalConfirmation,
+};
 use crate::link::LinkEvent;
+use crate::platform::clipboard::{KeyClipboardResult, key_paste_admitted};
 use crate::strings::Text;
 
 /// The connections supported as engines or integrations in this build.
@@ -76,6 +79,7 @@ impl Status {
 /// What the control says. Disconnect is only dispatched after user confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
+    PasteKey,
     Check,
     Disconnect,
     CopyCode,
@@ -85,6 +89,7 @@ impl ActionKind {
     /// The localized control label.
     pub const fn text(self) -> Text {
         match self {
+            Self::PasteKey => Text::AnthropicPaste,
             Self::Check => Text::ConnectionCheck,
             Self::Disconnect => Text::ConnectionDisconnect,
             Self::CopyCode => Text::GitHubCopyCode,
@@ -135,6 +140,15 @@ enum Intent {
     GitHub(GitHubOp),
 }
 
+/// Whether this build offers the key row's Paste; see [`key_paste_admitted`].
+struct PasteAdmission(bool);
+
+impl Default for PasteAdmission {
+    fn default() -> Self {
+        Self(key_paste_admitted())
+    }
+}
+
 /// The section's account projections and visit lifecycle. No network, credential or clipboard I/O.
 #[derive(Default)]
 pub struct Connections {
@@ -144,6 +158,9 @@ pub struct Connections {
     chatgpt: Accounts,
     claude: ClaudeAccounts,
     key: KeyPaste,
+    paste: PasteAdmission,
+    /// The brain's plan, admitted for the shell to write off the UI thread.
+    key_write: Option<KeyWriteJob>,
     github: GitHubConnections,
 }
 
@@ -161,6 +178,7 @@ impl Connections {
         self.chatgpt.disconnected();
         self.claude.disconnected();
         self.key.disconnected();
+        self.key_write = None;
         if let Some(generation) = current {
             self.github.connected(generation);
         }
@@ -183,7 +201,12 @@ impl Connections {
     }
 
     /// Accept ordered link events, ignoring answers from a replaced session.
-    pub fn receive(&mut self, event: &LinkEvent, send: impl FnOnce(ControlToBrain) -> bool) {
+    pub fn receive(
+        &mut self,
+        event: &LinkEvent,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
         match event {
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
@@ -213,6 +236,12 @@ impl Connections {
                 match reply {
                     ControlToShell::AnthropicKeyRemoved { .. } => self.key.removed(reply),
                     ControlToShell::AnthropicKeyReconciled { .. } => self.key.reconciled(reply),
+                    ControlToShell::AnthropicKeyStage { .. } => {
+                        self.key_write = self.key.planned(*generation, reply, now);
+                    }
+                    ControlToShell::AnthropicKeyStageDone { .. } => {
+                        self.key.done(*generation, reply, now);
+                    }
                     _ => return,
                 }
                 self.invalidate(Provider::ClaudeKey);
@@ -251,6 +280,7 @@ impl Connections {
         Provider::ALL.map(|provider| {
             let (status, needs_you) = self.status(provider, now);
             let actions = [
+                ActionKind::PasteKey,
                 ActionKind::Check,
                 ActionKind::Disconnect,
                 ActionKind::CopyCode,
@@ -260,6 +290,7 @@ impl Connections {
                 ActionKind::CopyCode => {
                     provider == Provider::GitHub && self.device_code(now).is_some()
                 }
+                ActionKind::PasteKey => provider == Provider::ClaudeKey && self.pastes(),
                 _ => self.intent(provider, *kind).is_some(),
             })
             .filter(|_| self.open)
@@ -319,6 +350,60 @@ impl Connections {
         }
     }
 
+    /// Start the current Paste's one read, for the shell to capture and run off the UI thread.
+    pub fn paste(&mut self, action: &Action, now: Instant) -> Option<ClipboardAttempt> {
+        if action.kind != ActionKind::PasteKey || !self.current(action) || !self.pastes() {
+            return None;
+        }
+        let read = self.key.start_read(self.session?, now)?;
+        self.invalidate(Provider::ClaudeKey);
+        Some(read)
+    }
+
+    /// The paste's clipboard text, or why there is none; a stale attempt's is ignored.
+    pub fn key_clipboard_read(
+        &mut self,
+        at: Attempt,
+        result: KeyClipboardResult,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
+        self.key
+            .clipboard_read(at, result, now, |op| send(ControlToBrain::Connection(op)));
+        self.invalidate(Provider::ClaudeKey);
+    }
+
+    /// The write the brain's plan admitted, once.
+    pub fn take_key_write(&mut self) -> Option<KeyWriteJob> {
+        self.key_write.take()
+    }
+
+    /// The staged write returned; only the current plan's success sends Staged.
+    pub fn key_written(
+        &mut self,
+        result: &KeyWriteResult,
+        now: Instant,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) {
+        self.key
+            .written(result, now, |op| send(ControlToBrain::Connection(op)));
+        self.invalidate(Provider::ClaudeKey);
+    }
+
+    /// End the paste in flight at its deadline, with any write not yet taken.
+    pub fn expire_key(&mut self, now: Instant) -> bool {
+        if !self
+            .key
+            .attempt()
+            .is_some_and(|at| self.key.expire(at, now))
+        {
+            return false;
+        }
+        self.key_write = None;
+        self.invalidate(Provider::ClaudeKey);
+        true
+    }
+
     /// Dispatch the current Check. A refused send consumes the control too.
     pub fn check(&mut self, action: &Action, send: impl FnOnce(ControlToBrain) -> bool) -> bool {
         self.activate(action, ActionKind::Check, send)
@@ -372,6 +457,16 @@ impl Connections {
                 queued
             }
         }
+    }
+
+    fn pastes(&self) -> bool {
+        self.paste.0 && self.key.can_paste()
+    }
+
+    /// Offer Paste in a test whatever the build's gate says.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn admit_key_paste(&mut self) {
+        self.paste.0 = true;
     }
 
     fn current(&self, action: &Action) -> bool {
