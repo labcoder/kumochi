@@ -27,7 +27,8 @@ use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
 };
 use nsh_core::element::desktop::{
-    WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
+    WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode,
+    set_quit_request_options, window,
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
@@ -256,8 +257,7 @@ impl Component for EmptyApp {
         };
         let close = asker(&owner);
         let (show, raise_app) = app_shower(root, natives.clone(), settings, asker(&owner));
-        on_quit_request(asker(&owner));
-        set_quit_mode(QuitMode::Explicit);
+        hear_quits(asker(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
             spawn(async move {
@@ -703,8 +703,8 @@ fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
 
 /// Asks the one quit. The first ask retires the drawing host at once, waits for the link's quit on
 /// the blocking pool, since it can take 13 s and quit hooks get 200 ms, then for the host's proof
-/// until `RETIRE_DEADLINE` from the ask, then for the binding's retire, then calls `quit()`, once,
-/// in a task `root` owns.
+/// until `RETIRE_DEADLINE` from the ask, then for the binding's retire and the backend's release,
+/// then calls `quit()`, once, in a task `root` owns.
 fn ask_quit(
     owner: &Quit,
     root: Owner,
@@ -753,6 +753,7 @@ fn leave(
                     before(pin!(proved.recv()), timer_until(asked + RETIRE_DEADLINE)).await;
             }
             retire(&natives, cleanups).await;
+            let _released = blocking(Os::release).await;
             if restart {
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
@@ -761,6 +762,14 @@ fn leave(
             quit();
         })
     });
+}
+
+/// Sends every quit request to `ask`, the one quit: the app's own, and those the backend asks of
+/// the system, so a logout quits as the tray's Quit does.
+pub(crate) fn hear_quits(ask: impl Fn() + 'static) {
+    on_quit_request(ask);
+    set_quit_mode(QuitMode::Explicit);
+    set_quit_request_options(Os::quit_requests());
 }
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the

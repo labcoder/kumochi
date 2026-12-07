@@ -1159,6 +1159,8 @@ fn a_link_that_doesnt_relaunch_ends_on_a_refused_first_touch_with_its_kind() {
         1,
         "no Retry wait, no relaunch"
     );
+    assert!(!link.retries(), "nothing offers Retry for it");
+    assert!(!link.retry(), "and no attempt is asked");
     assert_eq!(link.quit_end(), QuitEnding::Ended(None));
     let script = child.script();
     assert_eq!(

@@ -1158,7 +1158,8 @@ pub struct LinkHandle {
 
 #[derive(Clone, Debug)]
 struct LinkWorker {
-    retry: Sender<()>,
+    /// Asks another attempt after `Failed`; none on a link that ends on its first failure.
+    retry: Option<Sender<()>>,
     /// Closes when the link thread ends.
     done: Receiver<()>,
 }
@@ -1475,8 +1476,8 @@ impl LinkHandle {
         self.shared.spawn.quit();
         self.shared.microphone.cancel_current();
         // Wakes a link waiting for Retry, so it sees Quit and ends.
-        if let Some(worker) = &self.worker {
-            let _woken = worker.retry.try_send(());
+        if let Some(retry) = self.retry_sender() {
+            let _woken = retry.try_send(());
         }
         first
     }
@@ -1592,12 +1593,23 @@ impl LinkHandle {
         self.shared.deletes().retain(|held| held.thread != thread);
     }
 
+    /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
+    /// with no worker, and for first light's, which ends on its first failure.
+    #[must_use]
+    pub fn retries(&self) -> bool {
+        self.retry_sender().is_some()
+    }
+
+    fn retry_sender(&self) -> Option<&Sender<()>> {
+        self.worker.as_ref()?.retry.as_ref()
+    }
+
     /// Requests another attempt after `Failed`, or returns false if there is no retry listener.
     pub fn retry(&self) -> bool {
-        let Some(worker) = &self.worker else {
+        let Some(retry) = self.retry_sender() else {
             return false;
         };
-        match worker.retry.try_send(()) {
+        match retry.try_send(()) {
             Ok(()) => true,
             Err(error) => {
                 tracing::debug!("a retry is already pending");
@@ -1906,10 +1918,22 @@ impl LinkHandle {
         let (_alive, done) = async_channel::bounded(1);
         Self {
             shared: Arc::new(Shared::default()),
-            worker: Some(LinkWorker { retry, done }),
+            worker: Some(LinkWorker {
+                retry: Some(retry),
+                done,
+            }),
             recording: None,
             control_recording: None,
         }
+    }
+
+    /// [`LinkHandle::detached`] on a link that ends on its first failure, as first light's.
+    pub fn detached_without_retry() -> Self {
+        let mut link = Self::detached();
+        if let Some(worker) = &mut link.worker {
+            worker.retry = None;
+        }
+        link
     }
 
     /// Marks the restart an erase decides, as the link thread does before it reports one.
@@ -2175,7 +2199,11 @@ fn start(link: Link, events: Sender<LinkEvent>) -> (LinkHandle, LinkStart) {
     link.shared.audio.get_or_init(|| link.audio);
     let handle = LinkHandle {
         shared: Arc::clone(&link.shared),
-        worker: Some(LinkWorker { retry, done }),
+        worker: Some(LinkWorker {
+            // Only a link that relaunches waits for Retry.
+            retry: (link.relaunch == Relaunch::Ordinary).then_some(retry),
+            done,
+        }),
         #[cfg(any(test, feature = "test-support"))]
         recording: None,
         #[cfg(any(test, feature = "test-support"))]

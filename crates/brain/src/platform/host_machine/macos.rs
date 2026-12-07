@@ -150,7 +150,6 @@ pub(in crate::platform::host_machine) fn publish(
         create_private_file(root, &stage).map_err(|_| io::ErrorKind::PermissionDenied)?;
     let published = file
         .write_all(bytes)
-        .and_then(|()| file.sync_all())
         .map_err(|_| Untrusted::Io)
         .and_then(|()| {
             let target = folder.join(ANCHOR);

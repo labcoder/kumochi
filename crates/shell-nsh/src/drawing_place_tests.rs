@@ -49,14 +49,10 @@ impl Rig {
         self.driver().stage(opened);
     }
 
-    /// A's first step, a rectangle with no entrance so each change is one frame, committed and
-    /// prepared, then settled.
+    /// A's first step, a still rectangle, committed and prepared, then settled.
     fn commit(&mut self) {
-        let still = step(
-            r#"{"step":{"id":"a","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"none"}}]}}"#,
-        );
         self.frame(1, begin(A), 10);
-        self.frame(1, commit_frame(A, 0, still), 20);
+        self.frame(1, commit_frame(A, 0, still("a")), 20);
         self.work();
         self.driver().settle();
     }
