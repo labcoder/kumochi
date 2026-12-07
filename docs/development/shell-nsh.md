@@ -601,12 +601,13 @@ flowchart LR
   and asks for another only while the drawing moves and the painter is open; a barrier's report asks
   after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
   Any other data frame credits its bytes only on its own connection.
-- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
-  anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
+- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped`, `Excluded` and the
+  current anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
   machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
   drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
-  host opens with no lease until the drawing slot is bound to it (OSC-1378).
+  host opens under the capture lease in force, which binds it to the drawing slot
+  ([capture exclusion](#capture-exclusion)).
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
@@ -666,8 +667,8 @@ flowchart LR
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
-    admits no screen hold.
+  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
+    this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
   `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
@@ -1164,7 +1165,9 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on a `secondary` chip. A table draws only hairlines under its rows,
+level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on the `code` chip with four points of room each side, a lavender tint.
+On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
+blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
 on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
 a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
@@ -1361,7 +1364,7 @@ main window the binding adopted, which its placements show), its hit proxy, the 
 and the pop-out (the normal conversation window, in `Slot::Threads`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
-receipt. Every other slot answers that it has no window.
+receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
@@ -1388,6 +1391,35 @@ receipt. Every other slot answers that it has no window.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
+
+The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
+snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
+restore goes to the stage as the painter's request. Each receipt answers only the ask its own
+request was sent for, so a stale `Excluded` never answers a later lease; a send the painter
+refuses, with one of its kind still out, fails the ask at once. The host opens covered under the
+lease in force, and that open binds the slot, so the lease isn't granted again until the stage
+confirms the host's cover. An open that fails revokes only the lease it was asked under, and a
+host proved gone, by its retire or by a stage that destroyed it as it stopped, frees its slot
+with nothing to restore. A host the stage left behind holds its slot as debt until it is proved
+gone. Each pump turn ends with that exchange (`Shell::exclusion_turn`), after the drawing's
+settle.
+
+```mermaid
+sequenceDiagram
+    participant C as Capture (lease)
+    participant S as Shell::exclusion_turn
+    participant D as Drawings
+    participant R as Stage
+    C->>S: Route::Drawing(Snapshot)
+    S->>D: unproved()
+    D-->>C: Read(host)
+    C->>S: Route::Drawing(Exclude)
+    S->>D: cover(ask, host, lease)
+    D->>R: Exclude { request }
+    R-->>D: Excluded { request, ok }
+    D-->>S: Bound::Answered(ask, Done)
+    S->>C: drawing_answered: Granted
+```
 
 Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
 refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
