@@ -19,6 +19,9 @@ use super::*;
 use crate::platform::backstop::Limit;
 use crate::ui::theme::Backdrop;
 
+#[path = "shell/chat/compose_tests.rs"]
+mod compose;
+
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
 /// Half the brain's 512 KiB data window.
@@ -687,6 +690,8 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
+            Owed::Next(Next::Compose(_)) => "compose".to_owned(),
+            Owed::Next(Next::Composer(_)) => "composer".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
         })
@@ -1897,8 +1902,9 @@ fn only_a_dismissal_gives_the_foreground_back() {
 }
 
 #[test]
-fn escape_dismisses_the_panel_while_a_read_only_answer_is_streaming() {
-    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+fn escape_stops_a_streaming_answer_before_it_dismisses_the_panel() {
+    let (link, stops) = recording();
+    let (mut shell, _) = placed(link, Instant::now());
     let _ = shell.apply(LinkEvent::Connected(session(1)));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     open(&mut shell);
@@ -1914,8 +1920,17 @@ fn escape_dismisses_the_panel_while_a_read_only_answer_is_streaming() {
     assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
     assert_eq!(
         typed(&mut shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert!(matches!(
+        controls(&stops).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Escape(1)]),
         ["Hide { opening: 1, restore: true }"]
     );
+    assert_eq!(controls(&stops), []);
 }
 
 #[test]

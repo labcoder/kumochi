@@ -1,6 +1,11 @@
-use kumochi_protocol::message::{DataToBrain, Incarnation, ThreadId};
+use kumochi_protocol::message::{
+    AudioSession, DataToBrain, Incarnation, Phase, RunId, ThreadId, WorkingTask,
+};
 
-use super::{Admission, Hide, Notice, Submission, Typing, admit, notice, restore, submit};
+use super::{
+    Admission, Decision, Hide, Notice, Submission, Typing, admit, decide, notice, restore, settle,
+    submit,
+};
 use crate::link::{LinkHandle, Session};
 use crate::runs::{Refused, Runs};
 use crate::strings::{Strings, Text};
@@ -141,4 +146,167 @@ fn recovery_fills_an_empty_draft_without_overwriting_new_input() {
     for draft in ["newer draft", " "] {
         assert_eq!(restore(draft, "older failed turn".into()), None);
     }
+}
+
+/// Kumo's chat on pair 1 while task 8's run 2 works.
+fn kumo_while_a_task_works() -> (Runs, WorkingTask) {
+    let mut runs = Runs::default();
+    runs.connected(1);
+    runs.settings(ThreadId(1));
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    (runs, working)
+}
+
+#[test]
+fn a_send_decides_from_the_pair_the_draft_and_the_working_task() {
+    let mut runs = Runs::default();
+    runs.connected(1);
+    assert!(matches!(
+        decide(&runs, Admission::Proceed, "hello"),
+        Decision::Refused(Text::TurnOffline)
+    ));
+    runs.settings(ThreadId(1));
+    assert!(matches!(
+        decide(&runs, Admission::Proceed, "hello"),
+        Decision::Now
+    ));
+    for blank in ["", " \n\t"] {
+        assert!(matches!(
+            decide(&runs, Admission::Proceed, blank),
+            Decision::Ignore
+        ));
+        assert!(matches!(
+            decide(&runs, Admission::Wait, blank),
+            Decision::Ignore
+        ));
+    }
+    assert!(matches!(
+        decide(&runs, Admission::Ignore, "hello"),
+        Decision::Ignore
+    ));
+    assert!(matches!(
+        decide(&runs, Admission::Wait, "hello"),
+        Decision::Wait
+    ));
+    assert!(matches!(
+        decide(&runs, Admission::Refused(Text::TurnBusy), "hello"),
+        Decision::Refused(Text::TurnBusy)
+    ));
+    let too_long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
+    assert!(matches!(
+        decide(&runs, Admission::Wait, &too_long),
+        Decision::Refused(Text::TurnTooLong)
+    ));
+
+    let (runs, working) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "stop it") else {
+        panic!("a send from Kumo's chat while a task works asks first");
+    };
+    assert_eq!(offer.working(), working);
+    assert!(matches!(
+        decide(&runs, Admission::Wait, "stop it"),
+        Decision::Wait
+    ));
+}
+
+#[test]
+fn the_question_closes_with_nothing_stopped_when_the_task_ends_first() {
+    let (link, sent) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let (mut runs, working) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, admit(&link, Some(&session)), "my words") else {
+        panic!("asks first");
+    };
+    assert!(runs.replacement_stands(&offer));
+    runs.apply_state(working.run, working.thread, Phase::Done, None);
+    assert!(!runs.replacement_stands(&offer), "the task finished");
+    assert_eq!(
+        runs.confirm_task_replacement(offer, "my words", AudioSession::Legacy, |turn| {
+            link.send_data(&session, turn)
+        }),
+        Err(Refused::Busy),
+    );
+    assert_eq!(sent.try_recv(), Err(async_channel::TryRecvError::Empty));
+    assert!(matches!(
+        decide(&runs, admit(&link, Some(&session)), "my words"),
+        Decision::Now
+    ));
+}
+
+#[test]
+fn the_question_closes_when_its_target_or_pair_changes() {
+    let (mut runs, _) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "words") else {
+        panic!("asks first");
+    };
+    assert!(runs.select_thread(Some(ThreadId(9))));
+    assert!(!runs.replacement_stands(&offer), "another target");
+    runs.back_to_kumo();
+    assert!(!runs.replacement_stands(&offer), "a new selection");
+
+    let (mut runs, _) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "words") else {
+        panic!("asks first");
+    };
+    runs.disconnected();
+    assert!(!runs.replacement_stands(&offer), "the pair dropped");
+
+    let (mut runs, working) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "words") else {
+        panic!("asks first");
+    };
+    runs.apply_state(RunId(3), working.thread, Phase::Thinking, None);
+    assert!(
+        !runs.replacement_stands(&offer),
+        "a different run of the task works now"
+    );
+}
+
+#[test]
+fn the_answer_sends_only_the_words_asked_about_and_stops_only_the_task_named() {
+    let (link, sent) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let (mut runs, working) = kumo_while_a_task_works();
+    let Decision::Ask(offer) = decide(&runs, Admission::Proceed, "my words") else {
+        panic!("asks first");
+    };
+    assert_eq!(
+        runs.submit("my words", |_| panic!("needs the answer")),
+        Err(Refused::Busy)
+    );
+    runs.confirm_task_replacement(offer, "my words", AudioSession::Legacy, |turn| {
+        link.send_data(&session, turn)
+    })
+    .expect("sent");
+    assert_eq!(
+        sent.try_recv(),
+        Ok(DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(ThreadId(1)),
+            working,
+            text: "my words".into(),
+        })
+    );
+}
+
+#[test]
+fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
+    let mut draft = "café ✓".to_owned();
+    for refused in [
+        Submission::Refused(Text::TurnBusy),
+        Submission::Refused(Text::TurnOffline),
+        Submission::Blank,
+    ] {
+        settle(&mut draft, "café ✓", refused);
+        assert_eq!(draft, "café ✓");
+    }
+    let mut edited = "café ✓ and more".to_owned();
+    settle(&mut edited, "café ✓", Submission::Sent);
+    assert_eq!(edited, "café ✓ and more", "typed while the send was out");
+    settle(&mut draft, "café ✓", Submission::Sent);
+    assert_eq!(draft, "");
 }
