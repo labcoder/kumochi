@@ -230,8 +230,30 @@ while collecting is it copied, under both of the batch copy's authorization
 checks, and only then does a full ring set a sticky `Overflow` fault. A filled
 slot has already passed admission: normal key-up bars new copies, but does not
 by itself discard slots committed before it. The block is reachable only as a
-raw pointer for the device's IO-proc registration, which
-the HAL capture change adds; until then nothing registers it.
+raw pointer for the device's IO-proc registration.
+
+`platform::macos::microphone::source` owns one hold's device behind a narrow
+`Hal` seam over the Core Audio calls it makes, so every failure path runs
+against a scripted fake.
+
+- **Open.** It reads the permission first, and anything but granted refuses
+  before any Core Audio call. It then pins the system default input: alive,
+  not hogged by another process, exactly one active input stream in the
+  accepted format, and a fixed cycle. Loss or hog is `Unavailable`; any other
+  shape is `Format`. It checks the generation before registering the block,
+  then limits the registration to that one input stream. A failure after
+  registering tears it down before returning.
+- **Check.** It runs between drains and again after stop. It requires the
+  permission still granted, the same stream, format and cycle, and no fault
+  from the block.
+- **Teardown.** It stops a started registration and destroys it, each at most
+  once, and a failed stop still destroys. Collection closes the ring and drains
+  it before stopping, so what is still published at stop is wiped. Either call
+  failing, or a cycle that never lets go of the ring within 2 s, ends the hold
+  `Unconfirmed` for good: nothing touches the registration again, and the gate
+  stays unavailable.
+
+Nothing builds a `Source` outside tests yet.
 
 The capture worker drains the ring in order. Each published cycle must carry a
 host time and a whole, forward sample time, or the hold fails and later cycles
