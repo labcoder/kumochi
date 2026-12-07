@@ -1310,6 +1310,7 @@ the `updater` feature's code can leave work to run at exit.
 
 That isn't the same as no network code in the binary. `nsh-core` still compiles its native
 networking module (`runtime/net.rs`, on Tokio's `net`), but this root doesn't call it.
+`nsh-updater` is now optional and isn't in this graph.
 
 The root's capabilities grant no network or web view host, so NativeShell's shared core refuses
 a remote image, video or web view source before any backend sees it. `app.rs`'s tests mount all
@@ -1317,7 +1318,6 @@ three under `app_capabilities()` on Windows and macOS and expect no source, besi
 declares nothing and loads them. On the Mac that refusal is the only guard (the macOS backend has
 no features to turn the loading code off; see the pin below), so a change that grants a host turns
 that test red.
-`nsh-updater` is now optional and isn't in this graph.
 
 ## The NativeShell pin
 
