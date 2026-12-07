@@ -850,7 +850,8 @@ What the callers owe:
 ## A screen hold's pointer line
 
 While a screen hold's keys are down, the shell draws where the pointer goes, in the drawing
-overlay, as the picture will show it. `presence/ink.rs` holds the three pieces.
+overlay, as the picture will show it. Shell-core's `voice/line.rs` holds the sampler and the
+painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
 
 - **The sampler.** `Sampler` owns one hold's [path recorder](input.md#a-holds-pointer-path) and
   the line as the overlay strokes it: the recorder's points and then the pointer's own place.
