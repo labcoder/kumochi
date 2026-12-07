@@ -22,12 +22,18 @@ use crate::strings::Text;
 
 mod failure;
 pub mod gates;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the forwarder and the speaker write the level in later changes")
+)]
+pub mod level;
 pub mod line;
 pub mod owner;
 pub mod release;
 pub mod source;
 
 pub use failure::{FailureReason, FailureStage};
+use level::VoiceLevel;
 
 /// The target, connection and choice a hold's key-down was seen under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +97,9 @@ pub struct Hold {
     /// A speaking queued hold's release waits for its own inhibit's retirement: its reply can
     /// start before then.
     unretired: bool,
+    /// How loud this hold's microphone is: only its own forwarder writes it, so a late one
+    /// can't move the next hold's Kumo.
+    level: VoiceLevel,
 }
 
 impl Hold {
@@ -104,6 +113,10 @@ impl Hold {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    pub fn level(&self) -> &VoiceLevel {
+        &self.level
     }
 
     pub fn offer(&self) -> Option<Offer> {
@@ -481,6 +494,7 @@ impl State {
             terminal: None,
             run: None,
             unretired,
+            level: VoiceLevel::default(),
         });
     }
 
