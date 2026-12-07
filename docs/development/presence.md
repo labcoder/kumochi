@@ -84,8 +84,8 @@ Shell Core's `presence/desktop.rs` holds the geometry a Mac presence will place 
 reader, `platform/macos/desktop.rs`, lists the active displays from Quartz and reads the first
 `NSScreen`'s `visibleFrame` on the main thread, and the Mac dock places with it. Quartz is live
 while AppKit's screens change only when its run loop delivers the screen-parameters notification,
-so the dock reads again on that notification (`DisplayWatch`, on the main queue, so after AppKit
-has caught up). The mapping takes Quartz
+so the dock reads again on that notification (`DisplayWatch`); AppKit updates its screens before
+it posts it. The mapping takes Quartz
 displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
