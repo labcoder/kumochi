@@ -113,6 +113,13 @@ pub enum Input {
         /// A newly committed Done run, never replayed as history.
         completed: Option<Box<kumochi_protocol::message::ThreadRow>>,
     },
+    /// The tasks tab's counts from the ordered store writer, sent when they change.
+    TaskCountsRead {
+        /// The pair whose watch was active at the read.
+        session: u64,
+        /// Every live task's counts at the read.
+        counts: kumochi_protocol::message::TaskCounts,
+    },
     /// A live task's exact Done run was acknowledged in the store.
     TaskDoneAcknowledged {
         /// The pair that requested the acknowledgement.
@@ -1227,6 +1234,12 @@ impl Coordinator {
                     task,
                     completed,
                 }));
+            }
+            Input::TaskCountsRead { session, counts } => {
+                if session != self.model_session() {
+                    return Err(Stale);
+                }
+                effects.push(Effect::Control(ControlToShell::TaskCounts(counts)));
             }
             Input::TaskDoneAcknowledged { session } => {
                 if session != self.model_session() {

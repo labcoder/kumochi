@@ -262,7 +262,7 @@ impl Presence {
                     self.sync_deletes(cx);
                 }
                 LinkEvent::ThreadsChanged => self.threads_changed(cx),
-                LinkEvent::TaskAttention { .. } => {}
+                LinkEvent::TaskAttention { .. } | LinkEvent::TaskCounts { .. } => {}
                 LinkEvent::Connections { generation, view } => {
                     self.connections_changed(generation, view, cx);
                 }

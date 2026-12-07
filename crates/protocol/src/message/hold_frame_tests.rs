@@ -109,6 +109,7 @@ fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
                 last_activity_ms: 10,
                 state: super::TaskState::NeedsYou,
             }),
+            last_line: String::new(),
         })),
     };
     let payload = postcard::to_allocvec(&message).unwrap();

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     CAPABILITY_LEN, ControlToBrain, ControlToShell, DataToBrain, IssueSession, RunId, ScreenChoice,
+    TaskCounts,
 };
 use kumochi_scene::display::TextMetricsV1;
 use tokio::sync::{mpsc as async_mpsc, watch};
@@ -222,10 +223,7 @@ async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly(
                 let started = greeter.control_until(scenes).await;
                 assert_eq!(
                     greeter
-                        .control_until(|frame| matches!(
-                            frame,
-                            ControlToShell::TaskAttention { .. }
-                        ))
+                        .control_until(|frame| matches!(frame, ControlToShell::TaskCounts(_)))
                         .await,
                     [
                         ControlToShell::HistoryCleanupPending(false),
@@ -233,6 +231,7 @@ async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly(
                             task: None,
                             completed: None
                         },
+                        ControlToShell::TaskCounts(TaskCounts::default()),
                     ]
                 );
                 let mut answers = Vec::new();

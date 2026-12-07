@@ -1,10 +1,20 @@
 use super::*;
 use crate::store::Interruption;
 use crate::test_support::{Scratch, custody};
-use kumochi_protocol::message::{Deleted, TaskState};
+use kumochi_protocol::message::{Deleted, TaskFact, TaskState};
 
 use super::super::{Schedule, StoreThread};
 use crate::config::DefaultIntent;
+
+fn counts(session: u64, needs_you: u32, sleeping: u32) -> Input {
+    Input::TaskCountsRead {
+        session,
+        counts: TaskCounts {
+            needs_you,
+            sleeping,
+        },
+    }
+}
 
 #[test]
 fn an_open_before_the_attention_watch_acknowledges_the_exact_done_run() {
@@ -70,6 +80,7 @@ fn failed_attention_read_clears_once_and_retries_until_the_same_row_is_read() {
         &first,
         Input::TaskAttentionRead { task: Some(row), completed: None, .. } if row.id == thread
     ));
+    assert_eq!(replies.try_recv(), Ok(counts(session, 0, 0)));
     let expiry = attention.refresh_at.expect("awake task expiry");
     assert!(attention.take_refresh(expiry));
     store
@@ -178,10 +189,12 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
         attention(next()),
         (1, Some((thread, done, TaskState::Done)))
     );
+    assert_eq!(next(), counts(1, 0, 0));
     assert_eq!(
         attention(next()),
         (2, Some((thread, done, TaskState::Done)))
     );
+    assert_eq!(next(), counts(2, 0, 0));
     assert_eq!(next(), Input::StoreFailed { run: working });
     assert_eq!(next(), Input::TurnStored { run: working });
     assert_eq!(attention(next()), (2, None));
@@ -190,6 +203,7 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
         attention(next()),
         (2, Some((thread, working, TaskState::NeedsYou)))
     );
+    assert_eq!(next(), counts(2, 1, 0));
     assert_eq!(
         next(),
         Input::Deleted {
@@ -199,6 +213,7 @@ fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
         }
     );
     assert_eq!(attention(next()), (2, None));
+    assert_eq!(next(), counts(2, 0, 0));
     assert_eq!(
         replies.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
@@ -263,6 +278,7 @@ fn another_tasks_done_is_published_once_even_while_needs_you_stays_selected() {
         notice(replies.try_recv().expect("opening")),
         (1, Some(needs_you), None)
     );
+    assert_eq!(replies.try_recv(), Ok(counts(1, 1, 0)));
     assert_eq!(replies.try_recv(), Ok(Input::RunStored { run }));
     assert_eq!(
         notice(replies.try_recv().expect("completion")),
@@ -272,6 +288,7 @@ fn another_tasks_done_is_published_once_even_while_needs_you_stays_selected() {
         notice(replies.try_recv().expect("reconnect")),
         (2, Some(needs_you), None)
     );
+    assert_eq!(replies.try_recv(), Ok(counts(2, 1, 0)));
     assert_eq!(
         replies.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
@@ -306,16 +323,25 @@ fn selected_attention_ages_out_one_tick_after_five_days_and_reveals_the_next_tas
     let mut attention = Attention {
         session: Some(1),
         published: Published::Unsent,
+        counts: None,
         refresh_at: None,
     };
+    let (count_acks, _counts) = tokio::sync::mpsc::unbounded_channel();
     let refresh = |attention: &mut Attention, ticks: u32| {
         let wall = wall + i64::from(ticks);
         attention.snapshot(
             1,
             store.task_attention_at(wall).expect("snapshot"),
             None,
-            (base + Duration::from_millis(u64::from(ticks)), wall),
             &acks,
+        );
+        let (counts, asleep_ms) = store.task_counts_at(wall).expect("counts");
+        attention.counted(
+            1,
+            counts,
+            asleep_ms,
+            (base + Duration::from_millis(u64::from(ticks)), wall),
+            &count_acks,
         );
     };
     let mut selected = || {
@@ -340,4 +366,74 @@ fn selected_attention_ages_out_one_tick_after_five_days_and_reveals_the_next_tas
     refresh(&mut attention, 3);
     assert_eq!(selected(), None);
     assert_eq!(attention.refresh_at, None);
+}
+
+#[test]
+fn counts_are_sent_once_per_change_and_wake_the_writer_when_the_next_task_falls_asleep() {
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let mut attention = Attention::new();
+    let base = Instant::now();
+    let clock = (base, 1_000);
+    let one = TaskCounts {
+        needs_you: 1,
+        sleeping: 0,
+    };
+
+    attention.counted(7, one, Some(1_010), clock, &acks);
+    assert_eq!(replies.try_recv(), Ok(counts(7, 1, 0)));
+    assert_eq!(attention.refresh_at, Some(base + Duration::from_millis(10)));
+
+    attention.counted(7, one, Some(1_004), clock, &acks);
+    assert_eq!(replies.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(attention.refresh_at, Some(base + Duration::from_millis(4)));
+
+    attention.counted(
+        7,
+        TaskCounts {
+            needs_you: 0,
+            sleeping: 1,
+        },
+        None,
+        clock,
+        &acks,
+    );
+    assert_eq!(replies.try_recv(), Ok(counts(7, 0, 1)));
+    assert_eq!(attention.refresh_at, None);
+
+    attention.counted(7, one, Some(900), clock, &acks);
+    assert_eq!(replies.try_recv(), Ok(counts(7, 1, 0)));
+    assert_eq!(attention.refresh_at, Some(base));
+}
+
+#[test]
+fn a_watch_with_no_marked_task_still_wakes_when_its_task_falls_asleep() {
+    let scratch = Scratch::new("counts-only-wake");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run) = (ThreadId(1), RunId(1));
+    store
+        .begin_turn(thread, Some("Task"), run, "hi")
+        .expect("turn");
+    store.end_run(thread, run, &[], RunEnd::Done).expect("end");
+    assert!(store.acknowledge_task_done(thread, run).expect("opened"));
+    let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let mut attention = Attention::new();
+    attention.session = Some(1);
+    let before = Instant::now();
+    attention.publish(&mut store, &acks, None);
+    assert_eq!(
+        replies.try_recv(),
+        Ok(Input::TaskAttentionRead {
+            session: 1,
+            task: None,
+            completed: None,
+        })
+    );
+    assert_eq!(replies.try_recv(), Ok(counts(1, 0, 0)));
+    let quiet = Duration::from_millis(u64::try_from(TaskFact::QUIET_MS).expect("positive"));
+    let wake = attention.refresh_at.expect("the task falls asleep later");
+    let ahead = wake.saturating_duration_since(before);
+    let slack = Duration::from_secs(60);
+    assert!(ahead > quiet.saturating_sub(slack) && ahead <= quiet + slack);
 }
