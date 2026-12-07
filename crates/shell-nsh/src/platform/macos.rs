@@ -69,9 +69,8 @@ impl Host for Mac {
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
         let components = Components::default();
-        if let Some(mtm) = MainThreadMarker::new() {
-            binding::register(&components, mtm);
-        }
+        let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
+        binding::register(&components, mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
         let _ran = run_app(
             AppSource::Rust(root),

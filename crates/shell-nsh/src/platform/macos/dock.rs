@@ -29,19 +29,27 @@ pub(super) fn place(window: &NSWindow, position: Position, mtm: MainThreadMarker
     };
     window.setFrame_display(frame, true);
     window.orderFrontRegardless();
-    if PLACED.replace(Some(geometry)) != Some(geometry) {
-        binding::tell(NativeEvent::DockPlaced(Some(geometry)));
-    }
+    told(PLACED.replace(Some(geometry)), Some(geometry));
     Outcome::Done
 }
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
     window.orderOut(None);
-    if PLACED.take().is_some() {
-        binding::tell(NativeEvent::DockPlaced(None));
-    }
+    told(PLACED.take(), None);
     Outcome::Done
+}
+
+/// Tells the pump where the dock shows now, if that isn't what it was told `before`.
+fn told(before: Option<DockGeometry>, now: Option<DockGeometry>) {
+    if let Some(event) = placed(before, now) {
+        binding::tell(event);
+    }
+}
+
+/// What the pump is told when the dock goes from `before` to `now`: nothing if it stays put.
+fn placed(before: Option<DockGeometry>, now: Option<DockGeometry>) -> Option<NativeEvent> {
+    (before != now).then_some(NativeEvent::DockPlaced(now))
 }
 
 /// The binding retired: the dock it placed hides.
@@ -88,6 +96,22 @@ mod tests {
             placed,
             NSRect::new(NSPoint::new(-1440.0, 0.0), NSSize::new(1440.0, 900.0))
         );
+    }
+
+    #[test]
+    fn only_a_change_in_where_the_dock_shows_is_told() {
+        let at = |position| DockGeometry::new(position, [0, 0, 2560, 1392], 1.0, None);
+        let (top, left) = (at(Position::TopCenter), at(Position::MiddleLeft));
+        assert!(top.is_some() && left.is_some() && top != left);
+        let told = |before, now| match placed(before, now) {
+            Some(NativeEvent::DockPlaced(geometry)) => Some(geometry),
+            _ => None,
+        };
+        assert_eq!(told(None, top), Some(top));
+        assert_eq!(told(top, top), None);
+        assert_eq!(told(top, left), Some(left));
+        assert_eq!(told(top, None), Some(None));
+        assert_eq!(told(None, None), None);
     }
 
     #[test]
