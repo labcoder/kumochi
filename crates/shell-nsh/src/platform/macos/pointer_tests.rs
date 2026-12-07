@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use kumochi_protocol::message::DockEdge;
+use kumochi_protocol::message::{DockEdge, DockPosition};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Hit;
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -57,16 +57,17 @@ fn told(event: Option<NativeEvent>) -> Option<Told> {
 fn heard(heard: Option<Heard>) -> Option<Told> {
     match heard? {
         Heard::Told(event) => told(Some(event)),
-        Heard::Moved => Some(Told::Moved),
-        Heard::Dropped {
-            from,
-            position,
-            stamp,
-        } => Some(Told::Dropped {
-            from,
-            position,
-            stamp,
-        }),
+        Heard::Drag(Dragged::Still) => None,
+        Heard::Drag(Dragged::Moved) => Some(Told::Moved),
+        Heard::Drag(Dragged::Released { told: event, drop }) => {
+            let told = told(event);
+            let dropped = match told {
+                Some(Told::Dropped { stamp, .. }) => Some(stamp),
+                _ => None,
+            };
+            assert_eq!(drop, dropped, "only a drop awaits its replay");
+            told
+        }
     }
 }
 
@@ -119,10 +120,10 @@ fn dropped(stamp: u64) -> Told {
 /// The pump replays the drop the pointer waits on.
 fn replayed(pointer: &mut Pointer) {
     let stamp = pointer
-        .drag
+        .rules
         .awaiting_replay()
         .expect("a drop awaits replay");
-    assert!(pointer.drag.settle(stamp));
+    assert!(pointer.rules.settle(stamp));
 }
 
 fn click(pointer: &mut Pointer, down: [i32; 2], up: [i32; 2]) -> Option<Told> {
@@ -370,10 +371,10 @@ fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go()
     assert_eq!(rest.at(Contact::Moved(BAND), AWAY), ENTERED);
     assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
     assert_eq!(rest.at(Contact::Dragged([705, 10]), AWAY), None, "a tap");
-    assert_eq!(rest.drag.preview(), None);
+    assert_eq!(rest.rules.preview(), None);
     assert_eq!(rest.at(Contact::Dragged([706, 10]), AWAY), MOVED);
     assert_eq!(
-        rest.drag.preview(),
+        rest.rules.preview(),
         Some(Position::Along {
             edge: DockEdge::Top,
             permille: 489
@@ -389,11 +390,11 @@ fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go()
     });
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), dropped);
     assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
-    assert_eq!(rest.drag.held_stamp(), None, "no press before the replay");
+    assert_eq!(rest.rules.held_stamp(), None, "no press before the replay");
     assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), None, "nor hover");
-    assert!(!rest.drag.settle(2), "another drop's replay");
-    assert!(rest.drag.settle(1));
-    assert_eq!(rest.drag.preview(), None);
+    assert!(!rest.rules.settle(2), "another drop's replay");
+    assert!(rest.rules.settle(1));
+    assert_eq!(rest.rules.preview(), None);
     assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), LEFT);
 }
 
@@ -402,12 +403,12 @@ fn another_button_or_an_unseen_release_cancels_the_drag_and_its_tap() {
     let mut open = pointer(Visibility::Open);
     open.at(Contact::Down(CORRIDOR), AWAY);
     assert_eq!(open.at(Contact::Other, AWAY), None, "nothing previewed");
-    assert_eq!(open.drag.held_stamp(), None);
+    assert_eq!(open.rules.held_stamp(), None);
     assert_eq!(open.at(Contact::Up(CORRIDOR), AWAY), None, "no click");
     open.at(Contact::Down(CORRIDOR), AWAY);
     open.at(Contact::Dragged(SIDE), AWAY);
     assert_eq!(open.at(Contact::Other, AWAY), MOVED);
-    assert_eq!(open.drag.preview(), None);
+    assert_eq!(open.rules.preview(), None);
     assert_eq!(open.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
     open.at(Contact::Down(CORRIDOR), AWAY);
     open.at(Contact::Dragged(SIDE), AWAY);
@@ -416,7 +417,10 @@ fn another_button_or_an_unseen_release_cancels_the_drag_and_its_tap() {
         MOVED,
         "an unseen release"
     );
-    assert_eq!((open.drag.held_stamp(), open.drag.preview()), (None, None));
+    assert_eq!(
+        (open.rules.held_stamp(), open.rules.preview()),
+        (None, None)
+    );
     open.at(Contact::Down(CARD), AWAY);
     assert_eq!(open.at(Contact::Other, AWAY), None);
     assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "nor a card click");
@@ -429,15 +433,18 @@ fn its_own_preview_keeps_the_drag_and_forgets_the_hover_and_no_dock_ends_it() {
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
     let previewing = DockGeometry {
-        preview: rest.drag.preview(),
+        preview: rest.rules.preview(),
         ..placed(Visibility::Rest)
     };
     let [x, y, ..] = owned(&previewing)[0].expect("the previewed band");
     assert_eq!(rest.to(Some(previewing), Some([x, y])), None, "no hover");
     assert_eq!(rest.to(Some(previewing), Some(BESIDE)), None, "no leave");
-    assert_eq!(rest.drag.held_stamp(), Some(1));
+    assert_eq!(rest.rules.held_stamp(), Some(1));
     assert_eq!(rest.to(None, None), None);
-    assert_eq!((rest.drag.held_stamp(), rest.drag.preview()), (None, None));
+    assert_eq!(
+        (rest.rules.held_stamp(), rest.rules.preview()),
+        (None, None)
+    );
     assert_eq!(
         rest.to(Some(placed(Visibility::Rest)), Some(BAND)),
         ENTERED,

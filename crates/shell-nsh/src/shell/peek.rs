@@ -106,6 +106,21 @@ impl DockGeometry {
         })
     }
 
+    /// The dock placed at `position`, shown at the bar's `preview` if there is one while keeping its
+    /// place.
+    pub(crate) fn shown(
+        position: Position,
+        preview: Option<Position>,
+        area: [i32; 4],
+        scale: f32,
+        visibility: Option<Visibility>,
+    ) -> Option<Self> {
+        let mut shown = Self::new(preview.unwrap_or(position), area, scale, visibility)?;
+        shown.position = position;
+        shown.preview = preview;
+        Some(shown)
+    }
+
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
     pub(crate) fn peek_open(&self) -> bool {
         self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
@@ -501,6 +516,35 @@ mod tests {
     use kumochi_shell_core::presence::wanted::Tab;
 
     use super::*;
+
+    #[test]
+    fn a_dock_shows_at_its_bar_preview_and_keeps_its_place() {
+        let area = [0, 0, 1440, 900];
+        let left_half = Position::Along {
+            edge: kumochi_protocol::message::DockEdge::Left,
+            permille: 500,
+        };
+        let there =
+            DockGeometry::new(left_half, area, 1.0, Some(Visibility::Rest)).expect("a geometry");
+        assert_eq!(
+            DockGeometry::shown(
+                Position::TopCenter,
+                Some(left_half),
+                area,
+                1.0,
+                Some(Visibility::Rest)
+            ),
+            Some(DockGeometry {
+                position: Position::TopCenter,
+                preview: Some(left_half),
+                ..there
+            })
+        );
+        assert_eq!(
+            DockGeometry::shown(Position::TopCenter, None, area, 1.0, None),
+            DockGeometry::new(Position::TopCenter, area, 1.0, None)
+        );
+    }
 
     #[test]
     fn an_open_peek_keeps_its_opening_and_a_reopen_takes_the_next() {

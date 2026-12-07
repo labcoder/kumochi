@@ -13,6 +13,7 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::pointer::DockChange;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -78,10 +79,7 @@ pub(super) fn present(want: Presentation) {
     let mut picture = PICTURE.get();
     picture.request(want);
     PICTURE.set(picture);
-    // A dock the pump wants hidden draws no preview.
-    if want.peek.is_none() {
-        pointer::cancel();
-    }
+    pointer::changed(DockChange::Presented(want));
     moved();
     redraw();
 }
@@ -116,11 +114,7 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
 
 /// The dock placed as `g` where it shows now: at the bar's preview, keeping its place.
 fn shown(g: DockGeometry) -> Option<DockGeometry> {
-    let preview = pointer::preview();
-    let mut shown = DockGeometry::new(preview.unwrap_or(g.position), g.area, g.scale, None)?;
-    shown.position = g.position;
-    shown.preview = preview;
-    Some(shown)
+    DockGeometry::shown(g.position, pointer::preview(), g.area, g.scale, None)
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
@@ -270,10 +264,9 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     ))
 }
 
-/// The dock's geometry at `position` in `area` at `scale` for a Place, which replays the bar's
-/// drop or overrides its drag, so it ends both.
+/// The dock's geometry at `position` in `area` at `scale` for a Place, which ends the bar's drag.
 fn placing(position: Position, area: [i32; 4], scale: f32) -> Option<DockGeometry> {
-    pointer::cancel();
+    pointer::changed(DockChange::Placed);
     DockGeometry::new(position, area, scale, None)
 }
 
@@ -504,7 +497,7 @@ mod tests {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         INSIDE.set(Some(|| {
-            pointer::cancel();
+            pointer::changed(DockChange::Hidden);
         }));
         pointer::drag(BAR, SIDE);
         assert_eq!(

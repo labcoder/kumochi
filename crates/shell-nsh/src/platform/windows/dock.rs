@@ -24,6 +24,7 @@ use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
 use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::pointer::DockChange;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -284,7 +285,7 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
             return Outcome::Failed(Failure::Gone);
         }
         ui.wanted = Some(position);
-        ui.pointer.cancel();
+        ui.pointer.changed(DockChange::Placed);
         refresh(held, window)
     })
 }
@@ -386,14 +387,12 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
     if let Some(ui) = held.as_mut() {
         match change {
             Change::Display => {
-                ui.pointer.cancel();
+                ui.pointer.changed(DockChange::Display);
                 return refresh(held, window);
             }
             Change::Present(want) => {
                 ui.picture.request(want);
-                if want.peek.is_none() {
-                    ui.pointer.cancel();
-                }
+                ui.pointer.changed(DockChange::Presented(want));
             }
             Change::Admit(ticket, position) => {
                 if ui.wanted == Some(position) && ui.pointer.preview().is_none() {
@@ -407,17 +406,15 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
-            let preview = ui.pointer.preview();
-            let Some(mut g) = DockGeometry::new(
-                preview.unwrap_or(position),
+            let Some(g) = DockGeometry::shown(
+                position,
+                ui.pointer.preview(),
                 old.area,
                 old.scale,
                 ui.picture.current().peek,
             ) else {
                 return ui.failed(window);
             };
-            g.position = position;
-            g.preview = preview;
             let mut g = ui.picture.current().place(g);
             g.peek_opening = old.peek_opening.filter(|_| g.peek_open());
             if shown && old == g && !matches!(change, Change::Present(_)) {

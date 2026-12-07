@@ -6,16 +6,14 @@
 use std::cell::RefCell;
 use std::sync::Weak;
 
-use kumochi_protocol::message::DockPosition;
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
-use kumochi_shell_core::presence::drag::bar::{Action, BarDrag};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::NSPoint;
 
 use super::{binding, dock};
-use crate::platform::shell::pointer::PeekPointer;
+use crate::platform::shell::pointer::{DockChange, Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -33,23 +31,15 @@ enum Contact {
 /// What a contact asks of the dock once the pointer is let go.
 enum Heard {
     Told(NativeEvent),
-    /// The bar's preview moved or ended.
-    Moved,
-    /// The bar was let go at a new place.
-    Dropped {
-        from: Position,
-        position: DockPosition,
-        stamp: u64,
-    },
+    Drag(Dragged),
 }
 
-/// The confirmed dock the pointer acts on, the shared rules' press and hover, the bar's drag and
-/// the Retry offer.
+/// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, and the
+/// Retry offer.
 #[derive(Default)]
 struct Pointer {
     geometry: Option<DockGeometry>,
     rules: PeekPointer,
-    drag: BarDrag,
     retry: Weak<u64>,
 }
 
@@ -83,7 +73,7 @@ impl Pointer {
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         if geometry.is_none() {
-            self.drag.cancel();
+            self.rules.cancel();
         }
         if std::mem::replace(&mut self.geometry, geometry) != geometry {
             self.rules.drop_press();
@@ -120,10 +110,10 @@ impl Pointer {
 
     /// Acts on `contact`; a drop waiting for its replay ignores the pointer.
     fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
-        if self.drag.awaiting_replay().is_some() {
+        if self.rules.awaiting_replay().is_some() {
             return None;
         }
-        if self.drag.held_stamp().is_some() {
+        if self.rules.held_stamp().is_some() {
             return self.dragging(contact);
         }
         let told = match contact {
@@ -141,7 +131,8 @@ impl Pointer {
                 let start = self.geometry.is_some_and(corridor).then_some(at);
                 self.rules.press(target, start);
                 if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start) {
-                    self.drag.press(at, g.area, g.scale, input(Input::stamp));
+                    self.rules
+                        .press_bar(at, g.area, g.scale, input(Input::stamp));
                 }
                 None
             }
@@ -187,32 +178,16 @@ impl Pointer {
             Contact::Moved(_) | Contact::Left => return None,
             // Another button, or a press whose release went unseen.
             Contact::Down(_) | Contact::Other => {
-                self.rules.drop_press();
-                return self.drag.cancel().then_some(Heard::Moved);
+                return self.rules.cancel().then_some(Heard::Drag(Dragged::Moved));
             }
         };
         let target = self.target(at);
         self.retain_tap(target, at);
-        match self.drag.handle(event) {
-            Action::None => None,
-            Action::Click => self.rules.release(target).map(Heard::Told),
-            Action::Preview | Action::Lost => {
-                self.rules.drop_press();
-                Some(Heard::Moved)
-            }
-            Action::Save { stamp, position } => {
-                self.rules.drop_press();
-                let Some(g) = self.geometry else {
-                    self.drag.cancel();
-                    return Some(Heard::Moved);
-                };
-                Some(Heard::Dropped {
-                    from: g.position,
-                    position,
-                    stamp,
-                })
-            }
-        }
+        Some(Heard::Drag(self.rules.dragged(
+            event,
+            target,
+            self.geometry,
+        )))
     }
 
     fn retain_tap(&self, target: Option<Press>, at: [i32; 2]) {
@@ -252,18 +227,13 @@ pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
 fn act(heard: Heard) {
     match heard {
         Heard::Told(event) => binding::tell(event),
-        Heard::Moved => dock::moved(),
-        Heard::Dropped {
-            from,
-            position,
-            stamp,
-        } => {
-            let released = NativeEvent::BarReleased {
-                from,
-                position,
-                stamp,
-            };
-            if !binding::try_tell(released) && settle(stamp) {
+        Heard::Drag(Dragged::Still) => {}
+        Heard::Drag(Dragged::Moved) => dock::moved(),
+        Heard::Drag(Dragged::Released { told, drop }) => {
+            if let Some(told) = told
+                && !binding::try_tell(told)
+                && drop.is_some_and(settle)
+            {
                 dock::moved();
             }
         }
@@ -272,20 +242,17 @@ fn act(heard: Heard) {
 
 /// Where the bar's drag shows the dock, until its release is replayed.
 pub(super) fn preview() -> Option<Position> {
-    POINTER.with_borrow(|pointer| pointer.drag.preview())
+    POINTER.with_borrow(|pointer| pointer.rules.preview())
 }
 
-/// Ends the bar's drag and any press; whether a preview ended.
-pub(super) fn cancel() -> bool {
-    POINTER.with_borrow_mut(|pointer| {
-        pointer.rules.drop_press();
-        pointer.drag.cancel()
-    })
+/// Ends the drag if `change` does; whether a preview ended.
+pub(super) fn changed(change: DockChange) -> bool {
+    change.ends_drag() && POINTER.with_borrow(|pointer| pointer.rules.cancel())
 }
 
 /// Ends the preview of the release `stamp`; whether it did.
 pub(super) fn settle(stamp: u64) -> bool {
-    POINTER.with_borrow_mut(|pointer| pointer.drag.settle(stamp))
+    POINTER.with_borrow(|pointer| pointer.rules.settle(stamp))
 }
 
 /// Presses the bar at `from` and drags it to `to`, as the panels would hear it, for the dock's
