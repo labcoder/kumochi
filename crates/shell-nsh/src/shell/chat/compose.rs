@@ -311,3 +311,12 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+impl Shell {
+    /// Holds `words` for pair `pair`, as a send a queued pair's registration made wait; the
+    /// recording link never awaits a registration, so tests can't reach `Decision::Wait` itself.
+    pub(crate) fn hold_send(&mut self, visit: Visit, pair: u64, words: &str) {
+        self.chat.0.borrow_mut().compose.held = Some((visit, pair, words.into()));
+    }
+}

@@ -638,4 +638,21 @@ mod tests {
             )), "destination did not receive {draft:?}");
         }
     }
+
+    #[test]
+    fn a_ready_pair_replays_only_the_words_the_box_still_holds() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let state = ViewState::new();
+        state.draft.set("bye".into());
+        state.told(Told::Ready("hello".into()));
+        assert_eq!(
+            state.replay.get_untracked(),
+            None,
+            "an edit cancels the held send"
+        );
+        state.draft.set("hello".into());
+        state.told(Told::Ready("hello".into()));
+        assert_eq!(state.replay.get_untracked(), Some("hello".into()));
+    }
 }

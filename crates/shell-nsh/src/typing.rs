@@ -370,7 +370,8 @@ pub(crate) fn field(
         )
 }
 
-/// The pair opened while the box still held the words an Enter sent: the shown box sends them.
+/// The pair opened while the box still held the words an Enter sent: the shown box sends them,
+/// at once or as soon as it is admitted, so a box hidden as they arrived never drops them.
 fn resend_held(
     replay: Signal<Option<String>>,
     admitted: Signal<bool>,
@@ -378,7 +379,7 @@ fn resend_held(
 ) {
     effect(move || {
         if replay.with(Option::is_some)
-            && admitted.get_untracked()
+            && admitted.get()
             && let Some(words) = replay.get_untracked()
         {
             replay.set(None);
@@ -1047,6 +1048,63 @@ mod tests {
             online: true,
             ..compose::Composer::default()
         }));
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    struct Gated;
+
+    impl Component for Gated {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let admitted = signal(false);
+            let state = BoxState {
+                replay: signal(Some("hello".into())),
+                ..BoxState::fixture(signal("hello".into()), admitted)
+            };
+            field(
+                element_ref(),
+                state,
+                || false,
+                (),
+                BoxEvents {
+                    changed: |_: &str| {},
+                    // The test admits the box through its field, the one way in from outside.
+                    focused: move || admitted.set(true),
+                    dismiss: || {},
+                    compose: |input| {
+                        if let compose::Input::Send(words) = input {
+                            ASKED.with_borrow_mut(|all| all.push(format!("Send({words})")));
+                        }
+                    },
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn words_held_while_the_box_is_not_admitted_go_once_it_is() {
+        use nsh_core::{EventKind, EventPayload};
+
+        ASKED.with_borrow_mut(Vec::clear);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Gated>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("one editor");
+        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
+        core.component_event(input, EventKind::Focus, &EventPayload::None);
+        drop(core.commit().expect("the box admitted"));
         assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 }

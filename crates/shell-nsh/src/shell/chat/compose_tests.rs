@@ -450,3 +450,27 @@ fn what_the_box_is_told_never_prints_its_words() {
         );
     }
 }
+
+#[test]
+fn a_held_send_comes_back_to_the_box_when_its_pair_opens_and_sends_nothing_itself() {
+    let mut chat = chat_open();
+    let visit = chat.visit.clone();
+    chat.shell.hold_send(visit.clone(), 1, "hello");
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
+    assert!(
+        chat.step().1.is_empty(),
+        "another pair's TextReady gives nothing back"
+    );
+    chat.shell.hold_send(visit, 1, "hello");
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let (_, told) = chat.step();
+    let [Told::Ready(words)] = told.as_slice() else {
+        panic!("the held words come back once: {told:?}");
+    };
+    assert_eq!(words, "hello");
+    assert_eq!(
+        chat.turns(),
+        [],
+        "only the box sends them, if it still holds them"
+    );
+}
