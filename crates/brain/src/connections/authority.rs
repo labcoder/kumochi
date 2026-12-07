@@ -10,6 +10,7 @@ mod tests;
 
 use std::fmt;
 
+use kumochi_protocol::constants::ANTHROPIC_GENERATION_KIND;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::marker::SignOutMarker;
@@ -160,7 +161,7 @@ impl Kind {
             Self::Host => "host",
             Self::Account => "chatgpt",
             Self::Revocations => "revoke",
-            Self::AnthropicKey => "anthropic",
+            Self::AnthropicKey => ANTHROPIC_GENERATION_KIND,
             Self::GitHub => "github",
         }
     }

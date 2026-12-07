@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{CREDENTIAL_GENERATION_SEGMENT, generation_target};
+use kumochi_protocol::constants::{generation_name, generation_target};
 use zeroize::Zeroizing;
 
 use super::{ActiveRef, AuthorityError, Generation, Kind, Layout, Observed, Retired, WritePlan};
@@ -40,18 +40,11 @@ pub(crate) const MAX_CHUNKS: usize = MAX_RECORD_BYTES.div_ceil(CHUNK_SIZE);
 /// The generation a name of `service` holds a chunk of, when the name has exactly
 /// [`generation_target`]'s shape: a kind's label, 32 lowercase hex digits and a chunk index.
 pub(crate) fn generation_of(service: &str, name: &str) -> Option<Generation> {
-    let rest = name
-        .strip_prefix(service)?
-        .strip_prefix(&format!("/{CREDENTIAL_GENERATION_SEGMENT}/"))?;
-    let mut parts = rest.split('/');
-    let (kind, hex, index) = (parts.next()?, parts.next()?, parts.next()?);
-    let chunk = index.parse::<usize>().ok()?;
-    if Kind::parse(kind).is_err() || parts.next().is_some() || chunk >= MAX_CHUNKS {
+    let name = generation_name(service, name)?;
+    if Kind::parse(name.kind).is_err() || name.index >= MAX_CHUNKS {
         return None;
     }
-    (chunk.to_string() == index)
-        .then(|| Generation::from_hex(hex))
-        .flatten()
+    Generation::from_hex(name.generation)
 }
 
 fn chunk(bytes: &[u8], layout: Layout, index: usize) -> Result<&[u8], AuthorityError> {

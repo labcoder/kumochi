@@ -5,18 +5,15 @@
 //! The paste stage is a store of its own, [`StageStore`]: the instance group through storage's
 //! selector, read and delete only.
 
-use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::CREDENTIAL_SERVICE;
+use kumochi_storage::wiped_view;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2_core_foundation::{
-    CFAllocator, CFAllocatorContext, CFBoolean, CFData, CFDictionary, CFIndex, CFOptionFlags,
-    CFRetained, CFString, CFType,
-};
+use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
 use objc2_security::{
     SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate, SecTask, errSecAllocate,
     errSecDuplicateItem, errSecItemNotFound, errSecSuccess, kSecAttrAccessGroup,
@@ -206,7 +203,7 @@ impl CredentialStore for MacCredentialStore {
         if bytes.len() > MAX_BLOB {
             return Err(CredentialStoreError::BlobTooLarge);
         }
-        let data = owned_view(bytes)?;
+        let data = wiped_view(bytes).map_err(|_| CredentialStoreError::Write(errSecAllocate))?;
         self.write(target, &data)
     }
 
@@ -305,57 +302,6 @@ fn succeeded(
         Err(error(status))
     }
 }
-
-/// A zeroizing copy of `bytes` owned by the returned view: CoreFoundation releases the view's
-/// allocator only after the last reference to the view, and that release wipes and frees it.
-fn owned_view(bytes: &[u8]) -> Result<CFRetained<CFData>, CredentialStoreError> {
-    let info = Box::into_raw(Box::new(Zeroizing::new(bytes.to_vec())));
-    // SAFETY: `info` is this function's live, unaliased Box; the pointer is taken after the move
-    // so the view's bytes derive from the allocation the allocator will own.
-    let backing = unsafe { &*info };
-    let start = backing.as_ptr();
-    let len = CFIndex::try_from(backing.len()).expect("the bounded blob length fits CFIndex");
-    let mut context = CFAllocatorContext {
-        version: 0,
-        info: info.cast(),
-        retain: None,
-        release: Some(release_backing),
-        copyDescription: None,
-        allocate: Some(allocate_nothing),
-        reallocate: None,
-        deallocate: Some(deallocate_nothing),
-        preferredSize: None,
-    };
-    // SAFETY: the context is fully initialized; the allocator copies it and owns `info`, which
-    // its release callback frees once.
-    let Some(owner) = (unsafe { CFAllocator::new(None, &raw mut context) }) else {
-        // SAFETY: no allocator was created, so `info` is still this function's Box.
-        drop(unsafe { Box::from_raw(info) });
-        return Err(CredentialStoreError::Write(errSecAllocate));
-    };
-    // SAFETY: the bytes live until `owner` is released, and the view retains `owner` for as long
-    // as the view exists.
-    unsafe { CFData::with_bytes_no_copy(None, start, len, Some(&owner)) }
-        .ok_or(CredentialStoreError::Write(errSecAllocate))
-}
-
-/// Frees the view's backing when its allocator is released: the only owner of that Box.
-unsafe extern "C-unwind" fn release_backing(info: *const c_void) {
-    // SAFETY: `info` is the Box `owned_view` gave this allocator, released exactly once.
-    drop(unsafe { Box::from_raw(info.cast_mut().cast::<Zeroizing<Vec<u8>>>()) });
-}
-
-/// The view's allocator never allocates; it only owns the backing.
-unsafe extern "C-unwind" fn allocate_nothing(
-    _: CFIndex,
-    _: CFOptionFlags,
-    _: *mut c_void,
-) -> *mut c_void {
-    ptr::null_mut()
-}
-
-/// The backing is freed by the release callback, not per deallocation.
-unsafe extern "C-unwind" fn deallocate_nothing(_: *mut c_void, _: *mut c_void) {}
 
 /// An update changes the data alone, never the item's key or protection.
 fn update_attributes(data: &CFData) -> Query {
