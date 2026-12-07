@@ -438,7 +438,7 @@ impl Mount {
                             save(preference(generation, press));
                         }
                     },
-                    (signal(None), confirm_erase(accepts, delete)),
+                    confirm_erase(accepts, delete),
                     (accepts, move |input| connect(ViewPress::Connections(input))),
                 ))
         });

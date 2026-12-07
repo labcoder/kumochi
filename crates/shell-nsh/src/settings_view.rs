@@ -88,10 +88,7 @@ pub(super) fn content(
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    (consent, erase): (
-        Signal<Option<super::erase::Pending>>,
-        impl Fn(u64, bool) + Clone + 'static,
-    ),
+    erase: impl Fn(u64, bool) + Clone + 'static,
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn(Input) + Clone + 'static,
@@ -108,7 +105,7 @@ pub(super) fn content(
     let active = move || visible() && section() == Section::Connections;
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
-    let (delete, erase_confirmation) = super::erase::consent(screen, consent, visible, erase);
+    let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {

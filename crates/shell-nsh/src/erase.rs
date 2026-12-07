@@ -1,5 +1,5 @@
-//! Delete everything in the app window: Settings → Privacy's "Your data" group with its
-//! confirmation, and the maintenance page. What each says is a plain projection of shell-core's
+//! Delete everything: Settings → Privacy's "Your data" group with the confirmation each Settings
+//! host shows, and the app window's maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
 use std::{fmt, sync::Arc};
@@ -7,19 +7,18 @@ use std::{fmt, sync::Arc};
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
+use kumochi_shell_core::settings::AppearanceSaving;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect,
-    element_ref, px, scroll, signal, text, view, when, window,
+    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px,
+    scroll, signal, text, view, when, window,
 };
 
-use super::settings_view::{self, Settings, VoiceDisplay, VoicePress};
+use super::settings_view::{Settings, VoiceDisplay, VoicePress};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
@@ -32,14 +31,13 @@ use crate::ui::theme::{Size, length};
 pub(crate) enum Page {
     #[default]
     Hidden,
-    Settings,
     Maintenance,
     /// The brain refused an erase whose Settings host has since closed.
     Refused,
     Welcome(Welcome),
 }
 
-/// Everything the app window shows, as the pump last decided it.
+/// The app window's page and what the Settings hosts read, as the pump last decided them.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Screen {
     pub(crate) page: Page,
@@ -109,16 +107,6 @@ impl fmt::Debug for Screen {
 /// What the user did in the app window.
 #[derive(Debug)]
 pub(crate) enum Press {
-    /// An appearance choice from the current ordinary Settings opening.
-    Appearance {
-        opening: u64,
-        change: AppearanceChange,
-    },
-    Voice {
-        opening: u64,
-        generation: u64,
-        press: VoicePress,
-    },
     /// A Voice press from the Welcome window's Voice page.
     WelcomeVoice {
         window: u64,
@@ -131,11 +119,6 @@ pub(crate) enum Press {
     },
     FinishLater {
         window: u64,
-    },
-    /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
-    Confirm {
-        opening: u64,
-        remove_models: bool,
     },
     /// Try again on the retry offer the page showed.
     TryAgain {
@@ -313,7 +296,6 @@ fn choice(
 pub(crate) fn content(
     window: u64,
     settings: Settings,
-    section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
@@ -330,15 +312,11 @@ pub(crate) fn content(
         })
     });
     let pad = || px(length(Size::PadWindow, 28.0));
-    // The opening the shown confirmation was made under; a new one from the pump closes it.
-    let consent = signal(None::<Pending>);
-    let tell_page = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
-        .on_key_down(stop_sample_key(window, screen, consent, tell))
         .child(dynamic(move || {
-            let tell = tell_page.clone();
+            let tell = tell.clone();
             match page.get() {
                 Page::Maintenance => scroll()
                     .size_full()
@@ -362,134 +340,14 @@ pub(crate) fn content(
                     })))
                     .into_element(),
                 Page::Hidden => view().into_element(),
-                Page::Settings => {
-                    let refs = settings_view::section_refs();
-                    let connect = tell.clone();
-                    view()
-                        .size_full()
-                        .p(pad)
-                        .gap(px(12.0))
-                        .child(heading(
-                            Strings::english().get(Text::Settings),
-                            Size::TextHeading,
-                            Size::LeadingHeading,
-                        ))
-                        .child(settings_view::content(
-                            settings,
-                            move || section.get(),
-                            (px(160.0), refs),
-                            move |target| {
-                                section.set(target);
-                                settings_view::focus_section(refs, target);
-                            },
-                            preference_at(window, screen, tell.clone()),
-                            (consent, move |opening, remove_models| {
-                                tell(Press::Confirm {
-                                    opening,
-                                    remove_models,
-                                });
-                            }),
-                            (
-                                move || page.get() == Page::Settings,
-                                move |input| {
-                                    connect(Press::Connections {
-                                        host: connections::Host::App(window),
-                                        input,
-                                    });
-                                },
-                            ),
-                        ))
-                        .into_element()
-                }
             }
         }))
-}
-
-fn preference_at(
-    window: u64,
-    screen: Signal<Screen>,
-    tell: impl Fn(Press) + Clone,
-) -> impl Fn(u64, settings_view::PreferencePress) + Clone {
-    move |generation, press| {
-        let opening = screen.with_untracked(|screen| {
-            screen.opening.filter(|_| {
-                screen.window == window && screen.appearance_generation == Some(generation)
-            })
-        });
-        if let Some(opening) = opening {
-            tell(match press {
-                settings_view::PreferencePress::Appearance(change) => {
-                    Press::Appearance { opening, change }
-                }
-                settings_view::PreferencePress::Voice(press) => Press::Voice {
-                    opening,
-                    generation,
-                    press,
-                },
-            });
-        }
-    }
-}
-
-fn confirms_erase(window: u64, screen: &Screen, consent: Option<u64>) -> bool {
-    screen.window == window
-        && screen.page == Page::Settings
-        && consent.is_some()
-        && consent == screen.opening
-}
-
-#[test]
-fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
-    let screen = Screen {
-        window: 2,
-        page: Page::Settings,
-        opening: Some(3),
-        ..Screen::default()
-    };
-    assert!(confirms_erase(2, &screen, Some(3)));
-    assert!(!confirms_erase(2, &screen, Some(1)));
-    assert!(!confirms_erase(1, &screen, Some(3)));
-    assert!(!confirms_erase(2, &screen, None));
-}
-
-fn stop_sample_key(
-    window: u64,
-    screen: Signal<Screen>,
-    consent: Signal<Option<Pending>>,
-    tell: impl Fn(Press),
-) -> impl Fn(&nsh_core::KeyEvent) {
-    move |event| {
-        if event.key != "Escape"
-            || event.repeat
-            || event.default_prevented
-            || event.modifiers != nsh_core::keymap::Modifiers::default()
-        {
-            return;
-        }
-        if let Some((opening, generation)) = screen.with_untracked(|screen| {
-            (screen.window == window
-                && screen.page == Page::Settings
-                && !confirms_erase(window, screen, consent.get_untracked().map(|p| p.opening))
-                && screen
-                    .voice
-                    .as_deref()
-                    .is_some_and(VoiceDisplay::sample_active))
-            .then(|| screen.opening.zip(screen.appearance_generation))
-            .flatten()
-        }) {
-            tell(Press::Voice {
-                opening,
-                generation,
-                press: VoicePress::StopSample,
-            });
-        }
-    }
 }
 
 /// The confirmation a host shows: the opening Delete… took and the checkbox as it stands. The
 /// final press sends this value, so nothing reads the dialog after it closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Pending {
+struct Pending {
     opening: u64,
     remove_models: bool,
 }
@@ -499,10 +357,10 @@ pub(crate) struct Pending {
 /// current and the host shows Settings, and a host leaving Settings cancels it.
 pub(super) fn consent(
     screen: Signal<Screen>,
-    consent: Signal<Option<Pending>>,
     visible: impl Fn() -> bool + Copy + 'static,
     confirm: impl Fn(u64, bool) + Clone + 'static,
 ) -> (impl Fn() + Copy + 'static, impl IntoElement) {
+    let consent = signal(None::<Pending>);
     effect(move || {
         if !visible() && consent.get_untracked().is_some() {
             consent.set(None);
