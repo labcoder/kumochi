@@ -20,7 +20,7 @@ mod surface;
 
 use std::{
     cell::Cell,
-    fmt, mem,
+    fmt,
     ops::Range,
     pin::pin,
     sync::{
@@ -602,7 +602,9 @@ impl Drop for Gpu {
     fn drop(&mut self) {
         if self.pin.pinned() || self.surfaces != 0 || !self.prove_rest(surface::POLLS) {
             self.pin.pin();
-            mem::forget(self.watch.take());
+            if let Some(watch) = self.watch.take() {
+                watch.retain();
+            }
             let count = if self.independent { 1 } else { ABANDONED + 1 };
             RETAINED.fetch_add(count, Ordering::AcqRel);
         }
