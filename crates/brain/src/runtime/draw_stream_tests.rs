@@ -30,40 +30,55 @@ const THIRD: &str =
     r#",{"step":{"id":"s3","put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}}"#;
 const MODEL: &str = "offline-model";
 
+/// Runs the receipt test again alone in a child process, for the draw fixture's process-wide
+/// observation; true in the parent, once the child passed.
 #[cfg(all(windows, debug_assertions))]
-#[tokio::test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the isolated fixture child is spawned under the shared spawn lock"
 )]
+fn ran_in_child() -> bool {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "OFFLINE_DRAW_RECEIPT_CHILD";
+    if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return false;
+    }
+    let spawn = crate::platform::spawn_lock();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "runtime::draw_stream_tests::offline_sse_replay_dispatches_all_step_receipts",
+        ])
+        .env(CHILD, "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("isolated draw receipt fixture");
+    drop(spawn);
+    let output = child.wait_with_output().expect("draw receipt output");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed; 0 failed"),
+        "{stdout}"
+    );
+    true
+}
+
+#[cfg(all(windows, debug_assertions))]
+#[tokio::test]
 async fn offline_sse_replay_dispatches_all_step_receipts() {
     use crate::connections::model::text_observation::draw_fixture;
     use crate::engines::responses::replay::{MODEL, Replay};
     use crate::runtime::Selected;
     use kumochi_protocol::constants::CONFIG_FILE;
-    use std::process::{Command, Stdio};
+    use kumochi_protocol::message::ControlToBrain;
+    use std::cell::Cell;
+    use std::pin::pin;
     use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt;
 
-    const CHILD: &str = "OFFLINE_DRAW_RECEIPT_CHILD";
-    if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("1")) {
-        let spawn = crate::platform::spawn_lock();
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "runtime::draw_stream_tests::offline_sse_replay_dispatches_all_step_receipts",
-            ])
-            .env(CHILD, "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("isolated draw receipt fixture");
-        drop(spawn);
-        let output = child.wait_with_output().expect("draw receipt output");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("1 passed; 0 failed"),
-            "{stdout}"
-        );
+    if ran_in_child() {
         return;
     }
 
@@ -90,12 +105,25 @@ async fn offline_sse_replay_dispatches_all_step_receipts() {
     link.recovery = brain.describe(&mut link).expect("initial membership");
     let run = start(&mut brain, &mut link).await.run;
     let steps = ["plot", "timing-first", "timing-second", "timing-third"];
+    // The shell's end of the control pipe: each commit's StepShown is stamped as it's read.
+    let (mut pipe, mut shell) = tokio::io::duplex(1024);
+    let (delivered, mut controls) = mpsc::channel(steps.len());
+    let quit = Cell::new(None);
+    let mut reader = pin!(super::controls::read_control::<false>(
+        &mut pipe, &delivered, &quit, None
+    ));
     let commits = timeout(WAIT, async {
-        let mut commits = Vec::new();
-        while commits.len() < steps.len() {
+        let (mut commits, mut shown) = (Vec::new(), 0);
+        while commits.len() < steps.len() || shown < steps.len() {
             let input = tokio::select! {
                 input = brain.inputs.recv() => input,
                 input = brain.engine_events.recv() => input,
+                ended = &mut reader => panic!("the control pipe ended: {ended:?}"),
+                control = controls.recv() => {
+                    assert!(matches!(control, Some((ControlToBrain::StepShown { .. }, _))));
+                    shown += 1;
+                    continue;
+                }
             }
             .expect("the real brain's input pumps are live");
             apply(&mut brain, &mut link, input);
@@ -109,6 +137,12 @@ async fn offline_sse_replay_dispatches_all_step_receipts() {
                 } = frame
                 {
                     assert_eq!(owner, run);
+                    let shown = ControlToBrain::StepShown { run, scene, index };
+                    let shown = frame::encode(&shown, Pipe::Control).expect("a StepShown frame");
+                    shell
+                        .write_all(&shown)
+                        .await
+                        .expect("the control pipe takes it");
                     let narrated = step
                         .say
                         .as_ref()
@@ -158,14 +192,14 @@ fn assert_draw_receipt(rows: &[String], run: kumochi_protocol::message::RunId, s
     let mut call = None;
     for (index, row) in rows[1..5].iter().enumerate() {
         let step = numeric(row, "draw ");
-        assert_eq!(step.len(), 10);
+        assert_eq!(step.len(), 11);
         assert_eq!(
             &step[..4],
             &[pid, run.0, scene.0, u64::try_from(index).unwrap()]
         );
         assert!(step[4] > 0);
         assert_eq!(*call.get_or_insert(step[5]), step[5]);
-        assert!(ready[2] <= step[5] && step[5..].is_sorted() && step[9] <= final_row[3]);
+        assert!(ready[2] <= step[5] && step[5..].is_sorted() && step[10] <= final_row[3]);
     }
 }
 

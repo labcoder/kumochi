@@ -93,9 +93,10 @@ tasks:
                     no Ready and no feel verdicts
   hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir> <natives-dir>]
                     hover-gate's opener; AltGr row, --speech adds Listening with the microphone
-  draw-timing <path-session.txt> [--narrated <fps> <models-dir>] [--prebuilt] <shell-sha256> <brain-sha256>
+  draw-timing <path-session.txt> [--narrated <fps> <models-dir> | --nsh] [--prebuilt] <shell-sha256> <brain-sha256>
                     one offline paint timing trial (90 s plus teardown); --narrated speaks it at a
                     frame cap into skew.txt, and draw-timing summarize <skew.txt>... adds trials up;
+                    --nsh: the staged shell is NativeShell's, timed by the brain's receipt alone;
                     --prebuilt: release Gate replay builds, else Debug Gate; pinned same-build pair;
                     create-new redirection; no input, PresentMon, Cargo, sign-in, or service requests
   input-fixture     internal bounded separate-process EDIT/Ready fixture

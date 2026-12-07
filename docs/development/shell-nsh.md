@@ -649,6 +649,9 @@ flowchart LR
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
   - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
     admits no screen hold.
+- **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
+  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
 
