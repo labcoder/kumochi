@@ -87,11 +87,14 @@ struct Model {
     retry_at: Option<Instant>,
     /// The pacing deadline the pump was last asked to wake for.
     pace_at: Option<Instant>,
+    /// The live reply's rows and reveal as last published, so a reveal by any path shows.
+    published: Option<Paced>,
     compose: compose::Compose,
 }
 
 impl Model {
     fn refresh(&mut self) {
+        self.published = self.runs.shown().map(paced);
         self.version = self.version.wrapping_add(1);
         self.project = true;
         self.changed |= self.visit.is_some();
@@ -173,6 +176,7 @@ impl Chat {
             requests: false,
             retry_at: None,
             pace_at: None,
+            published: None,
             compose: compose::Compose::default(),
         })))
     }
@@ -362,16 +366,15 @@ impl Shell {
     fn pace(&mut self, now: Instant) {
         let level = self.session.as_ref().and_then(Session::frontier);
         let mut m = self.chat.0.borrow_mut();
-        let shown = |m: &Model| m.runs.shown().map(|s| (rows(s), s.pacing.revealed()));
-        let before = shown(&m);
         if let Some(level) = level {
             m.runs.frontier(level, now);
         }
         m.runs.pace(now);
-        let after = shown(&m);
-        if after.map(|(rows, _)| rows) != before.map(|(rows, _)| rows) {
+        let current = m.runs.shown().map(paced);
+        let published = std::mem::replace(&mut m.published, current);
+        if current.map(|(rows, _)| rows) != published.map(|(rows, _)| rows) {
             m.refresh();
-        } else if after != before {
+        } else if current != published {
             m.changed |= m.visit.is_some();
         }
         let at = m.runs.pace_deadline();
@@ -574,6 +577,13 @@ impl Shell {
     }
 }
 
+/// The live reply's rows and how far it is revealed.
+type Paced = ((u32, Option<usize>), usize);
+
+fn paced(shown: &Shown) -> Paced {
+    (rows(shown), shown.pacing.revealed())
+}
+
 /// What the turn's rows show: its work, and while paced, how many of its parts show text or the
 /// cut caption, since a part's row appears only once one of them does.
 fn rows(shown: &Shown) -> (u32, Option<usize>) {
@@ -731,6 +741,57 @@ mod tests {
             assert_eq!(shown(&shell), "One. ", "{ending}");
             assert_eq!(shell.chat.runs().pace_deadline(), None, "{ending}");
         }
+    }
+
+    #[test]
+    fn a_stop_that_reveals_a_paced_reply_publishes_it_at_the_next_settle() {
+        use kumochi_protocol::message::SegmentId;
+
+        let mut shell = Shell::new(LinkHandle::detached());
+        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        let _ = shell.apply(settings_at(1, DockPosition::Center));
+        let data = |message| LinkEvent::Data {
+            generation: 1,
+            message,
+            bytes: 8,
+        };
+        let run = RunId(7);
+        for event in [
+            LinkEvent::RunState {
+                generation: 1,
+                run,
+                thread: ThreadId(1),
+                phase: Phase::Answering,
+                origin: None,
+                error: None,
+            },
+            data(DataToShell::ReplySpeech { run, spoken: true }),
+            data(DataToShell::AssistantText {
+                run,
+                delta: "One. ".into(),
+            }),
+            data(DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            }),
+        ] {
+            let _ = shell.apply(event);
+        }
+        shell.chat_settle(Instant::now());
+        let version = |shell: &Shell| shell.chat.0.borrow().version;
+        let hidden = version(&shell);
+        assert!(shell.stop_typed(), "the run was working");
+        shell.chat_settle(Instant::now());
+        assert_eq!(
+            shell.chat.read(|_, _, s| s.map(|s| s.part(0).0.to_owned())),
+            Some("One. ".to_owned())
+        );
+        assert_eq!(
+            version(&shell),
+            hidden.wrapping_add(1),
+            "the stop's reveal is projected"
+        );
     }
 
     #[test]
