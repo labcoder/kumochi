@@ -1048,7 +1048,9 @@ state, `Focus` and `Blur`), Return presses it through the same opener and scheme
 and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
 element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
 into a primary chip, because a part's typed style has no focus state. A modal that closes gives
-the focus back to the link it took it from.
+the focus back to the link it took it from. A batch that removes the focused link, or makes it or
+a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
+anything reads the focus.
 
 ### The message box
 

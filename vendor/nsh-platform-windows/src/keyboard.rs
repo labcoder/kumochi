@@ -2133,7 +2133,10 @@ mod tests {
         surface.record_events();
         release_hidden_focus(&surface);
         assert_eq!(surface.take_events(), []);
-        assert!(focused_link(&surface, ROOT_ID).is_some());
+        assert_eq!(
+            focused_link(&surface, ROOT_ID).map(|(v, l)| (v.id(), l.node)),
+            Some((3, 10))
+        );
         set_words(&text, "Read one.", &[(5, 8, 10, false)]);
         release_hidden_focus(&surface);
         assert_eq!(

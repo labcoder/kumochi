@@ -1129,7 +1129,7 @@ index dfc1101..abbf469 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index c61205e..1c2c5be 100644
+index c61205e..7c0922f 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -46,7 +46,7 @@
@@ -1455,7 +1455,7 @@ index c61205e..1c2c5be 100644
      }
      true
  }
-@@ -1838,4 +1983,197 @@ mod tests {
+@@ -1838,4 +1983,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -1609,7 +1609,10 @@ index c61205e..1c2c5be 100644
 +        surface.record_events();
 +        release_hidden_focus(&surface);
 +        assert_eq!(surface.take_events(), []);
-+        assert!(focused_link(&surface, ROOT_ID).is_some());
++        assert_eq!(
++            focused_link(&surface, ROOT_ID).map(|(v, l)| (v.id(), l.node)),
++            Some((3, 10))
++        );
 +        set_words(&text, "Read one.", &[(5, 8, 10, false)]);
 +        release_hidden_focus(&surface);
 +        assert_eq!(
