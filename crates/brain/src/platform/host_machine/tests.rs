@@ -1,4 +1,4 @@
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos"))]
 use super::anchor::*;
 use super::*;
 
@@ -18,7 +18,7 @@ fn binding_changes_for_each_input_but_custody_is_independent_of_anchor() {
     assert_eq!(first.cleanup_custody(), Some([2; 32]), "fixture custody");
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos"))]
 mod publication {
     use super::*;
     use std::fs::{self, File};
@@ -29,7 +29,7 @@ mod publication {
     #[test]
     fn concurrent_first_creators_read_the_same_winner() {
         let scratch = scratch();
-        let root = scratch.path();
+        let root = &anchor_folder(&scratch);
         let publish = publisher(root);
         let barrier = Barrier::new(2);
         let create = || {
@@ -64,7 +64,7 @@ mod publication {
     #[test]
     fn interrupted_partial_is_never_an_anchor() {
         let scratch = scratch();
-        let root = scratch.path();
+        let root = &anchor_folder(&scratch);
         let publish = publisher(root);
         let partial = root.join("interrupted.part");
         fs::write(&partial, b"interrupted before rename").expect("simulate interrupted staging");
@@ -118,8 +118,9 @@ mod publication {
     #[test]
     fn readback_must_match_a_successful_publication() {
         let scratch = scratch();
-        let canonical = scratch.join(ANCHOR);
-        let publish = publisher(scratch.path());
+        let root = anchor_folder(&scratch);
+        let canonical = root.join(ANCHOR);
+        let publish = publisher(&root);
         let result = load_anchor(
             Access::Ordinary,
             || File::open(&canonical),
@@ -141,9 +142,23 @@ mod publication {
         crate::scratch::Scratch::under(&local, "host-anchor")
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn scratch() -> crate::scratch::Scratch {
         crate::scratch::dir("host-anchor")
+    }
+
+    #[cfg(windows)]
+    fn anchor_folder(scratch: &crate::scratch::Scratch) -> std::path::PathBuf {
+        scratch.path().to_path_buf()
+    }
+
+    /// A private folder below the scratch, since storage publishes nothing directly in its root.
+    #[cfg(target_os = "macos")]
+    fn anchor_folder(scratch: &crate::scratch::Scratch) -> std::path::PathBuf {
+        let root = scratch.path().canonicalize().expect("plain scratch path");
+        let folder = root.join(kumochi_protocol::constants::HOST_ANCHOR_DIR);
+        kumochi_storage::create_private_dir(&root, &folder).expect("private anchor folder");
+        folder
     }
 
     #[cfg(windows)]
@@ -151,23 +166,28 @@ mod publication {
         move |bytes| native::publish(root, bytes)
     }
 
-    #[cfg(unix)]
-    fn publisher(root: &Path) -> impl Fn(&[u8; 32]) -> io::Result<()> + Sync + use<> {
-        let directory = File::open(root).expect("hold scratch directory");
-        move |bytes| unix::publish(&directory, bytes)
+    #[cfg(target_os = "macos")]
+    fn publisher(folder: &Path) -> impl Fn(&[u8; 32]) -> io::Result<()> + Sync + '_ {
+        let root = folder.parent().expect("the scratch root");
+        let held = kumochi_storage::hold_private_chain(root, folder)
+            .expect("hold the anchor folder")
+            .pop()
+            .expect("the folder itself");
+        move |bytes| native::publish(root, folder, &held, bytes)
     }
 
     #[test]
     fn publication_never_replaces_the_winner() {
         let scratch = scratch();
-        let publish = publisher(scratch.path());
+        let root = anchor_folder(&scratch);
+        let publish = publisher(&root);
         publish(&[1; 32]).expect("publish a winner");
         assert_eq!(
             publish(&[2; 32]).expect_err("no replacement").kind(),
             io::ErrorKind::AlreadyExists,
         );
         assert_eq!(
-            fs::read(scratch.join(ANCHOR)).expect("read unchanged winner"),
+            fs::read(root.join(ANCHOR)).expect("read unchanged winner"),
             [1; 32],
         );
     }
