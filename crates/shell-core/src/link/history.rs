@@ -45,9 +45,9 @@ impl LinkHandle {
     }
 }
 
-fn queue(threads: &mut Threads, send: impl FnOnce(DataToBrain) -> bool) -> PageSend {
-    let request = threads.main_history_request();
-    if threads.exhausted() || !request.is_none_or(send) {
+fn queue(threads: &mut Threads, send: impl FnMut(DataToBrain) -> bool) -> PageSend {
+    let requests = threads.pump_requests();
+    if threads.exhausted() || !requests.into_iter().all(send) {
         PageSend::Refused
     } else {
         PageSend::Queued

@@ -91,7 +91,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's marker as its one native component. The root asks NativeShell for
+with NativeShell's image cache off and the dock's and the typing panel's markers as its native components. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -109,20 +109,64 @@ the first bind counts, and a refusal counts too. The window stays the surface's 
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
-  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
-  points. It sets that frame and orders the window front without activating it. The pump is told
-  `DockPlaced` when the geometry changes.
+  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
+  sets that frame, orders the window front without activating it, and applies the wanted picture.
+  The pump is told `DockPlaced` when the geometry changes.
 - **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
   (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
   pump sends one only after this Place's deadline, so the newer ask wins.
-- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
+- **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
+  dock was placed.
 - **Retire** forgets the binding, then hides.
+- **Present** keeps the pump's wanted picture (the shared `DockPicture`) and tells the placed dock's
+  new `visibility` and `peek_opening` in `DockPlaced` when they change. The typing panel is
+  admitted only through `dock::admit_panel`.
+  The envelope already holds the peek and the panel, so the window doesn't move. A Present during a
+  Place's resize waits for it: that Place draws it as it ends, or, superseded, draws it on the dock
+  a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
+  (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
+
+**The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
+up to two clear, non-activating `NSPanel`s of its own at the dock's level on every workspace, one
+per rectangle of `Shapes::owned_rects`: the band at rest, the corridor and the card when the peek
+is open, and the band alone once a panel grew from the peek, so they never cover the typing panel.
+Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
+nothing taking clicks. Their view takes the first click without activating the app and tracks the
+pointer while another app is active. Each move, press, drag and release goes through the shared
+`PeekPointer` over shell-core's `hit_with_retry`, as on Windows: entering and
+leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
+`PeekClicked`, and one on a live Retry offer `Pick::Retry`. A mouse is never a touch, so the bar
+is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
+the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
+rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
+and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
+included where it lies outside them. The bar's drag and its preview aren't on the Mac yet.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
 follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
 again yet. Capture exclusion still answers `Failed`.
+
+**The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
+panel's marker names the window it sits in, never the host's or the dock's. Its window never
+activates the app: `Panels::panel_input` makes it a non-activating panel (`activate: false`) that
+stays focusable while it takes no pointer, above the dock and on every workspace. So it takes the
+keyboard while another app stays in front, the way a menu bar app's panel does; only a launch
+shows that it does.
+- **Frame** serves the opening once no earlier one holds or is taking the keyboard, and the dock
+  admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
+- **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
+  frame, the placement is installed. The panel takes the pointer over its whole rectangle.
+- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
+  `Refused`. A refusal stays for that opening.
+- **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
+  is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
+  activation.
+- **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
+  out after its fade; until then keys reach the blurred panel.
+
+The pop-out and the quit question still answer dormant.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
@@ -217,8 +261,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces` and `Dock` have their own markers, `DormantSurfaces` and `DormantDock`, which only
-`Unsupported` carries, since the Mac binds the dock's window and shows the menu bar item. A dormant `REPORT` wires none of those roles, so the pump fails the
+runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
+menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
@@ -683,6 +728,10 @@ even during the 260 ms leave grace: crossing the gap needn't close the card. A r
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
+Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
+with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
+that stays on the band or corridor within six logical pixels. Each system's input surface finds
+the target and feeds it.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
@@ -943,7 +992,8 @@ whether the dock is mid-turn, the opening's frame, its input shape, whether its 
 inside it, the one foreground claim, the field check, where the foreground went, the hide and
 whether the panel is shown. The Windows half
 (`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
-and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
+and the tray menu's continuity. The Mac half (`platform/macos/typing.rs`,
+[The Mac](#the-mac-first-light)) keeps the opening it serves and whether its panel took the keyboard. Where no backend runs, the frame answers that no dock is
 placed, so every opening ends `TypingEvent::Refused`.
 
 ### Open as window
@@ -1569,6 +1619,14 @@ machine stretches them.
   activation never yields a `Foreground`, so Q-18's native row owes it.
 - No unit test reaches the pin's mount order or its first frame's move, so only the native
   typing-set rows show the panel's marker is under the panel at its first state.
+- The Mac typing panel is unproved in the app: whether it reads back key while another app stays
+  in front, the keyboard's return as it orders out after its fade, the front app's identity across
+  two polls, and its fit at 1x and 2x are native rows.
+- The Mac dock's pointer is unproved in the app: the pointer panels' first click without
+  activation, their clear pixels taking the pointer, their tracking while another app is active,
+  a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
+  2x are native rows. The tests drive the pointer's rules over
+  confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
   on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is

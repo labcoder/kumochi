@@ -12,6 +12,9 @@
 #[cfg(all(feature = "first-light", not(debug_assertions)))]
 compile_error!("first light is a debug-only route");
 
+#[cfg(all(feature = "key-paste-acceptance", not(debug_assertions)))]
+compile_error!("key paste acceptance is a debug-only route");
+
 #[cfg(test)]
 #[path = "../../scene/tests/support/allocation.rs"]
 #[expect(
@@ -47,5 +50,6 @@ pub mod sign_in_mark;
 pub mod speaker;
 pub mod startup;
 pub mod strings;
+pub mod tasks;
 pub mod threads;
 pub mod voice;

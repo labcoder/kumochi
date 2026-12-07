@@ -96,6 +96,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Compose(_) => "compose",
         Next::Composer(_) => "composer",
         Next::CopyConnectionCode(_) => "copy connection code",
+        Next::ReadKey(_) => "read key",
+        Next::WriteKey(_) => "write key",
         Next::RaiseApp { .. } => "raise app",
         Next::Shortcut(_) => "shortcut",
         Next::Appearance(_) => "appearance",
