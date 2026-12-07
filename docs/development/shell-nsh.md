@@ -645,11 +645,12 @@ flowchart LR
 - **Held device.** `Drawings::new` warms the painter's stage (render's `Renderer::warm`), so
   the stage thread makes its device and label raster after launch and holds them for the
   session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
-  matches D1's. Its cost at rest is derived, not yet measured in this shell: about 41 MiB of
-  committed memory and 12 MiB of GPU memory, the kept device with the 1,024-deep heap against
-  a stage not held warm in render.md's "Memory across a host's life". That fixture draws no
-  labels, so the label raster's 2048 by 320 page and Direct2D's own memory come on top. A lost
-  device is still dropped, and the next open makes a new one.
+  matches D1's. The hold costs the shell about 80 MiB of private bytes at rest (138 to 217 MiB)
+  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on Rez with the release
+  shell before and after, four interleaved 60-second samples on 7 December 2026; the brain and
+  its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
+  the fixture draws no labels, so it makes no label raster or Direct2D device, and the gap
+  hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
