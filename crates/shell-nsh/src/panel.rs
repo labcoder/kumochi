@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
@@ -20,41 +19,29 @@ use nsh_core::desktop::{
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
     ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
-    element_ref, native, point, px, signal, size, stored, view,
+    element_ref, native, point, px, run_on_main_thread, signal, size, spawn, stored, timer,
+    timer_until, view,
 };
 
-use super::{
-    binding, dock,
-    surface_view::{Header, ViewState},
-    typing_view,
-};
+use crate::platform::app;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
+use crate::platform::surface_view::{Header, ViewState};
+use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, typing_view};
 use crate::ui::motion::Reveal;
 
+#[path = "panel/fit.rs"]
 mod fit;
+#[path = "panel/header.rs"]
 mod header;
-mod menu;
-mod serving;
-#[expect(
-    unsafe_code,
-    reason = "installs and reads back the identified panel's Win32 region"
-)]
-mod shape;
-#[expect(
-    unsafe_code,
-    reason = "classifies the foreground's owner and text-service identity"
-)]
-mod transient;
 
 use fit::{Fit, Fitted};
-pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
-use serving::{Location, confirm_field, departure, ensure_shape, frame, hide, show};
 
+/// The panel's frame against the dock: its rounded rectangle in physical pixels, and the scale.
 #[derive(Clone, Copy, PartialEq)]
-struct Placement {
-    shape: RoundedRect,
+pub(crate) struct Placement {
+    pub(super) shape: RoundedRect,
     scale: f32,
 }
 
@@ -69,8 +56,8 @@ impl From<DockGeometry> for Placement {
 
 impl Placement {
     /// The placement the dock confirms for `opening` now, on the UI thread.
-    fn confirmed(opening: u64) -> Option<Self> {
-        dock::panel_geometry(opening).map(Self::from)
+    pub(super) fn confirmed(opening: u64) -> Option<Self> {
+        Os::dock_geometry(opening).map(Self::from)
     }
 
     #[expect(
@@ -151,11 +138,21 @@ enum Acquired {
 }
 
 /// What installing the current placement's region came to.
-enum Shaped {
+pub(crate) enum Shaped {
     /// The region of this placement is installed.
     Installed(Placement),
     /// The placement or the opening is gone, or the deadline passed.
     Gone,
+}
+
+/// Where the foreground is while an opening is lost: an external window, by an identity the
+/// backend chooses, only once it stays in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Location {
+    Panel,
+    Transient,
+    Unknown,
+    Elsewhere(usize),
 }
 
 /// The panel as the root holds it, on the engine thread.
@@ -279,20 +276,20 @@ impl Panel {
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
-                    super::spawn(async move {
+                    spawn(async move {
                         waiting
-                            .await_arrival(opening, stopped, super::timer_until(due))
+                            .await_arrival(opening, stopped, timer_until(due))
                             .await;
                     });
                 });
                 let task = move || {
                     if arrival.live(Instant::now()) {
-                        frame(opening, position).map(Result::ok)
+                        Os::frame(opening, position)
                     } else {
                         Some(None)
                     }
                 };
-                super::ask(task, Some(due), self.root, move |frame| {
+                app::ask(task, Some(due), self.root, move |frame| {
                     panel.open(opening, frame.flatten().flatten());
                 });
             }
@@ -305,8 +302,8 @@ impl Panel {
                 if let Some(window) = window {
                     window.set(passive());
                 }
-                let task = move || hide(&ask);
-                super::ask(task, None, self.root, move |_| {
+                let task = move || Os::hide(&ask);
+                app::ask(task, None, self.root, move |_| {
                     if panel.closing.get() == Some(Close::Restoring(opening)) {
                         if let Some(field) = panel.field.get() {
                             field.blur();
@@ -431,8 +428,8 @@ impl Panel {
 
     fn confirm_hidden(self: &Rc<Self>, opening: u64) {
         let panel = Rc::clone(self);
-        super::ask(
-            || Some(binding::panel().map(presence::shown)),
+        app::ask(
+            || Some(Os::panel_shown()),
             None,
             self.root,
             move |reply| {
@@ -596,8 +593,8 @@ impl Panel {
             .size_full()
             .on_key_down(move |key: &nsh_core::KeyEvent| escape.control_escape(life, key))
             .child(
-                native(binding::PANEL_MARKER)
-                    .prop(binding::ADOPTED, adopted)
+                native(PANEL_MARKER)
+                    .prop(ADOPTED, adopted)
                     .absolute()
                     .w(px(0.0))
                     .h(px(0.0)),
@@ -663,8 +660,8 @@ impl Panel {
         let opening = arrival.opening;
         let due = arrival.due;
         let panel = Rc::clone(self);
-        super::ask(
-            move || Some(arrival.live(Instant::now()) && confirm_field(opening)),
+        app::ask(
+            move || Some(arrival.live(Instant::now()) && Os::confirm_field(opening)),
             Some(due),
             self.root,
             move |answer| {
@@ -744,15 +741,14 @@ impl Panel {
         let field = (self.admission.get() == Admission::Shaping)
             .then(|| self.field.get().and_then(|f| f.node()));
         let panel = Rc::clone(self);
-        super::ask(
+        app::ask(
             move || {
-                if let Some(node) = field {
-                    let shown_in = node.and_then(nsh_platform_windows::element_bounds)?;
-                    if binding::panel() != Some(shown_in.window) {
-                        return None;
-                    }
+                if let Some(node) = field
+                    && !node.is_some_and(Os::lays_out_in_panel)
+                {
+                    return None;
                 }
-                ensure_shape(opening, due)
+                Os::ensure_shape(opening, due)
             },
             Some(due),
             self.root,
@@ -861,21 +857,19 @@ impl Panel {
         let panel = Rc::clone(self);
         let gate = arrival.clone();
         let task = move || {
-            if dock::busy() {
+            if Os::dock_busy() {
                 return None;
             }
             if !gate.live(Instant::now()) {
                 return Some(Acquired::Told(TypingEvent::Refused(opening)));
             }
             match Placement::confirmed(opening) {
-                Some(current) if current == place => {
-                    show(opening, focus::activate, focus::foreground).map(Acquired::Told)
-                }
+                Some(current) if current == place => Os::show(opening).map(Acquired::Told),
                 Some(_) => Some(Acquired::Replaced),
                 None => Some(Acquired::Told(TypingEvent::Refused(opening))),
             }
         };
-        super::ask(task, Some(due), self.root, move |answer| {
+        app::ask(task, Some(due), self.root, move |answer| {
             let event = match answer.flatten() {
                 Some(Acquired::Replaced) => {
                     if panel.admission.get() == Admission::Acquiring
@@ -919,22 +913,22 @@ impl Panel {
         }
         let panel = Rc::clone(self);
         self.root.run(|| {
-            super::spawn(async move {
+            spawn(async move {
                 let mut previous = None;
                 loop {
-                    super::timer(Duration::from_millis(80)).await;
+                    timer(Duration::from_millis(80)).await;
                     if panel.opening.get() != Some(opening) || panel.window_life.get().is_none() {
                         break;
                     }
-                    let found = super::run_on_main_thread(move || departure(opening)).await;
+                    let found = run_on_main_thread(move || Os::depart(opening)).await;
                     match found {
-                        Ok(Some(Location::Elsewhere(hwnd))) if previous == Some(hwnd) => {
+                        Ok(Some(Location::Elsewhere(front))) if previous == Some(front) => {
                             if panel.opening.get() == Some(opening) {
                                 panel.tell(TypingEvent::Deactivated(opening, Front::Other));
                             }
                             break;
                         }
-                        Ok(Some(Location::Elsewhere(hwnd))) => previous = Some(hwnd),
+                        Ok(Some(Location::Elsewhere(front))) => previous = Some(front),
                         Ok(Some(Location::Transient | Location::Unknown)) => previous = None,
                         _ => break,
                     }
@@ -953,4 +947,5 @@ impl Panel {
 }
 
 #[cfg(test)]
+#[path = "panel/tests.rs"]
 mod tests;

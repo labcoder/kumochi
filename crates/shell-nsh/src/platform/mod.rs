@@ -68,6 +68,12 @@ pub(crate) mod counting;
 pub(crate) mod erase;
 #[cfg_attr(
     not(windows),
+    expect(dead_code, reason = "only the Windows app opens the typing panel")
+)]
+#[path = "../panel.rs"]
+pub(crate) mod panel;
+#[cfg_attr(
+    not(windows),
     expect(dead_code, reason = "only the Windows app opens the pop-out")
 )]
 #[path = "../popout.rs"]
@@ -129,6 +135,7 @@ use std::sync::atomic::AtomicBool;
 
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 
 #[cfg_attr(
@@ -138,6 +145,8 @@ use nsh_core::NodeId;
 pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
+use panel::{Location, Placement, Shaped};
+use shell::{DockGeometry, TypingAsk, TypingEvent};
 
 /// The process's edges, which each system's backend answers: `main` calls each once, in order.
 pub(crate) trait Host {
@@ -166,10 +175,14 @@ pub(crate) trait Keys {
 /// registers its own component under this name.
 pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
 
+/// The typing panel's marker, which its content mounts.
+pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
+
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
 
-/// The shared windows' asks of the system, on the UI thread.
+/// The shared windows' asks of the system, on the UI thread. Where an answer is `None`, the
+/// dock is in a turn of its own: ask again.
 pub(crate) trait Panels {
     /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
     fn popout_hidden() -> bool;
@@ -177,6 +190,43 @@ pub(crate) trait Panels {
     /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
     /// confirmed shown and in front.
     fn popout_restore(current: impl Fn() -> bool) -> bool;
+
+    /// The panel geometry the placed dock confirms for `opening`, if it still does.
+    fn dock_geometry(opening: u64) -> Option<DockGeometry>;
+
+    /// Whether the dock is inside a turn of its own, which the panel's asks wait out.
+    fn dock_busy() -> bool;
+
+    /// Serves `opening` from now, and gives the panel's frame against the dock placed at
+    /// `position`; `Some(None)` when there is no dock to measure.
+    #[expect(
+        clippy::option_option,
+        reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
+    )]
+    fn frame(opening: u64, position: Position) -> Option<Option<Placement>>;
+
+    /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
+    /// is shown and moved to it.
+    fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped>;
+
+    /// Whether the laid-out `node` sits inside the identified panel.
+    fn lays_out_in_panel(node: NodeId) -> bool;
+
+    /// Gives the visible panel the keyboard, once per opening: `Activated` once it is read back
+    /// in front, `Refused` when it can't be, `Shown` for an opening already tried.
+    fn show(opening: u64) -> Option<TypingEvent>;
+
+    /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
+    fn confirm_field(opening: u64) -> bool;
+
+    /// Where the foreground went while `opening` is lost; `None` once it isn't served.
+    fn depart(opening: u64) -> Option<Location>;
+
+    /// Stops serving the hide's opening, first handing the keyboard back for a `restore`.
+    fn hide(ask: &TypingAsk) -> Option<bool>;
+
+    /// Whether the identified panel is shown; `None` when no panel is identified.
+    fn panel_shown() -> Option<bool>;
 }
 
 /// The text engine the platform's views lay out with, for headless tests.

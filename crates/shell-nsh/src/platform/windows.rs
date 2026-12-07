@@ -97,7 +97,7 @@ use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
 use super::shortcut::Section as ShortcutSection;
-use super::{clipboard, popout, surface_view, typing_view};
+use super::{clipboard, panel, popout, surface_view};
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
@@ -170,7 +170,7 @@ impl Component for EmptyApp {
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
         let shared_view = surface_view::ViewState::with_chat(conversation);
-        let panel = typing::Panel::new_with_reveal(
+        let panel = panel::Panel::new_with_reveal(
             natives.clone(),
             root,
             reveal,
@@ -625,7 +625,7 @@ fn ask_quit(
     owner: &Quit,
     root: Owner,
     natives: &Sender<NativeEvent>,
-    panel: &Rc<typing::Panel>,
+    panel: &Rc<panel::Panel>,
     cleanups: &Receiver<()>,
 ) {
     leave(owner.begin(), root, natives, panel, cleanups);
@@ -636,7 +636,7 @@ fn leave(
     begun: Option<Begun>,
     root: Owner,
     natives: &Sender<NativeEvent>,
-    panel: &Rc<typing::Panel>,
+    panel: &Rc<panel::Panel>,
     cleanups: &Receiver<()>,
 ) {
     let Some(begun) = begun else {
