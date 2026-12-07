@@ -129,7 +129,8 @@ again yet. Capture exclusion still answers `Failed`.
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. The pick goes back as `MenuClosed` once the menu closes.
+  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
+  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
   Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
