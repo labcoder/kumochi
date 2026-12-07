@@ -244,6 +244,10 @@ fn umask_a_partial_refused_once_made_is_removed() {
     assert!(absent(&source), "the refused partial is removed");
     drop(partial(&support, &source, b"retry"));
     assert_eq!(mode(&source), (0o600, 1), "the name is free for a retry");
+    assert_eq!(
+        remove_private_tree(&support, &support.join("product")),
+        Ok(())
+    );
     scratch
         .cleanup()
         .expect("identity-checked cleanup; uncertainty leaves reported residual");
