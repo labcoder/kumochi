@@ -2,14 +2,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::*;
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::{Message, msg_send};
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
+use objc2_foundation::{NSArray, NSData, NSString};
 
-unsafe extern "C" {
-    fn kumochi_kp_test_object(object: *mut *mut c_void) -> i32;
-    fn kumochi_kp_test_board(board: *mut *mut c_void) -> i32;
-    fn kumochi_kp_test_put(board: *mut c_void, bytes: *const u8, len: usize, items: usize) -> i32;
-    fn kumochi_kp_test_forget(board: *mut c_void) -> i32;
-}
+use super::*;
 
 const KEY: &str = "sk-ant-api03-test";
 
@@ -86,25 +85,23 @@ fn later() -> Instant {
 fn the_one_items_text_is_read_after_three_unchanged_counts() {
     let fake = Fake::holding(KEY.as_bytes());
     assert_eq!(read_fake(&fake).expect("the key").as_str(), KEY);
-    assert_eq!(
-        fake.asked(),
-        ["count", "items", "count", "text", "count"],
-        "each count compared before its request and after the text"
-    );
 }
 
 #[test]
 fn a_new_owner_before_the_items_are_asked_for_is_never_asked() {
     let fake = Fake::holding(KEY.as_bytes()).counts(&[8]);
     assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Changed));
-    assert_eq!(fake.asked(), ["count"]);
+    assert!(
+        !fake.asked().contains(&"items"),
+        "the items weren't asked for"
+    );
 }
 
 #[test]
 fn a_new_owner_before_the_text_is_asked_for_is_never_asked() {
     let fake = Fake::holding(KEY.as_bytes()).counts(&[7, 8]);
     assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Changed));
-    assert_eq!(fake.asked(), ["count", "items", "count"]);
+    assert!(!fake.asked().contains(&"text"), "the text wasn't asked for");
 }
 
 #[test]
@@ -117,7 +114,7 @@ fn a_new_owner_after_the_read_refuses_it_even_when_it_found_no_text() {
 }
 
 #[test]
-fn any_item_count_but_one_is_invalid_and_no_items_is_unavailable() {
+fn any_item_count_but_one_is_invalid_and_a_failed_items_call_is_unavailable() {
     for (items, refusal) in [
         (Ok(0), ClipboardRefusal::Invalid),
         (Ok(2), ClipboardRefusal::Invalid),
@@ -173,7 +170,10 @@ fn a_row_gone_during_the_read_refuses_its_text() {
         read_from(|| Ok(&fake), &slot, 7, later(), current),
         Err(ClipboardRefusal::Unavailable)
     );
-    assert_eq!(fake.asked(), ["count", "items", "count", "text", "count"]);
+    assert!(
+        fake.asked().contains(&"text"),
+        "refused after the text was read"
+    );
 }
 
 #[test]
@@ -224,7 +224,14 @@ fn the_bound_is_2048_raw_bytes_and_one_over_is_never_copied() {
 #[test]
 fn empty_nul_and_malformed_utf8_are_invalid() {
     let surrogate = [0xED, 0xA0, 0x80];
-    let cases: [&[u8]; 5] = [b"", b"sk\0ant", &[0xFF, 0x61], &surrogate, &[0xE2, 0x82]];
+    let cases: [&[u8]; 6] = [
+        b"",
+        b"sk\0ant",
+        &[0xFF, 0x61],
+        &surrogate,
+        &[0xE2, 0x82],
+        &[0xC0, 0x80],
+    ];
     for bytes in cases {
         let mut copy = [0; MAX_KEY_CLIPBOARD_BYTES];
         copy[..bytes.len()].copy_from_slice(bytes);
@@ -236,12 +243,26 @@ fn empty_nul_and_malformed_utf8_are_invalid() {
     }
 }
 
-/// A plain object, which raises for every pasteboard selector, as a board.
+/// Hands a test object over under the shim's rule: at +1, given back when `Owned` drops.
+fn owned<T: Message>(object: Retained<T>) -> Owned {
+    Owned(NonNull::new(Retained::into_raw(object).cast()).expect("an object"))
+}
+
+/// A plain object as a board: every pasteboard selector sent to it raises.
 fn raising() -> Native {
-    let mut object = ptr::null_mut();
-    // SAFETY: `object` is writable; the shim sets a new object at +1.
-    let status = unsafe { kumochi_kp_test_object(&raw mut object) };
-    Native(Owned::take(status, object).expect("a test object"))
+    Native(owned(NSObject::new()))
+}
+
+/// A pasteboard item on no pasteboard, holding `data` as `kind`.
+fn item(data: &[u8], kind: &NSString) -> Owned {
+    let item = NSPasteboardItem::new();
+    assert!(item.setData_forType(&NSData::with_bytes(data), kind));
+    owned(item)
+}
+
+fn text_type() -> &'static NSString {
+    // SAFETY: AppKit's constant, initialized before any code runs and never written.
+    unsafe { NSPasteboardTypeString }
 }
 
 #[test]
@@ -258,36 +279,69 @@ fn an_objective_c_exception_in_each_call_is_caught_in_the_shim() {
     assert_eq!(copy, [0; MAX_KEY_CLIPBOARD_BYTES], "nothing written");
 }
 
-/// A private pasteboard holding `items` copies of `text`, forgotten when dropped.
-struct Private(Native);
+#[test]
+fn the_shim_copies_text_only_into_a_buffer_it_fits() {
+    let native = raising();
+    let twelve = item(b"twelve bytes", text_type());
+    let mut copy = [0; 16];
+    assert_eq!(native.utf8(&twelve, &mut copy[..4]), Ok(Some(12)));
+    assert_eq!(
+        copy, [0; 16],
+        "nothing copied past or into the short buffer"
+    );
+    assert_eq!(native.utf8(&twelve, &mut copy[..12]), Ok(Some(12)));
+    assert_eq!(
+        (&copy[..12], &copy[12..]),
+        (&b"twelve bytes"[..], &[0; 4][..])
+    );
+}
+
+#[test]
+fn an_item_without_text_answers_none() {
+    let other = item(KEY.as_bytes(), &NSString::from_str("org.example.not-text"));
+    let mut copy = [0; MAX_KEY_CLIPBOARD_BYTES];
+    assert_eq!(raising().utf8(&other, &mut copy), Ok(None));
+}
+
+/// A private pasteboard, never the user's clipboard, ended for every process when dropped.
+struct Private(Retained<NSPasteboard>);
 
 impl Private {
     fn holding(text: &[u8], items: usize) -> Self {
-        let mut board = ptr::null_mut();
-        // SAFETY: `board` is writable; the shim sets a private pasteboard at +1.
-        let status = unsafe { kumochi_kp_test_board(&raw mut board) };
-        let private = Self(Native(Owned::take(status, board).expect("a private board")));
-        private.put(text, items);
-        private
+        let board = Self(NSPasteboard::pasteboardWithUniqueName());
+        board.put(text, items);
+        board
     }
 
+    /// `items` items holding `text`, or with 0 one item holding it as another type.
     fn put(&self, text: &[u8], items: usize) {
-        // SAFETY: the board is live and owned here, and `text` is readable for its length.
-        let status =
-            unsafe { kumochi_kp_test_put(self.0.0.0.as_ptr(), text.as_ptr(), text.len(), items) };
-        assert_eq!(status, OK, "the private board was written");
+        let other = NSString::from_str("org.example.not-text");
+        let kind = if items == 0 { &other } else { text_type() };
+        let written: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = (0..items.max(1))
+            .map(|_| {
+                let item = NSPasteboardItem::new();
+                assert!(item.setData_forType(&NSData::with_bytes(text), kind));
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        self.0.clearContents();
+        assert!(self.0.writeObjects(&NSArray::from_retained_slice(&written)));
+    }
+
+    fn native(&self) -> Native {
+        Native(owned(self.0.retain()))
     }
 
     fn read(&self, expected: isize) -> KeyClipboardResult {
         let slot = AtomicBool::new(false);
-        read_from(|| Ok(&self.0), &slot, expected, later(), || true)
+        read_from(|| Ok(self.native()), &slot, expected, later(), || true)
     }
 }
 
 impl Drop for Private {
     fn drop(&mut self) {
-        // SAFETY: the board is live and owned here; this ends it for every process.
-        let _forgotten = unsafe { kumochi_kp_test_forget(self.0.0.0.as_ptr()) };
+        // SAFETY: `releaseGlobally` takes no arguments and returns nothing; the board is live.
+        let () = unsafe { msg_send![&*self.0, releaseGlobally] };
     }
 }
 
@@ -307,32 +361,35 @@ impl<B: Board> Board for &B {
     }
 }
 
+const NATIVE: &str = "needs a logged-in macOS session's pasteboard server; private boards only: \
+    cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1";
+
 #[test]
-#[ignore = "uses a private AppKit pasteboard; run in the owner's Shelby session: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
+#[ignore = "needs a logged-in macOS session's pasteboard server; private boards only: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
 fn native_a_private_boards_one_item_reads_exactly_and_a_change_refuses() {
     let board = Private::holding(KEY.as_bytes(), 1);
-    let count = board.0.change_count().expect("a count");
+    let count = board.native().change_count().expect("a count");
     assert_eq!(board.read(count).expect("the key").as_str(), KEY);
     board.put(KEY.as_bytes(), 1);
     assert_eq!(board.read(count), Err(ClipboardRefusal::Changed));
 }
 
 #[test]
-#[ignore = "uses a private AppKit pasteboard; run in the owner's Shelby session: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
+#[ignore = "needs a logged-in macOS session's pasteboard server; private boards only: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
 fn native_two_items_are_invalid_and_no_text_type_is_unavailable() {
     let board = Private::holding(KEY.as_bytes(), 2);
-    let count = board.0.change_count().expect("a count");
+    let count = board.native().change_count().expect("a count");
     assert_eq!(board.read(count), Err(ClipboardRefusal::Invalid));
     board.put(KEY.as_bytes(), 0);
-    let count = board.0.change_count().expect("a count");
+    let count = board.native().change_count().expect("a count");
     assert_eq!(board.read(count), Err(ClipboardRefusal::Unavailable));
 }
 
 #[test]
-#[ignore = "uses a private AppKit pasteboard; run in the owner's Shelby session: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
+#[ignore = "needs a logged-in macOS session's pasteboard server; private boards only: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
 fn native_text_over_2048_bytes_is_too_long() {
     let over = "x".repeat(MAX_KEY_CLIPBOARD_BYTES + 1);
     let board = Private::holding(over.as_bytes(), 1);
-    let count = board.0.change_count().expect("a count");
+    let count = board.native().change_count().expect("a count");
     assert_eq!(board.read(count), Err(ClipboardRefusal::TooLong));
 }

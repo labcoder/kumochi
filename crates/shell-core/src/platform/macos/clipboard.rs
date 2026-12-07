@@ -152,7 +152,8 @@ impl Board for Native {
 
     fn change_count(&self) -> Result<isize, ClipboardRefusal> {
         let mut count = 0;
-        // SAFETY: the board is a live pasteboard this value owns, and `count` is writable.
+        // SAFETY: the board is a live Objective-C object held here at +1, and `count` is writable; any
+        // exception, a wrong class's included, is caught in the shim.
         let status = unsafe { kumochi_kp_change_count(self.0.0.as_ptr(), &raw mut count) };
         if status == OK {
             Ok(count)
@@ -164,8 +165,9 @@ impl Board for Native {
     fn sole_item(&self) -> Result<Option<Owned>, ClipboardRefusal> {
         let mut count = 0;
         let mut item = ptr::null_mut();
-        // SAFETY: the board is a live pasteboard this value owns; both outputs are writable, and
-        // the shim sets `item` at +1 only when the board holds exactly one.
+        // SAFETY: the board is a live Objective-C object held here at +1; both outputs are writable,
+        // the shim sets `item` at +1 only when the board holds exactly one, and catches any
+        // exception, a wrong class's included.
         let status = unsafe { kumochi_kp_items(self.0.0.as_ptr(), &raw mut count, &raw mut item) };
         if count != 1 {
             drop(NonNull::new(item).map(Owned));
@@ -180,8 +182,9 @@ impl Board for Native {
 
     fn utf8(&self, item: &Owned, into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal> {
         let mut len = 0;
-        // SAFETY: the item is a live pasteboard item `item` owns; `into` is writable for its whole
-        // length, which the shim never exceeds, and `len` is writable.
+        // SAFETY: the item is a live Objective-C object `item` holds at +1; `into` is writable for its
+        // whole length, which the shim never exceeds, and `len` is writable; any exception, a wrong
+        // class's included, is caught in the shim.
         let status = unsafe {
             kumochi_kp_utf8(item.0.as_ptr(), into.as_mut_ptr(), into.len(), &raw mut len)
         };

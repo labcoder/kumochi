@@ -13,4 +13,10 @@ fn main() {
             .compile("kumochi_key_paste");
         println!("cargo::rustc-link-lib=framework=AppKit");
     }
+    #[cfg(not(target_os = "macos"))]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!(
+            "cargo::warning=the key-paste shim builds only on a macOS host; linking will fail"
+        );
+    }
 }

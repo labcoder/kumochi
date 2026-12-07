@@ -14,7 +14,9 @@ it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
 trim. A macOS reader exists but is dormant: `KeyClipboardRead` still refuses there until the
-signed paste checks admit the row. Off the UI thread it opens the general pasteboard only while
+signed paste checks admit the row. Those checks also settle whether reading a lazily provided item
+off the main thread is safe and whether macOS still treats the click as a user paste; Apple
+documents neither. Off the UI thread it opens the general pasteboard only while
 the attempt is live. It compares the change count sampled at the action before asking for the
 items, before asking the one item for its `public.utf8-plain-text` bytes, and after that read
 even when it found none. It copies the bytes only when they fit in 2,048 and decodes them strictly,
