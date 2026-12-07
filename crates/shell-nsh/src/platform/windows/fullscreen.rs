@@ -374,7 +374,7 @@ impl GateStats {
     }
 }
 
-pub(super) struct Summary {
+pub(crate) struct Summary {
     cleanup_refused: bool,
     gate: Option<GateStats>,
 }
@@ -396,6 +396,12 @@ impl Summary {
                 "primary fullscreen observation"
             );
         }
+    }
+}
+
+impl crate::platform::Log for Summary {
+    fn log(self) {
+        Summary::log(self);
     }
 }
 
