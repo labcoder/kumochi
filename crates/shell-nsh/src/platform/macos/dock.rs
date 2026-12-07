@@ -13,7 +13,6 @@ use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::platform::shell::peek::DockPicture;
-use crate::platform::shell::pointer::DockChange;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -79,7 +78,9 @@ pub(super) fn present(want: Presentation) {
     let mut picture = PICTURE.get();
     picture.request(want);
     PICTURE.set(picture);
-    pointer::changed(DockChange::Presented(want));
+    if want.ends_drag() {
+        pointer::cancel();
+    }
     moved();
     redraw();
 }
@@ -266,7 +267,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
 
 /// The dock's geometry at `position` in `area` at `scale` for a Place, which ends the bar's drag.
 fn placing(position: Position, area: [i32; 4], scale: f32) -> Option<DockGeometry> {
-    pointer::changed(DockChange::Placed);
+    pointer::cancel();
     DockGeometry::new(position, area, scale, None)
 }
 
@@ -497,7 +498,7 @@ mod tests {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         INSIDE.set(Some(|| {
-            pointer::changed(DockChange::Hidden);
+            pointer::cancel();
         }));
         pointer::drag(BAR, SIDE);
         assert_eq!(
@@ -511,10 +512,12 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_presentation_ends_the_drag() {
+    fn only_a_hidden_presentation_ends_the_drag() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         pointer::drag(BAR, SIDE);
+        present(OPEN);
+        assert_eq!(pointer::preview(), Some(LEFT_HALF), "the peek still wanted");
         present(Presentation::default());
         assert_eq!(pointer::preview(), None);
         assert_eq!(

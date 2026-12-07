@@ -23,6 +23,12 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
+    /// Whether it ends the bar's drag, as every Place and hidden dock does: a dock wanted hidden
+    /// draws no preview.
+    pub(crate) fn ends_drag(self) -> bool {
+        self.peek.is_none()
+    }
+
     pub(crate) fn place(self, mut g: DockGeometry) -> DockGeometry {
         (g.panel, g.visibility) = if g.preview.is_some() {
             (None, Some(Visibility::Rest))

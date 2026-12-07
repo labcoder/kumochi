@@ -24,7 +24,6 @@ use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
 use crate::platform::shell::peek::DockPicture;
-use crate::platform::shell::pointer::DockChange;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -285,7 +284,7 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
             return Outcome::Failed(Failure::Gone);
         }
         ui.wanted = Some(position);
-        ui.pointer.changed(DockChange::Placed);
+        ui.pointer.cancel();
         refresh(held, window)
     })
 }
@@ -387,12 +386,14 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
     if let Some(ui) = held.as_mut() {
         match change {
             Change::Display => {
-                ui.pointer.changed(DockChange::Display);
+                ui.pointer.cancel();
                 return refresh(held, window);
             }
             Change::Present(want) => {
                 ui.picture.request(want);
-                ui.pointer.changed(DockChange::Presented(want));
+                if want.ends_drag() {
+                    ui.pointer.cancel();
+                }
             }
             Change::Admit(ticket, position) => {
                 if ui.wanted == Some(position) && ui.pointer.preview().is_none() {

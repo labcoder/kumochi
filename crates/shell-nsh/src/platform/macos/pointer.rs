@@ -13,7 +13,7 @@ use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::NSPoint;
 
 use super::{binding, dock};
-use crate::platform::shell::pointer::{DockChange, Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
@@ -178,7 +178,7 @@ impl Pointer {
             Contact::Moved(_) | Contact::Left => return None,
             // Another button, or a press whose release went unseen.
             Contact::Down(_) | Contact::Other => {
-                return self.rules.cancel().then_some(Heard::Drag(Dragged::Moved));
+                return self.rules.cancel().then_some(Heard::Drag(Dragged::Lost));
             }
         };
         let target = self.target(at);
@@ -227,13 +227,11 @@ pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
 fn act(heard: Heard) {
     match heard {
         Heard::Told(event) => binding::tell(event),
-        Heard::Drag(Dragged::Still) => {}
-        Heard::Drag(Dragged::Moved) => dock::moved(),
-        Heard::Drag(Dragged::Released { told, drop }) => {
-            if let Some(told) = told
-                && !binding::try_tell(told)
-                && drop.is_some_and(settle)
-            {
+        Heard::Drag(Dragged::Still | Dragged::Clicked(None)) => {}
+        Heard::Drag(Dragged::Previewed | Dragged::Lost) => dock::moved(),
+        Heard::Drag(Dragged::Clicked(Some(click))) => binding::tell(click),
+        Heard::Drag(Dragged::Dropped { told, stamp }) => {
+            if !binding::try_tell(told) && settle(stamp) {
                 dock::moved();
             }
         }
@@ -245,9 +243,9 @@ pub(super) fn preview() -> Option<Position> {
     POINTER.with_borrow(|pointer| pointer.rules.preview())
 }
 
-/// Ends the drag if `change` does; whether a preview ended.
-pub(super) fn changed(change: DockChange) -> bool {
-    change.ends_drag() && POINTER.with_borrow(|pointer| pointer.rules.cancel())
+/// Ends the bar's drag and any press; whether a preview ended.
+pub(super) fn cancel() -> bool {
+    POINTER.with_borrow(|pointer| pointer.rules.cancel())
 }
 
 /// Ends the preview of the release `stamp`; whether it did.

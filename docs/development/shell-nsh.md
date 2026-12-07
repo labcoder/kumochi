@@ -751,11 +751,11 @@ with a held peek's leave hidden, a press owned by its shape until a matching rel
 that stays on the band or corridor within six logical pixels. Each system's input surface finds
 the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
 
-- `dragged` turns each step into what the dock does. `Moved` draws it again. `Released` tells a
-  click, or a drop's `BarReleased` with the saved place it left, and that drop holds its preview
-  until its stamp is replayed.
-- `DockChange::ends_drag` names the dock changes that end the drag: a Place, a hidden dock, a
-  display change, and a presentation with no peek.
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- Every Place, hidden dock and display change cancels the drag, and so does a presentation whose
+  `Presentation::ends_drag` says it wants no peek. Each dock's tests pin the calls.
 - `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
 
 The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each

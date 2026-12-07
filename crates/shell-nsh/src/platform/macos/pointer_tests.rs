@@ -58,14 +58,14 @@ fn heard(heard: Option<Heard>) -> Option<Told> {
     match heard? {
         Heard::Told(event) => told(Some(event)),
         Heard::Drag(Dragged::Still) => None,
-        Heard::Drag(Dragged::Moved) => Some(Told::Moved),
-        Heard::Drag(Dragged::Released { told: event, drop }) => {
-            let told = told(event);
-            let dropped = match told {
-                Some(Told::Dropped { stamp, .. }) => Some(stamp),
-                _ => None,
-            };
-            assert_eq!(drop, dropped, "only a drop awaits its replay");
+        Heard::Drag(Dragged::Previewed | Dragged::Lost) => Some(Told::Moved),
+        Heard::Drag(Dragged::Clicked(click)) => told(click),
+        Heard::Drag(Dragged::Dropped { told: event, stamp }) => {
+            let told = told(Some(event));
+            assert!(
+                matches!(told, Some(Told::Dropped { stamp: own, .. }) if own == stamp),
+                "a drop awaits its own replay"
+            );
             told
         }
     }

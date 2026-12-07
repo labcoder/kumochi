@@ -11,7 +11,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Click, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
-use super::{DockGeometry, NativeEvent, Pick, Presentation};
+use super::{DockGeometry, NativeEvent, Pick};
 
 /// The press the pointer holds, whether it hovers the owned shapes, and the bar's drag.
 #[derive(Default)]
@@ -23,41 +23,20 @@ pub(crate) struct PeekPointer {
 }
 
 /// What a step of the bar's drag asks of the dock.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "made once per pointer event and acted on at once, never stored"
-)]
 pub(crate) enum Dragged {
     Still,
-    /// The preview moved, or the drag was lost and its preview ended: draw the dock again.
-    Moved,
-    /// Let go: tell `told`, if any. A drop holds its preview until the replay of its stamp, so
-    /// one the pump can't hear settles at once.
-    Released {
-        told: Option<NativeEvent>,
-        drop: Option<u64>,
+    /// The preview moved: draw the dock again.
+    Previewed,
+    /// The drag ended without a release and its preview with it: draw the dock again.
+    Lost,
+    /// Let go within the tap: tell the click, if any.
+    Clicked(Option<NativeEvent>),
+    /// Let go past the tap. The drop holds its preview until its stamp's replay, so one the pump
+    /// can't hear settles at once.
+    Dropped {
+        told: NativeEvent,
+        stamp: u64,
     },
-}
-
-/// A change to the dock the bar's drag must hear.
-#[derive(Clone, Copy)]
-pub(crate) enum DockChange {
-    /// A Place replays the drop or overrides the drag.
-    Placed,
-    Presented(Presentation),
-    Hidden,
-    Display,
-}
-
-impl DockChange {
-    /// Whether it ends the bar's drag and press: all but a presentation that still wants the peek,
-    /// since a dock wanted hidden draws no preview.
-    pub(crate) fn ends_drag(self) -> bool {
-        match self {
-            Self::Placed | Self::Hidden | Self::Display => true,
-            Self::Presented(want) => want.peek.is_none(),
-        }
-    }
 }
 
 impl PeekPointer {
@@ -158,30 +137,25 @@ impl PeekPointer {
         g: Option<DockGeometry>,
     ) -> Dragged {
         let action = self.drag.borrow_mut().handle(event);
+        if !matches!(action, Action::None | Action::Click) {
+            self.drop_press();
+        }
         match action {
             Action::None => Dragged::Still,
-            Action::Click => Dragged::Released {
-                told: self.release(target),
-                drop: None,
-            },
-            Action::Preview | Action::Lost => {
-                self.drop_press();
-                Dragged::Moved
-            }
+            Action::Click => Dragged::Clicked(self.release(target)),
+            Action::Preview => Dragged::Previewed,
+            Action::Lost => Dragged::Lost,
             Action::Save { stamp, position } => {
-                self.drop_press();
                 let Some(g) = g else {
                     self.cancel_drag();
-                    return Dragged::Moved;
+                    return Dragged::Lost;
                 };
-                Dragged::Released {
-                    told: Some(NativeEvent::BarReleased {
-                        from: g.position,
-                        position,
-                        stamp,
-                    }),
-                    drop: Some(stamp),
-                }
+                let told = NativeEvent::BarReleased {
+                    from: g.position,
+                    position,
+                    stamp,
+                };
+                Dragged::Dropped { told, stamp }
             }
         }
     }
@@ -371,7 +345,7 @@ mod tests {
         ));
         assert!(matches!(
             pointer.dragged(moved(SIDE), None, Some(g)),
-            Dragged::Moved
+            Dragged::Previewed
         ));
         let left_half = Position::Along {
             edge: DockEdge::Left,
@@ -387,14 +361,14 @@ mod tests {
             preview: Some(left_half),
             ..g
         };
-        let Dragged::Released {
+        let Dragged::Dropped {
             told:
-                Some(NativeEvent::BarReleased {
+                NativeEvent::BarReleased {
                     from,
                     position,
                     stamp,
-                }),
-            drop: Some(3),
+                },
+            stamp: 3,
         } = pointer.dragged(up(SIDE), None, Some(previewing))
         else {
             panic!("a drop");
@@ -417,17 +391,26 @@ mod tests {
     #[test]
     fn a_release_within_the_tap_clicks_and_a_drop_with_no_dock_ends_the_drag() {
         let (pointer, g) = pressed_bar(1);
-        let Dragged::Released { told: click, drop } =
-            pointer.dragged(up([703, 40]), Some(on(Hit::Peek)), Some(g))
+        let Dragged::Clicked(click) = pointer.dragged(up([703, 40]), Some(on(Hit::Peek)), Some(g))
         else {
-            panic!("a release");
+            panic!("a click");
         };
-        assert_eq!((told(click), drop), (Some(Told::Clicked), None));
+        assert_eq!(told(click), Some(Told::Clicked));
         assert_eq!(pointer.held_stamp(), None);
-        let (pointer, _) = pressed_bar(2);
+        let (pointer, g) = pressed_bar(2);
+        assert!(matches!(
+            pointer.dragged(up(SIDE), None, Some(g)),
+            Dragged::Dropped { stamp: 2, .. }
+        ));
+        assert_eq!(
+            told(pointer.release(Some(on(Hit::Peek)))),
+            None,
+            "a drop with no move first drops the tap too"
+        );
+        let (pointer, _) = pressed_bar(3);
         assert!(matches!(
             pointer.dragged(up(SIDE), None, None),
-            Dragged::Moved
+            Dragged::Lost
         ));
         assert_eq!(
             (
@@ -449,7 +432,7 @@ mod tests {
         };
         assert!(matches!(
             pointer.dragged(lost, None, Some(g)),
-            Dragged::Moved
+            Dragged::Lost
         ));
         assert_eq!((pointer.held_stamp(), pointer.preview()), (None, None));
         let (pointer, _) = pressed_bar(2);
@@ -465,17 +448,5 @@ mod tests {
         pointer.press(Some(on(Hit::Peek)), Some([700, 40]));
         assert!(pointer.cancel());
         assert_eq!(told(pointer.release(Some(on(Hit::Peek)))), None);
-    }
-
-    #[test]
-    fn every_dock_change_ends_the_drag_but_a_presentation_that_keeps_the_peek() {
-        let wants = |panel, peek| DockChange::Presented(Presentation { panel, peek });
-        for change in [DockChange::Placed, DockChange::Hidden, DockChange::Display] {
-            assert!(change.ends_drag());
-        }
-        assert!(wants(None, None).ends_drag());
-        assert!(wants(Some(1), None).ends_drag());
-        assert!(!wants(None, Some(Visibility::Rest)).ends_drag());
-        assert!(!wants(Some(1), Some(Visibility::Open)).ends_drag());
     }
 }

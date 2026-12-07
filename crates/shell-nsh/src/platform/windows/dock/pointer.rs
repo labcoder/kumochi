@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{KeysUi, Preview, binding};
-use crate::platform::shell::pointer::{DockChange, Dragged, PeekPointer};
+use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 thread_local! {
@@ -91,7 +91,7 @@ impl Pointer {
             RETRY.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
         }
         if geometry.is_none() {
-            self.changed(DockChange::Hidden);
+            self.cancel();
         }
         if previous != geometry {
             self.rules.drop_press();
@@ -181,11 +181,6 @@ impl Pointer {
         let moved = self.rules.cancel();
         self.release();
         moved
-    }
-
-    /// Ends the drag if `change` does; whether a preview ended.
-    pub(super) fn changed(&self, change: DockChange) -> bool {
-        change.ends_drag() && self.cancel()
     }
 
     fn interrupt(&self) {
@@ -302,15 +297,16 @@ impl Pointer {
         };
         let (effect, release) = match self.rules.dragged(event, target, Some(g)) {
             Dragged::Still => return,
-            Dragged::Moved if self.rules.held_stamp().is_some() => {
+            Dragged::Previewed => {
                 super::preview(Preview::Refresh);
                 return;
             }
-            Dragged::Moved => {
+            Dragged::Lost => {
                 self.lost();
                 return;
             }
-            Dragged::Released { told, drop } => (told, drop),
+            Dragged::Clicked(told) => (told, None),
+            Dragged::Dropped { told, stamp } => (Some(told), Some(stamp)),
         };
         let delivered = self.release()
             && self.geometry.get() == Some(g)
@@ -371,7 +367,7 @@ impl Pointer {
                     seq: input(Input::stamp),
                     released: None,
                 };
-                if matches!(self.rules.dragged(loss, None, None), Dragged::Moved) {
+                if matches!(self.rules.dragged(loss, None, None), Dragged::Lost) {
                     self.lost();
                 }
                 return None;
