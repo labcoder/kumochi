@@ -1,0 +1,322 @@
+//! The message box's sends. Whether a send goes now, asks first, waits for its pair or is refused
+//! is one shell-core decision ([`typing::decide`]); the pump answers the box that asked, which
+//! keeps the words until a send of exactly them is accepted ([`typing::settle`]).
+
+use std::fmt;
+
+use kumochi_protocol::message::Content;
+use kumochi_shell_core::link::{LinkEvent, Session};
+use kumochi_shell_core::presence::kumo::task::working_title;
+use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::runs::TaskReplacement;
+
+use super::super::{Next, Owed, Shell};
+use super::Visit;
+
+/// What the box asks of the pump.
+pub(crate) enum Input {
+    /// Enter or Send, with the box's words.
+    Send(String),
+    /// "Send and stop it", with the box's words now.
+    Replace(String),
+    /// "Not now": the question closes and the words stay.
+    NotNow,
+    /// Stop, or Esc while Kumo works.
+    Stop,
+}
+
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Send(words) => f.debug_struct("Send").field("len", &words.len()).finish(),
+            Self::Replace(words) => f
+                .debug_struct("Replace")
+                .field("len", &words.len())
+                .finish(),
+            Self::NotNow => f.write_str("NotNow"),
+            Self::Stop => f.write_str("Stop"),
+        }
+    }
+}
+
+/// What the pump tells the box once.
+pub(crate) enum Told {
+    /// The answer to a send of `sent`.
+    Answered {
+        sent: String,
+        submission: Submission,
+    },
+    /// A turn the brain refused before keeping it, for an empty box.
+    Restore(Content),
+    /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
+    Ready(String),
+}
+
+impl fmt::Debug for Told {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Answered { sent, submission } => f
+                .debug_struct("Answered")
+                .field("len", &sent.len())
+                .field("submission", submission)
+                .finish(),
+            Self::Restore(text) => f.debug_struct("Restore").field("len", &text.len()).finish(),
+            Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
+        }
+    }
+}
+
+/// What the box shows from the pump's state.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Composer {
+    /// A pair is open, so Send can be pressed.
+    pub(crate) online: bool,
+    /// This chat's own turn works, so Stop shows instead of Send.
+    pub(crate) working: bool,
+    /// Esc stops something, another task's run included, so the panel stays.
+    pub(crate) stops: bool,
+    /// The open question.
+    pub(crate) asking: Option<Asking>,
+}
+
+/// The question a send asks while a task works.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Asking {
+    /// The working task's title, when a page names its exact run.
+    pub(crate) task: Option<String>,
+}
+
+impl fmt::Debug for Asking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asking")
+            .field("task_len", &self.task.as_ref().map(String::len))
+            .finish()
+    }
+}
+
+impl fmt::Debug for Composer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Composer")
+            .field("online", &self.online)
+            .field("working", &self.working)
+            .field("stops", &self.stops)
+            .field("asking", &self.asking)
+            .finish()
+    }
+}
+
+/// The pump's half of the box: the open question, a send held for its pair, and what is owed.
+#[derive(Default)]
+pub(super) struct Compose {
+    asking: Option<(Visit, TaskReplacement)>,
+    held: Option<(Visit, u64, String)>,
+    told: Vec<Told>,
+    /// What the box was last told, while a visit shows it.
+    shown: Option<Composer>,
+}
+
+impl Compose {
+    pub(super) fn restore(&mut self, text: Content) {
+        self.told.push(Told::Restore(text));
+    }
+}
+
+impl Shell {
+    fn open_session(&self) -> Option<Session> {
+        self.session.clone().filter(Session::open)
+    }
+
+    pub(crate) fn compose(&mut self, visit: Visit, input: Input) {
+        if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
+            return;
+        }
+        match input {
+            Input::Send(words) => {
+                if self.chat.0.borrow().compose.asking.is_none() {
+                    self.send(visit, words);
+                }
+            }
+            Input::Replace(words) => self.replace(&visit, words),
+            Input::NotNow => self.chat.0.borrow_mut().compose.asking = None,
+            Input::Stop => {
+                self.stop_typed();
+            }
+        }
+    }
+
+    fn send(&mut self, visit: Visit, words: String) {
+        let session = self.open_session();
+        let admission = typing::admit(&self.link, session.as_ref());
+        let mut m = self.chat.0.borrow_mut();
+        let submission = match typing::decide(&m.runs, admission, &words) {
+            Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
+            Decision::Refused(text) => Submission::Refused(text),
+            Decision::Ask(offer) => {
+                m.compose.asking = Some((visit, offer));
+                return;
+            }
+            Decision::Wait => {
+                if let Some(session) = &session {
+                    m.compose.held = Some((visit, session.generation(), words));
+                }
+                return;
+            }
+            Decision::Ignore => return,
+        };
+        m.compose.held = None;
+        m.compose.told.push(Told::Answered {
+            sent: words,
+            submission,
+        });
+    }
+
+    fn replace(&mut self, visit: &Visit, words: String) {
+        let session = self.open_session();
+        let mut m = self.chat.0.borrow_mut();
+        let Some((_, offer)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
+            return;
+        };
+        let audio = self.link.audio_session();
+        let result = m
+            .runs
+            .confirm_task_replacement(offer, &words, audio, |turn| {
+                session
+                    .as_ref()
+                    .is_some_and(|session| self.link.send_data(session, turn))
+            });
+        m.compose.told.push(Told::Answered {
+            sent: words,
+            submission: result.into(),
+        });
+    }
+
+    /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when
+    /// none is open.
+    pub(crate) fn close_question(&mut self) -> bool {
+        self.chat.0.borrow_mut().compose.asking.take().is_some()
+    }
+
+    /// Esc's stop, ahead of a dismissal: cancels the turns sent and not answered and stops the
+    /// moving run. False when nothing typed works.
+    pub(crate) fn stop_typed(&mut self) -> bool {
+        let Some(session) = self.open_session() else {
+            return false;
+        };
+        let stop = {
+            let mut m = self.chat.0.borrow_mut();
+            if !m.runs.working() {
+                return false;
+            }
+            m.compose.held = None;
+            m.runs.stop()
+        };
+        if let Some(stop) = stop
+            && !self.link.send_control(&session, stop)
+        {
+            tracing::warn!("couldn't send a typed run's stop");
+        }
+        true
+    }
+
+    /// The pair's turn answers that only the box's sends start.
+    pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
+        match *event {
+            LinkEvent::TextReady { generation } => {
+                let held = self.chat.0.borrow_mut().compose.held.take();
+                if let Some((visit, pair, words)) = held
+                    && pair == generation
+                    && self.admits_chat(visit.host())
+                    && self.chat.0.borrow().visit.as_ref() == Some(&visit)
+                {
+                    self.chat
+                        .0
+                        .borrow_mut()
+                        .compose
+                        .told
+                        .push(Told::Ready(words));
+                }
+            }
+            LinkEvent::TurnRefused {
+                generation,
+                turn,
+                thread,
+            } if self
+                .open_session()
+                .is_some_and(|s| s.generation() == generation) =>
+            {
+                let mut m = self.chat.0.borrow_mut();
+                if let Some(text) = m.runs.refused(turn, thread) {
+                    m.compose.restore(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
+    /// the box what changed.
+    pub(super) fn compose_settle(&mut self) {
+        let online = self.open_session().is_some();
+        // Read under a shared borrow: admission reads the runs too.
+        let (asking, held) = {
+            let m = self.chat.0.borrow();
+            let current =
+                |visit: &Visit| m.visit.as_ref() == Some(visit) && self.admits_chat(visit.host());
+            let asking =
+                m.compose.asking.as_ref().is_some_and(|(visit, offer)| {
+                    current(visit) && m.runs.replacement_stands(offer)
+                });
+            let held = m.compose.held.as_ref().is_some_and(|(visit, pair, _)| {
+                current(visit)
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.generation() == *pair)
+            });
+            (asking, held)
+        };
+        let mut m = self.chat.0.borrow_mut();
+        if !asking {
+            m.compose.asking = None;
+        }
+        if !held {
+            m.compose.held = None;
+        }
+        let shown = Composer {
+            online: online && !m.runs.maintenance_connection(),
+            // Another task's run asks before it stops, so Send stays for it.
+            working: online && m.runs.working() && m.runs.hold_warning().is_none(),
+            stops: online && m.runs.working(),
+            asking: m.compose.asking.as_ref().map(|(_, offer)| {
+                let working = offer.working();
+                Asking {
+                    task: m
+                        .threads
+                        .row(working.thread)
+                        .and_then(|row| working_title(working, row))
+                        .map(str::to_owned),
+                }
+            }),
+        };
+        let told = std::mem::take(&mut m.compose.told);
+        // Told again on each visit, so no box shows what was true before it was hidden.
+        let shown = m.visit.is_some().then_some(shown);
+        let changed = shown.is_some() && m.compose.shown != shown;
+        m.compose.shown.clone_from(&shown);
+        drop(m);
+        self.owed
+            .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));
+        if let Some(shown) = shown.filter(|_| changed) {
+            self.owed.push(Owed::Next(Next::Composer(shown)));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    /// Holds `words` for pair `pair`, as a send a queued pair's registration made wait; the
+    /// recording link never awaits a registration, so tests can't reach `Decision::Wait` itself.
+    pub(crate) fn hold_send(&mut self, visit: Visit, pair: u64, words: &str) {
+        self.chat.0.borrow_mut().compose.held = Some((visit, pair, words.into()));
+    }
+}

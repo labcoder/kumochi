@@ -104,6 +104,15 @@ turn-busy = Still answering earlier messages. Try again in a moment.
 another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.
 turn-too-long = That message is too long to send.
+message-send = Send
+message-send-offline = Send, unavailable while the background process isn't connected
+message-stop = Stop
+message-offline = Not connected to the background process. Your message stays here.
+message-hint = Message Kumo
+task-replace-ask = { $task } is working. Sending this stops it.
+task-replace-ask-unnamed = A task is working. Sending this stops it.
+task-replace-not-now = Not now
+task-replace-confirm = Send and stop it
 
 # Tasks
 

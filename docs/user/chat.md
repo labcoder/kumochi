@@ -55,5 +55,19 @@ as it streams. Shift+Tab from the message box moves into the conversation. Up an
 between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
 the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
-If messages can't load, **Try again** reads them again; it never resends a message. Sending
-and stopping from NativeShell aren't available yet.
+If messages can't load, **Try again** reads them again; it never resends a message.
+
+Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
+While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
+go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
+switching tabs, opening it as a window or losing the connection keeps them. If a message can't
+be sent, a line above the box says why and your words stay. While Kumochi isn't connected,
+**Send** is unavailable and the line says so.
+
+While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
+panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
+the question instead and stops nothing.
+
+If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
+stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
+that task. If the task finishes while you decide, the question goes away and nothing is stopped.
