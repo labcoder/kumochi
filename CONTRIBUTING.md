@@ -34,6 +34,8 @@ locales/en/        every user-facing string (Fluent)
 THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
 ```
 
+The one source in another language is `crates/shell-core/src/platform/macos/clipboard.m`, the macOS key-paste shim: it catches AppKit's Objective-C exceptions before they reach a Rust frame, which `panic = "abort"` can't unwind. Don't add another without a review that rules on it.
+
 ## Checks and CI
 
 The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass.
