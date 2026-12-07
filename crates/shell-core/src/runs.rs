@@ -1365,6 +1365,9 @@ impl Runs {
         }
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
+            if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+                shown.turn.end();
+            }
             // The first terminal state uses the submission up, so a duplicate finds nothing.
             if let Some((_, submitted)) = self.named.take_if(|(named, _)| *named == run)
                 && phase == Phase::Failed

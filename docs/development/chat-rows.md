@@ -37,7 +37,7 @@ flowchart LR
   W[Work frames] --> U[Runs: Shown.turn]
   T --> U
   U --> P[ChatRows: Answer, Work n, AnswerAfter n]
-  S[stored Note, ToolCall, SceneStep] --> H[ChatRows: one Work n per run of work]
+  S[stored Note, ToolCall, SceneStep, NoVisual] --> H[ChatRows: one work row per run of work]
 ```
 
 - **Live.** `runs::turn::Turn` counts the delivered reply bytes and keeps each group of
@@ -48,15 +48,22 @@ flowchart LR
   `Answer(run)` (text before the first work), `Work(run, n)` and `AnswerAfter(run, n)` (text
   after work `n`). Only the last text part carries the answer's state, so its status line
   ("Stopped", "The answer broke off.") shows even when work was the last thing delivered. A
-  turn with no work is one `Answer` row, as before.
+  turn with no work is one `Answer` row, as before. Past the chat's 32 KiB prefix, the part
+  the retention cut shows its kept text and the cut caption, and later parts show no text row;
+  their work rows still show. When the turn ends, a call that never reported its end counts as
+  stopped. `Turn::rows` changes whenever the rows would, so the shell reprojects only then.
 - **Opening by itself.** A live turn that stops or breaks off with work as its last content
   marks its last work row `opens`. Pages don't record an interruption, so a reopened turn's
   row is always collapsed.
 - **Stored.** Consecutive `Note`, `ToolCall`, `SceneStep` and `NoVisual` events of one run
-  fold into one `Work(run, n)` row with counted facts (`Tally`) and its first and last event;
-  `stored_work` reads its entries again when it opens. Live and stored rows share the key, so a
-  row's open state survives the handoff. Stored order can differ from live order around a
-  drawing's steps, and live rows don't count steps, which the shell draws apart from the chat.
+  fold into one row keyed by its newest event, which an older page never changes, with counted
+  facts (`Tally`) and its first and last event; `stored_work` reads its entries again when it
+  opens. Stored order can differ from live order around a drawing's steps, and live rows don't
+  count steps, which the shell draws apart from the chat.
+- **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the
+  stored row in its place, newest first, while text meets text and work meets work; text stored
+  in several events hands its live part to the newest. The view keeps the live keys for those
+  rows in the list and moves the message cursor and open rows to the stored keys.
 - While the preview shows, it hides its run's saved text and work alike.
 
 Delivery and cause come from the stored event. A held-screen attachment is not a receipt.

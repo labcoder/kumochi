@@ -15,6 +15,8 @@ pub struct Turn {
     work: Vec<(usize, WorkGroup)>,
     /// The last frame was a note fragment, so the next one continues that note.
     note_open: bool,
+    /// Counts each change to what the turn's rows show; a growing part or note isn't one.
+    rows: u32,
 }
 
 /// One run of consecutive work, in the order it happened.
@@ -38,7 +40,7 @@ pub enum Entry {
 }
 
 /// Counted facts about a group, for its collapsed summary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
     pub steps: u32,
     pub calls: u32,
@@ -60,15 +62,44 @@ impl Turn {
     /// Reply text of `bytes` arrived; it ends any note.
     pub fn text(&mut self, bytes: usize) {
         if bytes > 0 {
+            if self.ends_with_work() {
+                self.rows = self.rows.wrapping_add(1);
+            }
             self.reply += bytes;
             self.note_open = false;
         }
+    }
+
+    /// The turn ended: a call that never reported its end stopped with it.
+    pub fn end(&mut self) {
+        self.note_open = false;
+        for entry in self
+            .work
+            .iter_mut()
+            .flat_map(|(_, group)| &mut group.entries)
+        {
+            if let Entry::Call { outcome, .. } = entry
+                && outcome.is_none()
+            {
+                *outcome = Some(CallOutcome::Stopped);
+                self.rows = self.rows.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Changes when the turn's rows change, so a caller can skip reprojecting otherwise.
+    #[must_use]
+    pub fn rows(&self) -> u32 {
+        self.rows
     }
 
     /// Applies one work frame where the reply has reached. An end for a call never seen
     /// started is dropped, so no row invents a tool.
     pub fn work(&mut self, work: Work) {
         let note_open = std::mem::replace(&mut self.note_open, false);
+        if !(note_open && matches!(work, Work::Note(_))) {
+            self.rows = self.rows.wrapping_add(1);
+        }
         match work {
             Work::Note(text) => {
                 self.note_open = true;
@@ -238,6 +269,7 @@ impl fmt::Debug for Turn {
             .field("reply", &self.reply)
             .field("work", &self.work)
             .field("note_open", &self.note_open)
+            .field("rows", &self.rows)
             .finish()
     }
 }

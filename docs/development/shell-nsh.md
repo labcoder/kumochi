@@ -869,13 +869,15 @@ cursor without adding a Tab stop per row.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose
-expanded state screen readers hear. Enter and Space toggle it. It has no title (the owner's
+expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'
+message cursor moves between messages only. It has no title (the owner's
 call): while a call runs it names it ("Drawing"), and otherwise it counts what happened ("2 tool
 calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text, then calls with
 their outcome and drawing steps; arguments, results and error text never reach the shell. The
 reader's open and closed rows are kept per key until the reading life ends. The chat takes
-`Work` frames from the pump like reply text; a note fragment republishes the open row without
-reprojecting the list.
+`Work` frames from the pump like reply text; a note fragment republishes the open live row
+without reprojecting the list. A stored row reads its entries when it opens and again only when
+the page changes.
 
 A native reader movement names the committed visit, viewport and row mapping. A layout clamp
 or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains

@@ -532,7 +532,7 @@ fn a_hidden_chat_reopens_confirmed_empty_only_after_clear_commits() {
             RunPreview {
                 answer: None,
                 clearing: Some(MAIN),
-                turn: None,
+                shown: None,
             },
             day,
             |_| MineFacts::default(),
@@ -577,7 +577,7 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
     let preview = |answer| RunPreview {
         answer,
         clearing: None,
-        turn: None,
+        shown: None,
     };
     assert_eq!(chat.update(&threads, preview(Some(live)), day, facts), None);
     let writing = chat.mapping();
@@ -617,7 +617,7 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
         chat.update(&threads, preview(None), day, facts),
         Some(AnswerHandoff {
             run,
-            event: EventId(3)
+            keys: [(RowKey::Answer(run), RowKey::Event(EventId(3)))].into()
         })
     );
     assert_eq!(
@@ -660,7 +660,7 @@ fn the_first_answer_after_clear_looks_like_the_first_answer_on_a_new_profile() {
                 RunPreview {
                     answer: Some(answer),
                     clearing: None,
-                    turn: None,
+                    shown: None,
                 },
                 day,
                 |_| MineFacts::default(),
@@ -701,7 +701,7 @@ fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
     let preview = RunPreview {
         answer: Some(answer),
         clearing: None,
-        turn: None,
+        shown: None,
     };
     let facts = |_| MineFacts::default();
     assert_eq!(chat.update(&threads, preview, day, facts), None);
@@ -726,7 +726,7 @@ fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
         chat.update(&threads, preview, day, facts),
         Some(AnswerHandoff {
             run,
-            event: EventId(201)
+            keys: [(RowKey::Answer(run), RowKey::Event(EventId(201)))].into()
         })
     );
     assert_eq!(
@@ -840,15 +840,21 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
     assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
 }
 
-fn turn(frames: Vec<Result<&str, Work>>) -> Turn {
-    let mut turn = Turn::default();
+fn turn(frames: Vec<Result<&str, Work>>) -> Shown {
+    let mut shown = Shown {
+        run: RunId(9),
+        ..Shown::default()
+    };
     for frame in frames {
         match frame {
-            Ok(text) => turn.text(text.len()),
-            Err(work) => turn.work(work),
+            Ok(text) => {
+                shown.text.push_str(text);
+                shown.turn.text(text.len());
+            }
+            Err(work) => shown.turn.work(work),
         }
     }
-    turn
+    shown
 }
 
 fn draw(call: u32) -> Work {
@@ -862,9 +868,11 @@ fn ended(call: u32, outcome: CallOutcome) -> Work {
     Work::CallEnded { call, outcome }
 }
 
+const CLOSING: &str = "Done: the diagram sits on a soft background.";
+
 /// The desk's background turn (renders/desk-2026-12-02, screenshot 2): an announcement, a draw
 /// that failed, a repair note, a draw that worked, then the closing text.
-fn background_turn(closing: bool) -> Turn {
+fn background_turn(closing: Option<&str>) -> Shown {
     let mut frames = vec![
         Ok("Here's a soft background."),
         Err(draw(0)),
@@ -875,9 +883,7 @@ fn background_turn(closing: bool) -> Turn {
         Err(draw(1)),
         Err(ended(1, CallOutcome::Done)),
     ];
-    if closing {
-        frames.push(Ok("Done: the diagram sits on a soft background."));
-    }
+    frames.extend(closing.map(Ok));
     turn(frames)
 }
 
@@ -894,18 +900,19 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
         created_ms: DAY_MS,
         answer,
     };
-    let rows = |answer, turn: &Turn| {
+    let rows = |answer, shown: &Shown| {
         let mut chat = ChatRows::default();
         let preview = RunPreview {
             answer: Some(live(answer)),
             clearing: None,
-            turn: Some(turn),
+            shown: Some(shown),
         };
         chat.update(&threads, preview, day, |_| MineFacts::default());
         chat.rows()[1..].to_vec()
     };
     let work = |now, opens| {
         Row::Work(WorkRow {
+            run,
             tally: Tally {
                 calls: 2,
                 errors: 1,
@@ -918,13 +925,14 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
         })
     };
 
-    let mut drawing = background_turn(false);
-    drawing.work(draw(2));
+    let mut drawing = background_turn(None);
+    drawing.turn.work(draw(2));
     assert_eq!(
         rows(Answer::Writing, &drawing)[1],
         (
             RowKey::Work(run, 0),
             Row::Work(WorkRow {
+                run,
                 tally: Tally {
                     calls: 3,
                     errors: 1,
@@ -938,7 +946,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
         )
     );
     assert_eq!(
-        rows(Answer::Writing, &background_turn(true)),
+        rows(Answer::Writing, &background_turn(Some(CLOSING))),
         [
             (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
             (RowKey::Work(run, 0), work(None, false)),
@@ -946,7 +954,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
         ]
     );
     assert_eq!(
-        rows(Answer::Done, &background_turn(false)),
+        rows(Answer::Done, &background_turn(None)),
         [
             (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
             (RowKey::Work(run, 0), work(None, false)),
@@ -954,7 +962,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
     );
     for ended in [Answer::BrokeOff, Answer::Stopped] {
         assert_eq!(
-            rows(ended, &background_turn(false)),
+            rows(ended, &background_turn(None)),
             [
                 (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
                 (RowKey::Work(run, 0), work(None, true)),
@@ -962,7 +970,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
             ]
         );
         assert_eq!(
-            rows(ended, &background_turn(true))[1],
+            rows(ended, &background_turn(Some(CLOSING)))[1],
             (RowKey::Work(run, 0), work(None, false)),
             "a turn that wrote after its work leaves the row closed"
         );
@@ -1000,6 +1008,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
     let mut chat = ChatRows::default();
     update(&mut chat, &threads);
     let row = WorkRow {
+        run,
         tally: Tally {
             steps: 2,
             calls: 2,
@@ -1015,7 +1024,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
         chat.rows()[2..],
         [
             (RowKey::Event(EventId(2)), Row::Kumo(Answer::Stored)),
-            (RowKey::Work(run, 0), Row::Work(row)),
+            (RowKey::Event(EventId(7)), Row::Work(row)),
             (RowKey::Event(EventId(8)), Row::Kumo(Answer::Stored)),
         ]
     );
@@ -1035,5 +1044,188 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
                 outcome: Some(CallOutcome::Done)
             },
         ]
+    );
+}
+
+fn of_run(run: RunId, id: u64, kind: PageEventKind) -> PageEvent {
+    PageEvent {
+        run: Some(run),
+        kind,
+        ..event(id, 1)
+    }
+}
+
+fn drawn(call: u32, outcome: CallOutcome) -> PageEventKind {
+    PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    }
+}
+
+#[test]
+fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    let run = RunId(9);
+    let shown = background_turn(Some(CLOSING));
+    let preview = |answer: Option<Answer>| RunPreview {
+        answer: answer.map(|answer| LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    let facts = |_| MineFacts::default();
+    threads.run_state(MAIN);
+    let (early, _) = request(&mut threads);
+    assert_eq!(
+        chat.update(&threads, preview(Some(Answer::Done)), day, facts),
+        None
+    );
+    // The first text was stored in two events, so its live part goes to the newer.
+    let text = PageEventKind::AssistantText;
+    let stored = vec![
+        of_run(run, 7, text),
+        of_run(run, 6, drawn(1, CallOutcome::Done)),
+        of_run(run, 5, PageEventKind::Note),
+        of_run(run, 4, drawn(0, CallOutcome::Error)),
+        of_run(run, 3, text),
+        of_run(run, 2, text),
+    ];
+    threads.settled(MAIN, run);
+    page(&mut threads, early, stored.clone(), None);
+    threads.run_state(MAIN);
+    let (proving, _) = request(&mut threads);
+    page(&mut threads, proving, stored, None);
+    let handoff = chat
+        .update(&threads, preview(None), day, facts)
+        .expect("the proven run hands over");
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), RowKey::Event(EventId(7))),
+            (RowKey::Work(run, 0), RowKey::Event(EventId(6))),
+            (RowKey::Answer(run), RowKey::Event(EventId(3))),
+        ]
+    );
+    assert_eq!(
+        (
+            handoff.stored(RowKey::Work(run, 0)),
+            handoff.live(RowKey::Event(EventId(3))),
+            handoff.live(RowKey::Event(EventId(2))),
+        ),
+        (
+            RowKey::Event(EventId(6)),
+            RowKey::Answer(run),
+            RowKey::Event(EventId(2))
+        )
+    );
+}
+
+#[test]
+fn an_older_page_never_rekeys_a_later_work_row() {
+    let mut threads = open();
+    let run = RunId(9);
+    let text = PageEventKind::AssistantText;
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![
+            of_run(run, 10, text),
+            of_run(run, 9, drawn(1, CallOutcome::Done)),
+            of_run(run, 8, text),
+        ],
+        Some(8),
+    );
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    let later = [
+        RowKey::Event(EventId(8)),
+        RowKey::Event(EventId(9)),
+        RowKey::Event(EventId(10)),
+    ];
+    assert_eq!(keys(&chat)[1..], later);
+
+    threads.older_events();
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![
+            of_run(run, 7, drawn(0, CallOutcome::Error)),
+            of_run(run, 6, text),
+            event(5, 1),
+        ],
+        None,
+    );
+    update(&mut chat, &threads);
+    assert_eq!(keys(&chat)[4..], later);
+    assert_eq!(
+        chat.rows()[3],
+        (
+            RowKey::Event(EventId(7)),
+            Row::Work(WorkRow {
+                run,
+                tally: Tally {
+                    calls: 1,
+                    errors: 1,
+                    ..Tally::default()
+                },
+                now: None,
+                opens: false,
+                events: Some((EventId(7), EventId(7))),
+            })
+        )
+    );
+}
+
+#[test]
+fn a_live_turn_past_the_kept_prefix_shows_one_cut_part_and_its_work() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, vec![], None);
+    threads.run_state(MAIN);
+    let run = RunId(9);
+    let mut shown = turn(vec![
+        Ok("kept"),
+        Err(draw(0)),
+        Ok("straddles"),
+        Err(draw(1)),
+        Ok("past"),
+    ]);
+    // The retention kept "kept" and "str" of what arrived.
+    shown.text.truncate("keptstr".len());
+    shown.cut = true;
+    let mut chat = ChatRows::default();
+    let preview = RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer: Answer::Writing,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    chat.update(&threads, preview, day, |_| MineFacts::default());
+    assert_eq!(
+        keys(&chat)[1..],
+        [
+            RowKey::Answer(run),
+            RowKey::Work(run, 0),
+            RowKey::AnswerAfter(run, 0),
+            RowKey::Work(run, 1),
+        ]
+    );
+    assert_eq!(
+        [shown.part(0), shown.part(1), shown.part(2)],
+        [("kept", false), ("str", true), ("", true)]
     );
 }

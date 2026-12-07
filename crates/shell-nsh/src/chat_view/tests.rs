@@ -1821,10 +1821,36 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     );
 }
 
+/// The background turn as history stores it, from event `first`.
+fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
+    use kumochi_protocol::message::{CallOutcome, Tool};
+
+    let event = |id, kind, text: &str| PageEvent {
+        id: EventId(first + id),
+        created_ms: 0,
+        run: Some(run),
+        kind,
+        text: text.into(),
+        cut: false,
+    };
+    let call = |call, outcome| PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    };
+    vec![
+        event(4, PageEventKind::AssistantText, "Done."),
+        event(3, call(1, CallOutcome::Done), ""),
+        event(2, PageEventKind::Note, note),
+        event(1, call(0, CallOutcome::Error), ""),
+        event(0, PageEventKind::AssistantText, "Here's a soft background."),
+    ]
+}
+
 /// The desk's background turn (renders/desk-2026-12-02, screenshot 2): an announcement, a draw the
 /// shell refused, a repair note, a draw that worked, then the closing text.
 #[test]
-fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_and_after_reopening() {
+fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_through_handoff_and_reopened() {
     use kumochi_protocol::message::{CallOutcome, Tool, Work};
 
     const NOTE: &str = "The shape was rejected; I'll add it first.";
@@ -1838,6 +1864,7 @@ fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_and_after_reopen
         assert_eq!(words.contains(&NOTE), open, "{words:?}");
         assert!(calls.iter().all(|call| words.contains(call) == open));
     };
+    let stored = |first| background_stored(run, first, NOTE);
 
     let mut live = Mounted::new(0);
     live.chat.fixture_update(|threads, runs| {
@@ -1876,38 +1903,38 @@ fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_and_after_reopen
     row_is(&live, false);
     live.press(LINE);
     row_is(&live, true);
-
-    let mut reopened = Mounted::new(0);
-    reopened.chat.fixture_update(|threads, _| {
+    live.key("ArrowUp");
+    assert_eq!(
+        live.selected_message(),
+        "Kumo: Done: it sits on a soft background."
+    );
+    live.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
         let request = request(threads, &older(None));
-        let event = |id, kind, text: &str| PageEvent {
-            id: EventId(id),
-            created_ms: 0,
-            run: Some(run),
-            kind,
-            text: text.into(),
-            cut: false,
-        };
-        let call = |call, outcome| PageEventKind::ToolCall {
-            call,
-            tool: Tool::Draw,
-            outcome,
-        };
         threads.receive(
             DataToShell::Page {
                 request,
                 thread: MAIN,
-                events: vec![
-                    event(14, PageEventKind::AssistantText, "Done."),
-                    event(13, call(1, CallOutcome::Done), ""),
-                    event(12, PageEventKind::Note, NOTE),
-                    event(11, call(0, CallOutcome::Error), ""),
-                    event(
-                        10,
-                        PageEventKind::AssistantText,
-                        "Here's a soft background.",
-                    ),
-                ],
+                events: stored(1_000),
+                next: None,
+            },
+            1,
+        );
+    });
+    live.change(Change::Publish);
+    assert_eq!(live.selected_message(), "Kumo: Done.");
+    row_is(&live, true);
+
+    let mut reopened = Mounted::new(0);
+    reopened.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: stored(10),
                 next: None,
             },
             1,

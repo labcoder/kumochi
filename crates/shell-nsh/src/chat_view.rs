@@ -100,12 +100,7 @@ struct Page {
 
 impl Page {
     fn stored_key(&self, key: RowKey) -> RowKey {
-        match (key, self.alias) {
-            (RowKey::Answer(run), Some(handoff)) if run == handoff.run => {
-                RowKey::Event(handoff.event)
-            }
-            _ => key,
-        }
+        self.alias.as_ref().map_or(key, |alias| alias.stored(key))
     }
 }
 
@@ -223,6 +218,18 @@ impl Conversation {
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
             } else {
+                if let Some(alias) = page.alias.as_ref().filter(|alias| {
+                    self.page
+                        .with_untracked(|old| old.alias.as_ref() != Some(*alias))
+                }) {
+                    self.opened.with(|opened| {
+                        for &(live, stored) in alias.keys.iter() {
+                            if let Some(open) = opened.remove(&live) {
+                                opened.insert(stored, open);
+                            }
+                        }
+                    });
+                }
                 if let Some(mut place) = self.known_end.get() {
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
@@ -476,12 +483,7 @@ impl List {
                 c.page.with(|p| {
                     p.rows
                         .iter()
-                        .map(|&(key, _)| match (key, p.alias) {
-                            (RowKey::Event(event), Some(h)) if h.event == event => {
-                                RowKey::Answer(h.run)
-                            }
-                            _ => key,
-                        })
+                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
                         .collect::<Vec<_>>()
                 })
             })

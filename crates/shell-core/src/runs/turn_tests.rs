@@ -130,3 +130,79 @@ fn a_turn_never_formats_its_notes() {
     assert!(!formatted.contains(bytes.trim_matches(['[', ']'])));
     assert!(formatted.contains("Note(18)"), "{formatted}");
 }
+
+#[test]
+fn a_turn_that_ends_stops_the_calls_still_running() {
+    for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        for frame in [
+            Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            },
+            Work::CallStarted {
+                call: 1,
+                tool: Tool::Draw,
+            },
+            Work::CallEnded {
+                call: 0,
+                outcome: CallOutcome::Error,
+            },
+        ] {
+            runs.apply_data(work(frame), 1);
+        }
+        runs.apply_state(RunId(1), ThreadId(1), phase, None);
+        let shown = runs.shown().expect("the run shows");
+        assert_eq!(
+            shown.turn.groups()[0].1.entries(),
+            [
+                call(0, Some(CallOutcome::Error)),
+                call(1, Some(CallOutcome::Stopped))
+            ],
+            "{phase:?}"
+        );
+    }
+}
+
+#[test]
+fn the_rows_change_on_each_frame_but_a_continued_note_or_growing_text() {
+    let mut turn = Turn::default();
+    let mut seen = turn.rows();
+    let mut changes = Vec::new();
+    let mut step = |turn: &mut Turn, apply: &dyn Fn(&mut Turn)| {
+        apply(turn);
+        changes.push(std::mem::replace(&mut seen, turn.rows()) != turn.rows());
+    };
+    step(&mut turn, &|t| t.text(5));
+    step(&mut turn, &|t| {
+        t.work(Work::CallStarted {
+            call: 0,
+            tool: Tool::Draw,
+        });
+    });
+    step(&mut turn, &|t| t.work(Work::Note("a".into())));
+    step(&mut turn, &|t| t.work(Work::Note("b".into())));
+    step(&mut turn, &|t| t.text(3));
+    step(&mut turn, &|t| t.text(3));
+    step(&mut turn, &|t| {
+        t.work(Work::CallEnded {
+            call: 0,
+            outcome: CallOutcome::Done,
+        });
+    });
+    step(&mut turn, &|t| {
+        t.work(Work::CallStarted {
+            call: 1,
+            tool: Tool::Draw,
+        });
+    });
+    step(&mut turn, &Turn::end);
+    step(&mut turn, &Turn::end);
+    assert_eq!(
+        changes,
+        [
+            false, true, true, false, true, false, true, true, true, false
+        ]
+    );
+}

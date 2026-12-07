@@ -6,14 +6,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId, Tool};
+use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
-use kumochi_shell_core::runs::turn::Tally;
 use kumochi_shell_core::runs::{Runs, Shown};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RowKey,
-    RunPreview,
+    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, Threads};
 
@@ -109,17 +107,17 @@ impl Model {
         let preview = RunPreview {
             answer,
             clearing: self.runs.unconfirmed_main_chat_clear(),
-            turn: answer.and(self.runs.shown()).map(|shown| &shown.turn),
+            shown: answer.and(self.runs.shown()),
         };
         let handoff = self.rows.update(&self.threads, preview, self.day_at, |_| {
             MineFacts::default()
         });
         self.handoff = handoff.or_else(|| {
-            self.handoff.filter(|old| {
+            self.handoff.take().filter(|old| {
                 self.rows
                     .rows()
                     .iter()
-                    .any(|(key, _)| *key == RowKey::Event(old.event))
+                    .any(|(key, _)| old.keys.iter().any(|(_, stored)| stored == key))
             })
         });
     }
@@ -220,7 +218,7 @@ impl Chat {
     }
 
     pub(crate) fn handoff(&self) -> Option<AnswerHandoff> {
-        self.read(|_, _, _| self.0.borrow().handoff)
+        self.read(|_, _, _| self.0.borrow().handoff.clone())
     }
 
     pub(super) fn runs(&self) -> Ref<'_, Runs> {
@@ -479,10 +477,10 @@ impl Shell {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len(), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
-                let old_rows = m.runs.shown().map(turn_rows);
+                let old_rows = m.runs.shown().map(|s| s.turn.rows());
                 let note = matches!(message, DataToShell::Work { .. });
                 let credit = m.runs.apply_data(message, bytes);
-                if before == m.answer() && old_rows == m.runs.shown().map(turn_rows) {
+                if before == m.answer() && old_rows == m.runs.shown().map(|s| s.turn.rows()) {
                     m.changed |= m.visit.is_some()
                         && before.is_some_and(|a| Some(a.thread) == m.threads.open)
                         && (note || old_prefix != m.runs.shown().map(prefix));
@@ -513,16 +511,6 @@ impl Shell {
             session.grant(credit);
         }
     }
-}
-
-/// What the turn's rows show: a new group, its counted facts or running call, or the first
-/// text after work changes a row; text that only grows the last part, or a note, doesn't.
-fn turn_rows(shown: &Shown) -> (usize, Option<(Tally, Option<Tool>)>, bool) {
-    let groups = shown.turn.groups();
-    let last = groups
-        .last()
-        .map(|(_, group)| (group.tally(), group.running()));
-    (groups.len(), last, shown.turn.ends_with_work())
 }
 
 fn now_ms() -> i64 {

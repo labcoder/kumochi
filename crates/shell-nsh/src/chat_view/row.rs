@@ -24,7 +24,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
     let visit = list.visit.get();
     match (key, row) {
         (_, Row::Mine(_) | Row::Kumo(_)) => message(list, assistant, key, row),
-        (RowKey::Work(run, _), Row::Work(work)) => super::work::row(list, key, run, work),
+        (_, Row::Work(work)) => super::work::row(list, key, work),
         (RowKey::Day(_), _) => view()
             .flex_row()
             .items_center()

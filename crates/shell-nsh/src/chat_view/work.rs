@@ -1,7 +1,6 @@
 //! The activity row: a turn's work, collapsed under its reply. Its line comes from counted facts;
 //! the notes and calls are read only while it is open, and only notes are model text.
 
-use kumochi_protocol::message::RunId;
 use kumochi_shell_core::runs::turn::{Entry, WorkGroup};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::{RowKey, WorkRow, stored_work};
@@ -15,7 +14,7 @@ use super::{Conversation, List};
 use crate::platform::settings_view::{focus_ring, length};
 use crate::ui::theme::Size;
 
-pub(super) fn row(list: List, key: RowKey, run: RunId, work: WorkRow) -> View {
+pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
     let c = list.conversation;
     let strings = c.strings.get();
     // A row that opened by itself keeps that through the handoff to its stored row.
@@ -64,27 +63,29 @@ pub(super) fn row(list: List, key: RowKey, run: RunId, work: WorkRow) -> View {
                     .pl(px(20.0))
                     .pt(px(4.0))
                     .gap(px(4.0))
-                    .child(dynamic(move || entries(c, run, key, work))),
+                    .child(dynamic(move || entries(c, key, work))),
             )
             .child(trigger),
     )
 }
 
 /// The open row's entries: live ones from the turn, stored ones from the window.
-fn entries(c: Conversation, run: RunId, key: RowKey, work: WorkRow) -> View {
-    c.live.get();
+fn entries(c: Conversation, key: RowKey, work: WorkRow) -> View {
+    let run = work.run;
     let group = match (key, work.events, c.life.get()) {
         (_, Some(events), _) => c
             .chat
             .with(|chat| chat.read(|threads, _, _| stored_work(threads, run, events))),
-        (RowKey::Work(_, n), None, Some(life)) => c.chat.with(|chat| {
-            chat.answer_text(life, run, |shown| {
-                shown
-                    .and_then(|s| s.turn.groups().get(usize::try_from(n).ok()?))
-                    .map(|(_, group)| group.clone())
-                    .unwrap_or_default()
+        (RowKey::Work(_, n), None, Some(life)) => {
+            c.live.get();
+            c.chat.with(|chat| {
+                chat.answer_text(life, run, |shown| {
+                    shown
+                        .and_then(|s| s.turn.groups().get(usize::try_from(n).ok()?))
+                        .map_or_else(WorkGroup::default, |(_, group)| group.clone())
+                })
             })
-        }),
+        }
         _ => WorkGroup::default(),
     };
     let strings = c.strings.get();
