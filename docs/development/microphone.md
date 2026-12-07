@@ -263,14 +263,6 @@ scratch is zeroized after every cycle, failures included. Key-up keeps what the
 block already committed: the worker's cutoff survives release, while a cancel,
 session loss or deadline wipes those cycles unread. Nothing runs the worker yet.
 
-The capture worker drains the ring in order. Each published cycle must carry a
-host time and a whole, forward sample time, or the hold fails and later cycles
-stay for teardown's scrub. A kept cycle passes the shared acceptance edge, is
-staged in one cycle's scratch, converted and packetized frame by frame, and the
-scratch is zeroized after every cycle, failures included. Key-up keeps what the
-block already committed: the worker's cutoff survives release, while a cancel,
-session loss or deadline wipes those cycles unread. Nothing runs the worker yet.
-
 ## Evidence
 
 The adjacent shared tests use only synthetic PCM, explicit monotonic timestamps
