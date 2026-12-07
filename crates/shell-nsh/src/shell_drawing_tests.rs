@@ -324,6 +324,14 @@ fn every_frame_earns_its_bytes_once_on_its_own_connection_only() {
     rig.send(open);
     rig.send([
         scene(1, begin(A), 10),
+        LinkEvent::RunState {
+            generation: 1,
+            run: RUN,
+            thread: kumochi_protocol::message::ThreadId(1),
+            phase: kumochi_protocol::message::Phase::Answering,
+            error: None,
+            origin: None,
+        },
         LinkEvent::Data {
             generation: 1,
             message: DataToShell::RunEnd { run: RUN },

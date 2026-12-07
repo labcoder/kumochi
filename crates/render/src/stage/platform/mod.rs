@@ -184,6 +184,11 @@ impl Watch {
     pub(crate) fn reached(&self) -> Option<bool> {
         match *self {}
     }
+
+    /// Never reached: no watch exists.
+    pub(crate) fn retain(self) {
+        match self {}
+    }
 }
 
 /// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the

@@ -4,5 +4,6 @@
 /crates/brain/fixtures/local/** -text
 # Kept byte for byte as published, so its recorded diff applies on every checkout.
 /vendor/wgpu-core/** -text
+/vendor/nsh-core/** -text
 /vendor/nsh-engine/** -text
 /vendor/nsh-platform-windows/** -text

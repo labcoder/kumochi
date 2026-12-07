@@ -1,3 +1,4 @@
+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
 //! The engine thread of one surface.
 //!
 //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
@@ -1582,6 +1583,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
 enum Message {
     Event(NodeId, EventKind, EventPayload),
     Scroll(NodeId, Point<Points>, u32),
+    ReaderScrolled(NodeId, u32, Box<nsh_core::element::ReaderScrollEvent>),
     KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
     Kept(Vec<NodeId>),
     ContentCulling(bool),
@@ -1724,6 +1726,18 @@ impl EngineControl {
     /// engine frame.
     pub fn scroll(&self, id: NodeId, offset: Point<Points>, applied: u32) {
         let _ = self.tx.send(Message::Scroll(id, offset, applied));
+    }
+
+    /// Installs the native scroll offset and delivers its opt-in reader sample as one FIFO item.
+    pub fn reader_scrolled(
+        &self,
+        id: NodeId,
+        applied: u32,
+        sample: nsh_core::element::ReaderScrollEvent,
+    ) {
+        let _ = self
+            .tx
+            .send(Message::ReaderScrolled(id, applied, Box::new(sample)));
     }
 
     /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
@@ -4573,6 +4587,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                 // committed.
                 log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
             }
+        }
+        Message::ReaderScrolled(id, applied, sample) => {
+            state.events_handled += 1;
+            state.dispatch_mouse_moves(script);
+            state.core.reader_scrolled(id, applied, *sample);
         }
         Message::Scroll(id, offset, applied) => {
             state.core.set_scroll_offset(id, offset, applied);

@@ -11,12 +11,34 @@
 )]
 #[path = "../backstop.rs"]
 pub(crate) mod backstop;
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "asks Windows for the civil date using its dynamic time zone rules"
+)]
+#[path = "windows/calendar.rs"]
+mod calendar;
 #[cfg_attr(
     all(not(windows), not(test)),
     expect(dead_code, reason = "only the Windows app follows the link yet")
 )]
 #[path = "../capture.rs"]
 pub(crate) mod capture;
+#[cfg(windows)]
+use calendar::local_date;
+
+#[cfg(not(windows))]
+fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
+    let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
+    Some(utc.checked_to_offset(offset)?.date())
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows shell mounts Chat")
+)]
+#[path = "../chat_view.rs"]
+pub(crate) mod chat_view;
 #[cfg(all(test, windows))]
 #[expect(
     unsafe_code,

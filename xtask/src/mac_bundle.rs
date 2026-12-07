@@ -647,9 +647,7 @@ fn build(features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
             .context("Cargo's metadata")?;
     let mut command = Command::new(cargo);
     command.args(build_args(features));
-    let shown = features
-        .map(|list| format!(" --features {list}"))
-        .unwrap_or_default();
+    let shown = features.map_or_default(|list| format!(" --features {list}"));
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(

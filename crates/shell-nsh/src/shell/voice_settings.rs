@@ -240,7 +240,7 @@ impl Shell {
 
     pub(super) fn sample_available(&self) -> bool {
         !self.sample.view.active
-            && self.runs.stoppable().is_none()
+            && self.chat.runs_mut().stoppable().is_none()
             && self.session.as_ref().is_some_and(|session| {
                 session.open()
                     && self.prefs.view_generation() == Some(session.generation())

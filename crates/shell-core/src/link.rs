@@ -36,6 +36,7 @@ use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DEL
 use crate::speaker;
 
 mod erase;
+mod history;
 mod microphone;
 mod narrated;
 pub mod output;
@@ -43,6 +44,7 @@ pub mod policy;
 mod queued;
 mod reader;
 
+pub use history::PageSend;
 pub use narrated::Wake as NarrationWake;
 use reader::read_data;
 pub use reader::scene_naming;

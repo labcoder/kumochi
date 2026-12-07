@@ -73,7 +73,12 @@ pub(crate) fn run() -> Result<()> {
 const PATCH: &str = "patch.diff";
 
 /// A copy without `patch.diff` has lost its recovery fix's record.
-const RECORDED: &[&str] = &["wgpu-core", "nsh-engine", "nsh-platform-windows"];
+const RECORDED: &[&str] = &[
+    "wgpu-core",
+    "nsh-core",
+    "nsh-engine",
+    "nsh-platform-windows",
+];
 
 /// Whether `dir`, the copy of `name`, records its changes, failing when the record no longer
 /// applies in reverse, as when a recorded change is undone or edited, or when [`RECORDED`]'s

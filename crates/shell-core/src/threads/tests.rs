@@ -31,6 +31,27 @@ fn issue_page(request: u32, thread: u64) -> DataToShell {
     }
 }
 
+#[test]
+fn history_only_admission_never_claims_a_list_or_issue_card() {
+    let (_, mut chat) = Threads::bounded_pair();
+    chat.connected();
+    chat.show_for(Some(ThreadId(3)));
+    let Some(DataToBrain::PageRequest {
+        request,
+        page: PageOf::Events {
+            thread: ThreadId(3),
+            before: None,
+        },
+    }) = chat.main_history_request()
+    else {
+        panic!("the selected conversation needs its newest event page");
+    };
+    chat.apply(issue_page(request, 3));
+    chat.changed();
+    assert_eq!(chat.main_history_request(), None);
+    assert_eq!(pending_requests(&chat), []);
+}
+
 fn full_issue(
     request: u32,
     version: u64,

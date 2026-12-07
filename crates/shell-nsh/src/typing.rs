@@ -12,7 +12,7 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    ParentElement, Signal, Styled, color, computed, px, text, view, when,
+    IntoElements, ParentElement, Signal, Styled, color, computed, px, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent};
 
@@ -207,11 +207,12 @@ pub(crate) fn tasks() -> impl IntoElement {
     )
 }
 
-/// The composer in the empty conversation; the backdrop and Kumo belong to the overlay.
+/// The composer takes its own space below the conversation, including while the list scrolls.
 pub(crate) fn field(
     field: ElementRef,
     (draft, admitted): (Signal<String>, Signal<bool>),
     wide: impl Fn() -> bool + Copy + 'static,
+    conversation: impl IntoElements,
     changed: impl Fn(&str) + 'static,
     focused: impl Fn() + 'static,
     dismiss: impl Fn() + 'static,
@@ -224,39 +225,47 @@ pub(crate) fn field(
         })
     };
     let hint = Strings::english().get(Text::ChatEmpty);
-    view().size_full().child(
-        text_input()
-            .element_ref(&field)
-            // The name a screen reader says as Chat opens and focuses it.
-            .label(hint.clone())
-            .placeholder(hint)
-            .value(draft)
-            .readonly(move || !admitted.get())
-            .on_change(changed)
-            .on_focus(focused)
-            .on_key_press(move |key: &str| {
-                if key == "Escape" {
-                    dismiss();
-                }
-            })
-            .absolute()
-            .left(inset)
-            .right(inset)
-            .bottom(inset)
-            .min_h(px(44.0))
-            .p(px(12.0))
-            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
-            .placeholder_color(|| color(theme().foreground.opacity(0.75)))
-            .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
-            .bg(|| theme().muted)
-            .focus(|s| {
-                s.outline(px(2.0))
-                    .outline_offset(px(2.0))
-                    .outline_color(|| theme().primary)
-            }),
-    )
+    view()
+        .size_full()
+        .flex_col()
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .children(conversation.into_elements()),
+        )
+        .child(
+            text_input()
+                .element_ref(&field)
+                // The name a screen reader says as Chat opens and focuses it.
+                .label(hint.clone())
+                .placeholder(hint)
+                .value(draft)
+                .readonly(move || !admitted.get())
+                .on_change(changed)
+                .on_focus(focused)
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        dismiss();
+                    }
+                })
+                .mx(inset)
+                .mb(inset)
+                .flex_shrink_0()
+                .min_h(px(44.0))
+                .p(px(12.0))
+                .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+                .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+                // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
+                .placeholder_color(|| color(theme().foreground.opacity(0.75)))
+                .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
+                .bg(|| theme().muted)
+                .focus(|s| {
+                    s.outline(px(2.0))
+                        .outline_offset(px(2.0))
+                        .outline_color(|| theme().primary)
+                }),
+        )
 }
 
 #[cfg(test)]
@@ -338,6 +347,7 @@ mod tests {
                     element_ref(),
                     (signal(String::new()), signal(true)),
                     || false,
+                    (),
                     |_| {},
                     || {},
                     || {},
@@ -424,6 +434,7 @@ mod tests {
                     element_ref(),
                     (signal("Ag".into()), signal(true)),
                     || false,
+                    (),
                     |_| {},
                     || {},
                     || {},

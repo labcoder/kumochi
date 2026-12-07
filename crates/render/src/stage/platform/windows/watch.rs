@@ -65,6 +65,11 @@ impl Watch {
         (completed != u64::MAX).then_some(completed >= self.marked)
     }
 
+    /// Keeps the fence, the queue reference and the event for the process, with a retained device.
+    pub(crate) fn retain(self) {
+        std::mem::forget(self);
+    }
+
     /// The event the markers and the removal raise, for the wait.
     pub(super) fn wake(&self) -> &Signal {
         &self.wake
