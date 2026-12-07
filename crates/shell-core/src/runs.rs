@@ -160,6 +160,16 @@ impl Shown {
         }
     }
 
+    /// An unpaced run that delivered `bytes` of reply and no work, then ended.
+    #[cfg(test)]
+    #[must_use]
+    pub fn ended(bytes: usize) -> Self {
+        Self {
+            turn: turn::Turn::ended(bytes),
+            ..Self::replied(bytes)
+        }
+    }
+
     /// Nothing of the turn has arrived: no text and no work.
     #[must_use]
     pub fn is_empty(&self) -> bool {
