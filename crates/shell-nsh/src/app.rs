@@ -17,6 +17,7 @@ use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
@@ -323,6 +324,19 @@ impl Component for EmptyApp {
                     settings.connections.set(next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
+                Next::ReadKey(shell::connections::ReadKey(attempt)) => {
+                    let (captured, route) = (KeyClipboardRead::capture(), poster.clone());
+                    drop(blocking(move || {
+                        let (at, result) = attempt.read(captured);
+                        route.try_send(NativeEvent::KeyClipboard(at, result)).ok();
+                    }));
+                }
+                Next::WriteKey(shell::connections::WriteKey(job)) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        route.try_send(NativeEvent::KeyWritten(job.run())).ok();
+                    }));
+                }
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {

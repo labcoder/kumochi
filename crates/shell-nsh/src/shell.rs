@@ -19,10 +19,12 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
+use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
+use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -118,6 +120,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/pointer.rs"]
+pub(crate) mod pointer;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -174,6 +178,10 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
+    /// A paste's clipboard read returned from the blocking pool.
+    KeyClipboard(Attempt, KeyClipboardResult),
+    /// A paste's staged write returned from the blocking pool.
+    KeyWritten(KeyWriteResult),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     PreviewSubmitted(voice_settings::PreviewReceipt),
@@ -242,6 +250,8 @@ impl fmt::Debug for NativeEvent {
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
+            Self::KeyClipboard(..) => "KeyClipboard",
+            Self::KeyWritten(_) => "KeyWritten",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
@@ -455,6 +465,10 @@ pub(crate) enum Next {
     Screen(Screen),
     Connections(connections::Projection),
     CopyConnectionCode(connections::Challenge),
+    /// Capture the paste's clipboard read now and run it off the UI thread.
+    ReadKey(connections::ReadKey),
+    /// Write the paste's staged chunks off the UI thread.
+    WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     RaiseApp {
         window: u64,
@@ -784,6 +798,14 @@ impl Shell {
             }
             NativeEvent::Connections(host, input) => {
                 self.connections_input(host, input, now);
+                None
+            }
+            NativeEvent::KeyClipboard(at, result) => {
+                self.key_clipboard(at, result, now);
+                None
+            }
+            NativeEvent::KeyWritten(result) => {
+                self.key_written(&result, now);
                 None
             }
             NativeEvent::MicrophoneObserved(ticket, observation) => {
