@@ -9,9 +9,9 @@ use nsh_base::text_view::{
     Image, Inline, MarkdownPlugin, MarkdownPlugins, ParseContext, Parser, mdast,
 };
 use nsh_base::{
-    MarkdownOptions, TextViewCodeAction, TextViewCodeActionEvent, TextViewImageContext,
-    TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart, TextViewParts,
-    text_view, theme,
+    MarkdownOptions, TextViewClasses, TextViewCodeAction, TextViewCodeActionEvent,
+    TextViewImageContext, TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart,
+    TextViewParts, text_view, theme,
 };
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -177,6 +177,13 @@ pub(super) fn rich(
                 .options(options())
                 .selectable(true)
                 .links(TextViewLinks::Report)
+                // A link Tab reached shows it: a part's styles have no focus state, its classes do.
+                .classes(TextViewClasses {
+                    link: Some(
+                        "focus-visible:bg-primary focus-visible:text-primary-foreground".into(),
+                    ),
+                    ..TextViewClasses::default()
+                })
                 .context_menu(vec![
                     TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
                         .with_label(strings.get(Text::ChatOpenLink)),

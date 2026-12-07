@@ -691,8 +691,14 @@ impl Run {
 #[derive(Clone)]
 struct Line {
     info: TextLine,
-    /// Its runs in [`WinLayout::runs`].
+    /// Its runs in its segment's runs ([`WinLayout::runs`] or a [`Segment`]'s).
     runs: std::ops::Range<usize>,
+}
+
+/// Lines laid out for good at one width, shared by every later layout of an append chain.
+struct Segment {
+    runs: Vec<Arc<Run>>,
+    lines: Vec<Line>,
 }
 
 /// An attachment as placed in a final layout.
@@ -703,6 +709,9 @@ struct Inline {
     x: f32,
     width: f32,
 }
+
+/// A line of a final layout with its runs.
+type Row<'a> = (&'a Line, &'a [Arc<Run>]);
 
 /// A box on a line a caret sits next to: a glyph, or an attachment.
 struct Stop {
@@ -720,6 +729,8 @@ struct Stop {
 /// A final layout: plain data, drawn on the main thread.
 #[derive(Default)]
 pub(crate) struct WinLayout {
+    /// The lines above this layout's own, shared rather than copied ([`crate::text_append`]).
+    settled: Option<Arc<[Arc<Segment>]>>,
     runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
     attachments: Vec<Option<(f32, f32)>>,
@@ -2539,7 +2550,7 @@ impl TextEngine for DWriteTextEngine {
 
     fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
         let layout = self.layout(p, self.measure(p, Some(width)));
-        let first = &layout.downcast::<WinLayout>()?.lines.first()?.info;
+        let first = &layout.downcast::<WinLayout>()?.rows().next()?.0.info;
         Some(first.y + first.ascender)
     }
 
@@ -2549,7 +2560,7 @@ impl TextEngine for DWriteTextEngine {
 
     fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
         layout.downcast::<WinLayout>().map_or_else(Vec::new, |l| {
-            l.lines.iter().map(|l| l.info.clone()).collect()
+            l.rows().map(|(l, _)| l.info.clone()).collect()
         })
     }
 
@@ -2993,7 +3004,7 @@ impl Painter<'_> {
                 .get(span_at(&text.spans, index))
                 .map_or(&default, |s| &s.style)
         };
-        for run in &layout.runs {
+        for run in layout.runs() {
             let baseline = self.snap_y(oy + run.baseline);
             let rtl = run.rtl();
             let n = run.glyphs.len();
@@ -3234,7 +3245,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
             });
         }
     }
-    if layout.runs.is_empty() {
+    if layout.runs().next().is_none() {
         return;
     }
     let Some(res) = resources(cx.gfx) else { return };
@@ -3961,28 +3972,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
 }
 
 impl WinLayout {
-    /// The glyphs of `line` with their left edge and advance (content
-    /// coordinates), cluster offset and whether their run is right to
-    /// left.
-    fn line_glyphs<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
-        self.runs
-            .get(line.runs.clone())
-            .unwrap_or_default()
+    /// Every line in order, with its runs.
+    fn rows(&self) -> impl Iterator<Item = Row<'_>> + Clone {
+        let settled = self.settled.as_deref().unwrap_or_default();
+        settled
             .iter()
-            .flat_map(|run| {
-                let (rtl, sign) = (run.rtl(), run.sign);
-                run.boxes().map(move |(x, width, index)| Stop {
-                    x,
-                    width,
-                    index,
-                    rtl,
-                    sign,
-                })
+            .map(|s| (&s.lines, &s.runs))
+            .chain([(&self.lines, &self.runs)])
+            .flat_map(|(lines, runs)| {
+                lines
+                    .iter()
+                    .map(|l| (l, runs.get(l.runs.clone()).unwrap_or_default()))
             })
     }
 
+    /// Every glyph run in order.
+    fn runs(&self) -> impl Iterator<Item = &Arc<Run>> {
+        let settled = self.settled.as_deref().unwrap_or_default();
+        settled.iter().flat_map(|s| &s.runs).chain(&self.runs)
+    }
+
+    /// The glyphs of a line's `runs` with their left edge and advance
+    /// (content coordinates), cluster offset and whether their run is right
+    /// to left.
+    fn line_glyphs(runs: &[Arc<Run>]) -> impl Iterator<Item = Stop> + '_ {
+        runs.iter().flat_map(|run| {
+            let (rtl, sign) = (run.rtl(), run.sign);
+            run.boxes().map(move |(x, width, index)| Stop {
+                x,
+                width,
+                index,
+                rtl,
+                sign,
+            })
+        })
+    }
+
     /// The glyphs and the attachments of `line`: what a caret sits next to.
-    fn line_stops<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
+    fn line_stops<'a>(&'a self, (line, runs): Row<'a>) -> impl Iterator<Item = Stop> + 'a {
         let (start, end) = (line.info.start, line.info.end);
         let objects = self
             .inline
@@ -3995,21 +4022,20 @@ impl WinLayout {
                 rtl: false,
                 sign: false,
             });
-        self.line_glyphs(line).chain(objects)
+        Self::line_glyphs(runs).chain(objects)
     }
 
     /// The line at height `y`, if any.
-    fn line_at(&self, y: f32) -> Option<&Line> {
-        self.lines
-            .iter()
-            .find(|l| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
+    fn line_at(&self, y: f32) -> Option<Row<'_>> {
+        self.rows()
+            .find(|(l, _)| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
     }
 
     /// The UTF-16 offset of the character at `(x, y)` (content
     /// coordinates).
     fn char_at(&self, x: f32, y: f32) -> Option<u32> {
-        let line = self.line_at(y)?;
-        self.line_glyphs(line)
+        let (_, runs) = self.line_at(y)?;
+        Self::line_glyphs(runs)
             .find(|s| x >= s.x && x < s.x + s.width)
             .map(|s| s.index)
     }
@@ -4019,20 +4045,20 @@ impl WinLayout {
     /// the last below it), at the cluster edge nearest x. A hit that ends
     /// a soft-wrapped line is its end, [`Affinity::Upstream`].
     fn hit_test(&self, x: f32, y: f32) -> TextPosition {
-        let Some(k) = self
-            .lines
-            .iter()
-            .position(|l| y < (l.info.y + l.info.height).0)
-            .or_else(|| self.lines.len().checked_sub(1))
-        else {
-            return TextPosition::default();
-        };
-        let Some(line) = self.lines.get(k) else {
+        let (mut rows, mut row, mut next) = (self.rows(), None, None);
+        while let Some(r) = rows.next() {
+            row = Some(r);
+            if y < (r.0.info.y + r.0.info.height).0 {
+                next = rows.next();
+                break;
+            }
+        }
+        let Some(row @ (line, _)) = row else {
             return TextPosition::default();
         };
         // Distance, the cluster, the caret goes after it.
         let mut best: Option<(f32, u32, bool)> = None;
-        for s in self.line_stops(line) {
+        for s in self.line_stops(row) {
             for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                 let d = (x - edge).abs();
                 if best.is_none_or(|b| d < b.0) {
@@ -4044,7 +4070,7 @@ impl WinLayout {
             None => line.info.start,
             Some((_, index, false)) => index,
             Some((_, index, true)) => self
-                .line_stops(line)
+                .line_stops(row)
                 .map(|s| s.index)
                 .filter(|&i| i > index)
                 .min()
@@ -4052,11 +4078,8 @@ impl WinLayout {
         };
         // A hard break leaves a gap before the next line's start: only a
         // soft wrap has the offset on both lines.
-        let wrapped = offset == line.info.end
-            && self
-                .lines
-                .get(k.saturating_add(1))
-                .is_some_and(|next| next.info.start == offset);
+        let wrapped =
+            offset == line.info.end && next.is_some_and(|(next, _)| next.info.start == offset);
         let affinity = if wrapped {
             Affinity::Upstream
         } else {
@@ -4067,28 +4090,28 @@ impl WinLayout {
 
     /// The line a caret at `position` is on (the rule of
     /// [`TextPosition::line`], without copying the lines out).
-    fn line_of(&self, position: TextPosition) -> Option<&Line> {
-        let i = position.line_in(self.lines.iter().map(|l| l.info.start..l.info.end))?;
-        self.lines.get(i)
+    fn line_of(&self, position: TextPosition) -> Option<Row<'_>> {
+        let i = position.line_in(self.rows().map(|(l, _)| l.info.start..l.info.end))?;
+        self.rows().nth(i)
     }
 
     /// The x (content coordinates) of the caret at `offset` on `line`: the
     /// leading edge of the cluster that starts there (the one it is in,
     /// when inside one), the trailing edge of the last one at the line's end.
-    fn caret_x(&self, line: &Line, offset: u32) -> f32 {
+    fn caret_x(&self, row @ (line, _): Row<'_>, offset: u32) -> f32 {
         let cluster = self
-            .line_stops(line)
+            .line_stops(row)
             .map(|s| s.index)
             .filter(|&i| i <= offset)
             .max()
-            .or_else(|| self.line_stops(line).map(|s| s.index).min());
+            .or_else(|| self.line_stops(row).map(|s| s.index).min());
         let Some(cluster) = cluster else {
             return line.info.x.0;
         };
         let trailing = cluster < offset && offset >= line.info.end;
         let mut edge: Option<f32> = None;
         // A cluster can have several glyphs: the outermost edge of them.
-        for s in self.line_stops(line).filter(|s| s.index == cluster) {
+        for s in self.line_stops(row).filter(|s| s.index == cluster) {
             let right = trailing != s.rtl;
             let e = if right { s.x + s.width } else { s.x };
             edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
@@ -4099,9 +4122,9 @@ impl WinLayout {
     /// The caret at `position` (content coordinates): zero wide, as high as
     /// its line. `None` when there are no lines.
     fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
-        let line = self.line_of(position)?;
+        let row @ (line, _) = self.line_of(position)?;
         Some(Bounds::new(
-            nsh_core::geometry::point(Points(self.caret_x(line, position.offset)), line.info.y),
+            nsh_core::geometry::point(Points(self.caret_x(row, position.offset)), line.info.y),
             nsh_core::geometry::size(Points(0.0), line.info.height),
         ))
     }
@@ -4114,8 +4137,7 @@ impl WinLayout {
         mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
     ) {
         let mut pieces = Vec::new();
-        for line in &self.lines {
-            let runs = &self.runs[line.runs.clone()];
+        for (line, runs) in self.rows() {
             let Some(baseline) = runs.first().map(|r| r.baseline) else {
                 continue;
             };
@@ -4166,10 +4188,10 @@ impl WinLayout {
     /// trimming ellipsis is never selected.
     fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
         let mut spans: Vec<(f32, f32)> = Vec::new();
-        for line in &self.lines {
+        for row @ (line, _) in self.rows() {
             let (y, h) = (line.info.y.0, line.info.height.0);
             spans.clear();
-            for s in self.line_stops(line) {
+            for s in self.line_stops(row) {
                 if !s.sign && s.index >= a && s.index < b {
                     spans.push((s.x, s.x + s.width));
                 }
@@ -5363,7 +5385,9 @@ pub(crate) mod tests {
         let mid = at((size.width / 2.0).0, 2.0);
         assert!(mid > 3 && mid < 12, "{mid}");
         // Nearest glyph edge: just right of a glyph's start is before it.
-        let g = l.line_glyphs(&l.lines[0]).nth(2).unwrap();
+        let g = WinLayout::line_glyphs(l.rows().next().unwrap().1)
+            .nth(2)
+            .unwrap();
         assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
         assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
         assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
