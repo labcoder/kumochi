@@ -95,6 +95,10 @@ use crate::{
     view::{NshView, ViewState},
 };
 
+#[path = "text_append.rs"]
+mod append;
+use append::Prepared;
+
 /// The line pitch DirectWrite lays lines out on, and the baseline in each
 /// line: any constant works, since lines are stacked again from their
 /// spans; a fixed pitch makes `numberOfLines` lines exactly
@@ -684,6 +688,7 @@ impl Run {
 }
 
 /// One line of a final layout.
+#[derive(Clone)]
 struct Line {
     info: TextLine,
     /// Its runs in [`WinLayout::runs`].
@@ -715,7 +720,7 @@ struct Stop {
 /// A final layout: plain data, drawn on the main thread.
 #[derive(Default)]
 pub(crate) struct WinLayout {
-    runs: Vec<Run>,
+    runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
     attachments: Vec<Option<(f32, f32)>>,
     /// The attachments placed, to hit test lines that hold them (the text
@@ -1213,7 +1218,7 @@ fn line_metrics(layout: &IDWriteTextLayout, buf: &mut Vec<DWRITE_LINE_METRICS>) 
 }
 
 /// What [`DWriteTextEngine::prepare`] makes.
-pub struct Prepared {
+struct NativePrepared {
     text: Vec<u16>,
     /// The text a layout is made of: the block's own, with a leading margin
     /// in front of every non-empty paragraph when it has a `textIndent`.
@@ -1241,13 +1246,14 @@ pub struct Prepared {
     attributed: Option<Box<AttributedText>>,
     /// Line metrics of the last configuration (a reused buffer).
     lines: RefCell<Vec<DWRITE_LINE_METRICS>>,
+    configured_width: Cell<Option<f32>>,
     /// The base style's size (lines without runs).
     base_size: f32,
     /// The width of an ellipsis at the end of a paragraph (0: none).
     ellipsis_width: f32,
 }
 
-impl Prepared {
+impl NativePrepared {
     /// The text its layout is made of.
     fn laid(&self) -> &[u16] {
         self.indented.laid(&self.text)
@@ -1618,18 +1624,22 @@ impl DWriteTextEngine {
 
     /// Sets `p`'s layout up for `width` (`None`: unbounded) and returns
     /// how many of its lines show; their metrics are in `p.lines`.
-    fn configure(&self, p: &Prepared, width: Option<f32>) -> usize {
+    fn configure(&self, p: &NativePrepared, width: Option<f32>) -> usize {
         let Some(layout) = &p.layout else { return 0 };
         let mut lines = p.lines.borrow_mut();
-        // SAFETY: COM calls on the engine thread's layout.
-        unsafe {
-            let _ = layout.SetMaxWidth(width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0)));
-            let _ = layout.SetMaxHeight(match p.max_lines {
-                0 => UNBOUNDED,
-                n => n as f32 * PITCH,
-            });
+        let width = width.map_or(UNBOUNDED_WIDTH, |w| w.max(0.0));
+        if p.configured_width.get() != Some(width) {
+            // SAFETY: COM calls on the engine thread's layout.
+            unsafe {
+                let _ = layout.SetMaxWidth(width);
+                let _ = layout.SetMaxHeight(match p.max_lines {
+                    0 => UNBOUNDED,
+                    n => n as f32 * PITCH,
+                });
+            }
+            line_metrics(layout, &mut lines);
+            p.configured_width.set(Some(width));
         }
-        line_metrics(layout, &mut lines);
         match p.max_lines {
             0 => lines.len(),
             n => lines.len().min(n as usize),
@@ -1655,7 +1665,7 @@ impl DWriteTextEngine {
     /// True when the last of `shown` configured lines of `p` ends a
     /// paragraph that lines after it continue: it gets an ellipsis of its
     /// own ([`DWriteTextEngine::paragraph_cut`]).
-    fn ends_paragraph(p: &Prepared, shown: usize) -> bool {
+    fn ends_paragraph(p: &NativePrepared, shown: usize) -> bool {
         let lines = p.lines.borrow();
         p.ellipsis_width > 0.0
             && lines.len() > shown
@@ -1666,7 +1676,7 @@ impl DWriteTextEngine {
     /// The extents above and below the baseline of the line of `p` from
     /// `start` to `end` (UTF-16): those of the spans in it (spans that only
     /// hold attachments there aside) and of its attachments.
-    fn line_box(p: &Prepared, start: u32, end: u32) -> (f32, f32) {
+    fn line_box(p: &NativePrepared, start: u32, end: u32) -> (f32, f32) {
         let (mut ascent, mut descent) = p.strut.unwrap_or((f32::NEG_INFINITY, f32::NEG_INFINITY));
         let placeholders = |a: u32, b: u32| {
             p.attachments
@@ -1712,7 +1722,7 @@ impl DWriteTextEngine {
 
     /// The width of the first `shown` lines of `p`'s configured layout,
     /// the last one `extra` wider.
-    fn lines_width(p: &Prepared, shown: usize, extra: f32) -> f32 {
+    fn lines_width(p: &NativePrepared, shown: usize, extra: f32) -> f32 {
         let Some(layout) = &p.layout else { return 0.0 };
         let lines = p.lines.borrow();
         let mut buf = [DWRITE_HIT_TEST_METRICS::default(); 16];
@@ -1885,7 +1895,7 @@ impl DWriteTextEngine {
 
     /// A layout of `p`'s text up to `end` (the end of the paragraph its
     /// last shown line ends) with an ellipsis, `shown` lines high.
-    fn paragraph_cut(&self, p: &Prepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
+    fn paragraph_cut(&self, p: &NativePrepared, end: u32, width: f32, shown: usize) -> Option<Cut> {
         let t = p.attributed.as_deref()?;
         let format = p.format.as_ref()?;
         // The piece the cut ends in, and where it ends in the layout's
@@ -1952,7 +1962,7 @@ impl DWriteTextEngine {
 
     /// A layout of `p`'s single line with its middle or head cut out for
     /// an ellipsis, as wide as fits in `width`; the pieces it is made of.
-    fn cut(&self, p: &Prepared, width: f32) -> Option<Cut> {
+    fn cut(&self, p: &NativePrepared, width: f32) -> Option<Cut> {
         let t = p.attributed.as_deref()?;
         let format = p.format.as_ref()?;
         let head = t.ellipsize == EllipsizeMode::Head;
@@ -2081,7 +2091,7 @@ impl DWriteTextEngine {
         t: &AttributedText,
         alignments: &nsh_core::AttachmentAlignments,
         indent: Option<Points>,
-    ) -> Prepared {
+    ) -> NativePrepared {
         let text: Vec<u16> = t.text.encode_utf16().collect();
         let rtl = t
             .writing_direction
@@ -2159,7 +2169,7 @@ impl DWriteTextEngine {
             Some(f) if ellipsis && paragraphs => self.ellipsis_width(f),
             _ => 0.0,
         };
-        Prepared {
+        NativePrepared {
             text,
             indented,
             layout,
@@ -2202,48 +2212,26 @@ impl DWriteTextEngine {
             cut,
             attributed: (cut || ellipsis && paragraphs).then(|| Box::new(t.clone())),
             lines: RefCell::default(),
+            configured_width: Cell::new(None),
             base_size: root_strut.font_size.0,
             ellipsis_width,
         }
     }
 }
 
-impl TextEngine for DWriteTextEngine {
-    type Prepared = Prepared;
-
-    fn draws_colors_from_text(&self) -> bool {
-        // Colors and decorations are read from the drawn text's spans.
-        true
-    }
-
-    fn prepare(&self, t: &AttributedText) -> Prepared {
-        self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None)
-    }
-
-    fn prepare_aligned(
+impl DWriteTextEngine {
+    fn measure_native(
         &self,
-        t: &AttributedText,
-        alignments: &nsh_core::AttachmentAlignments,
-    ) -> Prepared {
-        self.prepare_options(t, alignments, None)
-    }
-
-    fn prepare_with(
-        &self,
-        t: &AttributedText,
-        alignments: &nsh_core::AttachmentAlignments,
-        options: &nsh_core::TextOptions,
-    ) -> Prepared {
-        self.prepare_options(t, alignments, options.indent)
-    }
-
-    fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
+        p: &NativePrepared,
+        max_width: Option<Points>,
+        height: Points,
+    ) -> Size<Points> {
         let max_width = max_width.map(|m| m.0);
         let shown = self.configure(p, max_width);
         let Some(layout) = &p.layout else {
             return Size::new(px(0.0), px(0.0));
         };
-        let mut height = 0.0;
+        let mut height = height.0;
         let mut start = 0;
         let total = {
             let lines = p.lines.borrow();
@@ -2276,28 +2264,17 @@ impl TextEngine for DWriteTextEngine {
         Size::new(Points(width.ceil()), Points(height.ceil()))
     }
 
-    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
-        // Typeset at the size it measures `width` wide, as the text is laid
-        // out: the baseline of its first line (a run's is the same `top +
-        // ascent`; the line, as a line of only a break or an attachment has
-        // no runs).
-        let layout = self.layout(p, self.measure(p, Some(width)));
-        let layout = layout.downcast::<WinLayout>()?;
-        let first = &layout.lines.first()?.info;
-        Some(first.y + first.ascender)
-    }
-
-    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
-        let shown = self.configure(p, Some(size.width.0));
+    fn layout_native(&self, p: &NativePrepared, width: Points) -> WinLayout {
+        let shown = self.configure(p, Some(width.0));
         let Some(layout) = &p.layout else {
-            return TextLayout(Arc::new(WinLayout::default()));
+            return WinLayout::default();
         };
         let metrics: Vec<DWRITE_LINE_METRICS> = p.lines.borrow()[..shown].to_vec();
         let cut = if p.cut {
             metrics
                 .first()
                 .is_some_and(|l| l.isTrimmed.as_bool())
-                .then(|| self.cut(p, size.width.0))
+                .then(|| self.cut(p, width.0))
                 .flatten()
         } else if Self::ends_paragraph(p, shown) {
             // DirectWrite (as Pango) only trims a line its paragraph goes
@@ -2305,7 +2282,7 @@ impl TextEngine for DWriteTextEngine {
             // of the line break.
             let laid_end = metrics.iter().map(|l| l.length).sum::<u32>()
                 - metrics.last().map_or(0, |l| l.newlineLength);
-            self.paragraph_cut(p, p.orig(laid_end), size.width.0, shown)
+            self.paragraph_cut(p, p.orig(laid_end), width.0, shown)
         } else {
             None
         };
@@ -2332,8 +2309,13 @@ impl TextEngine for DWriteTextEngine {
         let drawn_orig = |laid: u32| drawn_map.get(laid as usize).copied().unwrap_or(laid);
         // Where each line's trailing whitespace and line break start, in
         // the drawn layout's text (a cut one has its own).
-        let mut ends = Vec::new();
-        line_metrics(drawn, &mut ends);
+        let mut cut_metrics = Vec::new();
+        let ends = if cut.is_some() {
+            line_metrics(drawn, &mut cut_metrics);
+            cut_metrics.as_slice()
+        } else {
+            metrics.as_slice()
+        };
         let mut at = 0;
         let ends: Vec<(u32, u32)> = ends
             .iter()
@@ -2470,7 +2452,7 @@ impl TextEngine for DWriteTextEngine {
                     em = run.font.size;
                     cap_x = Some(run.font.cap_x);
                 }
-                out.runs.push(run);
+                out.runs.push(Arc::new(run));
             }
             for (i, o) in objects.iter().enumerate() {
                 if let Some((line, x)) = o
@@ -2508,7 +2490,61 @@ impl TextEngine for DWriteTextEngine {
                 runs: first..out.runs.len(),
             });
         }
-        TextLayout(Arc::new(out))
+        out
+    }
+}
+
+impl TextEngine for DWriteTextEngine {
+    type Prepared = Prepared;
+
+    fn draws_colors_from_text(&self) -> bool {
+        true
+    }
+
+    fn prepare(&self, t: &AttributedText) -> Prepared {
+        Prepared::plain(self.prepare_options(t, &nsh_core::AttachmentAlignments::default(), None))
+    }
+
+    fn prepare_aligned(
+        &self,
+        t: &AttributedText,
+        alignments: &nsh_core::AttachmentAlignments,
+    ) -> Prepared {
+        Prepared::plain(self.prepare_options(t, alignments, None))
+    }
+
+    fn prepare_with(
+        &self,
+        t: &AttributedText,
+        alignments: &nsh_core::AttachmentAlignments,
+        options: &nsh_core::TextOptions,
+    ) -> Prepared {
+        Prepared::plain(self.prepare_options(t, alignments, options.indent))
+    }
+
+    fn prepare_append(
+        &self,
+        previous: Option<Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &nsh_core::AttachmentAlignments,
+        options: &nsh_core::TextOptions,
+        unchanged_utf8: usize,
+    ) -> Prepared {
+        Prepared::append(previous, text, alignments, options, unchanged_utf8, self)
+    }
+
+    fn measure(&self, p: &Prepared, max_width: Option<Points>) -> Size<Points> {
+        p.measure(self, max_width)
+    }
+
+    fn first_baseline(&self, p: &Prepared, width: Points) -> Option<Points> {
+        let layout = self.layout(p, self.measure(p, Some(width)));
+        let first = &layout.downcast::<WinLayout>()?.lines.first()?.info;
+        Some(first.y + first.ascender)
+    }
+
+    fn layout(&self, p: &Prepared, size: Size<Points>) -> TextLayout {
+        TextLayout(Arc::new(p.layout(self, size.width)))
     }
 
     fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
@@ -2577,6 +2613,8 @@ pub(crate) struct DrawnText {
     pub(crate) content: Bounds<Points>,
     /// The selection of selectable text, kept across new content.
     selection: Option<Rc<Selection>>,
+    /// An explicit append-only content lifetime, not a recycled cell's identity.
+    append_owner: Option<Arc<str>>,
     /// The part of a selectable view's selection in this text (UTF-16,
     /// `start < end`), which [`crate::selectable_view`] sets.
     pub(crate) area_range: Cell<Option<(u32, u32)>>,
@@ -2599,17 +2637,31 @@ pub(crate) fn set(
     content: Bounds<Points>,
 ) {
     let old = view.state_mut().text.take();
+    let owner = append_owner(&view.state()).cloned();
     let was = old.as_ref().is_some_and(|o| o.text.is_selectable());
     // The area clamps it to the new content at the batch's end.
     let area_range = old.as_ref().and_then(|o| o.area_range.get());
-    let selection = match old.and_then(|o| o.selection.map(|s| (s, o.text))) {
-        Some((s, old)) if text.is_selectable() => {
-            // Offsets into other text mean nothing: the selection goes,
-            // and with it the view's place as the one selected, or the
-            // keys of a selection (Escape, Ctrl+C) would stay taken for
-            // a selection that is no more, with nothing left to clear it.
-            if old.text != text.text && s.range.take().is_some() {
-                forget_selected(view);
+    let selection = match old.and_then(|o| o.selection.map(|s| (s, o.text, o.append_owner))) {
+        Some((s, old, was_owner)) if text.is_selectable() => {
+            if was_owner != owner {
+                s.retire(view);
+            } else if old.text != text.text
+                && let Some((a, b)) = s.range.get()
+            {
+                if owner.is_none() {
+                    s.range.set(None);
+                    forget_selected(view);
+                } else if let Some(end) = appended_body_end(&old, text)
+                    && a < end
+                    && b <= old.len_utf16()
+                {
+                    // Ctrl+A may include the trailing inline caret. It moves, the words do not.
+                    s.range.set(Some((a, b.min(end))));
+                    let (a, b) = s.anchor.get();
+                    s.anchor.set((a.min(end), b.min(end)));
+                } else {
+                    s.retire(view);
+                }
             }
             Some(s)
         }
@@ -2625,6 +2677,7 @@ pub(crate) fn set(
         layout: layout.clone(),
         content,
         selection,
+        append_owner: owner,
         area_range: Cell::new(area_range),
         shadow: RefCell::new(None),
     });
@@ -3375,6 +3428,31 @@ const SELECT_SLOP: f32 = 3.0;
 /// The same over a press target.
 const SELECT_SLOP_PRESS: f32 = 10.0;
 
+/// A host opts just this selectable text into append retention by naming its immutable
+/// content lifetime `nsh:append:<id>`; a new or retired lifetime clears even identical bytes.
+fn append_owner(state: &ViewState) -> Option<&Arc<str>> {
+    state.props.native_id.as_ref().filter(|id| {
+        id.strip_prefix("nsh:append:")
+            .is_some_and(|key| !key.is_empty())
+    })
+}
+
+/// Plain text, optionally ending in one non-copying inline decoration. Offsets are UTF-16.
+fn appended_body_end(old: &AttributedText, new: &AttributedText) -> Option<u32> {
+    fn body(t: &AttributedText) -> Option<(&str, u32)> {
+        match t.attachments.as_slice() {
+            [] => Some((&t.text, t.len_utf16())),
+            [a] if t.copy_texts.is_empty() && a.index.checked_add(1) == Some(t.len_utf16()) => {
+                Some((t.text.strip_suffix('\u{fffc}')?, a.index))
+            }
+            _ => None,
+        }
+    }
+    let (prefix, end) = body(old)?;
+    let (next, _) = body(new)?;
+    (next.len() > prefix.len() && next.starts_with(prefix)).then_some(end)
+}
+
 /// What a drag extends the selection by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Unit {
@@ -3405,6 +3483,57 @@ pub(crate) struct Selection {
     over_press: Cell<bool>,
 }
 
+impl Selection {
+    fn retire(&self, view: &NshView) {
+        self.down.set(None);
+        self.dragging.set(false);
+        self.anchor.set((0, 0));
+        if self.range.take().is_some() {
+            forget_selected(view);
+            view.changed();
+        }
+    }
+}
+
+/// A reused text node can change owner without producing a `Text` mount item.
+pub(crate) fn selection_props_changed(view: &NshView) {
+    let selection = {
+        let mut state = view.state_mut();
+        let owner = append_owner(&state).cloned();
+        let Some(drawn) = &mut state.text else { return };
+        if drawn.append_owner == owner {
+            return;
+        }
+        drawn.append_owner = owner;
+        drawn.selection.clone()
+    };
+    if let Some(s) = selection {
+        s.retire(view);
+    }
+}
+
+/// A hidden, concealed or removed subtree stops owning Copy even if it is still mounted.
+pub(crate) fn retire_selection_within(surface: u64, subtree: &NshView) {
+    retire_selection(surface, |v| crate::input::holds(subtree, v));
+}
+
+/// Reparenting can move selected text underneath a subtree that was already hidden.
+pub(crate) fn retire_unshown_selection(surface: u64) {
+    retire_selection(surface, |v| !shown_for_copy(v));
+}
+
+fn retire_selection(surface: u64, unavailable: impl FnOnce(&NshView) -> bool) {
+    let selected = SELECTED.with_borrow(|s| {
+        s.as_ref()
+            .and_then(|(key, v)| (*key == surface && unavailable(v)).then(|| v.clone()))
+    });
+    if let Some(view) = selected
+        && let Some(s) = view_selection(&view)
+    {
+        s.retire(&view);
+    }
+}
+
 thread_local! {
     /// The view whose text has a selection, with its surface's key: one
     /// at a time, as on desktops.
@@ -3430,7 +3559,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
     let Some(s) = view_selection(view) else {
         return;
     };
-    let range = range.filter(|(a, b)| a < b);
+    let range = range.filter(|(a, b)| a < b && shown_for_copy(view));
     if s.range.replace(range) == range {
         return;
     }
@@ -3504,6 +3633,9 @@ pub(crate) fn pointer(
     event: &crate::view::ItemPointer,
 ) -> bool {
     use crate::input::PointerKind;
+    if !receives_copy(surface, view) {
+        return false;
+    }
     let Some(s) = view_selection(view) else {
         return false;
     };
@@ -3627,7 +3759,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
     use nsh_core::desktop::MenuRole;
 
     use crate::chrome::LocalItem;
-    let selected = selected_text(view).is_some_and(|t| !t.is_empty());
+    let selected = selected_text(surface, view).is_some();
     let (copy, all) = (view.clone(), view.clone());
     crate::chrome::popup_actions(
         surface,
@@ -3637,8 +3769,11 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                 label: String::new(),
                 enabled: selected,
                 action: Rc::new(move |surface| {
-                    if let Some(text) = selected_text(&copy) {
-                        crate::system::set_clipboard_text(surface.hwnd(), &text);
+                    if let Some(text) = selected_text(surface, &copy) {
+                        crate::system::set_clipboard_text(
+                            crate::app_window::hwnd_showing(surface, &copy),
+                            &text,
+                        );
                     }
                 }),
             },
@@ -3647,6 +3782,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                 label: String::new(),
                 enabled: true,
                 action: Rc::new(move |s| {
+                    if !receives_copy(s, &all) {
+                        return;
+                    }
                     let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                     select(s.key(), &all, Some((0, len)));
                 }),
@@ -3657,7 +3795,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
 
 /// The selected text of `view` as a copy gives it
 /// ([`nsh_core::AttributedText::copied_text`]).
-fn selected_text(view: &NshView) -> Option<String> {
+fn selected_text(surface: &crate::surface::Surface, view: &NshView) -> Option<String> {
+    if !receives_copy(surface, view) {
+        return None;
+    }
     let (a, b) = view_selection(view)?.range.get()?;
     let state = view.state();
     Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
@@ -3665,9 +3806,25 @@ fn selected_text(view: &NshView) -> Option<String> {
 
 /// True when a text of `surface` has a selection, which [`key`] copies.
 pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+    copy_owner(surface).is_some()
+}
+
+fn shown_for_copy(view: &NshView) -> bool {
+    crate::keyboard::has_area(view) && crate::input::shown(view)
+}
+
+fn receives_copy(surface: &crate::surface::Surface, view: &NshView) -> bool {
+    let root = surface.input_root();
+    crate::app_window::accepts_selection(surface, &root)
+        && crate::input::holds(&root, view)
+        && shown_for_copy(view)
+}
+
+fn copy_owner(surface: &crate::surface::Surface) -> Option<NshView> {
     SELECTED.with_borrow(|s| {
         s.as_ref()
-            .is_some_and(|(key, v)| *key == surface.key() && v.attached())
+            .filter(|(key, v)| *key == surface.key() && receives_copy(surface, v))
+            .map(|(_, v)| v.clone())
     })
 }
 
@@ -3677,6 +3834,17 @@ pub(crate) fn key(
     surface: &std::rc::Rc<crate::surface::Surface>,
     event: &crate::input::KeyEvent,
 ) -> bool {
+    selection_key(surface, event, |text| {
+        let hwnd = crate::app_window::hwnd_showing(surface, &surface.input_root());
+        crate::system::set_clipboard_text(hwnd, text);
+    })
+}
+
+fn selection_key(
+    surface: &crate::surface::Surface,
+    event: &crate::input::KeyEvent,
+    copy: impl FnOnce(&str),
+) -> bool {
     const VK_A: u16 = 0x41;
     const VK_C: u16 = 0x43;
     const VK_INSERT: u16 = 0x2D;
@@ -3684,18 +3852,14 @@ pub(crate) fn key(
     if !event.down {
         return false;
     }
-    let Some(view) = SELECTED.with_borrow(|s| {
-        s.as_ref()
-            .filter(|(key, v)| *key == surface.key() && v.attached())
-            .map(|(_, v)| v.clone())
-    }) else {
+    let Some(view) = copy_owner(surface) else {
         return false;
     };
     let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
     match event.vk {
         VK_C | VK_INSERT if ctrl => {
-            if let Some(text) = selected_text(&view) {
-                crate::system::set_clipboard_text(surface.hwnd(), &text);
+            if let Some(text) = selected_text(surface, &view) {
+                copy(&text);
             }
         }
         VK_A if ctrl => {
@@ -4058,7 +4222,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
@@ -4220,7 +4384,7 @@ mod tests {
             );
             for width in (40..400).step_by(7) {
                 let size = engine.measure(&prepared, Some(px(width as f32)));
-                let measured_lines = engine.configure(&prepared, Some(width as f32));
+                let measured_lines = engine.configure(prepared.native(&engine), Some(width as f32));
                 let lines = engine.lines(&engine.layout(&prepared, size));
                 assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                 let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
@@ -4738,8 +4902,14 @@ mod tests {
         assert!(size.width.0 > 0.0);
     }
 
+    /// Held by a test that registers a font, which starts every retained layout again.
+    pub(crate) static REGISTERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn registered_fonts_lay_out() {
+        let _fonts = REGISTERING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let engine = engine();
         let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
         let style = ResolvedTextStyle {
@@ -4903,6 +5073,8 @@ mod tests {
             Arc::new(t)
         };
         let view = NshView::new(7, nsh_core::ViewKind::Text);
+        view.set_invalidate(Rc::new(|_, _| {}));
+        view.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
         let show = |t: &Arc<AttributedText>| {
             let (size, layout) = layout_of(&engine, t, None);
             set(
@@ -4929,6 +5101,247 @@ mod tests {
         assert!(selected() == Some(view.clone()));
         clear_selected();
         assert!(selected().is_none());
+    }
+
+    #[test]
+    fn copy_belongs_to_the_receiving_app_window_and_hiding_only_retires_its_own_range() {
+        use crate::app_window::{enter, root_view, selection_fixture_window};
+        let surface = crate::surface::Surface::new(Default::default());
+        let first = selection_fixture_window(&surface, 70);
+        let second = selection_fixture_window(&surface, 80);
+        let words = |id, value: &str| {
+            let root = root_view(&surface, id).expect("registered native window root");
+            let v = NshView::new(id + 1, nsh_core::ViewKind::Text);
+            v.insert_before(&root, None);
+            v.state_mut().frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
+            let mut t = text(&[(value, plain(15.0))]);
+            t.selectable = Some(true);
+            set(
+                &v,
+                &Arc::new(t),
+                &TextLayout(Arc::new(())),
+                Bounds::default(),
+            );
+            v
+        };
+        let a = words(70, "first");
+        let b = words(80, "other");
+        {
+            let _a = enter(&surface, 70).unwrap();
+            select(surface.key(), &a, Some((0, 5)));
+            assert_eq!(copied_words(&surface), (true, Some("first".into())));
+            {
+                let _b = enter(&surface, 80).unwrap();
+                assert!(!has_selection(&surface));
+                assert_eq!(copied_words(&surface), (false, None));
+                assert_eq!(
+                    selected_text(&surface, &a),
+                    None,
+                    "local menu cannot copy across roots"
+                );
+            }
+            {
+                let _main = enter(&surface, nsh_core::ROOT_ID).unwrap();
+                assert_eq!(copied_words(&surface), (false, None));
+            }
+            assert_eq!(copied_words(&surface), (true, Some("first".into())));
+        }
+        let _b = enter(&surface, 80).unwrap();
+        select(surface.key(), &b, Some((0, 5)));
+        first.mark_hidden(&surface);
+        assert_eq!(
+            copied_words(&surface),
+            (true, Some("other".into())),
+            "hiding the unrelated window kept this range"
+        );
+        second.mark_hidden(&surface);
+        assert!(b.attached());
+        assert!(!receives_copy(&surface, &b));
+        assert_eq!(view_selection(&b).unwrap().range.get(), None);
+        assert!(!has_selection(&surface));
+        assert_eq!(copied_words(&surface), (false, None));
+        assert_eq!(selected_text(&surface, &b), None);
+    }
+
+    fn copied_words(surface: &crate::surface::Surface) -> (bool, Option<String>) {
+        let copy = crate::input::KeyEvent {
+            vk: 0x43,
+            down: true,
+            repeat: false,
+            modifiers: crate::input::Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            scan: 0,
+            extended: false,
+            sys: false,
+            translated: false,
+        };
+        let mut result = None;
+        let handled = selection_key(surface, &copy, |s| result = Some(s.to_owned()));
+        (handled, result)
+    }
+
+    #[test]
+    fn a_stream_append_preserves_selected_words_but_replacement_and_retirement_release_copy() {
+        let surface = crate::surface::Surface::new(Default::default());
+        use nsh_core::{MountItem, ROOT_ID, ViewKind};
+        let frame = crate::geom::rect(0.0, 0.0, 100.0, 40.0);
+        let mount = |item| surface.mounter.borrow_mut().apply(&surface, &item);
+        let node = |id, parent, kind| {
+            mount(MountItem::Create { id, kind });
+            mount(MountItem::Insert {
+                parent,
+                child: id,
+                before: None,
+            });
+            mount(MountItem::Frame { id, frame });
+            surface.view(id).expect("mounted view")
+        };
+        let root = node(6, ROOT_ID, ViewKind::View);
+        let view = node(7, root.id(), ViewKind::Text);
+        let owner = |id: &str| {
+            view.state_mut().props.native_id = Some(Arc::from(id));
+            crate::input::props_changed(&surface, &view);
+        };
+        let show = |words: &str, caret| {
+            let style = plain(15.0);
+            let mut t = text(&[(words, style)]);
+            t.selectable = Some(true);
+            if caret {
+                let index = t.len_utf16();
+                t.push("\u{fffc}", style);
+                t.attachments.push(nsh_core::TextAttachment {
+                    index,
+                    width: px(2.0),
+                    height: px(14.0),
+                });
+            }
+            set(
+                &view,
+                &Arc::new(t),
+                &TextLayout(Arc::new(())),
+                Bounds::default(),
+            );
+        };
+        let copied = || copied_words(&surface);
+        owner("nsh:append:1:2:3");
+        show("😀 first words", true);
+        select(surface.key(), &view, Some((3, 15)));
+        show("😀 first words grow", true);
+        assert!(has_selection(&surface));
+        assert_eq!(view_selection(&view).unwrap().range.get(), Some((3, 14)));
+        assert_eq!(copied(), (true, Some("first words".into())));
+
+        owner("nsh:append:1:2:30");
+        assert_eq!(
+            copied(),
+            (false, None),
+            "a prop-only owner change retires the range"
+        );
+        show("😀 first words grow further", true);
+        assert_eq!(
+            copied(),
+            (false, None),
+            "a shared prefix cannot restore a retired range"
+        );
+        select(surface.key(), &view, Some((3, 8)));
+        show("different content", false);
+        assert_eq!(copied(), (false, None), "a rewrite is not an append");
+
+        select(surface.key(), &view, Some((0, 9)));
+        crate::input::removed(&surface, &root);
+        assert!(
+            !has_selection(&surface),
+            "the removal animation may still be attached"
+        );
+        assert_eq!(copied(), (false, None));
+        owner("ordinary-label");
+        show("first words", false);
+        select(surface.key(), &view, Some((0, 5)));
+        show("first words grow", false);
+        assert_eq!(
+            copied(),
+            (false, None),
+            "plain selectable text did not opt in"
+        );
+
+        let other = node(8, ROOT_ID, ViewKind::View);
+        for v in [&view, &other] {
+            v.state_mut().props.focusable = Some(true);
+        }
+        for id in ["ordinary-label", "nsh:append:1:2:31"] {
+            owner(id);
+            assert!(crate::keyboard::focus_control(&surface, &view));
+            select(surface.key(), &view, Some((0, 5)));
+            assert_eq!(copied(), (true, Some("first".into())));
+            // A mount change is not the only way a native view is concealed.
+            root.state_mut().concealed = true;
+            assert_eq!(selected_text(&surface, &view), None);
+            assert!(!has_selection(&surface));
+            assert_eq!(copied(), (false, None));
+            root.state_mut().concealed = false;
+            let mut style = root.state().style.clone();
+            style.hidden = true;
+            mount(MountItem::ViewStyle {
+                id: root.id(),
+                style: style.clone(),
+            });
+            assert!(crate::keyboard::focus_control(&surface, &other));
+            style.hidden = false;
+            mount(MountItem::ViewStyle {
+                id: root.id(),
+                style,
+            });
+            assert_eq!(
+                crate::keyboard::focused_in(&surface, ROOT_ID),
+                Some(other.clone())
+            );
+            assert!(view.attached());
+            assert_eq!(
+                copied(),
+                (false, None),
+                "showing the tab cannot restore a retired selection"
+            );
+
+            select(surface.key(), &view, Some((0, 5)));
+            assert!(has_selection(&surface));
+            mount(MountItem::Frame {
+                id: view.id(),
+                frame: Bounds::default(),
+            });
+            mount(MountItem::Frame {
+                id: view.id(),
+                frame,
+            });
+            assert_eq!(
+                selected_text(&surface, &view),
+                None,
+                "display:none then show released Copy without a keypress"
+            );
+            assert_eq!(copied(), (false, None));
+        }
+        let hidden = node(9, ROOT_ID, ViewKind::View);
+        let mut style = hidden.state().style.clone();
+        style.hidden = true;
+        mount(MountItem::ViewStyle {
+            id: hidden.id(),
+            style,
+        });
+        select(surface.key(), &view, Some((0, 5)));
+        assert!(has_selection(&surface));
+        for parent in [hidden.id(), ROOT_ID] {
+            mount(MountItem::Insert {
+                parent,
+                child: root.id(),
+                before: None,
+            });
+        }
+        assert_eq!(
+            copied(),
+            (false, None),
+            "a move through a hidden ancestor retired the range"
+        );
     }
 
     #[test]

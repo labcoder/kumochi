@@ -46,3 +46,14 @@ Account and settings errors use their own recovery instead of resending a messag
 **Manage usage** opens ChatGPT's public usage page. **Dismiss** hides the notice. A matching
 renewal warning appears once per incident, even if its account and failed-message reports
 arrive separately.
+
+## NativeShell
+
+In the NativeShell preview, the conversation sits above the message box, in the typing panel
+and in the window that **Open as window** opens. Both show the same history, and a reply appears
+as it streams. Shift+Tab from the message box moves into the conversation. Up and Down move
+between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
+the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
+text. Moving between the panel and the window, or closing and reopening them, keeps your place.
+If messages can't load, **Try again** reads them again; it never resends a message. Sending
+and stopping from NativeShell aren't available yet.

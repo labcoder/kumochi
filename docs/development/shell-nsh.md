@@ -805,7 +805,7 @@ Settings updates reach every mounted view without moving the foreground.
 separate focus targets. The hosts still own native placement and admission. A root draft drives both
 editors; the arriving view is read-only until it takes the foreground. The active view supplies
 the tab and Settings section when it hands over, and Chat focuses the destination composer.
-The incoming host uses the same history window with its own native list viewport. The admitted
+The incoming host restores the shared reading place in its own native list viewport. The admitted
 host takes a draft writer stamp: blur can commit after an ordinary close, but an older editor
 can't overwrite the draft after a handover.
 
@@ -843,9 +843,16 @@ the local date of the UTC instant. Windows uses its configured dynamic time zone
 `SystemTimeToTzSpecificLocalTimeEx` so past events use the rules for their date, not
 today's DST rules. If conversion fails or the instant is outside the supported range
 (Win32 `SYSTEMTIME` starts in 1601), the shared calendar uses the UTC day.
-Local day keys and the live-to-stored handoff keep row
-identity stable. The view publishes text at most once per display frame and follows the
-newest loaded page only within a point of its end.
+Local day keys and the live-to-stored handoff keep row identity stable. The view publishes
+streamed text and its caret together on the next display frame. Arrow keys move the message
+cursor without adding a Tab stop per row.
+
+A native reader movement names the committed visit, viewport and row mapping. A layout clamp
+or restore acknowledgment is not a choice to follow. Ambiguous movement detaches and retains
+the last measured message or end across host changes until it can be measured. While following,
+the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
+End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
+when it rewraps.
 
 ### Connections
 
@@ -1310,14 +1317,46 @@ The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and req
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
 An ordinary build with `shader` alone does not opt into automatic teardown and replacement.
 
-Only `nsh-engine` and `nsh-platform-windows` are carried, under `vendor/`. Their published
+`nsh-core`, `nsh-engine` and `nsh-platform-windows` are carried under `vendor/`. Their published
 0.8.0 packages identify the same `9a8afffa` source revision. Each `patch.diff` records the
 changes from that package, including restoring its NativeShell sibling dependencies to the
 same git revision. The root patches the existing `longbridge/nsh` source rather than adding
-a fork. `cargo xtask check-vendor` checks both resolved paths and both patch records. On an
-upgrade, re-vendor both packages and their Apache licence, reapply or retire the patches,
+a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
+upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
+
+The shared scroll owner distinguishes actual reader movement, including the continuation
+of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a
+named viewport can opt in with `on_reader_scroll`. Its receipt carries the mounted host
+id, viewport, offset, displacement and the leading visible cell's mounted row id, size
+and signed inset. A recycled cell needs a named row at its outer view (or inside single-child
+wrappers). Without a mounted, unambiguously placed row the receipt carries movement but no
+row; it never consults a newer engine layout. The engine rejects an obsolete visit before
+changing the viewport. A stale mapping carries only direction; a partial mount cannot
+authorize paging. The handler may measure the offset only when the engine installed it and
+no newer command superseded it. The ordinary coalesced `on_scroll` is unchanged.
+
+The active assistant reply binds the append-only history preview to its own raw text node.
+Each append copies only the new suffix into that node. The core keeps at most three
+attributed snapshots per opted-in text and extends only an unshared snapshot, keeping
+mounted text immutable. Rebinding, replacement, style or attachment changes rebuild
+normally. If the platform has not released any of the snapshots, publishing makes a
+full copy rather than waiting on the platform. On Windows the text engine keeps the
+reply's settled lines and typesets again only its last few; each cut it settles is first
+checked against a standalone layout of the same text. Right-to-left text, bidi controls,
+a new width or a replacement take the full path. Reuse needs the text measured and laid
+out at one width, so while it writes the reply row is 85% of the list wide instead of
+shrinking to its text.
+The reply's accessible name reads the latest body on mount and focus/selection,
+then at most every 500 ms while writing, independently of animation frames.
+Completion and privacy retirement bypass that timer.
+
+Windows retains a text selection through an append only for a named, mounted streaming answer.
+Its `nsh:append:` identity includes the conversation lifetime, thread and run. Rewriting the body,
+changing that identity, hiding the selected text or closing its window clears the selection
+and Copy target. Keyboard and menu Copy resolve only within the receiving window. Showing
+a previously hidden window or tab does not restore its retired selection.
 
 A Windows surface which loses its shader renderer publishes shaders unavailable. Kumo's
 plain pose stays mounted while the worker proves a replacement. Only confirmed Direct3D

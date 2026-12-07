@@ -672,6 +672,7 @@ pub(crate) fn removed(surface: &Surface, view: &NshView) {
         input.link_hovered.borrow_mut().take();
     }
     crate::text_input::removed(surface, view);
+    crate::text::retire_selection_within(surface.key(), view);
 }
 
 /// Whether `inner` is `outer` or inside it.
@@ -722,7 +723,8 @@ pub(crate) fn events_changed(surface: &Rc<Surface>, view: &NshView) {
 }
 
 /// The view's props changed.
-pub(crate) fn props_changed(_surface: &Rc<Surface>, _view: &NshView) {
+pub(crate) fn props_changed(_surface: &Rc<Surface>, view: &NshView) {
+    crate::text::selection_props_changed(view);
     // `pointerEvents`, `hitSlop` and `delayLongPress` are
     // read from the state when a pointer goes down.
 }
@@ -2872,7 +2874,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
 }
 
 /// Whether `view` is still shown in its surface.
-fn shown(view: &NshView) -> bool {
+pub(crate) fn shown(view: &NshView) -> bool {
     if !view.attached() {
         return false;
     }

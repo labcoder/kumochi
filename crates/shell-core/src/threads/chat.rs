@@ -25,6 +25,12 @@ pub enum RowKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mapping(u64);
 
+impl Mapping {
+    pub fn generation(self) -> u64 {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     Mine(Mine),
@@ -119,6 +125,8 @@ pub enum Tail {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reading {
     Following,
+    /// The reader left the end, but this layout has not identified a stored message.
+    Paused,
     At(HistoryAnchor),
 }
 
@@ -246,6 +254,7 @@ impl Threads {
         };
         window.reading = match reading {
             Reading::Following => WindowReading::Following,
+            Reading::Paused => WindowReading::EdgeOnly,
             Reading::At(anchor) => WindowReading::Anchored(anchor.event),
         };
         self.page_at(edge)
@@ -254,6 +263,24 @@ impl Threads {
     /// Jump straight to the newest page, not one page forward through an evicted tail.
     pub fn latest_chat(&mut self) {
         if self.chat_window().is_none() {
+            return;
+        }
+        if self.chat_tail() == Tail::Newest {
+            if self
+                .event_pending
+                .is_some_and(|pending| pending.read == Read::More)
+            {
+                self.discard_event_page();
+            }
+            if self.event_needed == Some(Read::More) {
+                self.event_needed = None;
+            }
+            if let Some(window) = &mut self.window {
+                window.reading = WindowReading::Following;
+                if window.failed == Some(Read::More) {
+                    window.failed = None;
+                }
+            }
             return;
         }
         self.discard_event_page();

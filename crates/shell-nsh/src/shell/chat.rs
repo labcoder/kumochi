@@ -6,14 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{DataToShell, Phase, SettingsView, ThreadId};
+use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::runs::{Runs, Shown};
-use kumochi_shell_core::threads::Threads;
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, MineFacts, RowKey, RunPreview,
+    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RowKey,
+    RunPreview,
 };
+use kumochi_shell_core::threads::{HistoryEdge, Threads};
 
 use super::{Next, Owed, Page, Shell};
 
@@ -54,6 +55,8 @@ impl Eq for Visit {}
 pub(crate) enum Input {
     Enter,
     Leave,
+    Scrolled(Mapping, Reading, HistoryEdge),
+    Latest,
     Retry,
 }
 
@@ -189,7 +192,23 @@ impl Chat {
             .map(|thread| (model.retired_at, thread))
     }
 
-    #[cfg(test)]
+    /// Borrows the history preview without projecting the list or copying the body.
+    pub(crate) fn answer_text<T>(
+        &self,
+        (epoch, thread): (u64, ThreadId),
+        run: RunId,
+        read: impl FnOnce(Option<&Shown>) -> T,
+    ) -> T {
+        let model = self.0.borrow();
+        read(model.runs.shown().filter(|shown| {
+            model.retired_at == epoch
+                && model.threads.online()
+                && model.threads.open == Some(thread)
+                && shown.thread == Some(thread)
+                && shown.run == run
+        }))
+    }
+
     pub(crate) fn writing(&self) -> bool {
         let model = self.0.borrow();
         model
@@ -229,7 +248,7 @@ impl Chat {
         std::mem::take(&mut self.0.borrow_mut().changed)
     }
 
-    pub(super) fn disconnected(&self) {
+    pub(crate) fn disconnected(&self) {
         let mut m = self.0.borrow_mut();
         m.runs.disconnected();
         m.disconnected(None);
@@ -245,10 +264,27 @@ impl Chat {
                 return;
             }
             Input::Enter => m.visit = Some(visit),
-            Input::Retry if m.visit.as_ref() == Some(&visit) => m.threads.retry_chat_history(),
-            Input::Retry => return,
+            _ if m.visit.as_ref() != Some(&visit) => return,
+            Input::Scrolled(mapping, reading, edge) => {
+                m.project();
+                if mapping != m.rows.mapping() || !m.threads.chat_scrolled(reading, edge) {
+                    return;
+                }
+            }
+            Input::Latest => m.threads.latest_chat(),
+            Input::Retry => m.threads.retry_chat_history(),
         }
         m.refresh();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_input(&self, input: Input) {
+        let visit = self.0.borrow().visit.clone();
+        if let Some(visit) =
+            visit.or_else(|| matches!(input, Input::Enter).then(|| Visit::new(Host::Panel(1))))
+        {
+            self.input(visit, input);
+        }
     }
 
     #[cfg(test)]

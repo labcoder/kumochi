@@ -1,39 +1,61 @@
-//! A mounted conversation row.
+//! A mounted conversation row. Only the text and the message cursor change in place.
 
-use std::rc::Rc;
-
+use kumochi_protocol::message::{DeliveryProof, RunId, ThreadId};
+use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Notice, Row, RowKey};
 use nsh_base::theme;
+use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, IntoElement, IntoReactive, Memo, ParentElement, SharedString,
-    Styled, View, computed, px, relative, text, view, when,
+    AccessibilityRole, AccessibilityState, Accessible, Element, ElementRef, Interactive,
+    IntoElement, IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate, View,
+    append_text, cleanup, computed, effect, element_ref, px, relative, signal, text, view, when,
 };
 
+use super::{Conversation, Input, List};
 use crate::platform::settings_view::{Kind, action, length};
 use crate::ui::theme::{Size, Tone};
+use std::rc::Rc;
 
-pub(super) fn row(
-    strings: Rc<Strings>,
-    assistant: &str,
-    key: RowKey,
-    row: Row,
-    body: impl Fn() -> (SharedString, bool) + 'static,
-    retry: impl Fn() + 'static,
-) -> impl IntoElement {
+pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl IntoElement {
+    let c = list.conversation;
+    let strings = c.strings.get();
+    let visit = list.visit.get();
     match (key, row) {
-        (_, Row::Mine(_) | Row::Kumo(_)) => message(strings, assistant, row, body),
-
-        (RowKey::Day(_), _) => centered(caption(move || body().0)),
-        (RowKey::Loading(_), _) => centered(caption(strings.get(Text::ChatLoading))),
-        (RowKey::Notice(Notice::ReadFailed(_), _), _) => {
-            centered(caption(strings.get(Text::ChatPageFailed))).child(action(
-                strings.get(Text::ChatTryAgain),
-                Kind::Plain,
-                || false,
-                retry,
-            ))
-        }
+        (_, Row::Mine(_) | Row::Kumo(_)) => message(list, assistant, key, row),
+        (RowKey::Day(_), _) => view()
+            .flex_row()
+            .items_center()
+            .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+            .child(rule())
+            .child(caption(move || c.body(key).0))
+            .child(rule()),
+        (RowKey::Loading(edge), _) => centered(caption(strings.get(match edge {
+            HistoryEdge::Inside => Text::ChatLoading,
+            HistoryEdge::Older => Text::ChatLoadingOlder,
+            HistoryEdge::Newer => Text::ChatLoadingNewer,
+        }))),
+        (RowKey::Notice(Notice::ReadFailed(edge), _), _) => centered(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(caption(strings.get(match edge {
+                    HistoryEdge::Inside => Text::ChatPageFailed,
+                    HistoryEdge::Older => Text::ChatOlderFailed,
+                    HistoryEdge::Newer => Text::ChatNewerFailed,
+                }))),
+        )
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .child(action(
+            strings.get(Text::ChatTryAgain),
+            Kind::Plain,
+            move || !list.active.get(),
+            move || {
+                if list.accepts(visit) {
+                    list.send(Input::Retry);
+                }
+            },
+        )),
         (RowKey::Notice(Notice::Unavailable, _), _) => {
             centered(caption(strings.get(Text::ChatUnavailable)))
         }
@@ -47,7 +69,7 @@ pub(super) fn row(
                 Notice::Screen => Text::ChatScreen,
                 _ => unreachable!("status notices have their own rows"),
             }));
-            let body = computed(body);
+            let body = words(c, key);
             centered(caption(move || {
                 body.with(|(line, _)| {
                     if line.is_empty() {
@@ -57,7 +79,7 @@ pub(super) fn row(
                     }
                 })
             }))
-            .child(cut_caption(body, strings))
+            .child(cut_caption(move || body.with(|(_, cut)| *cut), c))
         }
         (RowKey::Greeting, _) => centered(caption(
             strings.with_names(Text::OnboardingGreeting, assistant),
@@ -68,12 +90,9 @@ pub(super) fn row(
     }
 }
 
-fn message(
-    strings: Rc<Strings>,
-    assistant: &str,
-    row: Row,
-    body: impl Fn() -> (SharedString, bool) + 'static,
-) -> View {
+fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
+    let c = list.conversation;
+    let strings = c.strings.get();
     let mine = matches!(row, Row::Mine(_));
     let speaker = if mine {
         strings.get(Text::ThreadUser)
@@ -81,31 +100,42 @@ fn message(
         strings.assistant(assistant)
     };
     let status = match row {
-        Row::Mine(mine) if matches!(mine.delivery, Delivery::Failed(_)) => Some(Text::KumoFailed),
+        Row::Mine(mine) => delivery(mine.delivery),
         Row::Kumo(Answer::Stopped) => Some(Text::ChatStopped),
         Row::Kumo(Answer::BrokeOff) => Some(Text::ChatBrokeOff),
         _ => None,
     }
     .map(|key| strings.with_names(key, assistant));
-    let body = computed(body);
-    let label = Rc::clone(&strings);
-    let words = text(move || body.with(|(words, _)| words.clone()))
-        .select_text()
-        .accessible(true)
-        .role(AccessibilityRole::Text)
-        .label(move || body.with(|(words, _)| label.chat_message(&speaker, words)))
-        .text_size(|| px(length(Size::TextBody, 14.0)))
-        .line_height(|| px(length(Size::LeadingBody, 20.0)))
-        .text_color(move || {
-            let t = theme();
-            if mine {
-                t.color(Tone::BubbleForeground.token())
-                    .unwrap_or(t.foreground)
-            } else {
-                t.foreground
-            }
-        });
-    let mut bubble = view();
+    let writing = match (key, row, c.life.get()) {
+        (RowKey::Answer(run), Row::Kumo(Answer::Writing), Some(life)) => {
+            Some(LiveText { c, life, run })
+        }
+        _ => None,
+    };
+    let body = writing.is_none().then(|| words(c, key));
+    let current = computed(move || list.cursor.get() == Some(key));
+    let target = element_ref();
+    effect(move || {
+        if current.get() {
+            list.active_message.set(Some((key, target)));
+        }
+    });
+    cleanup(move || {
+        if list.active_message.try_get() == Some(Some((key, target))) {
+            list.active_message.set(None);
+        }
+    });
+    let words = message_text(writing, body, strings, speaker, current, target, row);
+    let mut bubble = view().style_with(move |style| {
+        if current.get() {
+            style
+                .ring(px(2.0))
+                .ring_color(|| theme().ring)
+                .ring_offset(px(2.0))
+        } else {
+            style
+        }
+    });
     if mine {
         bubble = bubble
             .px(px(14.0))
@@ -125,19 +155,166 @@ fn message(
     .max_w(relative(0.85))
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble.child(words))
-    .child(cut_caption(body, strings));
+    .child(cut_caption(
+        move || {
+            writing.map_or_else(
+                || body.is_some_and(|body| body.with(|(_, cut)| *cut)),
+                |live| {
+                    live.c.live.get();
+                    live.read(|shown| shown.is_some_and(|s| s.cut))
+                },
+            )
+        },
+        c,
+    ));
+    if writing.is_some() {
+        content = content.w(relative(0.85));
+    }
     if let Some(status) = status {
         content = content.child(caption(status));
     }
     view().child(content)
 }
 
-fn cut_caption(body: Memo<(SharedString, bool)>, strings: Rc<Strings>) -> impl IntoElement {
-    let cut = computed(move || body.with(|(_, cut)| *cut));
+/// The message's own text: its stored body, or the live answer while it writes.
+fn message_text(
+    writing: Option<LiveText>,
+    body: Option<Memo<(SharedString, bool)>>,
+    strings: Rc<Strings>,
+    speaker: String,
+    current: Memo<bool>,
+    target: ElementRef,
+    row: Row,
+) -> impl IntoElement {
+    let mine = matches!(row, Row::Mine(_));
+    let focus = signal(0_u64);
+    let mut words = writing
+        .map_or_else(
+            || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
+            |live| {
+                append_text(move |prior| {
+                    live.c.live.get();
+                    live.read(|shown| stream_update(prior, shown.map_or("", |s| s.text.as_str())))
+                })
+            },
+        )
+        .element_ref(&target)
+        .select_text()
+        .accessible(true)
+        .role(AccessibilityRole::Text)
+        .label(move || {
+            if let Some(live) = writing {
+                live.c.life.get();
+                live.c.spoken.get();
+                focus.get();
+                current.get();
+                live.read(|shown| {
+                    shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
+                })
+            } else {
+                body.map_or_else(String::new, |body| {
+                    body.with(|(s, _)| strings.chat_message(&speaker, s))
+                })
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: current.get(),
+            ..Default::default()
+        })
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(move || {
+            let t = theme();
+            if mine {
+                t.color(Tone::BubbleForeground.token())
+                    .unwrap_or(t.foreground)
+            } else {
+                t.foreground
+            }
+        });
+    if row == Row::Kumo(Answer::Writing) {
+        if let Some(LiveText {
+            life: (epoch, thread),
+            run,
+            ..
+        }) = writing
+        {
+            words = words.native_id(&format!("nsh:append:{epoch}:{}:{}", thread.0, run.0));
+            words = words.on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)));
+        }
+        words = words.child(
+            view()
+                .accessibility_elements_hidden(true)
+                .w(px(2.0))
+                .h(|| px(length(Size::TextBody, 14.0)))
+                .bg(|| theme().primary),
+        );
+    }
+    words
+}
+
+fn delivery(fact: Delivery) -> Option<Text> {
+    match fact {
+        Delivery::Sent => None,
+        Delivery::Failed(Some(DeliveryProof::NotSent)) => Some(Text::ChatNotSent),
+        Delivery::Failed(Some(DeliveryProof::NotAccepted)) => Some(Text::ChatNotDelivered),
+        Delivery::Failed(Some(DeliveryProof::PartialAnswer)) => Some(Text::ChatBrokeOff),
+        Delivery::Failed(None) => Some(Text::ChatUnknownDelivery),
+    }
+}
+
+fn words(c: Conversation, key: RowKey) -> Memo<(SharedString, bool)> {
+    computed(move || c.body(key))
+}
+
+fn cut_caption(cut: impl Fn() -> bool + 'static, c: Conversation) -> impl IntoElement {
+    let cut = computed(cut);
     when(
         move || cut.get(),
-        move || caption(strings.get(Text::ThreadCut)),
+        move || caption(c.strings.with(|s| s.get(Text::ThreadCut))),
     )
+}
+
+#[derive(Clone, Copy)]
+struct LiveText {
+    c: Conversation,
+    life: (u64, ThreadId),
+    run: RunId,
+}
+
+impl LiveText {
+    fn read<T>(self, read: impl FnOnce(Option<&Shown>) -> T) -> T {
+        self.c
+            .chat
+            .with(|chat| chat.answer_text(self.life, self.run, read))
+    }
+}
+
+fn stream_update(prior: Option<usize>, current: &str) -> TextUpdate {
+    // Runs::for_chat_history publishes a prefix that can only grow for a
+    // single run in one reading lifetime. Retirement returns empty instead.
+    match prior.and_then(|start| current.get(start..)) {
+        Some("") => TextUpdate::Unchanged,
+        Some(suffix) => TextUpdate::Append(suffix.into()),
+        None => TextUpdate::Replace(current.into()),
+    }
+}
+
+#[cfg(test)]
+mod append_tests {
+    use super::{TextUpdate, stream_update};
+
+    #[test]
+    fn a_stream_update_copies_only_the_unseen_suffix_or_explicitly_replaces() {
+        assert!(matches!(stream_update(None, "é"), TextUpdate::Replace(s) if s == "é"));
+        assert!(matches!(stream_update(Some(2), "é🦀"), TextUpdate::Append(s) if s == "🦀"));
+        assert!(matches!(
+            stream_update(Some(6), "é🦀"),
+            TextUpdate::Unchanged
+        ));
+        assert!(matches!(stream_update(Some(6), ""), TextUpdate::Replace(s) if s.is_empty()));
+        assert!(matches!(stream_update(Some(1), "é"), TextUpdate::Replace(s) if s == "é"));
+    }
 }
 
 fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -149,4 +326,41 @@ fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {
 
 fn centered(child: impl IntoElement) -> View {
     view().items_center().child(child)
+}
+
+fn rule() -> View {
+    view().flex_1().h(px(1.0)).bg(|| theme().border)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumochi_shell_core::strings::Strings;
+
+    #[test]
+    fn failed_message_captions_claim_only_the_recorded_delivery() {
+        let strings = Strings::english();
+        for (receipt, expected) in [
+            (Delivery::Sent, None),
+            (
+                Delivery::Failed(Some(DeliveryProof::NotSent)),
+                Some("Not sent"),
+            ),
+            (
+                Delivery::Failed(Some(DeliveryProof::NotAccepted)),
+                Some("Not delivered"),
+            ),
+            (
+                Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
+                Some("The answer broke off."),
+            ),
+            (
+                Delivery::Failed(None),
+                Some("Something went wrong. Mochi may already have started on this."),
+            ),
+        ] {
+            let line = delivery(receipt).map(|key| strings.with_names(key, "Mochi"));
+            assert_eq!(line.as_deref(), expected);
+        }
+    }
 }

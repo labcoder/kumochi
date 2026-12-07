@@ -1584,3 +1584,34 @@ fn a_typing_ask_inside_a_dock_turn_waits_for_it() {
     assert_eq!(activated, Some(TypingEvent::Activated(1)));
     assert_eq!(hidden::<false>(1), Some(true));
 }
+
+#[test]
+fn a_restoring_hide_inside_a_dock_turn_waits_with_the_panel_still_serving() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    let dock = Window::top_level();
+    let surface = SurfaceId {
+        slot: Slot::Dock,
+        life: 1,
+    };
+    serve(1);
+    let activated = show(1, |_| Ok(None), || window.0);
+    assert_eq!(activated, Some(TypingEvent::Activated(1)));
+    let turn = inside(surface, dock.0, Outcome::Done, || {
+        assert_eq!(hidden::<true>(1), None);
+    });
+    assert_eq!(turn, Outcome::Done);
+    assert!(
+        presence::shown(window.0),
+        "the deferred hide leaves the panel up"
+    );
+    assert_eq!(
+        SERVING
+            .get()
+            .and_then(|s| s.return_owner(binding::panel(), window.0)),
+        Some(window.0),
+        "the panel can still hand the foreground back"
+    );
+    assert_eq!(hidden::<true>(1), Some(true));
+    assert!(SERVING.get().is_none());
+}

@@ -36,14 +36,17 @@ assistant segment.
 `Reading` is the user's intent.
 Follow only when both say to follow. Pass scrolling intent and the reached edge separately
 to `Threads::chat_scrolled`; a reader near the last loaded row is still reading. Latest
-sets the caller's intent back to following and calls `Threads::latest_chat`, which reads the
-newest page directly and retires any older in-flight page without freeing its slot early.
+sets the caller's intent back to following and calls `Threads::latest_chat`. If the newest
+page is loaded, it stays loaded; an incompatible older read is retired without freeing its
+wire slot early. If paging evicted the tail, Latest requests the newest page directly.
+`Reading::Paused` detaches from the end even where no message can yet be used as an anchor,
+so a notice-only viewport can still request the older edge.
 On send, use Latest if the tail is evicted or report `Following` with the `Inside` edge
 otherwise. A contiguous tail update can land while someone is reading, even in a full
 window, if trimming the oldest rows leaves their anchor in place.
 
 Capture `Mapping` when asking the host to measure a list index; a changed row-key sequence
-or history revision invalidates it. The host also checks that the surface and layout width
+or history revision invalidates it. The host also checks that the surface and viewport dimensions
 still match. `measured_anchor` accepts a current index and returns a retained event ID and
 offset; for a non-message row it snaps to the nearest stored message. If the event is
 evicted, there is no anchor to restore.
