@@ -92,7 +92,7 @@ fn an_admitted_hold_ends_at_exactly_two_seconds_of_waiting_for_quiet() {
     );
     assert!(gates.admit(G1, t0));
     let (mut state, mut runs, stops) = (State::default(), Runs::default(), SpeakerStops::default());
-    let mut owner = Owner {
+    let owner = Owner {
         state: &mut state,
         gates: &gates,
     };

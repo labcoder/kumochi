@@ -60,12 +60,16 @@ impl Presence {
     pub(in crate::presence) fn dispatch(&mut self, cx: &mut Context<'_, Self>) {
         let executor = cx.background_executor().clone();
         let now = executor.now();
-        let (mut owner, ctx) = owner!(self);
+        let (owner, ctx) = owner!(self);
         let after = owner.dispatch(&ctx, &self.pending_stops, now);
         let gates = &self.voice.gates;
-        self.voice.wake = gates
-            .deadline(now)
-            .map(|at| poke_after(gates, &executor, at.saturating_duration_since(now)));
+        self.voice.wake = gates.deadline(now).map(|at| {
+            poke_after(
+                gates,
+                &executor,
+                at.saturating_duration_since(executor.now()),
+            )
+        });
         for step in after {
             match step {
                 After::End(gesture, text) => {

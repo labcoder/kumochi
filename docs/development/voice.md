@@ -1546,12 +1546,12 @@ stateDiagram-v2
 
 One dispatcher task per presence (`presence/voice/inhibit.rs`) runs shell-core's
 `Owner::dispatch` (`voice/gates/dispatch.rs`) for UI-side acquire, bind and retirement, then
-applies what it returns. The native callback, changes from the output owner, the microphone receipt and
-the dispatcher's timer wake it through one bounded channel. A busy owner has an attempt budget
-of three, with a wake 10 ms later as a fallback. The gates hold their wakes and the admission
-deadline as instants: each pass reads one `now`, steps every gate, then arms one timer for the
-earliest instant after it (`Gates::deadline`). The mode check before the start reads that
-`now` too, so the GPUI host's test clock drives it.
+applies what it returns. The native callback, changes from the output owner, the microphone
+receipt and the dispatcher's timer wake it through one bounded channel. A busy owner has an
+attempt budget of three, with a wake 10 ms later as a fallback. The gates hold their wakes and
+the admission deadline as instants: each pass reads one `now`, steps every gate, then arms one
+timer for the earliest instant after it (`Gates::deadline`). The mode check before the start
+reads that `now` too, so the GPUI host's test clock drives it.
 
 Before starting the microphone, the dispatcher rechecks the session, settings, input and mode
 and asks the output owner for a capture claim. Legacy has no playback device, so its claim

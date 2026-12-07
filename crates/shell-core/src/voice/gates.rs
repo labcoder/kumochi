@@ -23,7 +23,7 @@ pub const RECHECK: Duration = Duration::from_millis(10);
 /// How long an admitted hold waits for the output to go quiet [guess].
 pub const QUIET_WAIT: Duration = Duration::from_secs(2);
 
-pub enum Authority {
+enum Authority {
     /// Busy at key-down: the dispatcher acquires.
     Acquiring,
     /// Busy moving a first tap's token here: it stays good until the dispatcher moves it.

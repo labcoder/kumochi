@@ -27,7 +27,7 @@ pub enum After {
 impl Owner<'_> {
     /// Steps every gate once at `now`; the only place a gate retires.
     pub fn dispatch(
-        &mut self,
+        &self,
         cx: &Ctx<'_>,
         stops: &SpeakerStops<Session>,
         now: Instant,
