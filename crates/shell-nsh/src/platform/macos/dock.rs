@@ -61,6 +61,10 @@ pub(super) fn place(
         if outer || !DISPLAYS_CHANGED.take() {
             break;
         }
+        if !current(turn) {
+            displays_changed();
+            return Outcome::Failed(Failure::Os);
+        }
         let Some(next) = self::geometry(position, mtm) else {
             window.orderOut(None);
             hidden();
