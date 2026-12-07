@@ -123,7 +123,7 @@ fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
     told.iter()
         .filter_map(|told| match told {
             Told::Answered { sent, submission } => Some((sent.as_str(), *submission)),
-            Told::Restore(_) => None,
+            Told::Restore(_) | Told::Ready(_) => None,
         })
         .collect()
 }
@@ -159,6 +159,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
         Some(Composer {
             online: true,
             working: false,
+            stops: false,
             asking: None,
         })
     );
@@ -379,7 +380,16 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
         .shell
         .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
     let (composer, _) = chat.step();
-    assert_eq!(composer, None, "the box still shows Send, not Stop");
+    assert_eq!(
+        composer,
+        Some(Composer {
+            online: true,
+            working: false,
+            stops: true,
+            asking: None,
+        }),
+        "the box still shows Send, and Esc would stop the task"
+    );
 }
 
 #[test]
@@ -419,9 +429,11 @@ fn what_the_box_is_told_never_prints_its_words() {
             submission: Submission::Sent,
         }),
         Next::Compose(Told::Restore(MARK.into())),
+        Next::Compose(Told::Ready(MARK.into())),
         Next::Composer(Composer {
             online: true,
             working: false,
+            stops: false,
             asking: Some(Asking {
                 task: Some(MARK.into()),
             }),

@@ -915,14 +915,17 @@ sequenceDiagram
 - **Custody.** The pump answers each send with the words it was sent with.
   `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
   refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
-  keeping comes back through `typing::restore`, into an empty box only.
+  keeping comes back through `typing::restore`, into an empty box only. An Enter before the pair
+  opens to turns (`Wait`) is held; at `TextReady` the pump hands its words back (`Told::Ready`) and
+  the box sends them only if it still holds exactly them, so an edit meanwhile cancels it.
 - **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
   the pump in one order: an open question closes as Not now does, stopping nothing; else a working
   run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
-  dismisses. The pop-out's Esc never dismisses. Buttons are nsh-base buttons, which Enter and Space
+  dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order, since the
+  root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a

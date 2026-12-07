@@ -433,7 +433,10 @@ impl Popout {
                 }
             },
             || {},
-            || {},
+            {
+                let field = Rc::clone(self);
+                move || field.escape()
+            },
         );
         let keys = Rc::clone(self);
         view()
@@ -498,10 +501,17 @@ impl Popout {
             && !event.repeat
             && !event.default_prevented
             && event.modifiers == nsh_core::keymap::Modifiers::default()
-            && let Some(Life {
-                generation,
-                stage: Stage::Shown,
-            }) = self.life.get_untracked()
+        {
+            self.escape();
+        }
+    }
+
+    /// Esc from the root or from the message field, whose keys the root never sees.
+    fn escape(&self) {
+        if let Some(Life {
+            generation,
+            stage: Stage::Shown,
+        }) = self.life.get_untracked()
         {
             self.send(WindowEvent::Escape(generation));
         }

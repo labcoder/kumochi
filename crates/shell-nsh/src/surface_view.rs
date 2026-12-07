@@ -26,6 +26,8 @@ pub(super) struct ViewState {
     pub(super) chat: Option<Conversation>,
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
+    /// Words the box sends again once the pair opens, while it still holds exactly them.
+    replay: Signal<Option<String>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -52,6 +54,7 @@ impl ViewState {
             chat,
             composer: signal(Composer::default()),
             refusal: signal(None),
+            replay: signal(None),
         }
     }
 
@@ -61,6 +64,7 @@ impl ViewState {
             admitted,
             composer: self.composer,
             refusal: self.refusal,
+            replay: self.replay,
         }
     }
 
@@ -81,6 +85,11 @@ impl ViewState {
                 let mut refusal = self.refusal.get_untracked();
                 submission.update_notice(&mut None::<()>, &mut refusal);
                 self.refusal.set(refusal);
+            }
+            Told::Ready(sent) => {
+                if self.draft.with_untracked(|draft| *draft == sent) {
+                    self.replay.set(Some(sent));
+                }
             }
             Told::Restore(words) => {
                 if let Some(words) = typing::restore(&self.draft.get_untracked(), words) {

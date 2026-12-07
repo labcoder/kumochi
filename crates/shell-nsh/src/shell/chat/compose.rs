@@ -48,6 +48,8 @@ pub(crate) enum Told {
     },
     /// A turn the brain refused before keeping it, for an empty box.
     Restore(Content),
+    /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
+    Ready(String),
 }
 
 impl fmt::Debug for Told {
@@ -59,6 +61,7 @@ impl fmt::Debug for Told {
                 .field("submission", submission)
                 .finish(),
             Self::Restore(text) => f.debug_struct("Restore").field("len", &text.len()).finish(),
+            Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
         }
     }
 }
@@ -68,8 +71,10 @@ impl fmt::Debug for Told {
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
-    /// Kumo works on something Stop and Esc stop.
+    /// This chat's own turn works, so Stop shows instead of Send.
     pub(crate) working: bool,
+    /// Esc stops something, another task's run included, so the panel stays.
+    pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
 }
@@ -94,6 +99,7 @@ impl fmt::Debug for Composer {
         f.debug_struct("Composer")
             .field("online", &self.online)
             .field("working", &self.working)
+            .field("stops", &self.stops)
             .field("asking", &self.asking)
             .finish()
     }
@@ -222,7 +228,12 @@ impl Shell {
                     && self.admits_chat(visit.host())
                     && self.chat.0.borrow().visit.as_ref() == Some(&visit)
                 {
-                    self.send(visit, words);
+                    self.chat
+                        .0
+                        .borrow_mut()
+                        .compose
+                        .told
+                        .push(Told::Ready(words));
                 }
             }
             LinkEvent::TurnRefused {
@@ -275,6 +286,7 @@ impl Shell {
             online: online && !m.runs.maintenance_connection(),
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
+            stops: online && m.runs.working(),
             asking: m.compose.asking.as_ref().map(|(_, offer)| {
                 let working = offer.working();
                 Asking {

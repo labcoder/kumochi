@@ -220,6 +220,7 @@ pub(crate) struct BoxState {
     pub(crate) admitted: Signal<bool>,
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
+    pub(crate) replay: Signal<Option<String>>,
 }
 
 #[cfg(test)]
@@ -234,6 +235,7 @@ impl BoxState {
                 ..Composer::default()
             }),
             refusal: nsh_core::element::signal(None),
+            replay: nsh_core::element::signal(None),
         }
     }
 }
@@ -269,6 +271,7 @@ pub(crate) fn field(
         admitted,
         composer,
         refusal,
+        replay,
     } = state;
     let BoxEvents {
         changed,
@@ -286,6 +289,7 @@ pub(crate) fn field(
     let strings = Strings::english();
     let hint = strings.get(Text::MessageHint);
     let submit = compose.clone();
+    resend_held(replay, admitted, compose.clone());
     view()
         .size_full()
         .flex_col()
@@ -339,7 +343,7 @@ pub(crate) fn field(
                             if key == "Escape" {
                                 // An Esc that stops keeps the panel, but navigation still takes the
                                 // focus from the field, so the field takes it back.
-                                let stops = composer.with_untracked(|c| c.working);
+                                let stops = composer.with_untracked(|c| c.stops);
                                 dismiss();
                                 if stops {
                                     drop(request_animation_frame(move |_| field.focus()));
@@ -364,6 +368,23 @@ pub(crate) fn field(
                 )
                 .child(send_row(state, field, compose)),
         )
+}
+
+/// The pair opened while the box still held the words an Enter sent: the shown box sends them.
+fn resend_held(
+    replay: Signal<Option<String>>,
+    admitted: Signal<bool>,
+    compose: impl Fn(compose::Input) + 'static,
+) {
+    effect(move || {
+        if replay.with(Option::is_some)
+            && admitted.get_untracked()
+            && let Some(words) = replay.get_untracked()
+        {
+            replay.set(None);
+            compose(compose::Input::Send(words));
+        }
+    });
 }
 
 /// The one line above the box: the core's refusal, else why Send can't be pressed.
@@ -890,6 +911,7 @@ mod tests {
     thread_local! {
         static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         static SHOWN: std::cell::Cell<compose::Composer> = std::cell::Cell::default();
+        static REPLAY: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     }
 
     struct Sending;
@@ -901,6 +923,7 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let state = BoxState {
                 composer: signal(SHOWN.take()),
+                replay: signal(REPLAY.take()),
                 ..BoxState::fixture(signal("hello".into()), signal(true))
             };
             field(
@@ -913,7 +936,11 @@ mod tests {
                     focused: || {},
                     dismiss: || {},
                     compose: |input| {
-                        ASKED.with_borrow_mut(|asked| asked.push(format!("{input:?}")));
+                        let asked = match input {
+                            compose::Input::Send(words) => format!("Send({words})"),
+                            other => format!("{other:?}"),
+                        };
+                        ASKED.with_borrow_mut(|all| all.push(asked));
                     },
                 },
             )
@@ -976,6 +1003,7 @@ mod tests {
         let (_, _, said) = sending(compose::Composer {
             online: true,
             working: false,
+            stops: false,
             asking: Some(Asking {
                 task: Some("Pricing notes".into()),
             }),
@@ -1009,6 +1037,16 @@ mod tests {
             count: 1,
         };
         core.component_event(input, EventKind::SubmitEditing, &submit);
-        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send { len: 5 }"]);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    #[test]
+    fn words_held_for_the_pair_go_once_it_opens() {
+        REPLAY.set(Some("hello".into()));
+        drop(sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        }));
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 }
