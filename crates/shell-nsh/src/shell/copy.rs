@@ -32,17 +32,16 @@ pub(crate) struct PeekCopy {
 pub(crate) struct Hint {
     pub before: String,
     pub keys: Vec<String>,
+    /// What stands between two keycaps.
+    pub join: String,
     pub after: String,
 }
 
 impl Hint {
     /// The line as one sentence, for screen readers.
     pub(crate) fn sentence(&self) -> String {
-        [
-            self.before.clone(),
-            self.keys.join(" + "),
-            self.after.clone(),
-        ]
+        let keys = self.keys.join(&format!(" {} ", self.join));
+        [self.before.clone(), keys, self.after.clone()]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -305,6 +304,7 @@ impl<'a> Key<'a> {
                 Hint {
                     before,
                     keys: keycaps(words, chord),
+                    join: words.get(Text::KeycapJoin),
                     after,
                 }
             });
@@ -346,7 +346,7 @@ fn keycaps(words: &Strings, chord: ShortcutChord) -> Vec<String> {
     caps.into_iter()
         .filter(|(bit, _)| chord.modifiers() & bit != 0)
         .map(|(_, cap)| words.get(cap))
-        .chain(chord.function().map(|key| format!("F{key}")))
+        .chain(chord.function().map(|key| words.function_key(key)))
         .collect()
 }
 
@@ -398,13 +398,18 @@ mod tests {
         second: &str,
         retry: Option<u64>,
         destructive: bool,
-    ) {
+    ) -> PeekCopy {
         let row = lines(shell).expect("changed copy");
         let shown = row
             .hint
             .as_ref()
             .map_or_else(|| row.first.clone(), Hint::sentence);
-        let glance = [row.second.as_str(), row.model.as_str()]
+        let voice = if row.dot {
+            format!("● {}", row.second)
+        } else {
+            row.second.clone()
+        };
+        let glance = [voice.as_str(), row.model.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -413,6 +418,7 @@ mod tests {
             (shown.as_str(), glance.as_str(), row.retry, row.destructive),
             (first, second, retry, destructive)
         );
+        row
     }
 
     #[expect(
@@ -449,7 +455,7 @@ mod tests {
         assert_lines(
             &mut shell,
             "Hold Ctrl + Alt to speak, double tap to write",
-            "Voice on | first",
+            "● Voice on | first",
             None,
             false,
         );
@@ -481,13 +487,14 @@ mod tests {
             false,
         );
         shell.apply(settings(2, "current", false));
-        assert_lines(
+        let quiet = assert_lines(
             &mut shell,
             "Double tap Ctrl + Alt to write",
             "Voice off | current",
             None,
             false,
         );
+        assert_eq!(quiet.first, "Quiet", "the hint stands in for Quiet's word");
         shell.apply(voice(2, PartState::Ready));
         shell.native(NativeEvent::Tick, Instant::now());
         assert_eq!(lines(&mut shell), None);

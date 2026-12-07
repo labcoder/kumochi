@@ -9,6 +9,7 @@ use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
+use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::{
     Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
     timer, view,
@@ -281,12 +282,12 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
         .collect()
 }
 
-/// The words on screen, in order.
 /// The full hint at rest, word by word, as its row lays it out.
 const HINT: [&str; 10] = [
     "Hold", "Ctrl", "+", "Alt", "to", "speak,", "double", "tap", "to", "write",
 ];
 
+/// The words mounted, in mount order.
 fn texts(items: &[MountItem]) -> Vec<&str> {
     items
         .iter()
@@ -557,6 +558,13 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     let ready = peek.step();
     assert_eq!(texts(&ready), HINT);
     assert!(
+        ready.iter().any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.accessible == Some(true)
+                && props.accessibility.label.as_deref()
+                    == Some("Hold Ctrl + Alt to speak, double tap to write"))),
+        "the hint is one element read as its sentence"
+    );
+    assert!(
         announcements(&ready).is_empty(),
         "the mounted polite region owns updates"
     );
@@ -576,6 +584,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
 
 /// The peek's words, whose keycaps and dot are not Kumo's fills.
 fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
+    let open = Strings::english().with_app(Text::OpenApp);
     let mut ids: std::collections::HashSet<u32> = items
         .iter()
         .filter_map(|item| match item {
@@ -585,7 +594,7 @@ fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
                         .accessibility
                         .label
                         .as_deref()
-                        .is_some_and(|label| label.starts_with("Open ")) =>
+                        .is_some_and(|label| label == open) =>
             {
                 Some(*id)
             }

@@ -110,7 +110,7 @@ fn hint_line(hint: &Hint) -> View {
     let mut keys = Vec::new();
     for (index, key) in hint.keys.iter().enumerate() {
         if index > 0 {
-            keys.push(text("+").into_element());
+            keys.push(text(hint.join.clone()).into_element());
         }
         keys.push(keycap(key.clone()).into_element());
     }
@@ -135,8 +135,9 @@ fn hint_line(hint: &Hint) -> View {
 }
 
 fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
+    let hint = computed(move || copy.with(|c| c.hint.clone()));
     dynamic(move || {
-        copy.with(|c| c.hint.as_ref().map(hint_line)).map_or_else(
+        hint.with(|hint| hint.as_ref().map(hint_line)).map_or_else(
             || state_line(copy).into_element(),
             IntoElement::into_element,
         )
@@ -183,6 +184,7 @@ fn voice(copy: Memo<PeekCopy>, word: nsh_core::element::Text) -> View {
     view()
         .flex_row()
         .items_center()
+        .flex_shrink_0()
         .gap(px(6.0))
         .child(dot)
         .child(word)
@@ -190,6 +192,8 @@ fn voice(copy: Memo<PeekCopy>, word: nsh_core::element::Text) -> View {
 
 fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
     text(move || copy.with(|c| c.model.clone()))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
         .truncate()
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))

@@ -94,6 +94,7 @@ texts! {
     KeycapRightShift => "keycap-right-shift",
     KeycapWin => "keycap-win",
     KeycapRightWin => "keycap-right-win",
+    KeycapJoin => "keycap-join",
     PeekShortcutFailed => "peek-shortcut-failed",
     PeekCheckShortcut => "peek-check-shortcut",
     PeekCheckConnections => "peek-check-connections",
@@ -895,6 +896,13 @@ impl Strings {
             after,
             self.format("onboarding-shortcut-help", Some(&args)),
         ]
+    }
+
+    /// A function key's keycap.
+    pub fn function_key(&self, number: u8) -> String {
+        let mut args = FluentArgs::new();
+        args.set("number", number);
+        self.format("keycap-function", Some(&args))
     }
 
     /// A peek hint's words before and after the keys, which may sit anywhere in it.

@@ -374,7 +374,8 @@ At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words a
 out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
 tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
 chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
-with a `primary` dot while voice is on, then the default model.
+with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+model name truncates.
 
 The root owns three values:
 
