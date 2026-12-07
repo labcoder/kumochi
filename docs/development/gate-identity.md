@@ -53,6 +53,7 @@ fixture scripts.
 
 Without `--prebuilt`, a tool builds its own images in `<target>/gate/{debug,release}`.
 `bench idle --baseline <checkout>` builds older Gate source in `<target>/gate-baseline`.
+`bench idle` builds and measures NativeShell.
 Every image a gate tool launches, built or prebuilt, must carry its startup marker, the Gate
 edition and both override names, `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The
 edition, `kumochi-edition-gate`, is a field of the line the shell and the brain log at start, and
@@ -85,6 +86,12 @@ brain pins in that order, not hashes taken from a different build for this invoc
 "$target/release/xtask.exe" cold-start "$transcript" --prebuilt "$shell_sha" "$brain_sha"
 "$target/release/xtask.exe" hold-gate "$transcript" --prebuilt "$shell_sha" "$brain_sha" [--speech ...]
 ```
+
+For NativeShell's idle, build `--package kumochi-shell-nsh` in place of the GPUI shell, without
+the recorder, and copy `kumochi-nsh.exe` as `kumochi.exe` into a new folder beside that build's
+`kumochid.exe` and `xtask.exe`, the names the shell and the brain admit each other by. Run
+`bench idle --prebuilt` from that folder. A drawing-replay build (`gate-draw-replay`) can't stand
+in: its brain refuses any start but the replay's.
 
 For `hold-gate --speech`, add `kumochi-brain/gate-fixture` to the build's features. It reads
 `ChatGPT` ready with no account, so a hold is admitted and its microphone opens, and it fails

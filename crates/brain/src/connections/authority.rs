@@ -10,6 +10,7 @@ mod tests;
 
 use std::fmt;
 
+use kumochi_protocol::constants::ANTHROPIC_GENERATION_KIND;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 use super::marker::SignOutMarker;
@@ -160,7 +161,7 @@ impl Kind {
             Self::Host => "host",
             Self::Account => "chatgpt",
             Self::Revocations => "revoke",
-            Self::AnthropicKey => "anthropic",
+            Self::AnthropicKey => ANTHROPIC_GENERATION_KIND,
             Self::GitHub => "github",
         }
     }
@@ -895,17 +896,22 @@ impl Authority {
         write_marker(&self.conn, marker)
     }
 
-    /// At most `limit` owned Removed generations this open hasn't swept yet. Unproved rows
-    /// never enter the batch; never-attempted ones come first, then the longest waiting.
+    /// At most `limit` owned Removed generations this open hasn't swept yet, none recorded in
+    /// `unreachable`, which this open can't touch. Unproved rows never enter the batch;
+    /// never-attempted ones come first, then the longest waiting.
     ///
     /// # Errors
     /// Fails on a SQLite failure or an invalid row.
-    pub(crate) fn retired(&self, limit: usize) -> Result<Vec<Retired>, AuthorityError> {
+    pub(crate) fn retired(
+        &self,
+        limit: usize,
+        unreachable: Option<Store>,
+    ) -> Result<Vec<Retired>, AuthorityError> {
         let limit = i64::try_from(limit).map_err(|_| AuthorityError::Bounds)?;
         let mut statement = self.conn.prepare(
             "SELECT generation, kind, chunks, bytes, store FROM generations
              WHERE state = 'removed' AND (deleted_in IS NULL OR deleted_in < ?1)
-                AND (custody = ?3 OR ?4)
+                AND (custody = ?3 OR ?4) AND store IS NOT ?5
              ORDER BY deleted_in IS NOT NULL, deleted_in, rowid LIMIT ?2",
         )?;
         let rows = statement.query_map(
@@ -913,7 +919,8 @@ impl Authority {
                 self.lifetime,
                 limit,
                 self.cleanup_custody(),
-                self.is_legacy_fixture()
+                self.is_legacy_fixture(),
+                unreachable.map(Store::label)
             ],
             |row| {
                 Ok((

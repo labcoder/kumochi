@@ -63,7 +63,13 @@ fn open_inline(
     let authority =
         Authority::open_with_inline_custody(&session, authority::Missing::Create, anchor, custody)
             .unwrap();
-    Vault::with_authority(store.clone(), None, service, session, authority)
+    Vault::with_authority(
+        store.clone(),
+        crate::platform::credential::PasteStage::Shared,
+        service,
+        session,
+        authority,
+    )
 }
 
 #[test]

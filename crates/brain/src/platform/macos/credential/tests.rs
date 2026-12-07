@@ -9,7 +9,7 @@ const GROUP: &str = "TESTTEAM.io.example.kumochi-test";
 
 fn store() -> MacCredentialStore {
     MacCredentialStore {
-        items: Items::Private(GROUP.to_owned()),
+        group: GROUP.to_owned(),
     }
 }
 
@@ -123,17 +123,6 @@ fn every_query_names_one_item_in_the_pinned_group_without_ui() {
         contexts[0] != contexts[1] && contexts[1] != contexts[2] && contexts[0] != contexts[2],
         "every call gets its own context"
     );
-}
-
-#[test]
-fn a_write_view_holds_an_exact_copy_of_the_bytes() {
-    let view = owned_view(b"test-only-view-sentinel").expect("owned view");
-    assert!(
-        view.to_vec() == b"test-only-view-sentinel",
-        "the view reads the copied bytes"
-    );
-    let empty = owned_view(&[]).expect("empty view");
-    assert_eq!(empty.length(), 0);
 }
 
 #[test]

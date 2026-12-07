@@ -128,6 +128,7 @@ impl BuildInput {
                 color: color(*paint),
                 width: *width,
                 dashed: *dashed,
+                round: false,
             },
             Prim::Text {
                 origin,

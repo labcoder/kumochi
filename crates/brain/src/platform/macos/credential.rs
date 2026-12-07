@@ -2,23 +2,18 @@
 //!
 //! The native store, reached only through `platform::credential::admitted_store`; only a
 //! `first-light` Dev brain opens it, after checking every name earlier builds wrote is absent.
-//! `MacCredentialStore::staging` is its dormant paste stage instead: the instance group through
-//! storage's selector, read and delete only.
+//! The paste stage is a store of its own, [`StageStore`]: the instance group through storage's
+//! selector, read and delete only.
 
-use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::CREDENTIAL_SERVICE;
-use kumochi_storage::StageReader;
+use kumochi_storage::wiped_view;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2_core_foundation::{
-    CFAllocator, CFAllocatorContext, CFBoolean, CFData, CFDictionary, CFIndex, CFOptionFlags,
-    CFRetained, CFString, CFType,
-};
+use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
 use objc2_security::{
     SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate, SecTask, errSecAllocate,
     errSecDuplicateItem, errSecItemNotFound, errSecSuccess, kSecAttrAccessGroup,
@@ -32,6 +27,8 @@ use zeroize::Zeroizing;
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
 
 mod stage;
+
+pub(crate) use stage::StageStore;
 
 /// Windows' generic credential blob limit, kept so both stores accept the same blobs.
 const MAX_BLOB: usize = 2_560;
@@ -51,16 +48,8 @@ type Query = CFRetained<CFDictionary<CFString, CFType>>;
 /// group, with UI refused.
 #[derive(Debug, Clone)]
 pub(crate) struct MacCredentialStore {
-    items: Items,
-}
-
-/// The items a store reaches.
-#[derive(Debug, Clone)]
-enum Items {
     /// This process's private group, which holds every account item.
-    Private(String),
-    /// The paste stage in the instance group, which the shell writes: read and delete only.
-    Stage(Arc<dyn stage::Chunks>),
+    group: String,
 }
 
 impl MacCredentialStore {
@@ -72,26 +61,6 @@ impl MacCredentialStore {
         #[cfg(feature = "first-light")]
         legacy_absent(&LEGACY, &mut || true, |target| store.status(target))?;
         Ok(store)
-    }
-
-    /// The paste stage, once this process is admitted as the brain from its own entitlements,
-    /// before any item call. It reads and deletes the chunks the shell added, and writes nothing.
-    ///
-    /// # Errors
-    /// `Unsupported` for a process the instance group doesn't admit as the brain.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "dormant: the Mac paste is wired only after the signed run (OSC-1131)"
-        )
-    )]
-    pub(crate) fn staging() -> Result<Self, CredentialStoreError> {
-        StageReader::admit()
-            .map(|stage| Self {
-                items: Items::Stage(Arc::new(stage)),
-            })
-            .map_err(|_| CredentialStoreError::Unsupported)
     }
 
     /// First light's legacy check on the admitted group, before any state opens: the check
@@ -118,9 +87,7 @@ impl MacCredentialStore {
         if group.is_empty() {
             return Err(CredentialStoreError::Unsupported);
         }
-        Ok(Self {
-            items: Items::Private(group),
-        })
+        Ok(Self { group })
     }
 
     /// The exact item's status alone: no data or attributes are asked for, and no result is
@@ -138,16 +105,13 @@ impl MacCredentialStore {
         target: &str,
         extra: &[(&CFString, &CFType)],
     ) -> Result<Query, CredentialStoreError> {
-        let Items::Private(group) = &self.items else {
-            return Err(CredentialStoreError::Unsupported);
-        };
         let keys = Keys::get();
         let context = no_ui_context()?;
         let context: *const AnyObject = &raw const *context;
         // SAFETY: this LAContext is an NSObject, which CoreFoundation retains and releases as a
         // CFType; the dictionary built below retains it before the owner above drops.
         let context = unsafe { &*context.cast::<CFType>() };
-        let group = CFString::from_str(group);
+        let group = CFString::from_str(&self.group);
         let service = CFString::from_str(CREDENTIAL_SERVICE);
         let account = CFString::from_str(target);
         let mut pairs = vec![
@@ -212,9 +176,6 @@ impl MacCredentialStore {
 
 impl CredentialStore for MacCredentialStore {
     fn get(&self, target: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
-        if let Items::Stage(chunks) = &self.items {
-            return stage::get(chunks.as_ref(), target);
-        }
         validate(target)?;
         let query = self.read_query(target)?;
         let mut result: *const CFType = ptr::null();
@@ -242,14 +203,11 @@ impl CredentialStore for MacCredentialStore {
         if bytes.len() > MAX_BLOB {
             return Err(CredentialStoreError::BlobTooLarge);
         }
-        let data = owned_view(bytes)?;
+        let data = wiped_view(bytes).map_err(|_| CredentialStoreError::Write(errSecAllocate))?;
         self.write(target, &data)
     }
 
     fn delete(&self, target: &str) -> Result<(), CredentialStoreError> {
-        if let Items::Stage(chunks) = &self.items {
-            return stage::delete(chunks.as_ref(), target);
-        }
         // SAFETY: the query is a live CFString-keyed dictionary that names one exact item.
         self.delete_by(target, |query| unsafe { SecItemDelete(query.as_opaque()) })
     }
@@ -344,57 +302,6 @@ fn succeeded(
         Err(error(status))
     }
 }
-
-/// A zeroizing copy of `bytes` owned by the returned view: CoreFoundation releases the view's
-/// allocator only after the last reference to the view, and that release wipes and frees it.
-fn owned_view(bytes: &[u8]) -> Result<CFRetained<CFData>, CredentialStoreError> {
-    let info = Box::into_raw(Box::new(Zeroizing::new(bytes.to_vec())));
-    // SAFETY: `info` is this function's live, unaliased Box; the pointer is taken after the move
-    // so the view's bytes derive from the allocation the allocator will own.
-    let backing = unsafe { &*info };
-    let start = backing.as_ptr();
-    let len = CFIndex::try_from(backing.len()).expect("the bounded blob length fits CFIndex");
-    let mut context = CFAllocatorContext {
-        version: 0,
-        info: info.cast(),
-        retain: None,
-        release: Some(release_backing),
-        copyDescription: None,
-        allocate: Some(allocate_nothing),
-        reallocate: None,
-        deallocate: Some(deallocate_nothing),
-        preferredSize: None,
-    };
-    // SAFETY: the context is fully initialized; the allocator copies it and owns `info`, which
-    // its release callback frees once.
-    let Some(owner) = (unsafe { CFAllocator::new(None, &raw mut context) }) else {
-        // SAFETY: no allocator was created, so `info` is still this function's Box.
-        drop(unsafe { Box::from_raw(info) });
-        return Err(CredentialStoreError::Write(errSecAllocate));
-    };
-    // SAFETY: the bytes live until `owner` is released, and the view retains `owner` for as long
-    // as the view exists.
-    unsafe { CFData::with_bytes_no_copy(None, start, len, Some(&owner)) }
-        .ok_or(CredentialStoreError::Write(errSecAllocate))
-}
-
-/// Frees the view's backing when its allocator is released: the only owner of that Box.
-unsafe extern "C-unwind" fn release_backing(info: *const c_void) {
-    // SAFETY: `info` is the Box `owned_view` gave this allocator, released exactly once.
-    drop(unsafe { Box::from_raw(info.cast_mut().cast::<Zeroizing<Vec<u8>>>()) });
-}
-
-/// The view's allocator never allocates; it only owns the backing.
-unsafe extern "C-unwind" fn allocate_nothing(
-    _: CFIndex,
-    _: CFOptionFlags,
-    _: *mut c_void,
-) -> *mut c_void {
-    ptr::null_mut()
-}
-
-/// The backing is freed by the release callback, not per deallocation.
-unsafe extern "C-unwind" fn deallocate_nothing(_: *mut c_void, _: *mut c_void) {}
 
 /// An update changes the data alone, never the item's key or protection.
 fn update_attributes(data: &CFData) -> Query {

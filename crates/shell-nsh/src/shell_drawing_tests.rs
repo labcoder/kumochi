@@ -768,3 +768,15 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
     );
     assert!(shell.window_admitted(generation), "the pop-out stays open");
 }
+
+#[test]
+fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
+    let (painter, stage) = fixture::painter();
+    let before = stage.warm();
+    let _drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    assert_eq!(
+        (before, stage.warm(), stage.controls()),
+        (false, true, vec![]),
+        "warm from the owner's start, with no turn, and no control slot taken"
+    );
+}
