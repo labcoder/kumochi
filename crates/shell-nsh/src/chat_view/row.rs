@@ -17,8 +17,7 @@ use nsh_core::element::{
 use super::answer;
 use super::{Conversation, Input, List};
 use crate::ui::button::{Kind, action};
-use crate::ui::theme::length;
-use crate::ui::theme::{Size, Tone};
+use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
 
 pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl IntoElement {

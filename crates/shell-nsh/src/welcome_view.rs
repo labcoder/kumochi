@@ -20,8 +20,7 @@ use crate::platform::shell::connections::Host;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::length;
-use crate::ui::theme::{Size, text_input};
+use crate::ui::theme::{Size, length, text_input};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Detail {

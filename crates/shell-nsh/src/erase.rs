@@ -25,8 +25,7 @@ use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
 use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::Size;
-use crate::ui::theme::length;
+use crate::ui::theme::{Size, length};
 
 /// The app window's page; `Hidden` closes the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

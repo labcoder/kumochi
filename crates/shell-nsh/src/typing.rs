@@ -4,6 +4,7 @@
 
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
+    button::{Kind, action_button},
     control::{Pressable, clear},
     motion::ComposerFrame,
     theme::{Size, Tone, text_input},
@@ -443,9 +444,9 @@ fn send_row(
             move || {
                 let (named, offline) = (named.clone(), offline.clone());
                 let send = send.clone();
-                crate::ui::button::action_button(
+                action_button(
                     Strings::english().get(Text::MessageSend),
-                    crate::ui::button::Kind::Primary,
+                    Kind::Primary,
                     move || !sendable(),
                 )
                 .py(px(4.0))
@@ -470,9 +471,9 @@ fn send_row(
         ))
         .child(when(working, move || {
             let stop = stop.clone();
-            crate::ui::button::action_button(
+            action_button(
                 Strings::english().get(Text::MessageStop),
-                crate::ui::button::Kind::Plain,
+                Kind::Plain,
                 move || !admitted.get(),
             )
             .py(px(4.0))
@@ -537,18 +538,18 @@ fn question(
                 .text_color(|| theme().foreground),
             )
             .child(
-                crate::ui::button::action_button(
+                action_button(
                     Strings::english().get(Text::TaskReplaceNotNow),
-                    crate::ui::button::Kind::Plain,
+                    Kind::Plain,
                     move || !admitted.get(),
                 )
                 .element_ref(&not_now)
                 .on_press(move || declined(compose::Input::NotNow)),
             )
             .child(
-                crate::ui::button::action_button(
+                action_button(
                     Strings::english().get(Text::TaskReplaceConfirm),
-                    crate::ui::button::Kind::Destructive,
+                    Kind::Destructive,
                     move || !admitted.get(),
                 )
                 .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),

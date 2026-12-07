@@ -20,8 +20,7 @@ use super::Mode;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, focus_ring};
 use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::Size;
-use crate::ui::theme::length;
+use crate::ui::theme::{Size, length};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {

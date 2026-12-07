@@ -14,6 +14,7 @@ use nsh_core::element::{
 use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
+use crate::ui::button::{Kind, action_button};
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use kumochi_shell_core::presence::typing;
@@ -338,13 +339,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = crate::ui::button::action_button(
+    let action = action_button(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        crate::ui::button::Kind::Plain,
+        Kind::Plain,
         move || !admitted.get(),
     )
     .on_press(move || {
