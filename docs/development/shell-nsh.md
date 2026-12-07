@@ -1502,7 +1502,7 @@ onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: Delete… opens Privacy
+    Hidden --> Settings: nothing opens it now; its removal follows
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1524,9 +1524,9 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed: the panel, the pop-out or the app window (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed: the panel or the pop-out, or the app window's Settings page, which nothing opens now (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
-- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox: `Press::Confirm` from the app window, `SettingsPress::ConfirmErase` from the panel or pop-out. The pump admits it only from the host that showed it: the app window while it shows Settings, the panel under its own activated opening, the pop-out while its window is admitted.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox: `Press::Confirm` from the app window, `SettingsPress::ConfirmErase` from the panel or pop-out. The pump admits it only from a host it admits now, under the current erase opening: the app window while it shows Settings, the panel under its own activated opening, the pop-out while its window is admitted.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one as a new app window shows, and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`). After it the profile is inert: the panel and pop-out withdraw, and the app window shows only the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
