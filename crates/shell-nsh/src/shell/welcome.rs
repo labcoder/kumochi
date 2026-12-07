@@ -104,7 +104,7 @@ impl Shell {
             return;
         };
         if step == Welcome::Language {
-            self.runs.left_welcome();
+            self.chat.runs_mut().left_welcome();
         }
         if let Some(send) = sender(&self.link, self.session.as_ref()) {
             self.prefs.complete_onboarding_step(step.recorded(), send);
@@ -121,7 +121,7 @@ impl Shell {
             return;
         };
         if step == Welcome::Language {
-            self.runs.left_welcome();
+            self.chat.runs_mut().left_welcome();
         }
         self.welcome_finish = FinishOffer::Idle;
         for action in step.leave(exit, &self.prefs) {

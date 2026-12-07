@@ -25,9 +25,9 @@ pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
-    Deleted, ErrorKey, GestureId, Incarnation, MAX_PENDING_DELETES, MAX_PENDING_TURNS,
-    MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, TaskRun,
-    TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError, WorkingTask,
+    Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
+    SceneId, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -36,6 +36,13 @@ use crate::drawing::{Broken, Chunk, Drawing, Effect};
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
 const TEXT_KEPT: usize = 4096;
+
+#[derive(Clone, Copy, Default)]
+enum AnswerText {
+    #[default]
+    Tail,
+    HistoryPrefix,
+}
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
 
@@ -128,7 +135,7 @@ pub struct Shown {
     pub run: RunId,
     /// Its thread, when its run was the live one as it began showing.
     pub thread: Option<ThreadId>,
-    /// The end of its answer, at most [`TEXT_KEPT`] bytes.
+    /// A bounded preview: the chat history keeps a prefix, the presence keeps the tail.
     pub text: String,
     pub cut: bool,
     pub done: bool,
@@ -226,6 +233,7 @@ pub enum Target {
 
 #[derive(Default)]
 pub struct Runs {
+    answer_text: AnswerText,
     pending_stops: BTreeMap<RunId, PendingStop>,
     connection: Option<u64>,
     hold: Option<Hold>,
@@ -310,6 +318,39 @@ impl fmt::Debug for Runs {
 }
 
 impl Runs {
+    /// A growing history row must keep its start in place until its stored event arrives.
+    pub fn for_chat_history() -> Self {
+        Self {
+            answer_text: AnswerText::HistoryPrefix,
+            ..Self::default()
+        }
+    }
+
+    /// Retires this profile's named and as-yet unnamed output. Credit belongs to the old pair.
+    pub fn retire_preview(&mut self) -> u32 {
+        self.shown = None;
+        self.detached_shown_thread = None;
+        self.fence = self.fence.max(self.answered);
+        let mut credit = 0_u32;
+        for (message, bytes) in self.held.drain(..) {
+            if let Some(run) = run_of(&message) {
+                self.fence = self.fence.max(run);
+            }
+            credit = credit.saturating_add(bytes);
+        }
+        credit
+    }
+
+    fn detach_preview(&mut self) {
+        if matches!(self.answer_text, AnswerText::HistoryPrefix) {
+            let _old_pair_credit = self.retire_preview();
+        } else if let Some(shown) = &mut self.shown {
+            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
+            shown.thread = None;
+            shown.done = false;
+        }
+    }
+
     pub fn select_row(&mut self, row: &ThreadRow) -> bool {
         if row.kind == ThreadKind::Main {
             self.back_to_kumo();
@@ -980,6 +1021,7 @@ impl Runs {
         }
         self.cancel_hold();
         self.hold_cancel = None;
+        self.detach_preview();
         self.answered = RunId(0);
         self.selected_admission = None;
         self.fence = RunId(0);
@@ -992,12 +1034,8 @@ impl Runs {
         if !self.durable {
             self.back_to_kumo();
         }
-        // The answer stays on screen, but run 0 is none of the new brain's runs.
         if let Some(shown) = &mut self.shown {
             shown.run = RunId(0);
-            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
-            shown.thread = None;
-            shown.done = false;
         }
         self.drawing.forget_runs();
     }
@@ -1152,11 +1190,7 @@ impl Runs {
         self.clear.disconnected();
         self.erase.disconnected();
         self.screen_holds = None;
-        if let Some(shown) = &mut self.shown {
-            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
-            shown.thread = None;
-            shown.done = false;
-        }
+        self.detach_preview();
         self.fence = self.fence.max(self.answered);
         self.live = None;
         self.replaced = None;
@@ -1381,7 +1415,7 @@ impl Runs {
             pending.data_ended = true;
             self.retire_stop(*run);
         }
-        if run.is_some_and(|run| run > self.answered) {
+        if run.is_some_and(|run| run > self.answered && run > self.fence) {
             self.held.push((message, bytes));
             return 0;
         }
@@ -1411,9 +1445,21 @@ impl Runs {
     fn show(&mut self, message: DataToShell) {
         match message {
             DataToShell::AssistantText { run, delta } => {
+                let retention = self.answer_text;
                 if let Some(shown) = self.view(run) {
-                    shown.text.push_str(&delta);
-                    shown.cut |= keep_end(&mut shown.text, TEXT_KEPT);
+                    match retention {
+                        AnswerText::Tail => {
+                            shown.text.push_str(&delta);
+                            shown.cut |= keep_end(&mut shown.text, TEXT_KEPT);
+                        }
+                        AnswerText::HistoryPrefix if !shown.cut => {
+                            let room = MAX_PAGE_BYTES - shown.text.len();
+                            let end = delta.floor_char_boundary(room.min(delta.len()));
+                            shown.text.push_str(&delta[..end]);
+                            shown.cut = end < delta.len();
+                        }
+                        AnswerText::HistoryPrefix => {}
+                    }
                     self.answered_from(run);
                 }
             }

@@ -205,6 +205,25 @@ fn row_limit_evicts_either_edge_and_latest_rereads_the_real_tail() {
 }
 
 #[test]
+fn latest_keeps_the_loaded_tail_and_retires_an_earlier_page_in_flight() {
+    let mut threads = open();
+    let (first, _) = request(&mut threads);
+    page(&mut threads, first, events(51..=100), Some(51));
+    assert!(threads.chat_scrolled(Reading::At(anchor(60)), HistoryEdge::Older));
+    let (stale, _) = request(&mut threads);
+    threads.latest_chat();
+    assert!(
+        threads.requests().is_empty(),
+        "the newest page is already loaded"
+    );
+    page(&mut threads, stale, events(1..=50), None);
+    assert_eq!(threads.events.len(), 50);
+    assert_eq!(threads.events.first().map(|e| e.id), Some(EventId(100)));
+    assert_eq!(threads.before, Some(EventId(51)));
+    assert_eq!(threads.chat_tail(), Tail::Newest);
+}
+
+#[test]
 fn byte_limit_keeps_exactly_128_kib_and_one_more_byte_evicts_the_opposite_row() {
     let mut threads = open();
     let mut chat = ChatRows::default();

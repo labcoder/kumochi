@@ -473,16 +473,19 @@ impl Panel {
         arrival.stop.close();
         if activated {
             self.draft_writer.set(self.view.claim());
+            self.tell(event);
             if let Some(header) = self.header.get() {
+                let back = self.back_tab.take();
+                if let Some(tab) = back {
+                    header.navigation.set(self.view.selected(tab));
+                }
                 header.admitted.set(true);
-                if let Some(tab) = self.back_tab.take() {
-                    header.navigation.set(self.view.selected(Tab::Chat));
+                if let Some(tab) = back {
                     header.navigate(self.field.get(), self.view, |n| {
                         n.choose(tab, Intent::Activated)
                     });
                 }
             }
-            self.tell(event);
         } else {
             self.refuse_arrival(opening);
             self.tell(TypingEvent::Refused(opening));
