@@ -1,13 +1,14 @@
 use std::time::Instant;
 
-use kumochi_protocol::message::{GestureId, Incarnation, ThreadId};
+use kumochi_protocol::message::{GestureId, Incarnation, Phase, RunId, ThreadId};
 
-use super::{Ctx, Facts, Owner, Step};
+use super::{Ctx, Facts, Owner, Step, Steps};
 use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::CollectionGate;
-use crate::runs::Runs;
+use crate::runs::{Applied, HoldState, Runs};
+use crate::strings::Text;
 use crate::voice::gates::Gates;
-use crate::voice::{Stamp, State};
+use crate::voice::{Source, Stamp, State};
 
 /// The longest call: a recognition that ends the pending hold it replaces, then waits on the
 /// panels; its ticket then begins. Mutation: `STEPS = 3` overflows it.
@@ -60,9 +61,10 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
             Step::StopLine,
             Step::MarksDropped(GestureId(1)),
             Step::Notice { release: true },
+            Step::TurnEnded,
             Step::Dismiss(ticket),
         ],
-    ) = <[Step; 4]>::try_from(steps.into_iter().collect::<Vec<_>>())
+    ) = <[Step; 5]>::try_from(steps.into_iter().collect::<Vec<_>>())
     else {
         panic!("the replaced hold's end, then the panels");
     };
@@ -89,4 +91,92 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
             Step::Notice { release: false },
         ]
     ));
+}
+
+type Path = fn(&mut Owner<'_>, &mut Ctx<'_>) -> Vec<Step>;
+
+fn run(owner: &mut Owner<'_>, cx: &mut Ctx<'_>, hold: HoldState) -> Vec<Step> {
+    let applied = Applied {
+        hold: Some(hold),
+        ..Applied::default()
+    };
+    let steps = owner.run(cx, RunId(1), ThreadId(1), Phase::Answering, &applied);
+    steps.into_iter().collect()
+}
+
+/// Every path that clears a waiting hold ends its turn exactly once. Session loss ends it
+/// through `end`, the one push it reaches. Mutation: skip `TurnEnded` in `end`.
+#[test]
+fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
+    const G1: GestureId = GestureId(1);
+    let rows: [(&str, bool, Path); 9] = [
+        ("end", false, |owner, cx| {
+            let mut steps = Steps::default();
+            owner.end(cx, Text::HoldFailed, None, &mut steps);
+            steps.into_iter().collect()
+        }),
+        ("cancel", false, |owner, cx| {
+            owner.cancel(cx).into_iter().collect()
+        }),
+        ("gesture cancel", false, |owner, cx| {
+            let mut steps = Steps::default();
+            assert!(owner.cancel_gesture(cx, G1, &mut steps));
+            steps.into_iter().collect()
+        }),
+        ("revoked", false, |owner, cx| {
+            let (_, steps) = owner.revoked(cx, G1).expect("the pending hold's press");
+            steps.into_iter().collect()
+        }),
+        ("quit", false, |owner, cx| {
+            owner.quit(cx, || {}).into_iter().collect()
+        }),
+        ("session loss", false, |owner, cx| {
+            let lost = owner.lose(cx, |_| false).into_iter();
+            lost.chain(owner.cancel(cx)).collect()
+        }),
+        ("run refused", false, |owner, cx| {
+            run(owner, cx, HoldState::Refused(G1))
+        }),
+        ("run before stop", false, |owner, cx| {
+            run(owner, cx, HoldState::Adopted(G1))
+        }),
+        ("run answered", true, |owner, cx| {
+            run(owner, cx, HoldState::Ended(G1))
+        }),
+    ];
+    for (name, sent, path) in rows {
+        let (link, _data) = LinkHandle::recording();
+        let session = Session::detached(1, Incarnation(1));
+        let stamp = Stamp {
+            target: (None, 0),
+            session: 1,
+            choice: link.choice_revision(),
+        };
+        let mut state = State::default();
+        let token = CollectionGate::default().arm(G1).expect("armed");
+        state.begin(token, stamp, session.clone(), false, None, false);
+        if sent {
+            state
+                .pending
+                .as_mut()
+                .expect("begun")
+                .set_source(Source::Sent);
+        }
+        let (gates, mut runs) = (Gates::default(), Runs::default());
+        let mut owner = Owner {
+            state: &mut state,
+            gates: &gates,
+        };
+        let mut cx = Ctx {
+            link: &link,
+            session: Some(&session),
+            runs: &mut runs,
+        };
+        let steps = path(&mut owner, &mut cx);
+        let ended = steps
+            .iter()
+            .filter(|step| matches!(step, Step::TurnEnded))
+            .count();
+        assert_eq!((name, ended, state.pending.is_none()), (name, 1, true));
+    }
 }
