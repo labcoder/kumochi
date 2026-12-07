@@ -283,9 +283,8 @@ pub(super) fn protected<'a>(
         .ok_or(ItemError::Ineligible)?;
     // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation values.
     let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
-    let k = keys();
-    item.get(k.accessible)
-        .is_some_and(|class| *class == *k.protection.as_ref())
+    item.get(keys().accessible)
+        .is_some_and(|found| *found == *class.as_ref())
         .then_some(item)
         .ok_or(ItemError::Ineligible)
 }
