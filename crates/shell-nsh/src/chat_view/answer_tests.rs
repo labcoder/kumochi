@@ -585,3 +585,30 @@ fn prose_keeps_one_reading_width_while_a_table_spans_the_answer() {
     assert_eq!(place("Hour").0, 0.0);
     assert_eq!(place("clear").1, 404.0);
 }
+
+#[test]
+fn inline_code_sits_on_its_own_chip_with_room_at_each_side() {
+    let m = Mounted::new("Some `cool` words.");
+    let tokens = crate::ui::theme::tokens().expect("product theme");
+    let color = |name: &str| tokens.color(name).expect(name).light.into();
+    let t = m
+        .text
+        .values()
+        .find(|t| t.text.contains("cool"))
+        .expect("the paragraph is mounted");
+    let at = t.text.find("cool").expect("the code is mounted");
+    let at = u32::try_from(t.text[..at].encode_utf16().count()).expect("an offset fits");
+    let chip = t
+        .spans
+        .iter()
+        .find(|s| s.start <= at && at < s.end)
+        .and_then(|s| s.style.background)
+        .map(|b| b.color);
+    assert_eq!(chip, Some(color(crate::ui::theme::Tone::Code.token())));
+    assert_ne!(chip, Some(color("secondary")));
+    assert!(
+        !t.text.contains("Some cool words."),
+        "the chip keeps room at each side: {:?}",
+        t.text
+    );
+}

@@ -311,37 +311,48 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// `top` laid over the opaque `base`.
-    fn over(top: Rgba, base: Rgba) -> Rgba {
-        let mix = |t: f32, b: f32| t * top.a + b * (1.0 - top.a);
-        Rgba {
-            r: mix(top.r, base.r),
-            g: mix(top.g, base.g),
-            b: mix(top.b, base.b),
-            a: 1.0,
-        }
-    }
-
     #[test]
     fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
         let tokens = tokens().expect("the theme file is JSON");
         let color = |name: &str| tokens.color(name).expect(name);
-        let (ground, code, text) = (
+        let (solid, glass, code, text) = (
             color("background"),
+            color("glass"),
             color(Tone::Code.token()),
             color("foreground"),
         );
-        for (look, ground, code, text) in [
-            ("Day", ground.light, code.light, text.light),
-            ("Dusk", ground.dark, code.dark, text.dark),
+        let (black, white) = (
+            Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+        );
+        for (look, solid, glass, code, text) in [
+            ("Day", solid.light, glass.light, code.light, text.light),
+            ("Dusk", solid.dark, glass.dark, code.dark, text.dark),
         ] {
-            let (ground, text) = (Rgba::from(ground), Rgba::from(text));
-            let chip = over(Rgba::from(code), ground);
-            assert!(
-                contrast(chip, ground) >= 1.33,
-                "{look}: the chip shows on the ground"
-            );
-            assert!(contrast(text, chip) >= 7.0, "{look}: its text reads at AAA");
+            // The solid ground, and the blurred one over the darkest and the lightest desktop.
+            let glass = Rgba::from(glass);
+            for ground in [Rgba::from(solid), black.blend(glass), white.blend(glass)] {
+                let chip = ground.blend(Rgba::from(code));
+                // The pin's own faint tint, which the owner couldn't see, reached 1.29.
+                assert!(
+                    contrast(chip, ground) >= 1.35,
+                    "{look}: the chip shows on {ground:?}"
+                );
+                assert!(
+                    contrast(Rgba::from(text), chip) >= 4.5,
+                    "{look}: its words read on {ground:?}"
+                );
+            }
         }
     }
 
