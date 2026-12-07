@@ -915,12 +915,10 @@ mod tests {
     }
 
     /// The box mounted with `shown`: its editor and the names and texts it mounted.
-    fn sending(
-        shown: compose::Composer,
-    ) -> (Core<DWriteTextEngine>, nsh_core::NodeId, Vec<String>) {
+    fn sending(shown: compose::Composer) -> (Core<TextEngine>, nsh_core::NodeId, Vec<String>) {
         ASKED.with_borrow_mut(Vec::clear);
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
