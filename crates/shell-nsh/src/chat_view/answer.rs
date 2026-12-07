@@ -33,13 +33,9 @@ const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
 /// The share of the chat's width prose may take; code blocks and tables may take all of it.
 pub(super) const READING_WIDTH: f32 = 0.85;
-/// The parts that hold prose, held to the reading width.
-const PROSE: [TextViewPart; 4] = [
-    TextViewPart::Paragraph,
-    TextViewPart::Heading,
-    TextViewPart::List,
-    TextViewPart::Blockquote,
-];
+/// The parts that hold lines of prose, each held to the reading width of the block it is in. Lists
+/// and quotes are not, so a paragraph inside one is narrowed once, not once per level.
+const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading];
 
 /// What an answer says about the last press in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
