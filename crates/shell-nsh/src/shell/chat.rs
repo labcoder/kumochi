@@ -392,7 +392,7 @@ impl Shell {
             && match host {
                 Host::Panel(opening) => self
                     .panel()
-                    .is_some_and(|p| p.activated && p.opening.id() == opening),
+                    .is_some_and(|p| p.shown && p.opening.id() == opening),
                 Host::Window(generation) => self.window_admitted(generation),
             }
     }

@@ -1526,6 +1526,33 @@ fn fail_chat_read(shell: &mut Shell, request: u32) {
 }
 
 #[test]
+fn a_shown_panel_reads_its_conversation_before_it_has_the_keyboard() {
+    let (link, reads) = LinkHandle::recording();
+    let now = Instant::now();
+    let (mut shell, _) = placed(link, now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    shell.native(NativeEvent::OpenTyping, now);
+    let panel = chat::Visit::new(chat::Host::Panel(1));
+    shell.native(NativeEvent::Chat(panel.clone(), chat::Input::Enter), now);
+    shell.chat_settle(now);
+    assert_eq!(
+        newest_chat_request(&reads),
+        None,
+        "an asked panel isn't on screen yet"
+    );
+
+    shell.typed(TypingEvent::Shown(1), now);
+    shell.native(NativeEvent::Chat(panel, chat::Input::Enter), now);
+    shell.chat_settle(now);
+    assert!(
+        newest_chat_request(&reads).is_some(),
+        "a panel on screen reads its conversation before Windows confirms the foreground"
+    );
+}
+
+#[test]
 fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
     use kumochi_protocol::message::{EventId, PageEvent, PageEventKind};
     use kumochi_shell_core::threads::chat::RowKey;

@@ -903,7 +903,9 @@ Both hosts render one transcript projection from `Threads::bounded_pair()` and t
 answer prefix from `Runs`, which also takes the reply's mood hints (`ReplyMood`) and credits them
 like its text. Each admission to the Chat tab starts its own visit, identified by
 the panel opening or window generation and a fresh token. The pump accepts history actions
-only from the current confirmed host and visit, and credits replies to their own session.
+only from the current host on screen and its visit, and credits replies to their own session. A
+panel is on screen once it is shown, before Windows confirms its foreground: whatever is visible
+stays readable, and only the keyboard waits for activation. A window is on screen once it arrives.
 Outbox contention defers admission without reserving a request. A hidden or replaced host
 retires its visit and stops exposing transcript rows to accessibility. The replacement uses
 the same history without reloading. Losing the pair or entering profile maintenance retires
