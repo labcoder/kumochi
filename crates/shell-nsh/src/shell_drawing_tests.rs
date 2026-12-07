@@ -641,15 +641,16 @@ fn answering() -> LinkEvent {
     }
 }
 
-/// The `StopScenes` of Esc's stop for `scene`, its run's only one, with nothing revealed.
-fn stopped(scene: SceneId) -> ControlToBrain {
+/// The `StopScenes` of Esc's stop for `scene`, its run's only one, activated through revision
+/// `activated`, with nothing revealed.
+fn stopped(scene: SceneId, activated: u32) -> ControlToBrain {
     use kumochi_protocol::message::{SceneCut, SceneCuts};
     use kumochi_scene::StopCut;
 
     let cut = SceneCut {
         scene,
         cut: StopCut {
-            activated: 0,
+            activated,
             revealed: Bounded::default(),
         },
     };
@@ -689,7 +690,7 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
         Vec::<String>::new(),
         "the press stops the run and keeps the panel"
     );
-    assert_eq!(controls(&heard), [stopped(A)]);
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
     let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
     assert_eq!(
         prepare(&mut shell, &jobs),
@@ -713,11 +714,55 @@ fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
         Vec::<String>::new(),
         "the first press stops the drawing"
     );
-    assert_eq!(controls(&heard), [stopped(A)]);
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
     assert_eq!(press(), Vec::<String>::new(), "the second clears it");
     assert_eq!(
         controls(&heard),
         [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
     );
     assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
+}
+
+#[test]
+fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
+    let generation = shell.popout().expect("window requested").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    drop(controls(&heard));
+    let mut press = || {
+        shell.window_event(WindowEvent::Escape(generation), now);
+        controls(&heard)
+    };
+    assert_eq!(
+        press(),
+        [stopped(A, 1)],
+        "the first press stops the shown drawing"
+    );
+    assert_eq!(
+        press(),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+    assert_eq!(
+        press(),
+        [],
+        "with nothing left, Esc leaves the pop-out alone"
+    );
+    assert!(shell.window_admitted(generation), "the pop-out stays open");
 }
