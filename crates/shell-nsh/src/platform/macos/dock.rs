@@ -6,7 +6,7 @@ use std::cell::Cell;
 
 use kumochi_shell_core::platform::macos::desktop;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
@@ -21,13 +21,23 @@ thread_local! {
 
 // shortcut: a display change doesn't place the dock again; watch the screen-parameters
 // notification once the dock presents more than its window.
-/// Moves `window`, the dock, to `position` and shows it; a desktop it can't be placed on hides it.
-pub(super) fn place(window: &NSWindow, position: Position, mtm: MainThreadMarker) -> Outcome {
+/// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on
+/// hides it. A resize lays the root out at once, which runs other UI-thread asks inside it, so the
+/// dock shows only if `surface` still holds `window` after it.
+pub(super) fn place(
+    window: &NSWindow,
+    surface: SurfaceId,
+    position: Position,
+    mtm: MainThreadMarker,
+) -> Outcome {
     let Some((geometry, frame)) = geometry(position, mtm) else {
         hide(window);
         return Outcome::Failed(Failure::Os);
     };
     window.setFrame_display(frame, true);
+    if binding::window(surface).as_deref() != Some(window) {
+        return Outcome::Failed(Failure::Gone);
+    }
     window.orderFrontRegardless();
     super::tray::placed(geometry.position.standard_index());
     told(PLACED.replace(Some(geometry)), Some(geometry));

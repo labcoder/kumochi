@@ -1,18 +1,19 @@
-//! The dock window's binding, on the UI thread. On the Mac the dock is the app's main window, so
-//! there is no host to adopt from: the dock mounts an empty marker view, and the bind takes the
-//! window that view sits in, once. That window stays the surface's until its retire or the marker's
-//! end, and only while the marker still sits in it; nothing else finds it.
+//! The dock window's binding, on the UI thread. `run_app`'s window is an invisible host, and the
+//! root's dock window is a window of its own that `NativeShell` moves the root's views into, so the
+//! dock mounts an empty marker view and the bind takes the window that view sits in, once, unless
+//! it's the host's. That window stays the surface's until its retire or the marker's end, and only
+//! while the marker still sits in it; nothing else finds it.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
-use nsh_core::JsonValue;
+use nsh_core::{JsonValue, ROOT_ID};
 use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2_app_kit::{NSView, NSWindow};
-use nsh_platform_macos::{Components, NativeComponent};
+use nsh_platform_macos::{Components, NativeComponent, native_view};
 
 use super::dock;
 use crate::platform::DOCK_MARKER;
@@ -34,12 +35,17 @@ impl<W: Clone + PartialEq> Witness<W> {
     }
 
     /// Binds `surface` to `parent`, the window the marker sits in now. Only the first ask binds,
-    /// whatever its answer; a marker in no window is refused.
-    pub(super) fn bind(&mut self, surface: SurfaceId, parent: Option<W>) -> Outcome {
+    /// whatever its answer; a marker in no window, or in the framework's `host`, is refused.
+    pub(super) fn bind(
+        &mut self,
+        surface: SurfaceId,
+        parent: Option<W>,
+        host: Option<&W>,
+    ) -> Outcome {
         if std::mem::replace(&mut self.used, true) {
             return Outcome::Failed(Failure::Refused);
         }
-        let Some(parent) = parent else {
+        let Some(parent) = parent.filter(|parent| Some(parent) != host) else {
             return Outcome::Failed(Failure::Refused);
         };
         self.bound = Some((surface, parent));
@@ -62,8 +68,9 @@ impl<W: Clone + PartialEq> Witness<W> {
         self.bound.take().map(|(_, window)| window)
     }
 
-    pub(super) fn surface(&self) -> Option<SurfaceId> {
-        self.bound.as_ref().map(|(surface, _)| *surface)
+    /// The marker ended: the surface still bound and its window, if any.
+    pub(super) fn end(self) -> Option<(SurfaceId, W)> {
+        self.bound
     }
 }
 
@@ -87,9 +94,9 @@ pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
 /// Applies `request` on the UI thread and answers it, once.
 pub(super) fn answer(request: Request, mtm: MainThreadMarker) -> Receipt {
     let outcome = match request.op {
-        Op::Bind => bind(request.surface),
+        Op::Bind => bind(request.surface, mtm),
         Op::Place(position) => match window(request.surface) {
-            Some(window) => dock::place(&window, position, mtm),
+            Some(window) => dock::place(&window, request.surface, position, mtm),
             None => Outcome::Failed(Failure::Gone),
         },
         Op::Hide => match window(request.surface) {
@@ -117,19 +124,21 @@ pub(super) fn tell(event: NativeEvent) {
         .ok();
 }
 
-/// Binds `surface` to the window the marker sits in now; a missing marker is gone.
-fn bind(surface: SurfaceId) -> Outcome {
+/// Binds `surface` to the window the marker sits in now, never the framework's host; a missing
+/// marker is gone.
+fn bind(surface: SurfaceId, mtm: MainThreadMarker) -> Outcome {
+    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
     DOCK.with_borrow_mut(|life| match life {
         Some(life) => {
             let parent = life.view.window();
-            life.witness.bind(surface, parent)
+            life.witness.bind(surface, parent, host.as_ref())
         }
         None => Outcome::Failed(Failure::Gone),
     })
 }
 
 /// The window `surface` is bound to, while the marker sits in it.
-fn window(surface: SurfaceId) -> Option<Retained<NSWindow>> {
+pub(super) fn window(surface: SurfaceId) -> Option<Retained<NSWindow>> {
     DOCK.with_borrow(|life| {
         let life = life.as_ref()?;
         life.witness.window(surface, life.view.window().as_ref())
@@ -186,11 +195,8 @@ impl Drop for Marker {
         let Some(life) = DOCK.try_with(RefCell::take).ok().flatten() else {
             return;
         };
-        if let Some(surface) = life.witness.surface() {
-            let mut witness = life.witness;
-            if let Some(window) = witness.retire(surface) {
-                dock::retire(&window);
-            }
+        if let Some((surface, window)) = life.witness.end() {
+            dock::retire(&window);
             tell(NativeEvent::Destroyed(surface));
         }
     }
@@ -236,7 +242,7 @@ mod tests {
 
     fn bound() -> Witness<u32> {
         let mut witness = Witness::new();
-        assert_eq!(witness.bind(ONE, Some(7)), Outcome::Done);
+        assert_eq!(witness.bind(ONE, Some(7), None), Outcome::Done);
         witness
     }
 
@@ -247,21 +253,23 @@ mod tests {
         assert_eq!(witness.window(ONE, Some(&8)), None);
         assert_eq!(witness.window(ONE, None), None);
         assert_eq!(witness.window(TWO, Some(&7)), None);
-        assert_eq!(witness.surface(), Some(ONE));
     }
 
     #[test]
     fn only_the_first_bind_binds_even_after_a_refusal() {
         let mut witness = Witness::new();
-        assert_eq!(witness.bind(ONE, None), Outcome::Failed(Failure::Refused));
         assert_eq!(
-            witness.bind(ONE, Some(7)),
+            witness.bind(ONE, None, None),
             Outcome::Failed(Failure::Refused)
         );
-        assert_eq!(witness.surface(), None);
+        assert_eq!(
+            witness.bind(ONE, Some(7), None),
+            Outcome::Failed(Failure::Refused)
+        );
+        assert_eq!(witness.end(), None);
         let mut witness = bound();
         assert_eq!(
-            witness.bind(TWO, Some(8)),
+            witness.bind(TWO, Some(8), None),
             Outcome::Failed(Failure::Refused)
         );
         assert_eq!(witness.window(ONE, Some(&7)), Some(7));
@@ -276,8 +284,34 @@ mod tests {
         assert_eq!(witness.window(ONE, Some(&7)), None);
         assert_eq!(witness.retire(ONE), None);
         assert_eq!(
-            witness.bind(ONE, Some(7)),
+            witness.bind(ONE, Some(7), None),
             Outcome::Failed(Failure::Refused)
         );
+    }
+
+    #[test]
+    fn the_hosts_window_is_refused_and_uses_the_bind_up() {
+        let mut witness = Witness::new();
+        assert_eq!(
+            witness.bind(ONE, Some(7), Some(&7)),
+            Outcome::Failed(Failure::Refused)
+        );
+        assert_eq!(
+            witness.bind(ONE, Some(8), Some(&7)),
+            Outcome::Failed(Failure::Refused)
+        );
+        assert_eq!(witness.end(), None);
+        let mut witness = Witness::new();
+        assert_eq!(witness.bind(ONE, Some(8), Some(&7)), Outcome::Done);
+        assert_eq!(witness.window(ONE, Some(&8)), Some(8));
+    }
+
+    #[test]
+    fn only_a_bound_markers_end_hands_back_its_surface_and_window() {
+        assert_eq!(bound().end(), Some((ONE, 7)));
+        let mut retired = bound();
+        assert_eq!(retired.retire(ONE), Some(7));
+        assert_eq!(retired.end(), None);
+        assert_eq!(Witness::<u32>::new().end(), None);
     }
 }

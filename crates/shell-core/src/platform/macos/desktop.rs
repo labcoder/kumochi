@@ -11,8 +11,9 @@ use objc2_core_graphics::{
 
 use crate::presence::desktop::{Desktop, Screen, UnsupportedLayout};
 
-/// More displays than any Mac drives; a list that fills it may be cut short, so it's refused.
-const MAX_DISPLAYS: usize = 32;
+/// The screen worker's limit: a list that fills it may be cut short, so it's refused, as the worker
+/// refuses it.
+const MAX_DISPLAYS: usize = 16;
 
 /// Why the desktop can't be placed onto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
