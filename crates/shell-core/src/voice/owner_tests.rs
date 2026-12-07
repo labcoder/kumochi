@@ -116,7 +116,7 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
             steps.into_iter().collect()
         }),
         ("cancel", false, |owner, cx| {
-            owner.cancel(cx).into_iter().collect()
+            owner.cancel(cx).0.into_iter().collect()
         }),
         ("gesture cancel", false, |owner, cx| {
             let mut steps = Steps::default();
@@ -132,7 +132,7 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
         }),
         ("session loss", false, |owner, cx| {
             let lost = owner.lose(cx, |_| false).into_iter();
-            lost.chain(owner.cancel(cx)).collect()
+            lost.chain(owner.cancel(cx).0).collect()
         }),
         ("run refused", false, |owner, cx| {
             run(owner, cx, HoldState::Refused(G1))
@@ -178,5 +178,11 @@ fn every_path_that_clears_the_pending_hold_ends_its_turn_once() {
             .filter(|step| matches!(step, Step::TurnEnded))
             .count();
         assert_eq!((name, ended, state.pending.is_none()), (name, 1, true));
+        let also = match name {
+            "run before stop" => steps.iter().any(|step| matches!(step, Step::EndSession(_))),
+            "run answered" => steps.iter().any(|step| matches!(step, Step::Dock)),
+            _ => true,
+        };
+        assert!(also, "{name}'s own step");
     }
 }

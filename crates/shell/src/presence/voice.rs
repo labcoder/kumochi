@@ -166,8 +166,9 @@ impl Presence {
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<'_, Self>) {
         self.drop_cut_hold(None, cx);
         let (mut owner, mut ctx) = owner!(self);
-        let steps = owner.cancel(&mut ctx);
+        let (steps, queued) = owner.cancel(&mut ctx);
         self.apply_voice(steps, cx);
+        owner::drain(&mut owner!(self).1, queued.as_ref());
     }
 
     /// Applies no step: the app is going.

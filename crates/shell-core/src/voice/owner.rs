@@ -449,8 +449,9 @@ impl Owner<'_> {
         }
     }
 
-    /// Any cancel: the pending hold ends, or a standing notice clears.
-    pub fn cancel(&mut self, cx: &mut Ctx<'_>) -> Steps {
+    /// Any cancel: the pending hold ends, or a standing notice clears. The host drains the
+    /// returned cancel after the steps, so a refresh's page requests go first.
+    pub fn cancel(&mut self, cx: &mut Ctx<'_>) -> (Steps, Option<InputCancel>) {
         let mut steps = Steps::default();
         let (action, queued) = self.state.cancel(|| cancel_tracked_input(cx.link));
         match action {
@@ -458,8 +459,7 @@ impl Owner<'_> {
             Cancel::Refresh => steps.push(Step::Refresh),
             Cancel::Idle => {}
         }
-        drain(cx, queued.as_ref());
-        steps
+        (steps, queued)
     }
 
     /// Ends the pending hold if `gesture` is it, and says whether it did.
