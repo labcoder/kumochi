@@ -78,6 +78,7 @@ token_names! {
         SubtleForeground = "subtle-foreground",
         Bubble = "bubble",
         BubbleForeground = "bubble-foreground",
+        Code = "code",
         Attention = "attention",
         AttentionForeground = "attention-foreground",
         Info = "info",
@@ -189,6 +190,7 @@ pub(crate) fn length(size: Size, fallback: f32) -> f32 {
 mod tests {
     use std::collections::BTreeSet;
 
+    use nsh_core::color::Rgba;
     use nsh_core::element::{AdaptiveColor, FONT_MONO, FONT_SANS};
     use nsh_core::{Color, JsonValue};
 
@@ -296,6 +298,67 @@ mod tests {
             .filter(|name| !own.contains(name.as_str()) && !ours.contains(name.as_str()))
             .collect();
         assert_eq!(unknown, Vec::<String>::new(), "a name the code lacks");
+    }
+
+    /// WCAG's contrast ratio of two opaque colours.
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let lum = |c: Rgba| {
+            let ch = |v: f32| {
+                if v <= 0.039_28 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
+        let tokens = tokens().expect("the theme file is JSON");
+        let color = |name: &str| tokens.color(name).expect(name);
+        let (solid, glass, code, text) = (
+            color("background"),
+            color("glass"),
+            color(Tone::Code.token()),
+            color("foreground"),
+        );
+        let (black, white) = (
+            Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+            Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+        );
+        for (look, solid, glass, code, text) in [
+            ("Day", solid.light, glass.light, code.light, text.light),
+            ("Dusk", solid.dark, glass.dark, code.dark, text.dark),
+        ] {
+            // The solid ground, and the blurred one over the darkest and the lightest desktop.
+            let glass = Rgba::from(glass);
+            for ground in [Rgba::from(solid), black.blend(glass), white.blend(glass)] {
+                let chip = ground.blend(Rgba::from(code));
+                // The pin's own faint tint, which the owner couldn't see, reached 1.29.
+                assert!(
+                    contrast(chip, ground) >= 1.35,
+                    "{look}: the chip shows on {ground:?}"
+                );
+                assert!(
+                    contrast(Rgba::from(text), chip) >= 4.5,
+                    "{look}: its words read on {ground:?}"
+                );
+            }
+        }
     }
 
     #[test]
