@@ -25,8 +25,11 @@ use super::shell::{
 use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 
 /// A backend that serves none of the roles below yet, so each answers as this module does. Its
-/// `REPORT` wires no role: the pump asks no bind, and fails the keys and the screen watch.
+/// `REPORT` wires none of them: the pump fails the keys and the screen watch.
 pub(crate) trait Dormant {}
+
+/// A backend that binds no window yet.
+pub(crate) trait DormantSurfaces {}
 
 /// The system's transparency setting isn't followed here: the dock stays Solid.
 pub(crate) struct Unwatched;
@@ -38,7 +41,7 @@ impl Log for Unwatched {
 }
 
 /// No window is bound here: the pump asks nothing, since Surfaces isn't in `REPORT`.
-impl<T: Dormant> Surfaces for T {
+impl<T: DormantSurfaces> Surfaces for T {
     fn watch(_route: Sender<NativeEvent>) {}
 
     fn answer(request: Request, _node: Option<NodeId>) -> Option<Receipt> {
@@ -270,15 +273,14 @@ mod tests {
         );
     }
 
+    /// A backend that binds no window.
+    struct Unbound;
+
+    impl DormantSurfaces for Unbound {}
+
     #[test]
-    fn no_role_is_wired() {
-        for role in [
-            Role::Surfaces,
-            Role::Pointer,
-            Role::Dock,
-            Role::Tray,
-            Role::Keys,
-        ] {
+    fn no_role_but_the_docks_window_is_wired() {
+        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),
@@ -293,10 +295,11 @@ mod tests {
             .bind(Report::wired(&[Role::Surfaces]), Instant::now())
             .expect("wired");
         assert_eq!(
-            Os::answer(bind, None),
+            Unbound::answer(bind, None),
             Some(bind.answer(Outcome::Failed(Failure::Refused)))
         );
         for op in [Op::Snapshot, Op::Exclude, Op::Restore] {
+            assert_eq!(Unbound::exclude(Slot::Dock, op, None), Reply::Failed);
             assert_eq!(Os::exclude(Slot::Dock, op, None), Reply::Failed);
         }
     }

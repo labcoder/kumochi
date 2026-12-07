@@ -91,7 +91,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and no marker components yet. The root asks NativeShell for
+with NativeShell's image cache off and the dock's marker as its one native component. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -99,8 +99,30 @@ worker is dropped. Closing joins the log's writer, which only the backstop's qui
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
-`main` holds its lock, and empties it if the quit didn't. Every other role answers dormant
-(below), so nothing is bound or drawn on the Mac yet.
+`main` holds its lock, and empties it if the quit didn't.
+
+**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. `run_app`'s window is
+an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
+root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
+with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
+the first bind counts, and a refusal counts too. The window stays the surface's until the surface retires or the marker
+ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
+window:
+- **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
+  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
+  points. It sets that frame and orders the window front without activating it. The pump is told
+  `DockPlaced` when the geometry changes.
+- **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
+  UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
+  (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
+  pump sends one only after this Place's deadline, so the newer ask wins.
+- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
+- **Retire** forgets the binding, then hides.
+
+NativeShell sets a window's frame only when it opens the window and on an explicit window request,
+so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
+follows a Space switch and sits over a full-screen app. A display change doesn't place the dock again yet. Capture exclusion
+still answers `Failed`, and every other role answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -181,7 +203,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. Their `REPORT` wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+runs. `Surfaces` has its own marker, `DormantSurfaces`, which only `Unsupported` carries, since the
+Mac binds the dock's window. A dormant `REPORT` wires none of those roles, so the pump fails the
+keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
