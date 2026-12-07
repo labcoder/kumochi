@@ -348,7 +348,8 @@ pub(crate) trait Panels {
     /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
     fn confirm_field(opening: u64) -> bool;
 
-    /// Where the foreground went while `opening` is lost; `None` once it isn't served.
+    /// Where the foreground went while `opening` is lost; `None` once it isn't served. A window
+    /// of Kumochi's own process, such as the quit question or the pop-out, is never `Elsewhere`.
     fn depart(opening: u64) -> Option<Location>;
 
     /// Stops serving the hide's opening, first handing the keyboard back for a `restore`: `true`

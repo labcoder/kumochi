@@ -1143,8 +1143,9 @@ marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed
-departure to another app closes without restoring. An activation change within Kumochi or an
-input-method interaction is not by itself evidence of departure. Escape considers owned runs,
+departure to another app closes without restoring. An activation change within Kumochi (any
+window of its own process, such as the quit question or the pop-out) or an input-method
+interaction is not by itself evidence of departure. Escape considers owned runs,
 not passive task status; this shell does not start or cancel tasks.
 
 ## Capture exclusion
