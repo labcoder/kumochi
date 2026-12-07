@@ -72,6 +72,9 @@ pub enum Shape {
         width: f32,
         /// Whether it is painted dashed.
         dashed: bool,
+        /// Painted as the brain paints a hold's pointer path, a capsule per pair of points:
+        /// round joins and ends, and two points at one place paint a disc.
+        round: bool,
     },
     /// A label, rastered from its text.
     Text {

@@ -10,15 +10,15 @@ use lyon::{
     path::{ControlPointId, EndpointId, IdEvent, PositionStore},
     tessellation::{
         FillGeometryBuilder, FillTessellator, FillVertex, GeometryBuilder, GeometryBuilderError,
-        StrokeGeometryBuilder, StrokeOptions, StrokeTessellator, StrokeVertex, TessellationResult,
-        VertexId, VertexSource,
+        LineCap, LineJoin, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator, StrokeVertex,
+        TessellationResult, VertexId, VertexSource,
     },
 };
 
 use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
 use crate::limits::{
-    INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT, STROKE_CAP,
-    STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
+    INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
+    ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
@@ -289,11 +289,33 @@ impl Mesh {
                 color,
                 width,
                 dashed,
+                round,
             } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
+                if round && (points.len() > ROUND_POINTS || width > ROUND_WIDTH) {
+                    return Err(Failure::Build);
+                }
                 let line = Polyline { points, closed };
+                let (join, cap) = if round {
+                    (LineJoin::Round, LineCap::Round)
+                } else {
+                    (STROKE_JOIN, STROKE_CAP)
+                };
+                // shortcut: a reveal's moving end bends through a join's miter, not main's butt
+                // cut (render.md); emit our own joins when that difference has to go.
+                let options = StrokeOptions::default()
+                    .with_line_width(width)
+                    .with_line_join(join)
+                    .with_line_cap(cap)
+                    .with_miter_limit(MITER_LIMIT)
+                    .with_tolerance(TOLERANCE);
                 let Some((mut walk, turn)) = Walk::new(line, width) else {
-                    return Ok(());
+                    // The brain paints each pair: two points lyon merges still paint a disc.
+                    return if round && points.len() > 1 {
+                        self.disc(line, &options, color)
+                    } else {
+                        Ok(())
+                    };
                 };
                 let piece = Piece {
                     color,
@@ -302,14 +324,6 @@ impl Mesh {
                     length: narrow(walk.total),
                     retrace: false,
                 };
-                // shortcut: a reveal's moving end bends through a join's miter, not main's butt
-                // cut (render.md); emit our own joins when that difference has to go.
-                let options = StrokeOptions::default()
-                    .with_line_width(width)
-                    .with_line_join(STROKE_JOIN)
-                    .with_line_cap(STROKE_CAP)
-                    .with_miter_limit(MITER_LIMIT)
-                    .with_tolerance(TOLERANCE);
                 let ends = index(points.len())?;
                 let out = self.piece(piece)?;
                 self.stroke(walk.events(0..ends), line, &options, out, &mut walk)?;
@@ -341,6 +355,41 @@ impl Mesh {
         walk: &mut Walk<'_>,
     ) -> Result<(), Failure> {
         let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, Some(walk));
+        let result = self
+            .stroke
+            .tessellate_with_ids(events, &line, None, options, &mut sink);
+        finished(&result, &sink)
+    }
+
+    /// A round line whose points all merge into its first: lyon caps the empty segment it
+    /// leaves round on every side, drawn whole.
+    fn disc(
+        &mut self,
+        line: Polyline<'_>,
+        options: &StrokeOptions,
+        color: Color,
+    ) -> Result<(), Failure> {
+        let piece = self.piece(Piece {
+            color,
+            dashed: false,
+            revealed: false,
+            length: 0.0,
+            retrace: false,
+        })?;
+        let last = EndpointId(index(line.points.len())?.saturating_sub(1));
+        let events = [
+            IdEvent::Begin { at: EndpointId(0) },
+            IdEvent::Line {
+                from: EndpointId(0),
+                to: last,
+            },
+            IdEvent::End {
+                last,
+                first: EndpointId(0),
+                close: false,
+            },
+        ];
+        let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
         let result = self
             .stroke
             .tessellate_with_ids(events, &line, None, options, &mut sink);

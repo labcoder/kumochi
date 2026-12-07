@@ -28,6 +28,7 @@ mod painter;
 mod profile;
 #[cfg(windows)]
 mod raster;
+mod round;
 #[cfg(windows)]
 mod shape;
 mod show;

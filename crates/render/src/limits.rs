@@ -118,6 +118,25 @@ pub const MESH_VERTICES: usize =
 /// A band takes two per outline edge.
 pub const MESH_INDICES: usize = 3
     * (6 * MAX_GLOBAL_PATH_SEGMENTS + 2 * MAX_GLOBAL_FILL_VERTICES + 2 * MAX_GLOBAL_OUTLINE_POINTS);
+/// A round line's most points: the shell's pointer line keeps 2,048.
+pub const ROUND_POINTS: usize = 2_048;
+/// A round line's widest stroke: the brain's 5-pixel line on its 1,280-pixel picture, fitted
+/// to an 8K display's 7,680 pixels.
+pub const ROUND_WIDTH: f32 = 30.0;
+/// Vertices a round line within [`ROUND_POINTS`] and [`ROUND_WIDTH`] emits at most. lyon
+/// flattens an arc of radius 15 at [`TOLERANCE`] in steps of 2 acos(14.9 / 15) ≈ 0.231 and
+/// rounds their count to a power of two: a join's half turn at most 16 pieces, 15 vertices
+/// between its ends, and a cap's quarter turn 8, 7 between. A join adds its four base vertices
+/// and 15, an end its two, a middle one and 14, and two points at one place two ends: 19 per
+/// point holds them all.
+pub const ROUND_VERTICES: usize = 19 * ROUND_POINTS;
+/// Indices: an edge's two triangles, a join's two and 16 arc pieces, an end's middle triangle
+/// and 16 arc pieces: 20 triangles per point.
+pub const ROUND_INDICES: usize = 3 * 20 * ROUND_POINTS;
+const _: () = assert!(
+    ROUND_VERTICES <= MESH_VERTICES && ROUND_INDICES <= MESH_INDICES,
+    "the longest, widest round line fits an empty mesh"
+);
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment.

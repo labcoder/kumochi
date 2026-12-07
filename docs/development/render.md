@@ -69,6 +69,11 @@ The mesh is built with lyon, the tessellator main's painter uses, at the shell's
 (`=1.0.19`), so fills and strokes match main's: polygons and rect bodies fill nonzero through
 the scene's `tessellate_fill`, the fill its charge counts (see below), and
 lines stroke with lyon's default joins, ends, miter limit and tolerance (`src/limits.rs`). A
+`round` line is painted as the brain paints a hold's pointer path, a capsule per pair of
+points: round joins and ends, a disc where its points all merge, and nothing for one point.
+It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixel line fitted
+to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
+refused. Its white edge and pink core are two lines, the edge first. A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
