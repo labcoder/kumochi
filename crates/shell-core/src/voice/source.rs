@@ -89,6 +89,7 @@ pub async fn forward(pcm: Receiver<MicPcm>, route: Forward) -> u32 {
                 count += 1;
                 continue;
             }
+            heard.0.clear();
             gate.cancel(gesture);
             link.clear_input(gesture);
         } else {

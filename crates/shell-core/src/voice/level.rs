@@ -5,8 +5,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::presence::kumo::Mood;
-
 #[cfg(test)]
 #[path = "level_tests.rs"]
 mod tests;
@@ -41,6 +39,12 @@ impl VoiceLevel {
         self.store(level(rms_f32(out)));
     }
 
+    /// [`Self::hear`] for another crate's tests, which stand in for the forwarder.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hear_for_tests(&self, samples: &[i16]) {
+        self.hear(samples);
+    }
+
     /// Nothing is heard or played any more.
     pub(crate) fn clear(&self) {
         self.store(0.0);
@@ -54,16 +58,6 @@ impl VoiceLevel {
 impl fmt::Debug for VoiceLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("VoiceLevel").field(&self.read()).finish()
-    }
-}
-
-/// The level Kumo follows in `mood`: what it hears while listening, what it plays while
-/// speaking, and nothing otherwise.
-pub fn following(mood: Mood, heard: &VoiceLevel, spoken: &VoiceLevel) -> f32 {
-    match mood {
-        Mood::Listening => heard.read(),
-        Mood::Speaking => spoken.read(),
-        _ => 0.0,
     }
 }
 

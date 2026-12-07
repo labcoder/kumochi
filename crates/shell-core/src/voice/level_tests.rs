@@ -1,7 +1,6 @@
 //! The level's mapping: RMS, decibels onto 0 to 1, and what a slot reads.
 
-use super::{VoiceLevel, following, level, rms_f32, rms_i16};
-use crate::presence::kumo::Mood;
+use super::{VoiceLevel, level, rms_f32, rms_i16};
 
 fn close(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() <= 1e-5
@@ -53,24 +52,53 @@ fn full_scale_reads_1_and_nan_reads_0_until_cleared() {
     assert_eq!(reader.read().to_bits(), 0.0f32.to_bits(), "cleared");
 }
 
+/// Chunks timed at each size, after as many unrecorded warm-up chunks.
+const CHUNKS: usize = 200_000;
+
+/// The audio side's cost per chunk, in nanoseconds. Each call is new, so its whole time is the
+/// change's: `hear` at a 48 kHz chunk and at the largest the wire allows (192 kHz).
 #[test]
-fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
-    let (heard, spoken) = (VoiceLevel::default(), VoiceLevel::default());
-    heard.hear(&[i16::MIN; 960]);
-    // An RMS of 0.1 is -20 dBFS.
-    spoken.play(&[0.1; 960]);
-    assert_eq!(
-        following(Mood::Listening, &heard, &spoken).to_bits(),
-        1.0f32.to_bits(),
-        "listening"
-    );
-    let speaking = following(Mood::Speaking, &heard, &spoken);
-    assert!(close(speaking, 0.75), "{speaking}");
-    for mood in [Mood::Ready, Mood::Thinking, Mood::Working, Mood::Offline] {
-        assert_eq!(
-            following(mood, &heard, &spoken).to_bits(),
-            0.0f32.to_bits(),
-            "{mood:?}"
-        );
+#[ignore = "a release measurement of the audio side's level, run by cargo xtask bench voice"]
+fn the_voice_level_per_chunk() {
+    use std::hint::black_box;
+    use std::time::{Duration, Instant};
+
+    let p = |walls: &mut [Duration]| {
+        walls.sort_unstable();
+        [50, 99].map(|q| walls[(walls.len() - 1) * q / 100].as_nanos())
+    };
+    let mut walls = Vec::with_capacity(CHUNKS);
+    for _ in 0..CHUNKS {
+        let started = Instant::now();
+        black_box(started);
+        walls.push(started.elapsed());
+    }
+    let [p50, p99] = p(&mut walls);
+    eprintln!("voice timer chunks={CHUNKS} p50_ns={p50} p99_ns={p99}");
+    let slot = VoiceLevel::default();
+    for samples in [960u16, 3_840] {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "a sine of amplitude 12000 stays inside i16"
+        )]
+        let chunk: Vec<i16> = (0..samples)
+            .map(|k| (12_000.0 * (f32::from(k % 48) * std::f32::consts::TAU / 48.0).sin()) as i16)
+            .collect();
+        for counted in [false, true] {
+            walls.clear();
+            for _ in 0..CHUNKS {
+                let started = Instant::now();
+                slot.hear(black_box(&chunk));
+                walls.push(started.elapsed());
+            }
+            if counted {
+                let [p50, p99] = p(&mut walls);
+                eprintln!(
+                    "voice hear samples={samples} chunks={CHUNKS} p50_ns={p50} p99_ns={p99} level={}",
+                    black_box(slot.read())
+                );
+            }
+        }
     }
 }

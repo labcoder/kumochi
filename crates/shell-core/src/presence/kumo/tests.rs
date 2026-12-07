@@ -343,3 +343,29 @@ fn a_ready_blink_sleeps_between_bursts_and_reduced_motion_disarms_it() {
         Wake::None
     );
 }
+
+#[test]
+fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
+    use crate::voice::level::VoiceLevel;
+
+    let (heard, spoken) = (VoiceLevel::default(), VoiceLevel::default());
+    heard.hear_for_tests(&[i16::MIN; 960]);
+    // Ten of 250 samples at half scale: a mean square of 0.01, so -20 dBFS.
+    let mut quieter = [0; 250];
+    quieter[..10].fill(16_384);
+    spoken.hear_for_tests(&quieter);
+    assert_eq!(
+        voice_level(Mood::Listening, &heard, &spoken).to_bits(),
+        1.0f32.to_bits(),
+        "listening"
+    );
+    let speaking = voice_level(Mood::Speaking, &heard, &spoken);
+    assert!((speaking - 0.75).abs() <= 1e-6, "{speaking}");
+    for mood in [Mood::Ready, Mood::Thinking, Mood::Working, Mood::Offline] {
+        assert_eq!(
+            voice_level(mood, &heard, &spoken).to_bits(),
+            0.0f32.to_bits(),
+            "{mood:?}"
+        );
+    }
+}

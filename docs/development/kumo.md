@@ -348,7 +348,7 @@ further with the voice and keeps their centres on one baseline.
 In GPUI, Kumo is still unless something engages it. `engage` (hover, listening or speaking beginning)
 starts one blink, and `disengage` cuts a blink under way. Listening and speaking move
 continuously while they last: the body breathes and squashes with the voice level, the light
-orbits, and blinks recur on a seeded schedule. The level is `voice::level::following` of the
+orbits, and blinks recur on a seeded schedule. The level is `presence::kumo::voice_level` of the
 mood `set_mood` last gave: the pending hold's `VoiceLevel` while listening, Kumo's own voice while
 speaking (0 until the speaker writes one), and 0 otherwise. Each shaded frame reads it once, so it
 asks for no frame of its own. Idle and thinking hold their pose. There's no
