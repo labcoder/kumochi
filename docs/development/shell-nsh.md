@@ -340,7 +340,7 @@ Code names a token and never writes a raw colour, length or timing:
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
 `ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
-Settings is drawn as Paper lays it out, from four more:
+Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
   control on the right, and a `border` divider below.
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
@@ -1380,7 +1380,8 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The selected tab keeps its `accent` pill when focus moves into the body; an outer ring
+The selected tab keeps its `accent` pill and `foreground` label (the others are muted) when focus
+moves into the body; an outer ring
 marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel

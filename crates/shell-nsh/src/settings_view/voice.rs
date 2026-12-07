@@ -286,7 +286,7 @@ fn microphone(
                 move |place| {
                     press(VoicePress::Microphone {
                         revision,
-                        item: place.checked_sub(1),
+                        item: microphone_item(place),
                     });
                 },
             )
@@ -317,6 +317,11 @@ fn microphone_place<T: PartialEq>(selected: Option<&T>, devices: &[T]) -> Option
             .position(|device| device == id)
             .map(|i| i + 1),
     }
+}
+
+/// The device a place in the microphone dropdown names: none for the system default.
+fn microphone_item(place: usize) -> Option<usize> {
+    place.checked_sub(1)
 }
 
 fn local(text: Text) -> String {
@@ -478,7 +483,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
 
 #[cfg(test)]
 mod tests {
-    use super::microphone_place;
+    use super::{microphone_item, microphone_place};
 
     #[test]
     fn the_saved_microphone_sits_after_the_system_default() {
@@ -490,5 +495,15 @@ mod tests {
             Some(2)
         );
         assert_eq!(microphone_place(Some(&"gone".to_owned()), &devices), None);
+    }
+
+    #[test]
+    fn choosing_a_place_names_the_device_it_shows() {
+        let devices = ["usb".to_owned(), "headset".to_owned()];
+        assert_eq!(microphone_item(0), None);
+        for (i, id) in devices.iter().enumerate() {
+            let place = microphone_place(Some(id), &devices).expect("a connected device");
+            assert_eq!(microphone_item(place), Some(i));
+        }
     }
 }

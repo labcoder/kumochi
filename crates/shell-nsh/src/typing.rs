@@ -148,7 +148,13 @@ pub(crate) fn header(
                                     .text_size(px(14.0))
                                     .line_height(px(20.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(|| theme().foreground),
+                                    .text_color(move || {
+                                        if selected() {
+                                            theme().foreground
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    }),
                             )
                             .child(when(marked, attention_dot)),
                     ),
@@ -596,9 +602,11 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_tab_is_marked_by_its_accent_pill_and_no_label_is_underlined() {
-        /// Day's `accent`, the look a fresh core draws.
+    fn the_selected_tab_is_marked_by_its_label_and_accent_pill_not_an_underline() {
+        /// Day's `accent`, `foreground` and `muted-foreground`, the look a fresh core draws.
         const DAY_ACCENT: u32 = 0x1B1A_2B1A;
+        const DAY_INK: u32 = 0x1B1A_2BFF;
+        const DAY_MUTED: u32 = 0x5553_6BFF;
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(60.0)),
@@ -612,6 +620,7 @@ mod tests {
             .filter_map(|item| match item {
                 MountItem::Text { text, .. } if !text.text.is_empty() => Some((
                     text.text.as_str(),
+                    text.spans[0].style.color.0,
                     text.spans
                         .iter()
                         .any(|span| span.style.decoration.underline),
@@ -621,7 +630,11 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            [("Chat", false), ("Tasks", false), ("Settings", false)]
+            [
+                ("Chat", DAY_MUTED, false),
+                ("Tasks", DAY_MUTED, false),
+                ("Settings", DAY_INK, false)
+            ]
         );
         let accent = batch
             .items

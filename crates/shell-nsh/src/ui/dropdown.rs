@@ -2,7 +2,9 @@
 //! as Paper draws it. Items are named by their place in the list.
 
 use nsh_base::{SelectElement, SelectItem, SelectValue, select, theme};
-use nsh_core::element::{Interactive, ParentElement, SharedString, Styled, px, text, view};
+use nsh_core::element::{
+    Accessible, Interactive, ParentElement, SharedString, Styled, px, text, view,
+};
 
 use super::control::focus_ring;
 use super::theme::{Size, length};
@@ -22,7 +24,7 @@ pub(crate) fn dropdown(
         .map(|(place, title)| SelectItem::new(place.to_string(), title.clone()))
         .collect();
     let (value, shown) = (chosen.clone(), chosen);
-    let dim = disabled.clone();
+    let (dim, dim_edge) = (disabled.clone(), disabled.clone());
     let ink = move || {
         if dim() {
             theme().muted_foreground
@@ -51,10 +53,17 @@ pub(crate) fn dropdown(
                 .px(px(12.0))
                 .flex_row()
                 .items_center()
+                .justify_between()
                 .gap(px(12.0))
                 .rounded(|| px(length(Size::RadiusSm, 8.0)))
                 .border_1()
-                .border_color(|| theme().input)
+                .border_color(move || {
+                    if dim_edge() {
+                        theme().border
+                    } else {
+                        theme().input
+                    }
+                })
                 .focus_visible(focus_ring)
                 .child(
                     text(move || {
@@ -66,6 +75,7 @@ pub(crate) fn dropdown(
                 )
                 .child(
                     text("▾")
+                        .accessibility_elements_hidden(true)
                         .text_size(px(10.0))
                         .text_color(|| theme().muted_foreground),
                 ),
