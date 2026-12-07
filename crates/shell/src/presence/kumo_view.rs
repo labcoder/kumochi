@@ -20,6 +20,7 @@ use super::pull_picture::{PullArt, PullPicture, Rows, largest_area};
 use super::pulling::Pulling;
 use super::{Presence, diagnostics};
 use crate::presenter::overlay_input::DragLease;
+use kumochi_shell_core::voice::level::{VoiceLevel, following};
 pub(super) use pull::{LeaseReturned, PullChanged, PullSite, bridge};
 
 /// Kumo's size in the peek, in logical pixels.
@@ -35,6 +36,12 @@ pub(super) struct KumoView {
     renderer: Option<Arc<Renderer>>,
     bake: Option<Task<()>>,
     animator: Animator,
+    /// The mood last set, which picks the level the face follows.
+    mood: Mood,
+    /// The pending hold's level while it listens.
+    heard: VoiceLevel,
+    /// Kumo's own voice: nothing plays into it yet.
+    spoken: VoiceLevel,
     image: Option<Arc<RenderImage>>,
     /// The image the last frame replaced, dropped from GPUI's atlas a frame later.
     retired: Option<Arc<RenderImage>>,
@@ -83,6 +90,9 @@ impl KumoView {
             renderer: None,
             bake: None,
             animator: Animator::new(Mood::Ready, 1),
+            mood: Mood::Ready,
+            heard: VoiceLevel::default(),
+            spoken: VoiceLevel::default(),
             image: None,
             retired: None,
             shown: false,
@@ -182,10 +192,19 @@ impl KumoView {
         self.pull_event(super::drag::Event::SourceClosed, cx);
     }
 
-    /// Listening began or ended, under the motion policy read at that edge.
-    pub(super) fn set_mood(&mut self, mood: Mood, motion: Motion, cx: &mut Context<'_, Self>) {
+    /// Listening began or ended, under the motion policy read at that edge, with the level of
+    /// the hold it heard.
+    pub(super) fn set_mood(
+        &mut self,
+        mood: Mood,
+        motion: Motion,
+        heard: VoiceLevel,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.animator.set_motion(motion);
         self.animator.set_mood(mood);
+        self.mood = mood;
+        self.heard = heard;
         if self.wants_frame() {
             cx.emit(WantsFrames);
         }
@@ -228,7 +247,8 @@ impl KumoView {
         if self.shades()
             && let Some(renderer) = self.renderer.clone()
         {
-            let frame = self.animator.tick(dt, 0.0);
+            let level = following(self.mood, &self.heard, &self.spoken);
+            let frame = self.animator.tick(dt, level);
             if super::launch::RECORDER {
                 self.reshades += 1;
                 self.unchanged += u64::from(self.last == Some(frame));
@@ -391,7 +411,7 @@ mod tests {
         AppContext as _, Context, Entity, IntoElement, Render, Window, WindowOptions, div,
     };
 
-    use super::{KumoView, Mood, Motion};
+    use super::{KumoView, Mood, Motion, VoiceLevel};
 
     /// The still pose is `SIZE` at the scale it's baked for, clear at the corner and solid at
     /// the centre.
@@ -559,13 +579,13 @@ mod tests {
         );
         assert_eq!(shaded(cx, &view), opened + 1);
         let before = shaded(cx, &view);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, cx));
+        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx));
         assert_eq!(settle(cx, &view), 1, "Listening shows one still pose");
         assert_eq!(shaded(cx, &view), before + 1);
         cx.update(|cx| cx.set_reduce_motion(false));
         let motion = cx.update(super::motion);
         assert_eq!(motion, Motion::Full);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, cx));
+        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx));
         assert_eq!(
             step_up_to(cx, &view, 10),
             10,
@@ -573,7 +593,7 @@ mod tests {
         );
         cx.update(|cx| cx.set_reduce_motion(true));
         let motion = cx.update(super::motion);
-        view.update(cx, |view, cx| view.set_mood(Mood::Ready, motion, cx));
+        view.update(cx, |view, cx| view.set_mood(Mood::Ready, motion, VoiceLevel::default(), cx));
         assert_eq!(
             settle(cx, &view),
             1,

@@ -76,8 +76,9 @@ The parent sends that count and source receipt over control, with PCM on data;
 neither cross-pipe order is assumed. shell-core's `voice::source::forward` sends the PCM, and the
 hold owner's `source` decides what the receipt means (voice.md). Each pending `voice::Hold` owns a
 `voice::level::VoiceLevel`, its microphone's latest loudness for Kumo to follow: one relaxed atomic,
-0 to 1 linear in dB from -50 to -10 dBFS RMS, stored once per chunk and read once per frame. Nothing
-writes it yet. Cancel/reset, session loss, permission/device
+0 to 1 linear in dB from -50 to -10 dBFS RMS, read once per frame. `forward` stores it once per chunk
+the hold still owns, before the send, never from a zeroized one, and clears it however it ends, a
+drop included. Cancel/reset, session loss, permission/device
 loss, deadline, format failure and overflow use discard, not KeyUp submission.
 The transport reserves one stop slot before recognition and retains real completion until
 the Brain accepts it. A late completion uses the current outbox rather than its ended

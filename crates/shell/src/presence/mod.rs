@@ -386,8 +386,16 @@ impl Presence {
                 ..Facts::READY
             }
             .mood(Instant::now());
+            let heard = self
+                .voice
+                .state
+                .pending
+                .as_ref()
+                .filter(|_| listening)
+                .map(|hold| hold.level().clone())
+                .unwrap_or_default();
             self.kumo
-                .update(cx, |kumo, cx| kumo.set_mood(mood, motion, cx));
+                .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, cx));
         }
         let notice = self
             .settings

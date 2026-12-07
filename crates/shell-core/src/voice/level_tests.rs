@@ -1,6 +1,7 @@
 //! The level's mapping: RMS, decibels onto 0 to 1, and what a slot reads.
 
-use super::{VoiceLevel, level, rms_f32, rms_i16};
+use super::{VoiceLevel, following, level, rms_f32, rms_i16};
+use crate::presence::kumo::Mood;
 
 fn close(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() <= 1e-5
@@ -50,4 +51,18 @@ fn full_scale_reads_1_and_nan_reads_0_until_cleared() {
     slot.hear(&[i16::MAX; 960]);
     slot.clear();
     assert_eq!(reader.read().to_bits(), 0.0f32.to_bits(), "cleared");
+}
+
+#[test]
+fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
+    let (heard, spoken) = (VoiceLevel::default(), VoiceLevel::default());
+    heard.hear(&[i16::MIN; 960]);
+    // An RMS of 0.1 is -20 dBFS.
+    spoken.play(&[0.1; 960]);
+    assert_eq!(following(Mood::Listening, &heard, &spoken).to_bits(), 1.0f32.to_bits());
+    let speaking = following(Mood::Speaking, &heard, &spoken);
+    assert!(close(speaking, 0.75), "{speaking}");
+    for mood in [Mood::Ready, Mood::Thinking, Mood::Working, Mood::Offline] {
+        assert_eq!(following(mood, &heard, &spoken).to_bits(), 0.0f32.to_bits(), "{mood:?}");
+    }
 }

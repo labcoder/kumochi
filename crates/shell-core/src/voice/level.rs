@@ -5,6 +5,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::presence::kumo::Mood;
+
 #[cfg(test)]
 #[path = "level_tests.rs"]
 mod tests;
@@ -31,6 +33,10 @@ impl VoiceLevel {
     }
 
     /// Stores the level of one output buffer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the speaker writes its level in a later change")
+    )]
     pub(crate) fn play(&self, out: &[f32]) {
         self.store(level(rms_f32(out)));
     }
@@ -48,6 +54,16 @@ impl VoiceLevel {
 impl fmt::Debug for VoiceLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("VoiceLevel").field(&self.read()).finish()
+    }
+}
+
+/// The level Kumo follows in `mood`: what it hears while listening, what it plays while
+/// speaking, and nothing otherwise.
+pub fn following(mood: Mood, heard: &VoiceLevel, spoken: &VoiceLevel) -> f32 {
+    match mood {
+        Mood::Listening => heard.read(),
+        Mood::Speaking => spoken.read(),
+        _ => 0.0,
     }
 }
 
