@@ -14,9 +14,6 @@ pub(super) mod native;
 #[cfg(windows)]
 #[path = "windows.rs"]
 pub(super) mod native;
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-#[path = "unix.rs"]
-pub(super) mod unix;
 
 pub(super) const ANCHOR: &str = "host.anchor";
 

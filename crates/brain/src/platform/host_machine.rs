@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sha2::{Digest as _, Sha256};
 
-#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+#[cfg(any(windows, target_os = "macos"))]
 #[cfg_attr(
     all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
