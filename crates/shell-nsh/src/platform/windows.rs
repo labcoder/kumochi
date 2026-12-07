@@ -749,10 +749,21 @@ async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
     .await;
 }
 
+/// The Windows backend's process edges.
+pub(crate) struct Windows;
+
+impl super::Host for Windows {
+    fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
+        start(launch)
+    }
+
+    fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
+        run(deadline, backstop)
+    }
+}
+
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
-pub(crate) fn start(
-    launch: Result<Launch, LaunchError>,
-) -> Result<(Launch, InstanceLock), ExitCode> {
+fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
     let (launch, lock) = startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })
@@ -805,7 +816,7 @@ pub(super) fn app_capabilities() -> Capabilities {
 }
 
 /// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
-pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
+fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     BACKSTOP
         .set(backstop)
         .expect("the app runs once in a process");

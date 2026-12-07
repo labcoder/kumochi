@@ -72,6 +72,8 @@ pub(crate) mod shell;
     )
 )]
 pub(crate) mod shortcut;
+#[cfg(not(windows))]
+mod unsupported;
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only the Windows app opens the app window")
@@ -81,8 +83,33 @@ pub(crate) mod welcome_view;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(not(windows))]
+pub(crate) use unsupported::Unsupported as Os;
 #[cfg(windows)]
-pub(crate) use windows::{run, start};
+pub(crate) use windows::Windows as Os;
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+use kumochi_shell_core::instance::InstanceLock;
+
+use crate::launch::{Launch, LaunchError};
+
+/// The process's edges, which each system's backend answers: `main` calls each once, in order.
+pub(crate) trait Host {
+    /// Admits the launch and takes the session lock, which `main` holds for the process's life,
+    /// before the backstop arms; an `Err` is the process's exit code.
+    fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode>;
+
+    /// Runs the app until it quits.
+    fn run(deadline: Option<Instant>, backstop: backstop::Backstop) -> ExitCode;
+}
+
+/// The text engine the platform's views lay out with, for headless tests.
+#[cfg(all(test, windows))]
+pub(crate) type TextEngine = nsh_platform_windows::DWriteTextEngine;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) type TextEngine = nsh_platform_macos::CoreTextEngine;
 
 /// The shared shortcut section for a mounted Settings or Welcome opening.
 #[cfg(windows)]
@@ -91,26 +118,44 @@ pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
     windows::shortcut::section().into_element()
 }
 
-/// Off Windows there is no `NativeShell` backend here yet: the brain's 69 for unsupported, before
-/// anything is admitted, opened or logged.
-#[cfg(not(windows))]
-pub(crate) fn start(
-    _launch: Result<crate::launch::Launch, crate::launch::LaunchError>,
-) -> Result<
-    (
-        crate::launch::Launch,
-        kumochi_shell_core::instance::InstanceLock,
-    ),
-    std::process::ExitCode,
-> {
-    Err(std::process::ExitCode::from(crate::UNSUPPORTED))
-}
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod tests {
+    use nsh_core::element::{
+        Component, IntoElement, NoEvent, ParentElement, Root, Scope, text, view,
+    };
+    use nsh_core::{Core, MountItem, Points, Size};
 
-/// Never reached off Windows, since [`start`] refuses first; it answers unsupported too.
-#[cfg(not(windows))]
-pub(crate) fn run(
-    _deadline: Option<std::time::Instant>,
-    _backstop: backstop::Backstop,
-) -> std::process::ExitCode {
-    std::process::ExitCode::from(crate::UNSUPPORTED)
+    struct Label;
+
+    impl Component for Label {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view().child(text(|| "Kumo".to_owned()))
+        }
+    }
+
+    #[test]
+    fn a_themed_view_lays_out_its_text_headless_with_the_platform_engine() {
+        let mut core = Core::new(
+            super::TextEngine::default(),
+            Size::new(Points(440.0), Points(500.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Label>(|| ()));
+        let mounted = core.commit().expect("mounted");
+        let laid_out: Vec<_> = mounted
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, content, .. } => Some((
+                    text.text.as_str(),
+                    content.size.width > Points(0.0) && content.size.height > Points(0.0),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(laid_out, [("Kumo", true)], "one text, measured");
+    }
 }
