@@ -109,7 +109,7 @@ their headless tests run on Windows and macOS with `platform::TextEngine`.
 
 ### Platform contract
 
-The root reaches the system only through `Os` and the traits in `platform/mod.rs`, each a set of
+The root reaches the system through `Os` and the traits in `platform/mod.rs`, each a set of
 static functions with no state of its own: each backend keeps its state in its own thread-locals.
 "UI" is the UI thread, reached with `run_on_main_thread` or `ask`; "engine" is the engine thread,
 where the root runs. Windows' `impl`s delegate to its modules; the remaining sibling calls are the
@@ -126,11 +126,11 @@ marker's registration, the dock view and the quit question, which move with the 
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's and the typing panel's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
-| | `microphones(natives, work)` | its own thread |
+| | `microphones(natives, work)` | engine, working on a thread of its own |
 
 What a backend reports from the UI thread, which writes no log, is a `Log`: the dock's cleanup
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
-type, named by an associated type, and the root writes it on the blocking pool. `Unsupported`
+type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content. `Unsupported`
 answers `Host`, `Keys` and `Panels`; the other traits have a Windows backend only until the root
 is shared.
 

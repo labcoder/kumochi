@@ -33,13 +33,14 @@ impl Host for Unsupported {
 }
 
 impl Keys for Unsupported {
-    /// Dropped: no keys are watched here, and the pump has already failed them.
+    /// Never reached: `start` refuses first.
     fn watch(_link: LinkHandle, _route: Sender<NativeEvent>) {}
 
-    /// Nothing to wire: no listener exists here.
+    /// Never reached: `start` refuses first.
     fn wire(_route: Sender<NativeEvent>) {}
 
-    /// Dropped, as Windows drops a route before its listener is wired.
+    /// Never reached: `start` refuses first. No lease becomes current here, so shortcut opens are
+    /// refused.
     fn route(_to: Route) {}
 
     /// Dropped, as Windows drops a press before its key listener is wired: none is wired here.

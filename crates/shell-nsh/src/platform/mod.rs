@@ -184,7 +184,8 @@ pub(crate) trait Keys {
     )]
     fn wire(route: Sender<NativeEvent>);
 
-    /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last.
+    /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last. It also
+    /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
     #[cfg_attr(
         not(windows),
         expect(dead_code, reason = "only the Windows root calls the backend yet")
@@ -209,6 +210,7 @@ pub(crate) trait Keys {
     expect(dead_code, reason = "only the Windows root calls the backend yet")
 )]
 pub(crate) trait Log: Send + 'static {
+    /// Writes fixed text with kinds and codes only, never content.
     fn log(self);
 }
 
