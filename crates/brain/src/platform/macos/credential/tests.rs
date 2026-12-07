@@ -9,7 +9,7 @@ const GROUP: &str = "TESTTEAM.io.example.kumochi-test";
 
 fn store() -> MacCredentialStore {
     MacCredentialStore {
-        items: Items::Private(GROUP.to_owned()),
+        group: GROUP.to_owned(),
     }
 }
 

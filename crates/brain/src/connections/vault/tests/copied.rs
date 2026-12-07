@@ -15,7 +15,7 @@ pub(super) fn ordinary(
     let lock = Arc::new(SessionLock::try_acquire(path)?);
     Vault::with_lock(
         store.clone(),
-        None,
+        crate::platform::credential::PasteStage::Shared,
         service,
         lock,
         authority::Missing::Refuse,
@@ -261,7 +261,13 @@ fn copied_v5_new_names_are_swept_only_under_the_writing_custody() {
         let authority =
             Authority::open_with_inline_custody(&lock, authority::Missing::Refuse, 1, file)
                 .unwrap();
-        Vault::with_authority(store.clone(), None, &service, lock, authority)
+        Vault::with_authority(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock,
+            authority,
+        )
     };
     let mut source = open_local(&path, 1);
     assert!(

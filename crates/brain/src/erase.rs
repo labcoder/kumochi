@@ -23,7 +23,7 @@ use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 use crate::config::Config;
 use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
-use crate::platform::credential::CredentialStore;
+use crate::platform::credential::{CredentialStore, PasteStage};
 use crate::platform::{self, SessionLock, Untrusted};
 
 /// Pending: the erase is owed. Proved: it's owed and its credentials are proved gone. One name
@@ -168,6 +168,7 @@ pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
     credentials: S,
+    stage: PasteStage,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<u32, Remaining> {
@@ -205,7 +206,7 @@ pub(crate) fn run<S: CredentialStore>(
     let others = owed
         .proved
         .or_else(
-            || match Vault::erase(credentials, service, Arc::clone(lock)) {
+            || match Vault::erase(credentials, stage, service, Arc::clone(lock)) {
                 Erased::Clean { others } => Some(others),
                 Erased::Remains => None,
             },

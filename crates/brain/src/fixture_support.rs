@@ -90,7 +90,7 @@ pub(crate) fn held_accounts_until(
             let _hold = &hold;
             Vault::with_lock(
                 store.clone(),
-                None,
+                crate::platform::credential::PasteStage::Shared,
                 "test-accounts",
                 Arc::clone(&profile),
                 crate::connections::authority::Missing::Create,
