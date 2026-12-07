@@ -117,7 +117,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
 use nsh_core::NodeId;
-use nsh_core::desktop::QuitRequestOptions;
+use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents};
 use nsh_core::element::{Owner, Root};
 
 pub(crate) use app::shortcut_section;
@@ -322,6 +322,9 @@ pub(crate) trait Panels {
     /// to ask again: inside a dock turn, or until the panel is identified, shown, passive and fits.
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped>;
 
+    /// The typing panel's window attributes for taking `pointer` input, merged over the shared ones.
+    fn panel_input(pointer: WindowPointerEvents) -> WindowAttributes;
+
     /// Whether the laid-out `node` sits inside the identified panel.
     fn lays_out_in_panel(node: NodeId) -> bool;
 
@@ -339,7 +342,8 @@ pub(crate) trait Panels {
 
     /// Stops serving the hide's opening, first handing the keyboard back for a `restore`: `true`
     /// once done, `false` for an opening not served. `None` to ask again: inside a dock turn, or
-    /// while the foreground is changing.
+    /// while the foreground is changing. A panel that never took the foreground may hand the
+    /// keyboard back only as it orders out.
     fn hide(ask: &TypingAsk) -> Option<bool>;
 
     /// Whether the identified panel is shown; `None` when no panel is identified.

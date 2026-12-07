@@ -59,7 +59,11 @@ pub(crate) enum StageError {
     IdentityMismatch,
     #[error("the credential store is unavailable")]
     #[cfg_attr(
-        all(not(windows), not(test)),
+        all(
+            not(windows),
+            not(test),
+            not(all(target_os = "macos", feature = "key-paste-acceptance"))
+        ),
         expect(
             dead_code,
             reason = "native store failures are Windows-only; fixtures can exercise them here"
@@ -85,7 +89,18 @@ pub(crate) fn write_key_stage(
     super::windows::WindowsKeyStageWriter.write(permit, key)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+pub(crate) fn write_key_stage(
+    permit: StagePermit,
+    key: PastedAnthropicKey,
+) -> Result<KeyStageId, StageError> {
+    if !super::clipboard::key_paste_admitted() {
+        return Err(StageError::Unsupported);
+    }
+    super::macos::key_stage::write(permit, key)
+}
+
+#[cfg(not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance"))))]
 pub(crate) fn write_key_stage(
     permit: StagePermit,
     key: PastedAnthropicKey,

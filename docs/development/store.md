@@ -270,6 +270,10 @@ snapshot, an indexed lookup reads each selected task's latest run by ID. Activit
 of the stored thread update, run start and real terminal time; the time written by crash recovery
 is excluded. A task falls asleep strictly after five days without real activity. Reading a page,
 renaming a task, or acknowledging Done does not change activity or the list's ordering keys.
+Each listed task also carries `last_line`: the first non-blank line within the first 800 bytes of
+its latest non-empty user or assistant text, trimmed and cut to 200 bytes at a character boundary.
+A latest reply of only spaces gives an empty line. The read seeks the `(thread, id)` event index. It's user content, so `ThreadRow`'s Debug leaves it out. Kumo's chat and the
+bar's row carry none. The Tasks tab's counts come from one aggregate over the same facts.
 
 Pages and the saved bar candidate use the same facts. The latest interruption or failure needs
 attention, as does a filing review with an offered approval on a Draft or Failed action. The filing

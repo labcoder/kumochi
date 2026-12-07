@@ -1960,6 +1960,7 @@ fn a_fresh_deferred_plain_esc_clears_the_drawing_after_entering_rename(cx: &mut 
                     updated_ms: 0,
                     choice: None,
                     task: None,
+                    last_line: String::new(),
                 }],
                 next: None,
             });

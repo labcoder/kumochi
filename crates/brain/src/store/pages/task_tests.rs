@@ -1,12 +1,13 @@
 use kumochi_protocol::message::{
-    FailReason, RunId, TaskFact, TaskRunOutcome, TaskState, ThreadId, ThreadTitle,
+    FailReason, RunId, TaskCounts, TaskFact, TaskRunOutcome, TaskState, ThreadId, ThreadTitle,
 };
 use rusqlite::params;
 
-use super::{TASK_ATTENTION_ROW, ThreadRow, bounded_id};
+use super::tests::task_rows;
+use super::{TASK_ATTENTION_ROW, ThreadRow, bounded_id, first_line};
 use crate::issues::Stage;
 use crate::store::actions_tests::{body, opened, title};
-use crate::store::{Interruption, RunEnd, Store, TitleSource, schema};
+use crate::store::{EventKind, Interruption, NewEvent, RunEnd, Store, TitleSource, schema};
 use crate::test_support::Scratch;
 
 fn candidate(store: &Store, now: i64) -> Option<ThreadRow> {
@@ -339,4 +340,123 @@ fn saved_attention_uses_two_activity_range_seeks_and_one_latest_run_lookup() {
             .any(|step| step.contains("SCAN ") || step.contains("TEMP B-TREE")),
         "{plan:?}"
     );
+}
+
+#[test]
+fn task_counts_split_live_tasks_at_the_quiet_boundary_and_name_the_next_to_fall_asleep() {
+    let scratch = Scratch::new("task-counts");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().unwrap();
+    let task = |n: u64| ThreadId(main.0 + n);
+    let stop = || RunEnd::Interrupted(Interruption::Stop);
+    for (thread, end, activity) in [
+        (main, stop(), 100),
+        (task(1), stop(), 100),
+        (task(2), RunEnd::Done, 101),
+        (task(3), stop(), 50),
+        (task(4), stop(), 100),
+    ] {
+        let run = RunId(thread.0);
+        let title = (thread != main).then_some("task");
+        store.begin_turn(thread, title, run, "work").unwrap();
+        store.end_run(thread, run, &[], end).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET updated_ms = ?2 WHERE id = ?1",
+                params![bounded_id(thread.0), activity],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE runs SET started_ms = ?2, ended_ms = ?2 WHERE id = ?1",
+                params![bounded_id(run.0), activity],
+            )
+            .unwrap();
+    }
+    store.begin_delete(task(4)).unwrap();
+    let counts = |needs_you, sleeping| TaskCounts {
+        needs_you,
+        sleeping,
+    };
+    let now = 100 + TaskFact::QUIET_MS;
+    assert_eq!(
+        store.task_counts_at(now).unwrap(),
+        (counts(1, 1), Some(now + 1))
+    );
+    assert_eq!(
+        store.task_counts_at(now + 1).unwrap(),
+        (counts(0, 2), Some(now + 2))
+    );
+    assert_eq!(store.task_counts_at(now + 2).unwrap(), (counts(0, 3), None));
+}
+
+#[test]
+fn first_line_skips_blank_lines_and_cuts_at_a_character_boundary() {
+    assert_eq!(first_line(b"\n \r\n\t  the ask  \nmore"), "the ask");
+    assert_eq!(first_line(b""), "");
+    assert_eq!(first_line(&[b'x'; 200]), "x".repeat(200));
+    assert_eq!(first_line(&[b'x'; 201]), "x".repeat(200));
+    assert_eq!(first_line(b" \n\t\r\n"), "");
+    let wide = format!("a{}", "\u{e9}".repeat(150));
+    assert_eq!(
+        first_line(wide.as_bytes()),
+        format!("a{}", "\u{e9}".repeat(99))
+    );
+    let spaced = format!("{} tail", "x".repeat(199));
+    assert_eq!(first_line(spaced.as_bytes()), "x".repeat(199));
+    assert_eq!(first_line(b"kept\xff\xfelost"), "kept");
+    assert_eq!(first_line(&"\u{e9}".as_bytes()[..1]), "");
+}
+
+#[test]
+fn a_listed_task_carries_the_first_line_of_its_last_message() {
+    let scratch = Scratch::new("task-last-line");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().unwrap();
+    let (task, quiet) = (ThreadId(main.0 + 1), ThreadId(main.0 + 2));
+    store.begin_turn(main, None, RunId(1), "chat").unwrap();
+    store
+        .begin_turn(task, Some("task"), RunId(2), "\n  first ask  \nmore")
+        .unwrap();
+    store
+        .begin_turn(quiet, Some("quiet"), RunId(3), "quiet ask")
+        .unwrap();
+    let lines = |store: &Store| {
+        task_rows(store, None, 0)
+            .into_iter()
+            .map(|row| (row.id, row.last_line))
+            .collect::<Vec<_>>()
+    };
+    let event = |kind, text| NewEvent {
+        kind,
+        text: Some(text),
+        body: None,
+    };
+    assert!(lines(&store).contains(&(task, "first ask".to_owned())));
+    let late = |blank| format!("{}abc", "\n".repeat(blank));
+    store.end_run(quiet, RunId(3), &[], RunEnd::Done).unwrap();
+    store.begin_turn(quiet, None, RunId(4), &late(799)).unwrap();
+    assert!(lines(&store).contains(&(quiet, "a".to_owned())));
+    store.end_run(quiet, RunId(4), &[], RunEnd::Done).unwrap();
+    store.begin_turn(quiet, None, RunId(5), &late(800)).unwrap();
+    assert!(lines(&store).contains(&(quiet, String::new())));
+    store
+        .end_run(
+            task,
+            RunId(2),
+            &[
+                event(EventKind::AssistantText, "\n\nThe answer\nsecond"),
+                event(EventKind::AssistantText, ""),
+                event(EventKind::Note, "a note"),
+            ],
+            RunEnd::Done,
+        )
+        .unwrap();
+    let lines = lines(&store);
+    assert!(lines.contains(&(task, "The answer".to_owned())));
+    assert!(lines.contains(&(quiet, String::new())));
+    assert!(lines.contains(&(main, String::new())));
+    assert_eq!(lines.len(), 3);
 }

@@ -16,6 +16,8 @@ mod escape;
 )]
 mod exclusion;
 mod gesture;
+#[cfg(test)]
+mod hold_refusal_tests;
 mod ink;
 mod issue_review;
 #[cfg(test)]

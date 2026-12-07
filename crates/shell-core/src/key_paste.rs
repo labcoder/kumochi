@@ -12,7 +12,9 @@ use kumochi_protocol::message::{
 #[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
-use crate::platform::clipboard::{ClipboardRefusal, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES};
+use crate::platform::clipboard::{
+    ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES,
+};
 use crate::platform::credential::{PastedAnthropicKey, StageError, StagePermit, write_key_stage};
 
 const PASTE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,6 +38,29 @@ impl ClipboardAttempt {
 
     pub fn is_current(&self) -> bool {
         self.live.strong_count() != 0
+    }
+
+    /// Runs the read captured at the paste action, off the UI thread. A stale or expired attempt
+    /// never reads.
+    pub fn read(
+        self,
+        read: Result<KeyClipboardRead, ClipboardRefusal>,
+    ) -> (Attempt, KeyClipboardResult) {
+        self.read_at(Instant::now(), |deadline, is_current| {
+            read.and_then(|read| read.read(deadline, is_current))
+        })
+    }
+
+    fn read_at(
+        self,
+        now: Instant,
+        read: impl FnOnce(Instant, &dyn Fn() -> bool) -> KeyClipboardResult,
+    ) -> (Attempt, KeyClipboardResult) {
+        let at = self.at;
+        if !self.is_current() || now >= at.deadline {
+            return (at, Err(ClipboardRefusal::Unavailable));
+        }
+        (at, read(at.deadline, &|| self.is_current()))
     }
 }
 
@@ -240,6 +265,11 @@ impl KeyPaste {
     }
     pub fn saving(&self) -> bool {
         self.stage.attempt().is_some()
+    }
+
+    /// The paste in flight, whose deadline [`Self::expire`] holds.
+    pub fn attempt(&self) -> Option<Attempt> {
+        self.stage.attempt()
     }
 
     pub fn can_paste(&self) -> bool {

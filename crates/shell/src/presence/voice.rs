@@ -13,7 +13,8 @@ use kumochi_shell_core::link::InputCancel;
 use kumochi_shell_core::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::{
-    self, Cancel, Discard, ReceiptStep, Release, RunStep, Source, State, StatusStep, VoiceOnly,
+    self, Cancel, Discard, FailureReason, FailureStage, ReceiptStep, Release, RunStep, Source,
+    State, StatusStep, VoiceOnly,
 };
 
 use super::gesture::ReleaseInput;
@@ -37,39 +38,6 @@ pub(super) use inhibit::{Gates, HoldBack, Offer};
 
 #[cfg(test)]
 mod recovery_tests;
-
-#[derive(Debug)]
-enum FailureStage {
-    Input,
-    Inhibit,
-    Admission,
-    CaptureStart,
-    CaptureReceipt,
-    Release,
-    Run,
-    Brain,
-    Notice,
-}
-
-#[derive(Debug)]
-enum FailureReason {
-    GestureUnavailable,
-    DismissPanels,
-    CancelDrain,
-    RecognitionSend,
-    FenceSend,
-    PacketCountMismatch,
-    RunBeforeStop,
-    NoSession,
-    NoInhibit,
-    RunningRejected,
-    WarmSend,
-    StopSend,
-    ReleaseSend,
-    StaleReceipt,
-    CaptureClockUnavailable,
-    ScreenReleaseSend,
-}
 
 #[cfg(test)]
 use crate::platform::microphone::{Finalization, MicOwner};
@@ -107,6 +75,8 @@ pub(super) struct Voice {
     pub(super) gates: Gates,
     /// The hold or question waiting on the speech it stopped.
     pub(super) barge: Option<barge_in::Waiting>,
+    /// The dispatcher's wake at the gates' next deadline.
+    wake: Option<gpui_kit::Task<()>>,
     #[cfg(test)]
     pub(super) start: Option<Start>,
     /// Runs as Listening is published, before the source's copies open.
@@ -1061,7 +1031,11 @@ impl Presence {
             StatusStep::Admit => {
                 #[cfg(any(test, feature = "gate-recorder"))]
                 super::diagnostics::record(cx, format_args!("hold admitted"));
-                if self.voice.gates.admit(gesture, cx.background_executor()) {
+                if self
+                    .voice
+                    .gates
+                    .admit(gesture, cx.background_executor().now())
+                {
                     self.dispatch(cx);
                 }
             }

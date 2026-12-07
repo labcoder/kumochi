@@ -28,6 +28,7 @@ fn row(thread: ThreadId, run: u64, state: TaskState, outcome: TaskRunOutcome) ->
             last_activity_ms: AT,
             state,
         }),
+        last_line: String::new(),
     }
 }
 
@@ -575,4 +576,36 @@ fn task_titles_are_never_diagnostic_content() {
         assert!(!formatted.contains("PRIVATE-TASK-918"));
         assert!(!formatted.contains(&bytes));
     }
+}
+
+#[test]
+fn counts_follow_only_the_current_pair_and_clear_when_it_ends() {
+    let mut attention = Attention::default();
+    let at = Instant::now();
+    let counts = |generation, needs_you| LinkEvent::TaskCounts {
+        generation,
+        counts: TaskCounts {
+            needs_you,
+            sleeping: 2,
+        },
+    };
+    let read = |needs_you| {
+        Some(TaskCounts {
+            needs_you,
+            sleeping: 2,
+        })
+    };
+    pair(&mut attention, 1, at);
+    assert_eq!(attention.counts(), None);
+    attention.apply(&counts(1, 3), || panic!("counts read no clock"));
+    assert_eq!(attention.counts(), read(3));
+    attention.apply(&counts(0, 5), || panic!("counts read no clock"));
+    assert_eq!(attention.counts(), read(3));
+    pair(&mut attention, 2, at);
+    assert_eq!(attention.counts(), None);
+    attention.apply(&counts(2, 4), || panic!("counts read no clock"));
+    attention.disconnected();
+    assert_eq!(attention.counts(), None);
+    attention.apply(&counts(2, 4), || panic!("counts read no clock"));
+    assert_eq!(attention.counts(), None);
 }

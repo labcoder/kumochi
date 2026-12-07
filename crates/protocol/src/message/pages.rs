@@ -85,6 +85,21 @@ pub struct ThreadRow {
     pub choice: Option<ModelChoice>,
     /// Saved task facts as of this page read; absent for Kumo’s chat.
     pub task: Option<TaskFact>,
+    /// User content: the first line of a listed task's last message, at most
+    /// [`MAX_LAST_LINE_BYTES`]. Empty for Kumo's chat, a task with no message, and the bar's notice.
+    pub last_line: String,
+}
+
+/// The most bytes of [`ThreadRow::last_line`].
+pub const MAX_LAST_LINE_BYTES: usize = 200;
+
+/// How many awake tasks need you and how many sleep, over every live task.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCounts {
+    /// Awake tasks whose saved state is Needs you.
+    pub needs_you: u32,
+    /// Tasks with no real activity for over [`TaskFact::QUIET_MS`].
+    pub sleeping: u32,
 }
 
 impl fmt::Debug for ThreadRow {
@@ -420,7 +435,7 @@ mod tests {
 
     #[test]
     fn page_debug_never_contains_search_titles_or_text() {
-        let debug = |[words, title, text, issue_title, slug]: [&str; 5]| {
+        let debug = |[words, title, text, issue_title, slug, said]: [&str; 6]| {
             let choice = ModelChoice {
                 model: ModelSlug::new(slug).expect("valid"),
                 effort: Effort::Medium,
@@ -449,6 +464,7 @@ mod tests {
                     last_activity_ms: 2,
                     state: TaskState::NeedsYou,
                 }),
+                last_line: said.to_owned(),
             };
             let event = PageEvent {
                 id: EventId(3),
@@ -494,6 +510,7 @@ mod tests {
             "private event text",
             "zqx-private-title",
             "zqxprivatemodel",
+            "private last line",
         ];
         let other = [
             "another query phrase",
@@ -501,6 +518,7 @@ mod tests {
             "another post entry",
             "abc-queued-letter",
             "abc-another-llm",
+            "another final row",
         ];
         let output = debug(original);
         assert!(output == debug(other), "stored content affected Debug");

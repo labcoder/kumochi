@@ -1,0 +1,68 @@
+use std::time::{Duration, Instant};
+
+use kumochi_protocol::message::GestureId;
+
+use super::{Authority, Gate, Gates, Stage};
+use crate::platform::microphone::CollectionGate;
+
+const G1: GestureId = GestureId(1);
+const G2: GestureId = GestureId(2);
+const NS: Duration = Duration::from_nanos(1);
+
+fn push(gates: &Gates, gate: Gate) {
+    gates.list.borrow_mut().push(gate);
+}
+
+#[test]
+fn a_recheck_wakes_at_exactly_ten_ms_and_not_a_nanosecond_before() {
+    let gates = Gates::default();
+    let t0 = Instant::now();
+    push(&gates, Gate::new(G1, 1, 1, None, Authority::Acquiring));
+    gates.retain(|gate| gate.recheck(t0));
+    let wake = t0 + Duration::from_millis(10);
+    assert_eq!(gates.deadline(t0), Some(wake));
+    assert_eq!(
+        gates.deadline(t0 + Duration::from_nanos(9_999_999)),
+        Some(wake)
+    );
+    assert_eq!(gates.deadline(wake), None, "due at the step that read it");
+}
+
+#[test]
+fn the_third_recheck_is_the_last() {
+    let t0 = Instant::now();
+    let mut gate = Gate::new(G1, 1, 1, None, Authority::Acquiring);
+    assert!(gate.recheck(t0));
+    assert!(gate.recheck(t0));
+    assert!(gate.recheck(t0));
+    assert!(!gate.recheck(t0), "the budget is spent");
+    assert_eq!(gate.rechecks, 0);
+}
+
+#[test]
+fn an_admitted_hold_waits_two_seconds_for_quiet_once_and_the_earliest_wake_comes_first() {
+    let gates = Gates::default();
+    let t0 = Instant::now();
+    let mic = CollectionGate::default().arm(G1).expect("a fresh gesture");
+    push(
+        &gates,
+        Gate {
+            stage: Stage::Recognized,
+            mic: Some(mic),
+            ..Gate::new(G1, 1, 1, None, Authority::None)
+        },
+    );
+    assert!(gates.admit(G1, t0));
+    assert!(!gates.admit(G1, t0 + NS), "the deadline is set once");
+    let quiet = t0 + Duration::from_secs(2);
+    assert_eq!(gates.deadline(t0), Some(quiet));
+    assert_eq!(
+        gates.deadline(t0 + Duration::from_nanos(1_999_999_999)),
+        Some(quiet)
+    );
+    assert_eq!(gates.deadline(quiet), None);
+    assert_eq!(gates.deadline(quiet + Duration::from_secs(1)), None);
+    push(&gates, Gate::new(G2, 1, 1, None, Authority::Acquiring));
+    gates.retain(|gate| gate.gesture != G2 || gate.recheck(t0));
+    assert_eq!(gates.deadline(t0), Some(t0 + Duration::from_millis(10)));
+}

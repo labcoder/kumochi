@@ -70,6 +70,8 @@ kumochi-render = { path = "../render", features = ["test-support"] }
 # First light's Mac shell: its link takes the lock and log at the brain's READY. Debug builds only;
 # without it the Mac shell exits 69.
 first-light = ["kumochi-shell-core/first-light"]
+# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+key-paste-acceptance = ["kumochi-shell-core/key-paste-acceptance"]
 
 [lints]
 workspace = true
