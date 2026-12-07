@@ -13,9 +13,17 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, ProductIdentity, SHELL_EXE};
 use serde_json::{Value, json};
 
+use plist::{catalog_line, plist};
+
+mod plist;
+
 const APP_ID: &str = "com.apple.application-identifier";
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
 const GROUPS: &str = "keychain-access-groups";
+/// The hardened runtime's exception that lets an app read the microphone at all.
+const AUDIO_INPUT: &str = "com.apple.security.device.audio-input";
+/// The shell catalog's message that macOS shows when it asks for the microphone.
+const MICROPHONE_USAGE: &str = "mac-microphone-usage";
 /// The debugger entitlement, which no bundle this task builds may carry (K-8).
 const GET_TASK_ALLOW: &str = "com.apple.security.get-task-allow";
 /// The code directory flag for the hardened runtime (`CS_RUNTIME`).
@@ -35,13 +43,15 @@ const BUILD_WAIT: Duration = Duration::from_mins(30);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
-/// The default-off features that admit a Dev brain and shell for first light.
-const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell/first-light";
+/// The default-off feature that admits a Dev brain for first light.
+// shortcut: the bundled GPUI shell has no first-light feature, add the shell's once the bundle
+// builds the NativeShell shell.
+const FIRST_LIGHT: &str = "kumochi-brain/first-light";
 
 pub(crate) const USAGE: &str =
     "  mac-bundle [--beta | --first-light] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
-                    build the Dev shell and brain (--first-light: with their first-light
-                    features, for first light only, never with --beta), nest the brain
+                    build the Dev shell and brain (--first-light: with the brain's first-light
+                    feature, for first light only, never with --beta), nest the brain
                     in the shell app as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
@@ -86,6 +96,13 @@ struct Profile {
     certificates: Vec<String>,
 }
 
+/// Whether an app reads the microphone, which the hardened runtime allows only by exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Microphone {
+    Reads,
+    Unused,
+}
+
 /// One signed app: its bundle identifier, its executable and the profile that must authorize it.
 struct Role<'a> {
     name: &'a str,
@@ -93,6 +110,7 @@ struct Role<'a> {
     exe: &'a str,
     profile: Profile,
     background: bool,
+    microphone: Microphone,
 }
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
@@ -102,20 +120,11 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
         decode(bytes).with_context(|| format!("decoding the {name} profile"))
     };
-    let shell = Role {
-        name: "shell",
-        id: ids.shell,
-        exe: SHELL_EXE,
-        profile: read(&args.shell_profile, "shell")?,
-        background: false,
-    };
-    let brain = Role {
-        name: "brain",
-        id: ids.brain,
-        exe: BRAIN_EXE,
-        profile: read(&args.brain_profile, "brain")?,
-        background: true,
-    };
+    let [shell, brain] = roles(
+        &ids,
+        read(&args.shell_profile, "shell")?,
+        read(&args.brain_profile, "brain")?,
+    );
     let checked = |now: &str| {
         for role in [&shell, &brain] {
             check(
@@ -156,7 +165,13 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let file = args.out.join(format!("{}.entitlements", role.exe));
         std::fs::write(
             &file,
-            plist(&entitlements(prefix, team, role.id, ids.instance_group))?,
+            plist(&entitlements(
+                prefix,
+                team,
+                role.id,
+                ids.instance_group,
+                role.microphone,
+            ))?,
         )?;
         sign(app, &file, &args.identity).with_context(|| format!("signing the {}", role.name))?;
     }
@@ -167,13 +182,35 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     )
     .context("verifying the shell app")?;
     for (role, app) in [(&brain, &brain_app), (&shell, &shell_app)] {
-        audit(app, role.id, ids.instance_group)
+        audit(app, role.id, ids.instance_group, role.microphone)
             .with_context(|| format!("the signed {}", role.name))?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
     println!("signed, verified and launched the bundle in the output folder");
     Ok(())
+}
+
+/// The shell, which will capture the microphone, and the brain nested in it as a background helper.
+fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
+    [
+        Role {
+            name: "shell",
+            id: ids.shell,
+            exe: SHELL_EXE,
+            profile: shell,
+            background: false,
+            microphone: Microphone::Reads,
+        },
+        Role {
+            name: "brain",
+            id: ids.brain,
+            exe: BRAIN_EXE,
+            profile: brain,
+            background: true,
+            microphone: Microphone::Unused,
+        },
+    ]
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
@@ -421,12 +458,12 @@ fn allows(profile: &Profile, wanted: &str) -> bool {
 
 /// K-8 on a signed app as it will ship: read back its signature and its embedded profile, never
 /// the ones this task asked for.
-fn audit(app: &Path, id: &str, group: &str) -> Result<()> {
+fn audit(app: &Path, id: &str, group: &str, microphone: Microphone) -> Result<()> {
     let embedded = std::fs::read(app.join("Contents/embedded.provisionprofile"))
         .context("reading its embedded profile")?;
     let profile = decode(embedded).context("decoding its embedded profile")?;
     let (signed, display) = signature(app)?;
-    audited(&profile, &signed, &display, id, group)
+    audited(&profile, &signed, &display, id, group, microphone)
 }
 
 /// An app's signed entitlements, and `codesign -dvvv`'s description of its code directories.
@@ -447,8 +484,15 @@ fn signature(app: &Path) -> Result<(Value, Vec<u8>)> {
 
 /// The checks `audit` makes, on what it read: no debugger entitlement, the hardened runtime on
 /// every code directory, and exactly the App ID, team and groups the embedded profile grants
-/// under its own prefix.
-fn audited(profile: &Profile, signed: &Value, display: &[u8], id: &str, group: &str) -> Result<()> {
+/// under its own prefix, with the audio-input exception only where `microphone` asks for it.
+fn audited(
+    profile: &Profile,
+    signed: &Value,
+    display: &[u8],
+    id: &str,
+    group: &str,
+    microphone: Microphone,
+) -> Result<()> {
     let prefix = &profile.prefix;
     ensure!(
         signed.get(GET_TASK_ALLOW).is_none(),
@@ -485,7 +529,7 @@ fn audited(profile: &Profile, signed: &Value, display: &[u8], id: &str, group: &
         "its keychain groups aren't its profile's"
     );
     ensure!(
-        *signed == entitlements(prefix, &profile.team, id, group),
+        *signed == entitlements(prefix, &profile.team, id, group, microphone),
         "it carries entitlements beyond its App ID, team and groups"
     );
     Ok(())
@@ -546,16 +590,21 @@ fn utc_seconds(text: &str) -> bool {
 }
 
 /// The entitlements a role is signed with: its own App ID under the profile's prefix, which is
-/// also its private keychain group, its team, and the instance group it shares.
-fn entitlements(prefix: &str, team: &str, id: &str, group: &str) -> Value {
-    json!({
+/// also its private keychain group, its team, the instance group it shares, and the audio-input
+/// exception when it reads the microphone.
+fn entitlements(prefix: &str, team: &str, id: &str, group: &str, microphone: Microphone) -> Value {
+    let mut signed = json!({
         APP_ID: format!("{prefix}.{id}"),
         TEAM_ID: team,
         GROUPS: [format!("{prefix}.{id}"), format!("{prefix}.{group}")],
-    })
+    });
+    if microphone == Microphone::Reads {
+        signed[AUDIO_INPUT] = Value::Bool(true);
+    }
+    signed
 }
 
-fn info(role: &Role<'_>) -> Value {
+fn info(role: &Role<'_>) -> Result<Value> {
     let mut info = json!({
         "CFBundleIdentifier": role.id,
         "CFBundleExecutable": role.exe,
@@ -566,58 +615,13 @@ fn info(role: &Role<'_>) -> Value {
     if role.background {
         info["LSBackgroundOnly"] = Value::Bool(true);
     }
-    info
-}
-
-/// A property list of strings, booleans and arrays of strings, all the bundle needs.
-fn plist(value: &Value) -> Result<String> {
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
+    if role.microphone == Microphone::Reads {
+        info["NSMicrophoneUsageDescription"] = Value::String(catalog_line(
+            include_str!("../../locales/en/shell.ftl"),
+            MICROPHONE_USAGE,
+        )?);
     }
-    fn write(out: &mut String, value: &Value) -> Result<()> {
-        match value {
-            Value::String(text) => {
-                out.push_str("<string>");
-                out.push_str(&escape(text));
-                out.push_str("</string>");
-            }
-            Value::Bool(true) => out.push_str("<true/>"),
-            Value::Bool(false) => out.push_str("<false/>"),
-            Value::Array(items) => {
-                out.push_str("<array>");
-                for item in items {
-                    write(out, item)?;
-                }
-                out.push_str("</array>");
-            }
-            Value::Object(map) => {
-                out.push_str("<dict>");
-                for (key, item) in map {
-                    out.push_str("<key>");
-                    out.push_str(&escape(key));
-                    out.push_str("</key>");
-                    write(out, item)?;
-                }
-                out.push_str("</dict>");
-            }
-            Value::Null | Value::Number(_) => {
-                bail!("a bundle property list holds no number or null")
-            }
-        }
-        Ok(())
-    }
-    let mut out = String::from(concat!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
-        "\n",
-        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#,
-        "\n",
-        r#"<plist version="1.0">"#
-    ));
-    write(&mut out, value)?;
-    out.push_str("</plist>\n");
-    Ok(out)
+    Ok(info)
 }
 
 /// The Cargo arguments of the Dev build, with `features` when given.
@@ -720,7 +724,7 @@ fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)]) -> Result<()>
         contents.join("embedded.provisionprofile"),
         &role.profile.bytes,
     )?;
-    std::fs::write(contents.join("Info.plist"), plist(&info(role))?)?;
+    std::fs::write(contents.join("Info.plist"), plist(&info(role)?)?)?;
     Ok(())
 }
 

@@ -48,6 +48,7 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
         exe,
         profile: wildcard(),
         background: false,
+        microphone: Microphone::Unused,
     }
 }
 
@@ -193,7 +194,7 @@ fn a_profile_that_doesnt_authorize_the_app_is_refused() {
 #[test]
 fn each_role_is_signed_for_its_own_group_and_the_shared_one() {
     assert_eq!(
-        entitlements(TEAM, TEAM, BRAIN, GROUP),
+        entitlements(TEAM, TEAM, BRAIN, GROUP, Microphone::Unused),
         json!({
             "com.apple.application-identifier": "ABCDE12345.ai.kumochi.dev.brain",
             "com.apple.developer.team-identifier": "ABCDE12345",
@@ -224,12 +225,21 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
     };
     let mut background = base(BRAIN, "kumochid");
     background["LSBackgroundOnly"] = json!(true);
-    assert_eq!(info(&brain), background);
-    assert_eq!(info(&shell), base("ai.kumochi.dev.shell", "kumochi"));
+    assert_eq!(info(&brain).expect("info"), background);
+    assert_eq!(
+        info(&shell).expect("info"),
+        base("ai.kumochi.dev.shell", "kumochi")
+    );
     for value in [
-        info(&brain),
-        info(&shell),
-        entitlements(TEAM, TEAM, BRAIN, "a&b<c>"),
+        info(&brain).expect("info"),
+        info(&shell).expect("info"),
+        entitlements(TEAM, TEAM, BRAIN, "a&b<c>", Microphone::Unused),
+        entitlements(TEAM, TEAM, BRAIN, GROUP, Microphone::Reads),
+        info(&Role {
+            microphone: Microphone::Reads,
+            ..role("ai.kumochi.dev.shell", SHELL_EXE)
+        })
+        .expect("info"),
     ] {
         let text = plist(&value).expect("a plist");
         assert_eq!(to_json(text.as_bytes()).expect("plutil reads it"), value);
@@ -479,9 +489,16 @@ Signature size=4783
 ";
 
 fn audit_refusal(profile: &Profile, signed: &Value, display: &str) -> String {
-    audited(profile, signed, display.as_bytes(), BRAIN, GROUP)
-        .expect_err("refused")
-        .to_string()
+    audited(
+        profile,
+        signed,
+        display.as_bytes(),
+        BRAIN,
+        GROUP,
+        Microphone::Unused,
+    )
+    .expect_err("refused")
+    .to_string()
 }
 
 #[test]
@@ -546,7 +563,7 @@ fn first_light_is_a_dev_flag_given_at_most_once() {
 }
 
 #[test]
-fn only_first_light_adds_both_features_to_the_dev_build() {
+fn only_first_light_adds_the_brains_feature_to_the_dev_build() {
     let dev = [
         "build",
         "--locked",
@@ -559,14 +576,7 @@ fn only_first_light_adds_both_features_to_the_dev_build() {
     assert_eq!(build_args(None), dev);
     assert_eq!(
         build_args(Some(FIRST_LIGHT)),
-        [
-            &dev[..],
-            &[
-                "--features",
-                "kumochi-brain/first-light,kumochi-shell/first-light"
-            ]
-        ]
-        .concat()
+        [&dev[..], &["--features", "kumochi-brain/first-light"]].concat()
     );
 }
 
@@ -632,7 +642,7 @@ fn each_mode_takes_only_its_own_kind_of_profile() {
 fn the_app_id_and_groups_follow_the_profiles_prefix_not_its_team() {
     check(&prefixed(), BRAIN, GROUP, SHA1, NOW, Mode::Dev).expect("prefix, not team");
     assert_eq!(
-        entitlements(PREFIX, TEAM, BRAIN, GROUP),
+        entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused),
         json!({
             "com.apple.application-identifier": "PFX1234567.ai.kumochi.dev.brain",
             "com.apple.developer.team-identifier": "ABCDE12345",
@@ -749,8 +759,16 @@ fn a_decoded_profile_reads_into_exact_fields() {
 #[test]
 fn a_signed_app_passes_only_without_a_debugger_with_the_runtime_and_its_profiles_ids() {
     let profile = prefixed();
-    let signed = entitlements(PREFIX, TEAM, BRAIN, GROUP);
-    audited(&profile, &signed, SIGNED_DISPLAY.as_bytes(), BRAIN, GROUP).expect("shippable");
+    let signed = entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused);
+    audited(
+        &profile,
+        &signed,
+        SIGNED_DISPLAY.as_bytes(),
+        BRAIN,
+        GROUP,
+        Microphone::Unused,
+    )
+    .expect("shippable");
 
     for value in [json!(true), json!(false)] {
         let mut planted = signed.clone();
@@ -860,7 +878,7 @@ fn a_planted_debugger_entitlement_and_a_missing_runtime_are_read_from_a_real_sig
         "CFBundlePackageType": "APPL",
     });
     std::fs::write(contents.join("Info.plist"), plist(&info).expect("info")).expect("info");
-    let mut planted = entitlements(PREFIX, TEAM, BRAIN, GROUP);
+    let mut planted = entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused);
     planted[GET_TASK_ALLOW] = json!(true);
     let file = root.join("planted.entitlements");
     std::fs::write(&file, plist(&planted).expect("entitlements")).expect("entitlements");
@@ -887,9 +905,16 @@ fn a_planted_debugger_entitlement_and_a_missing_runtime_are_read_from_a_real_sig
     assert!(thin(&display));
     assert!(hardened(&display));
     assert_eq!(
-        audited(&prefixed(), &signed, &display, BRAIN, GROUP)
-            .expect_err("refused")
-            .to_string(),
+        audited(
+            &prefixed(),
+            &signed,
+            &display,
+            BRAIN,
+            GROUP,
+            Microphone::Unused
+        )
+        .expect_err("refused")
+        .to_string(),
         "it's signed with get-task-allow"
     );
     assert!(one_digest(&display));
@@ -914,7 +939,7 @@ fn only_a_single_architecture_signature_counts_as_checked() {
     assert_eq!(
         audit_refusal(
             &prefixed(),
-            &entitlements(PREFIX, TEAM, BRAIN, GROUP),
+            &entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused),
             &widened
         ),
         "it isn't a single-architecture app"
@@ -924,14 +949,15 @@ fn only_a_single_architecture_signature_counts_as_checked() {
 #[test]
 fn another_roles_profile_embedded_with_the_same_team_prefix_and_groups_is_refused() {
     let shell = "ai.kumochi.dev.shell";
-    let signed = entitlements(PREFIX, TEAM, shell, GROUP);
+    let signed = entitlements(PREFIX, TEAM, shell, GROUP, Microphone::Unused);
     assert_eq!(
         audited(
             &prefixed(),
             &signed,
             SIGNED_DISPLAY.as_bytes(),
             shell,
-            GROUP
+            GROUP,
+            Microphone::Unused
         )
         .expect_err("refused")
         .to_string(),
@@ -942,7 +968,7 @@ fn another_roles_profile_embedded_with_the_same_team_prefix_and_groups_is_refuse
     assert_eq!(
         audit_refusal(
             &teamless,
-            &entitlements(PREFIX, TEAM, BRAIN, GROUP),
+            &entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused),
             SIGNED_DISPLAY
         ),
         "its team isn't its profile's"
@@ -964,7 +990,7 @@ fn a_slice_signed_with_alternate_digests_is_refused() {
     assert_eq!(
         audit_refusal(
             &prefixed(),
-            &entitlements(PREFIX, TEAM, BRAIN, GROUP),
+            &entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused),
             &doubled
         ),
         "it isn't signed with exactly one code directory"
@@ -974,7 +1000,7 @@ fn a_slice_signed_with_alternate_digests_is_refused() {
     let exe = root.join("probe");
     std::fs::copy(std::env::current_exe().expect("this test binary"), &exe).expect("copy");
     let file = root.join("probe.entitlements");
-    let granted = entitlements(PREFIX, TEAM, BRAIN, GROUP);
+    let granted = entitlements(PREFIX, TEAM, BRAIN, GROUP, Microphone::Unused);
     std::fs::write(&file, plist(&granted).expect("entitlements")).expect("entitlements");
     let file = file.to_str().expect("a text path");
     let sign = |digests: &str| {
@@ -1010,4 +1036,155 @@ fn only_top_level_keys_mark_a_profiles_kind() {
     let read = read_profile(Vec::new(), nested.as_bytes()).expect("read");
     assert_eq!(read.devices, None);
     assert!(!read.all_devices);
+}
+
+#[test]
+fn only_a_microphone_role_carries_the_audio_input_exception_and_the_catalogs_prompt() {
+    let shell = "ai.kumochi.dev.shell";
+    assert_eq!(
+        entitlements(TEAM, TEAM, shell, GROUP, Microphone::Reads),
+        json!({
+            "com.apple.application-identifier": "ABCDE12345.ai.kumochi.dev.shell",
+            "com.apple.developer.team-identifier": "ABCDE12345",
+            "keychain-access-groups": [
+                "ABCDE12345.ai.kumochi.dev.shell",
+                "ABCDE12345.ai.kumochi.dev.instance"
+            ],
+            "com.apple.security.device.audio-input": true,
+        })
+    );
+    let listening = Role {
+        microphone: Microphone::Reads,
+        ..role(shell, SHELL_EXE)
+    };
+    assert_eq!(
+        info(&listening).expect("info")["NSMicrophoneUsageDescription"],
+        "Kumo hears you through the microphone while you hold to talk."
+    );
+    assert!(
+        info(&role(shell, SHELL_EXE))
+            .expect("info")
+            .get("NSMicrophoneUsageDescription")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_audit_holds_the_audio_input_exception_to_the_role_that_asks_for_it() {
+    let mut profile = prefixed();
+    let shell = "ai.kumochi.dev.shell";
+    profile.entitlements[APP_ID] = json!(format!("{PREFIX}.{shell}"));
+    let listening = entitlements(PREFIX, TEAM, shell, GROUP, Microphone::Reads);
+    let audit = |signed: &Value, microphone| {
+        audited(
+            &profile,
+            signed,
+            SIGNED_DISPLAY.as_bytes(),
+            shell,
+            GROUP,
+            microphone,
+        )
+        .map_err(|error| error.to_string())
+    };
+    assert_eq!(audit(&listening, Microphone::Reads), Ok(()));
+    let beyond = Err("it carries entitlements beyond its App ID, team and groups".to_owned());
+    assert_eq!(audit(&listening, Microphone::Unused), beyond);
+    assert_eq!(
+        audit(
+            &entitlements(PREFIX, TEAM, shell, GROUP, Microphone::Unused),
+            Microphone::Reads
+        ),
+        beyond
+    );
+    let mut refused = listening;
+    refused[AUDIO_INPUT] = json!(false);
+    assert_eq!(audit(&refused, Microphone::Reads), beyond);
+}
+
+#[test]
+fn a_catalog_line_is_one_exact_plain_message() {
+    for catalog in [
+        "mac-microphone-usage-long = Not this one.\nmac-microphone-usage = Hold to talk.\nnext = Next\n",
+        "mac-microphone-usage =   Hold to talk.  \r\n\r\n# A comment\n",
+    ] {
+        assert_eq!(
+            catalog_line(catalog, "mac-microphone-usage").expect("found"),
+            "Hold to talk."
+        );
+    }
+    for (catalog, refusal) in [
+        (
+            "other = Text\n",
+            "the shell catalog has no mac-microphone-usage",
+        ),
+        (
+            "mac-microphone-usage = Hi { $app }\n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
+            "mac-microphone-usage = Hold\n    to talk.\n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
+            "mac-microphone-usage = Hold\n\n    to talk.\n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
+            "mac-microphone-usage = \n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
+            "mac-microphone-usage =    \n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+    ] {
+        assert_eq!(
+            catalog_line(catalog, "mac-microphone-usage")
+                .expect_err("refused")
+                .to_string(),
+            refusal
+        );
+    }
+}
+
+#[test]
+fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
+    assert_eq!(
+        (shell.exe, shell.background, shell.microphone),
+        (SHELL_EXE, false, Microphone::Reads)
+    );
+    assert_eq!(
+        (brain.exe, brain.background, brain.microphone),
+        (BRAIN_EXE, true, Microphone::Unused)
+    );
+    assert_eq!(
+        info(&shell).expect("info")["NSMicrophoneUsageDescription"],
+        "Kumo hears you through the microphone while you hold to talk."
+    );
+    assert!(
+        info(&brain)
+            .expect("info")
+            .get("NSMicrophoneUsageDescription")
+            .is_none()
+    );
+}
+
+#[test]
+fn every_first_light_feature_is_one_its_package_declares() {
+    for feature in FIRST_LIGHT.split(',') {
+        let (package, name) = feature.split_once('/').expect("a package's feature");
+        let manifest = match package {
+            "kumochi-brain" => include_str!("../../../crates/brain/Cargo.toml"),
+            "kumochi-shell" => include_str!("../../../crates/shell/Cargo.toml"),
+            other => panic!("no manifest listed for {other}"),
+        };
+        let manifest: toml::Table = toml::from_str(manifest).expect("a manifest");
+        assert!(
+            manifest["features"]
+                .as_table()
+                .is_some_and(|features| features.contains_key(name)),
+            "{feature} isn't declared"
+        );
+    }
 }
