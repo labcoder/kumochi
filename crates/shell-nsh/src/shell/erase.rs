@@ -137,7 +137,7 @@ impl Shell {
         }
     }
 
-    /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
+    /// Welcome has its own window; a replaced window's late Close must not dismiss it.
     pub(super) fn show(&mut self, page: Page) {
         // Maintenance owns the profile: a typing panel shown or asked is refused, the pop-out is
         // hidden and a hovered peek is left.

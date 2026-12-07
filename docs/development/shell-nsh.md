@@ -441,8 +441,9 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows. `Settings::voice_section`
-projects the current model status, progress and available operations; the pump checks the opening
+The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows.
+`Settings::voice_section` projects the current model status, progress and available operations;
+the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
 device rechecks it before sending the profile save. A pending or refused save does not change the
@@ -1561,8 +1562,8 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 ## Delete everything
 
 The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
-and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the panel and the
-pop-out, which share Privacy's "Your data" group.
+and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the
+panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
