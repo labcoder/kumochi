@@ -42,10 +42,10 @@ impl Hint {
     pub(crate) fn sentence(&self) -> String {
         let keys = self.keys.join(&format!(" {} ", self.join));
         [self.before.clone(), keys, self.after.clone()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

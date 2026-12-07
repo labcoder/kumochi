@@ -558,7 +558,9 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     let ready = peek.step();
     assert_eq!(texts(&ready), HINT);
     assert!(
-        ready.iter().any(|item| matches!(item, MountItem::ViewProps { props, .. }
+        ready
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
             if props.accessibility.accessible == Some(true)
                 && props.accessibility.label.as_deref()
                     == Some("Hold Ctrl + Alt to speak, double tap to write"))),
