@@ -182,7 +182,7 @@ pub(super) fn rich(
             .part(TextViewPart::Code, |style| {
                 style
                     .line_height(px(length(Size::LeadingCaption, 16.0)))
-                    .bg(theme().secondary)
+                    .bg(|| theme().secondary)
             })
             // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
             .part(TextViewPart::Table, |style| {
@@ -192,7 +192,7 @@ pub(super) fn rich(
                 style.border_t(px(0.0)).border_l(px(0.0))
             })
             .part(TextViewPart::TableHead, |style| {
-                style.bg(theme().background.opacity(0.0))
+                style.bg(|| theme().background.opacity(0.0))
             })
             .part(TextViewPart::TableCell, |style| {
                 style.border_r(px(0.0)).pl(px(0.0)).pr(px(16.0)).py(px(6.0))
