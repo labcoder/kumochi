@@ -395,7 +395,8 @@ impl Painter {
             | Report::Restacked { .. }
             | Report::Excluded { .. }
             | Report::Restored { .. }
-            | Report::Tick(_) => {}
+            | Report::Tick(_)
+            | Report::Warmed => {}
         }
         taken
     }

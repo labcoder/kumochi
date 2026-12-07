@@ -473,6 +473,7 @@ impl Stage {
             self.gpu = (self.open)(GPU_BUDGET).ok();
         }
         self.make_raster();
+        self.post(Report::Warmed);
     }
 
     /// Makes the label raster once; a refused raster stays refused.

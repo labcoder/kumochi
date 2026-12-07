@@ -102,7 +102,7 @@ pub(super) struct Rig {
     _lock: Lock,
 }
 
-fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
+pub(super) fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
     rig_on(sink, events, FAMILY)
 }
 
@@ -2451,7 +2451,7 @@ impl Watched {
 
 #[cfg(windows)]
 #[test]
-fn a_warm_starts_the_stage_thread_and_answers_nothing() {
+fn a_warm_starts_the_stage_thread_and_reports_it_warmed() {
     let _lock = super::gpu::shared();
     let (sink, watched) = Watched::new();
     let mut renderer = Renderer::new(sink, FAMILY);
@@ -2464,13 +2464,16 @@ fn a_warm_starts_the_stage_thread_and_answers_nothing() {
         (
             false,
             true,
-            vec![Report::Stopped {
-                host: None,
-                gone: true
-            }],
+            vec![
+                Report::Warmed,
+                Report::Stopped {
+                    host: None,
+                    gone: true
+                }
+            ],
             Exit::Ended
         ),
-        "a warm answers nothing; the stop is all the route hears"
+        "the warm's report, then the stop, is all the route hears"
     );
 }
 

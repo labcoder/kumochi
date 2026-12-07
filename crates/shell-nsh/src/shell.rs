@@ -684,9 +684,10 @@ impl Shell {
         self.drive(|driver| driver.ended());
     }
 
-    /// One of the drawing stage's events.
+    /// One of the drawing stage's events; its warm may be what the replay's question waits for.
     pub(crate) fn stage(&mut self, event: StageEvent) {
         self.drive(|driver| driver.stage(event));
+        self.ask_fixture();
     }
 
     /// The drawing stage's route ended.

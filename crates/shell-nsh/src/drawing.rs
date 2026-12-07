@@ -187,6 +187,10 @@ enum Restack {
 
 /// The drawing owner's state beside the shell's link: the presenter, the painter, and what the
 /// pump owes them.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts: a sample changed, a refusal owed, a cut owed, the stage warmed"
+)]
 pub(crate) struct Drawings {
     presenter: Presenter,
     frames: FrameLoop,
@@ -229,6 +233,8 @@ pub(crate) struct Drawings {
     covers: Covers,
     /// What the host's drawing slot owes the capture owner, oldest first.
     bound: Vec<Bound>,
+    /// The stage has reported its warm: the device a first frame needs is made.
+    warmed: bool,
 }
 
 impl Drawings {
@@ -260,7 +266,13 @@ impl Drawings {
             lease: None,
             covers: Covers::default(),
             bound: Vec::new(),
+            warmed: false,
         }
+    }
+
+    /// Whether the stage has made the device it holds warm, so a first frame waits for none.
+    pub(crate) fn warmed(&self) -> bool {
+        self.warmed
     }
 
     /// The drawing owner and its stage route when a build with `report` draws ([`draws`]), its
@@ -479,6 +491,7 @@ impl Driver<'_> {
                 },
             ) => self.frame(tick.interval),
             Some(Report::Barrier { .. }) => owner::overdue(self, now),
+            Some(Report::Warmed) => self.drawings.warmed = true,
             _ => {}
         }
     }

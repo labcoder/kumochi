@@ -6,10 +6,12 @@ use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DockPosition, Phase, RunId, RunOrigin, ScreenChoice, ThreadId,
     WorkingTask,
 };
+use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
+use crate::drawing::tests::staged;
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told};
 use crate::platform::shell::chat::{self, Host, Visit};
 
@@ -513,4 +515,41 @@ fn the_draw_fixture_asks_once_its_pair_admits_turns() {
     }
     let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
     assert_eq!(typed(&sent), [], "asked once, even once its run has ended");
+}
+
+#[test]
+fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed() {
+    let (link, sent) = LinkHandle::recording();
+    let (painter, stage) = stage::painter();
+    let now = Instant::now();
+    let mut shell = Shell::drawing(link, Drawings::new(staged(), painter, Box::new(|_| {})));
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    shell.fixture = Some("Draw the timing fixture.");
+    let typed = |sent: &Receiver<DataToBrain>| -> Vec<DataToBrain> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .collect()
+    };
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(
+        typed(&sent),
+        [],
+        "turns are admitted, but the device isn't made"
+    );
+    shell.stage(stage.report(StageReport::Warmed));
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(1)),
+            text: "Draw the timing fixture.".into(),
+        }],
+        "the warm's report asks it"
+    );
 }

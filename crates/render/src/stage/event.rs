@@ -252,6 +252,10 @@ pub enum Report {
     },
     /// A refresh the owner asked for.
     Tick(Tick),
+    /// The stage has made the device and the label raster the owner's warm asked for, once:
+    /// a first frame from here waits for neither. A device it couldn't make is left to the next
+    /// open, as after a loss.
+    Warmed,
 }
 
 /// A frame buffer on loan from its renderer. It can't be made or cloned outside the crate, and a

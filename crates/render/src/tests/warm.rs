@@ -1,17 +1,38 @@
 //! The warm stage: once the owner wants it warm, the device and the label raster are made before
 //! any open and held past the last host, though a lost device still goes.
 
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, atomic::Ordering, mpsc::sync_channel};
 
-use super::turn::{Rig, open, opened, redraws, rig, settle, shape, trace, traced, unasked};
+use super::turn::{
+    Rig, open, opened, redraws, rig, rig_with, settle, shape, trace, traced, unasked,
+};
 use crate::{
-    Gpu, HostEnd, Report, RequestId,
-    stage::{Control, Step, Woke},
+    Event, EventSink, Gpu, HostEnd, Report, RequestId,
+    stage::{Control, Step, TRACE, Woke},
 };
 
+/// Warms `rig`'s stage and takes the one report a warm gets.
 fn warm(rig: &mut Rig) {
     rig.warm.store(true, Ordering::Release);
     rig.turn();
+    assert_eq!(rig.reports(), vec![Report::Warmed], "a warm reports once");
+}
+
+/// Each report a route took, with the steps the stage had taken when it was posted.
+type Posted = Arc<Mutex<Vec<(Report, Vec<Step>)>>>;
+
+/// A route that keeps each report with the steps the stage had taken when it was posted.
+struct Noting(Posted);
+
+impl EventSink for Noting {
+    fn post(&self, event: Event) -> Result<(), Event> {
+        let steps = TRACE.with_borrow(|trace| trace.clone().unwrap_or_default());
+        self.0
+            .lock()
+            .expect("no test thread panics holding it")
+            .push((*event.as_report(), steps));
+        Ok(())
+    }
 }
 
 #[test]
@@ -37,14 +58,34 @@ fn a_warm_stage_keeps_its_device_past_its_last_host() {
 }
 
 #[test]
-fn warming_a_stage_makes_its_raster_before_any_open_and_answers_nothing() {
+fn warming_a_stage_makes_its_raster_before_any_open() {
     let mut rig = rig();
     trace();
     warm(&mut rig);
     assert_eq!(
-        (rig.stage.device().is_some(), traced(), rig.reports()),
-        (true, vec![Step::Raster], vec![]),
-        "the warm holds the device, makes the raster and answers nothing"
+        (rig.stage.device().is_some(), traced()),
+        (true, vec![Step::Raster]),
+        "the warm holds the device and makes the raster"
+    );
+}
+
+#[test]
+fn a_warm_stage_reports_warmed_only_once_its_device_and_raster_are_made() {
+    let posted = Posted::default();
+    let mut rig = rig_with(Box::new(Noting(Arc::clone(&posted))), sync_channel(1).1);
+    trace();
+    rig.warm.store(true, Ordering::Release);
+    rig.turn();
+    let device = rig.stage.device().is_some();
+    drop(traced());
+    let reports = posted
+        .lock()
+        .expect("no test thread panics holding it")
+        .clone();
+    assert_eq!(
+        (device, reports),
+        (true, vec![(Report::Warmed, vec![Step::Raster])]),
+        "the report follows the raster, which follows the device"
     );
 }
 

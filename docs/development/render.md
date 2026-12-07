@@ -612,9 +612,10 @@ nothing settles.
   `warm()` asks the stage to make the device and the label raster before any open and hold
   them for the renderer's life, past the last host; the warm also starts the thread, so a
   replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
-  is a flag the stage reads at the top of each turn, not a control, so it takes no control slot
-  and gets no report. A device the warm can't make, or one lost later, is left to the next
-  open, which makes a new one or reports why.
+  is a flag the stage reads at the top of each turn, not a control, so it takes no control slot;
+  once the device and the raster are made, the stage reports `Warmed`, once, so an owner can
+  hold work that shouldn't wait on them until then. A device the warm can't make, or one lost
+  later, is left to the next open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
