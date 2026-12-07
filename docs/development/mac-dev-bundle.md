@@ -5,8 +5,8 @@ on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused
 mac-bundle` builds that bundle for the Dev edition. It's for development on a Mac you've
 provisioned. With `--beta` it signs the same Dev edition with a Developer ID identity and
 Developer ID profiles instead, for beta artifacts; notarization is separate and not done yet.
-With `--first-light` it builds the Dev bundle with the brain's and the shell's default-off
-`first-light` features; that flag is for first light only, and it's refused with `--beta`.
+With `--first-light` it builds the Dev bundle with the brain's default-off `first-light`
+feature; that flag is for first light only, and it's refused with `--beta`.
 
 ```text
 cargo xtask mac-bundle [--beta | --first-light] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
@@ -15,7 +15,7 @@ cargo xtask mac-bundle [--beta | --first-light] --identity <sha1> --shell-profil
 ```mermaid
 flowchart LR
   P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build: Dev shell and brain, first-light features with --first-light]
+  C --> B[cargo build: Dev shell and brain, the brain's first-light feature with --first-light]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -42,11 +42,14 @@ flowchart LR
   launches each app.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). Each app embeds
-  its own profile at `Contents/embedded.provisionprofile`.
+  its own profile at `Contents/embedded.provisionprofile`. The shell's `Info.plist` carries
+  `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
+  access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
   timestamp, and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
-  team entitlement is the bare team.
+  team entitlement is the bare team. The shell, which will capture the microphone, also gets the
+  hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
 - **K-8 checks.** After signing, each app is checked as it will ship, reading back its own
   signature and the profile embedded in it rather than what the task asked for. `codesign -d
   --entitlements` must show no `com.apple.security.get-task-allow`, with any value, so no
@@ -56,7 +59,8 @@ flowchart LR
   display shows only one of its slices or directories. The embedded profile must
   grant exactly the role's App ID and the team, so another role's profile can't stand in. The
   signed App ID, team and keychain groups must be exactly that profile's prefixed App ID, team
-  and granted groups, and nothing else may be signed in. These run in both modes,
+  and granted groups, plus the audio-input exception on the shell only, and nothing else may be
+  signed in. These run in both modes,
   so a Dev bundle is held to the same rule.
 - **Launch check.** A bare launch is detached, which no Mac build supports, so the signed brain
   is run once with no arguments and must exit 69 within 10 s, with or without `--first-light`
@@ -65,8 +69,9 @@ flowchart LR
   69 shows the brain's were accepted. The shell isn't launched, so its signature is only checked
   statically.
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
-  `--features kumochi-brain/first-light,kumochi-shell/first-light`, and the profiles, signing,
-  K-8 checks and launch check are the Dev mode's. It's for first light only, never a beta.
+  `--features kumochi-brain/first-light`, and the profiles, signing, K-8 checks and launch check
+  are the Dev mode's. It's for first light only, never a beta. Shortcut: the bundled GPUI shell
+  has no first-light feature; the shell's is added once the bundle builds the NativeShell shell.
 - **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
   Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
   for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same. Shortcut:
