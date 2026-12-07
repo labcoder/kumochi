@@ -12,15 +12,20 @@ use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_READ_DATA, GetDriveTypeW};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
-use super::{ANCHOR, Access, Machine, load_anchor, stage_name};
+use super::{ANCHOR, load_anchor, stage_name};
+use crate::platform::host_machine::{Access, Machine};
 use crate::platform::windows::{check_marker, file_id, hold_plain, private_dir, publish_file};
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-pub(super) fn local_root() -> Option<PathBuf> {
+pub(in crate::platform::host_machine) fn local_root() -> Option<PathBuf> {
     kumochi_storage::known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).ok()
 }
 
-pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
+pub(in crate::platform::host_machine) fn in_root(
+    authority_path: &Path,
+    root: &Path,
+    access: Access,
+) -> Option<Machine> {
     let parent = authority_path.parent()?;
     fixed_volume(parent)?;
     fixed_volume(root)?;
@@ -57,7 +62,7 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
     })
 }
 
-pub(super) struct Held {
+pub(in crate::platform::host_machine) struct Held {
     authority: File,
     authority_path: PathBuf,
     directory: File,
@@ -67,7 +72,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub(super) fn custody(&self) -> Option<[u8; 32]> {
+    pub(in crate::platform::host_machine) fn custody(&self) -> Option<[u8; 32]> {
         let authority = hold_plain(&self.authority_path).ok()??;
         let directory = private_folder(&self.directory_path).ok()?;
         if file_id(&authority).ok()? != file_id(&self.authority).ok()?
@@ -142,7 +147,10 @@ fn read_anchor(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn publish(parent: &Path, bytes: &[u8; 32]) -> io::Result<()> {
+pub(in crate::platform::host_machine) fn publish(
+    parent: &Path,
+    bytes: &[u8; 32],
+) -> io::Result<()> {
     let stage = parent.join(stage_name()?);
     let mut file = File::options().write(true).create_new(true).open(&stage)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
