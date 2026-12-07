@@ -2,6 +2,7 @@
 //! writing raw colours, lengths or timings, and Kumo.
 
 pub(crate) mod card;
+pub(crate) mod control;
 pub(crate) mod kumo;
 #[expect(
     dead_code,

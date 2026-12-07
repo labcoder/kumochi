@@ -850,6 +850,7 @@ fn the_open_carries_the_last_anchor_and_a_new_placement_restacks_once() {
             host,
             request,
             behind,
+            ..
         },
     ] = asked[..]
     else {
