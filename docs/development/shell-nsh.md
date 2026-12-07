@@ -112,9 +112,10 @@ window:
   builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
   points. It sets that frame and orders the window front without activating it. The pump is told
   `DockPlaced` when the geometry changes.
-- **A retire during a resize.** Setting the frame lays the root out at once, and that runs other
-  UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards;
-  otherwise Place answers `Gone`.
+- **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
+  UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
+  (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
+  pump sends one only after this Place's deadline, so the newer ask wins.
 - **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
 - **Retire** forgets the binding, then hides.
 
