@@ -1,14 +1,16 @@
-// The Accounts key row's pasteboard calls, one per function, each inside its own @try. An
-// Objective-C exception the guarded call raises is caught here and never unwinds into Rust: the
-// release profile's
-// panic = "abort" ends the process at the first Rust frame an unwind reaches, so objc2's catch,
-// whose closure is a Rust frame, can't contain it. This is the tree's one native shim.
+// The Accounts key row's pasteboard calls, one per function, each pasteboard call inside its own
+// @try. An Objective-C exception the guarded call raises is caught here and never unwinds into
+// Rust: the release profile's panic = "abort" ends the process at the first Rust frame an unwind
+// reaches, so objc2's catch, whose closure is a Rust frame, can't contain it. This is the tree's
+// one native shim. Pool drains and kumochi_kp_release are unguarded: only a -dealloc could raise
+// there, and Kumochi registers no pasteboard data provider; such a raise would abort, not unwind.
 //
 // Memory: built with -fobjc-arc and -fobjc-arc-exceptions, so ARC also releases what a call held
 // when it threw. A pointer Rust passes in is borrowed for the call and never kept. An object
 // handed to Rust leaves at +1 through CFBridgingRetain, and only kumochi_kp_release gives that +1
-// back. Every out-parameter is cleared before the guarded call, and the caller reads none of them
-// after a throw. Each call drains its own autorelease pool, because the caller is a worker thread.
+// back. Every out-parameter is cleared before the guarded call. After a non-OK status the caller
+// ignores count and len, but still takes and releases whatever board or item the shim left. Each
+// call drains its own autorelease pool, because the caller is a worker thread.
 
 #import <AppKit/AppKit.h>
 #include <stddef.h>
@@ -33,8 +35,8 @@ int kumochi_kp_general(void **board) {
     }
 }
 
-// Gives back the +1 an object left this file with. CFRelease raises no Objective-C exception; the
-// pool catches whatever a final release autoreleases on the worker thread.
+// Gives back the +1 an object left this file with. The pool frees whatever a final release
+// autoreleases on the worker thread.
 void kumochi_kp_release(void *object) {
     @autoreleasepool {
         CFRelease(object);

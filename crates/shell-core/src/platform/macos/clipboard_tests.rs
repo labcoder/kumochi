@@ -159,6 +159,7 @@ fn a_spent_deadline_or_stale_row_opens_no_board() {
         Err(ClipboardRefusal::Unavailable)
     );
     assert!(!opened.get(), "no board opened");
+    assert!(!slot.load(Ordering::Acquire), "no slot taken");
 }
 
 #[test]
