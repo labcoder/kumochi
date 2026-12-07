@@ -1,6 +1,6 @@
 //! The bound dock's placement, on the UI thread: moved to its envelope in the primary work area and
-//! shown above other windows without activating, or hidden in place. The pump is told each placement
-//! that changes what it confirmed.
+//! shown above other windows without activating, or hidden in place, and drawn as the pump
+//! presents it. The pump is told each placement that changes what it confirmed.
 
 use std::cell::Cell;
 
@@ -12,13 +12,18 @@ use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::binding;
-use crate::platform::shell::{DockGeometry, NativeEvent};
+use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
     /// The geometry the pump was last told the dock shows at.
     static PLACED: Cell<Option<DockGeometry>> = const { Cell::new(None) };
     /// Counts each Place and Hide begun, so a Place can tell that a newer one ran inside it.
     static TURN: Cell<u64> = const { Cell::new(0) };
+    /// A Place is setting the frame, which runs other UI-thread asks inside it.
+    static PLACING: Cell<bool> = const { Cell::new(false) };
+    /// What the pump wants drawn, and the panel it admitted.
+    static PICTURE: Cell<DockPicture> = Cell::new(DockPicture::default());
 }
 
 // shortcut: a display change doesn't place the dock again; watch the screen-parameters
@@ -33,11 +38,14 @@ pub(super) fn place(
     mtm: MainThreadMarker,
 ) -> Outcome {
     let Some((geometry, frame)) = geometry(position, mtm) else {
-        hide(window);
+        window.orderOut(None);
+        hidden();
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
+    let outer = PLACING.replace(true);
     window.setFrame_display(frame, true);
+    PLACING.set(outer);
     if binding::window(surface).as_deref() != Some(window) {
         return Outcome::Failed(Failure::Gone);
     }
@@ -46,15 +54,43 @@ pub(super) fn place(
     }
     window.orderFrontRegardless();
     super::tray::placed(geometry.position.standard_index());
-    told(PLACED.replace(Some(geometry)), Some(geometry));
+    confirm(PICTURE.get().current().place(geometry));
     Outcome::Done
 }
 
-/// Hides `window`, the dock, in place; a dock never placed is hidden already.
+/// Hides `window`, the dock, in place, forgetting what was presented; a dock never placed is
+/// hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
     window.orderOut(None);
+    PICTURE.set(DockPicture::default());
     hidden();
     Outcome::Done
+}
+
+/// Draws the placed dock as the pump wants it; the envelope holds the peek and the panel, so the
+/// window stays put. A Place running now draws it when it ends.
+pub(super) fn present(want: Presentation) {
+    let mut picture = PICTURE.get();
+    picture.request(want);
+    PICTURE.set(picture);
+    if !busy()
+        && let Some(placed) = PLACED.get()
+    {
+        confirm(picture.current().place(placed));
+    }
+}
+
+/// A Place is setting the frame, so the panel's asks wait for it.
+pub(super) fn busy() -> bool {
+    PLACING.get()
+}
+
+/// Confirms the dock shows as `g`, telling the pump if that changed.
+fn confirm(g: DockGeometry) {
+    let before = PLACED.get();
+    let g = g.confirmed_after(before);
+    PLACED.set(Some(g));
+    told(before, Some(g));
 }
 
 /// Records the dock hidden: a Place still running is superseded, and the pump is told if it was
@@ -118,7 +154,79 @@ fn frame(envelope: [i32; 4], scale: u32, primary: f64) -> Option<NSRect> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
+    use async_channel::Receiver;
+    use kumochi_shell_core::presence::geometry::peek::Visibility;
+
     use super::*;
+
+    const OPEN: Presentation = Presentation {
+        panel: None,
+        peek: Some(Visibility::Open),
+    };
+
+    /// A dock placed at the top centre and told to the pump, and where the pump hears.
+    fn a_placed_dock() -> (DockGeometry, Receiver<NativeEvent>) {
+        let (notices, heard) = async_channel::unbounded();
+        binding::watch(notices);
+        let placed = DockGeometry::new(Position::TopCenter, [0, 0, 2560, 1392], 1.0, None)
+            .expect("a geometry");
+        PLACED.set(Some(placed));
+        (placed, heard)
+    }
+
+    fn told(heard: &Receiver<NativeEvent>) -> Vec<Option<DockGeometry>> {
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|event| match event {
+                NativeEvent::DockPlaced(geometry) => geometry,
+                _ => panic!("only placements are told"),
+            })
+            .collect()
+    }
+
+    fn opened(placed: DockGeometry, opening: u64) -> DockGeometry {
+        DockGeometry {
+            visibility: Some(Visibility::Open),
+            peek_opening: NonZeroU64::new(opening),
+            ..placed
+        }
+    }
+
+    #[test]
+    fn a_presented_peek_is_told_once_and_a_reopen_takes_the_next_opening() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+        present(OPEN);
+        assert_eq!(told(&heard), []);
+        present(Presentation::default());
+        assert_eq!(told(&heard), [Some(placed)]);
+        present(OPEN);
+        assert_eq!(told(&heard), [Some(opened(placed, 2))]);
+    }
+
+    #[test]
+    fn a_present_during_a_place_is_drawn_when_it_ends() {
+        let (placed, heard) = a_placed_dock();
+        PLACING.set(true);
+        assert!(busy());
+        present(OPEN);
+        assert_eq!(told(&heard), []);
+        PLACING.set(false);
+        confirm(PICTURE.get().current().place(placed));
+        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+    }
+
+    #[test]
+    fn a_present_to_a_hidden_dock_waits_for_its_place() {
+        let (placed, heard) = a_placed_dock();
+        PLACED.set(None);
+        present(OPEN);
+        assert_eq!(told(&heard), []);
+        confirm(PICTURE.get().current().place(placed));
+        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+    }
 
     #[test]
     fn an_envelope_flips_to_a_bottom_left_frame_in_points() {

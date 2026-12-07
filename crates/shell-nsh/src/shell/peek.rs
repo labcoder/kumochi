@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::time::Instant;
 
@@ -33,7 +34,7 @@ impl Presentation {
 }
 
 /// Asking for Chat does not grant its pixels until the live arrival takes the dock.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct DockPicture {
     wanted: Presentation,
     admitted: Option<u64>,
@@ -57,6 +58,11 @@ impl DockPicture {
             peek: self.wanted.peek,
         }
     }
+}
+
+thread_local! {
+    /// The UI thread's last peek opening.
+    static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Physical geometry and input ownership accepted together by the UI thread.
@@ -103,6 +109,21 @@ impl DockGeometry {
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
     pub(crate) fn peek_open(&self) -> bool {
         self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
+    }
+
+    /// This geometry as the UI thread confirms it after `old`: an open peek keeps the opening it
+    /// had, or takes the next one; a closed peek has none.
+    pub(crate) fn confirmed_after(mut self, old: Option<Self>) -> Self {
+        self.peek_opening = if self.peek_open() {
+            old.and_then(|old| old.peek_opening).or_else(|| {
+                let next = LAST_PEEK_OPENING.get().checked_add(1)?;
+                LAST_PEEK_OPENING.set(next);
+                NonZeroU64::new(next)
+            })
+        } else {
+            None
+        };
+        self
     }
 
     #[expect(
