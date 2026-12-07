@@ -319,7 +319,8 @@ mod native {
         );
         panel.setHidesOnDeactivate(false);
         // Said outright, so the clear pixels take the pointer too, which AppKit is reported to
-        // do only after an explicit no; if a launch shows them passing it through, fill at about 0.01 alpha.
+        // do only after an explicit no; if a launch shows them passing it through, fill them at
+        // about 0.01 alpha.
         panel.setIgnoresMouseEvents(false);
         panel.setContentView(Some(&view(mtm)));
         panel
