@@ -339,7 +339,8 @@ Code names a token and never writes a raw colour, length or timing:
   `Spring::new(response).damping_ratio(ratio)`.
 
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
-`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+`ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
+`ui::theme::length`, which reads a size token.
 
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -384,6 +385,13 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
 is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
 4.1:1 on Dusk glass over a white desktop.
+
+At rest (Ready or Quiet) the peek's first line is the shortcut hint, its words and keycaps laid
+out as one wrapping row so a line never breaks inside a word: "Hold Ctrl + Alt to speak, double
+tap to write" while voice is on, "Double tap Ctrl + Alt to write" otherwise. It shows the default
+chord, the only one heard outside Settings yet. The second line is the glance row: the voice word,
+with a `primary` dot while voice is on, then the default model, each its own reader stop; a long
+model name truncates.
 
 The root owns three values:
 
