@@ -78,6 +78,7 @@ token_names! {
         SubtleForeground = "subtle-foreground",
         Bubble = "bubble",
         BubbleForeground = "bubble-foreground",
+        Code = "code",
         Attention = "attention",
         AttentionForeground = "attention-foreground",
         Info = "info",
@@ -184,6 +185,7 @@ pub(crate) fn backdrop(
 mod tests {
     use std::collections::BTreeSet;
 
+    use nsh_core::color::Rgba;
     use nsh_core::element::{AdaptiveColor, FONT_MONO, FONT_SANS};
     use nsh_core::{Color, JsonValue};
 
@@ -291,6 +293,56 @@ mod tests {
             .filter(|name| !own.contains(name.as_str()) && !ours.contains(name.as_str()))
             .collect();
         assert_eq!(unknown, Vec::<String>::new(), "a name the code lacks");
+    }
+
+    /// WCAG's contrast ratio of two opaque colours.
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let lum = |c: Rgba| {
+            let ch = |v: f32| {
+                if v <= 0.039_28 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// `top` laid over the opaque `base`.
+    fn over(top: Rgba, base: Rgba) -> Rgba {
+        let mix = |t: f32, b: f32| t * top.a + b * (1.0 - top.a);
+        Rgba {
+            r: mix(top.r, base.r),
+            g: mix(top.g, base.g),
+            b: mix(top.b, base.b),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn inline_code_reads_as_a_chip_with_readable_text_in_both_looks() {
+        let tokens = tokens().expect("the theme file is JSON");
+        let color = |name: &str| tokens.color(name).expect(name);
+        let (ground, code, text) = (
+            color("background"),
+            color(Tone::Code.token()),
+            color("foreground"),
+        );
+        for (look, ground, code, text) in [
+            ("Day", ground.light, code.light, text.light),
+            ("Dusk", ground.dark, code.dark, text.dark),
+        ] {
+            let (ground, text) = (Rgba::from(ground), Rgba::from(text));
+            let chip = over(Rgba::from(code), ground);
+            assert!(
+                contrast(chip, ground) >= 1.33,
+                "{look}: the chip shows on the ground"
+            );
+            assert!(contrast(text, chip) >= 7.0, "{look}: its text reads at AAA");
+        }
     }
 
     #[test]
