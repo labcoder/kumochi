@@ -131,12 +131,18 @@ fn native_a_worker_ends_soon_after_its_brain_is_killed() {
             .recv_timeout(BOUND)
             .expect("the worker reports in")
             .expect("the worker armed before its output ended");
+        // libtest's unterminated "test ... " line shares the pipe, so the marker can follow it.
         if let Some((_, pid)) = line.split_once("armed ") {
             break pid.trim().parse::<i32>().expect("a pid");
         }
     };
     brain.worker = Pid::from_raw(pid);
     assert!(brain.worker.is_some());
+    assert_eq!(
+        read.recv_timeout(QUIET),
+        Err(RecvTimeoutError::Timeout),
+        "an armed worker outlives its bind while its brain lives"
+    );
 
     let killed = Instant::now();
     brain.child.kill().unwrap();
@@ -160,7 +166,12 @@ fn brain_entry() {
     if !std::env::args_os().skip(1).eq(BRAIN_ARGS) {
         return;
     }
-    drop(spawn_fixture(WORKER_ARGS, Stdio::null(), Stdio::inherit()));
+    let mut worker = spawn_fixture(WORKER_ARGS, Stdio::null(), Stdio::inherit());
+    // Only a live brain can see its worker end early; the end of the shared output can't.
+    thread::spawn(move || {
+        let status = worker.wait().expect("wait for the fixture worker");
+        drop(std::io::stdout().write_all(format!("worker exited {status}\n").as_bytes()));
+    });
     drop(std::io::stdin().read(&mut [0]));
 }
 
@@ -171,7 +182,7 @@ fn worker_entry() {
         return;
     }
     let mut out = std::io::stdout();
-    let Ok(_bond) = bind_to_brain() else {
+    let Ok(()) = bind_to_brain() else {
         out.write_all(b"refused\n").unwrap();
         return;
     };
