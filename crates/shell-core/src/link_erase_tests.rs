@@ -388,6 +388,8 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
     assert_eq!(link.refusal(), Some(Refusal::Lost));
     assert!(!link.restarting());
+    assert!(!link.retries(), "nothing offers Retry for it");
+    assert!(!link.retry(), "and no attempt is asked");
 
     let (link, states, brains) = scripted(
         "erase-never-answered",

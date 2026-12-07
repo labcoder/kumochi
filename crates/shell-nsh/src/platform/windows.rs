@@ -54,11 +54,15 @@ mod watch;
 
 use std::process::ExitCode;
 
+use async_channel::Sender;
 use kumochi_protocol::constants;
+use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::startup::{self, Refused};
+use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, run_app};
 
@@ -72,9 +76,25 @@ impl super::Host for Windows {
     /// The binding of its own windows, the dock's keys and the pointer's screen watch.
     const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
 
+    /// The session's lock, taken before the app runs, with the log open.
+    type Held = InstanceLock;
+
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
         start(launch)
     }
+
+    /// The ordinary link, which relaunches its detached brain and offers Retry.
+    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+        link::prepare(events, AudioSession::QueuedRequired, Narration::Plain)
+    }
+
+    /// Only the app's own: Windows' system requests aren't asked yet.
+    fn quit_requests() -> QuitRequestOptions {
+        QuitRequestOptions::default()
+    }
+
+    /// Nothing: `main` holds the lock until `run_app` ends the process.
+    fn release() {}
 
     fn run(root: Root) -> ExitCode {
         run(root)

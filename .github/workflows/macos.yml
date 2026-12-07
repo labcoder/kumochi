@@ -41,6 +41,10 @@ jobs:
         env:
           CARGO_NET_OFFLINE: 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
+      - name: Clippy (NativeShell shell, first light)
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: cargo clippy -p kumochi-shell-nsh --all-targets --features first-light --locked -- -D warnings
       - name: Build the workspace
         run: cargo build --locked --offline --workspace --exclude kumochi-shell-nsh
       - name: NativeShell shell tests
