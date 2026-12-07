@@ -447,6 +447,23 @@ fn an_account_op_keeps_its_fields_and_the_account_view_only_its_name() {
 }
 
 #[test]
+fn task_counts_keep_their_fields() {
+    let records = [record(
+        Direction::ToShell,
+        &ControlToShell::TaskCounts(crate::message::TaskCounts {
+            needs_you: 2,
+            sleeping: 9,
+        }),
+    )];
+    let mut out = Vec::new();
+    dump(&mut recording(&records).as_slice(), &mut out).expect("dumps");
+    assert_eq!(
+        String::from_utf8(out).expect("utf-8"),
+        "    0 Control brain -> shell  TaskCounts(TaskCounts { needs_you: 2, sleeping: 9 })\n1 frames\n"
+    );
+}
+
+#[test]
 fn connection_ops_warm_and_the_connections_view_keep_their_fields() {
     let records = [
         record(

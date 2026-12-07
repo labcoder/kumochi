@@ -157,6 +157,7 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
                         kind: ThreadKind::Main,
                         choice: None,
                         task: None,
+                        last_line: String::new(),
                     }],
                     next: None,
                 },

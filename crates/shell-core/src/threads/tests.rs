@@ -1582,6 +1582,7 @@ fn row(id: u64) -> ThreadRow {
         kind: ThreadKind::Thread,
         choice: None,
         task: None,
+        last_line: String::new(),
     }
 }
 
