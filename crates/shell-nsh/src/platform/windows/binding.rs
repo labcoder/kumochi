@@ -174,8 +174,10 @@ pub(super) fn activate_quit(ticket: u64) -> bool {
     if id != ticket || !presence::shown(window) {
         return false;
     }
-    if focus::foreground() != window {
-        focus::activate(window).ok();
+    if focus::foreground() != window && focus::activate(window).is_err() {
+        tell(NativeEvent::Noted(
+            "the quit question couldn't take the front",
+        ));
     }
     true
 }
@@ -555,6 +557,8 @@ impl NativeComponent for Marker {
                 return;
             }
             QUIT_NATIVE.set(Some((ticket, Some(parent))));
+            // The question may show before its marker is adopted; then it asks from here.
+            activate_quit(ticket);
         }
         self::life(self.1).set(Some(Life {
             adopted: Some(parent),
