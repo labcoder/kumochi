@@ -15,7 +15,7 @@ use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
     IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px,
-    scroll, text, view, when, window,
+    scroll, signal, text, view, when, window,
 };
 
 use super::settings_view::{
@@ -37,7 +37,7 @@ pub(crate) enum Page {
     Welcome(Welcome),
 }
 
-/// Everything the app window shows, as the pump last decided it.
+/// The app window's page and what the Settings hosts read, as the pump last decided them.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Screen {
     pub(crate) page: Page,
@@ -347,7 +347,7 @@ pub(crate) fn content(
 /// The confirmation a host shows: the opening Delete… took and the checkbox as it stands. The
 /// final press sends this value, so nothing reads the dialog after it closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Pending {
+struct Pending {
     opening: u64,
     remove_models: bool,
 }
@@ -357,10 +357,10 @@ pub(crate) struct Pending {
 /// current and the host shows Settings, and a host leaving Settings cancels it.
 pub(super) fn consent(
     screen: Signal<Screen>,
-    consent: Signal<Option<Pending>>,
     visible: impl Fn() -> bool + Copy + 'static,
     confirm: impl Fn(u64, bool) + Clone + 'static,
 ) -> (impl Fn() + Copy + 'static, impl IntoElement) {
+    let consent = signal(None::<Pending>);
     effect(move || {
         if !visible() && consent.get_untracked().is_some() {
             consent.set(None);

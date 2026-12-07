@@ -117,7 +117,7 @@ impl Component for App {
                 (px(160.0), settings_view::section_refs()),
                 move |target| section.set(target),
                 |_, _| {},
-                (signal(None), |_, _| {}),
+                |_, _| {},
                 (
                     || true,
                     move |input| {

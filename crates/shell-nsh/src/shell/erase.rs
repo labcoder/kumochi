@@ -155,10 +155,6 @@ impl Shell {
                 || matches!(self.page, Page::Welcome(_)) != matches!(page, Page::Welcome(_)))
         {
             self.window += 1;
-            // A dialog made before this window, in any host, confirms nothing now.
-            if self.opening.is_some() {
-                self.issue_opening();
-            }
         }
         self.page = page;
     }

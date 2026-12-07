@@ -441,7 +441,7 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-Tray Settings, the typing panel and the pop-out mount the same Voice rows. `Settings::voice_section`
+The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows. `Settings::voice_section`
 projects the current model status, progress and available operations; the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
 across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
@@ -1561,7 +1561,7 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 ## Delete everything
 
 The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
-page (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the panel and the
+and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the panel and the
 pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
@@ -1592,7 +1592,7 @@ isn't built here), and the Delete everything row.
 - **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
-- The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included, a new app window), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
+- The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads Requesting, its controls are disabled and Delete… is gone. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".

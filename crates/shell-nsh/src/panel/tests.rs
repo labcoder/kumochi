@@ -213,9 +213,9 @@ impl Component for PanelWindow {
 }
 
 /// The shared Settings content in a bare host whose appearance saves stay pending or fail.
-struct AppSettings<const OFFLINE: bool = false>;
+struct BareSettings<const OFFLINE: bool = false>;
 
-impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
+impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -262,7 +262,7 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                     });
                 }
             },
-            (signal(None), |_, _| {}),
+            |_, _| {},
             (|| true, |_| {}),
         )
     }
@@ -301,9 +301,9 @@ impl Component for OfferedPrivacy {
             (px(160.0), settings_view::section_refs()),
             |_| {},
             |_, _| {},
-            (signal(None), |opening, remove_models| {
+            |opening, remove_models| {
                 CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
-            }),
+            },
             (|| true, |_| {}),
         )
     }
@@ -383,7 +383,7 @@ fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
 
 #[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
-    let (mut core, items) = mount::<AppSettings>();
+    let (mut core, items) = mount::<BareSettings>();
     let radio = appearance_radio(&items, "Dusk");
     assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
     activate_tab(&mut core, radio);
@@ -426,7 +426,7 @@ fn rate_radios(items: &[MountItem]) -> (NodeId, NodeId) {
 
 #[test]
 fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
-    let (mut core, mut items) = mount::<AppSettings>();
+    let (mut core, mut items) = mount::<BareSettings>();
     let (balanced, uncapped) = rate_radios(&items);
     let look = appearance_radio(&items, "Dusk");
     activate_tab(&mut core, uncapped);
@@ -455,7 +455,7 @@ fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
 
 #[test]
 fn an_offline_rate_row_still_draws_its_saved_selection() {
-    let (_, items) = mount::<AppSettings<true>>();
+    let (_, items) = mount::<BareSettings<true>>();
     let (balanced, uncapped) = rate_radios(&items);
     let fill = |node| {
         items
@@ -527,11 +527,11 @@ fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
-fn both_settings_hosts_offer_the_shortcut_controls() {
+fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
     let (mut panel, mut panel_items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
     panel_items.extend(panel.commit().expect("panel Settings opened").items);
-    for (mut core, items) in [(panel, panel_items), mount::<AppSettings>()] {
+    for (mut core, items) in [(panel, panel_items), mount::<BareSettings>()] {
         activate_tab(&mut core, tab_node(&items, "Shortcut"));
         let section = core.commit().expect("Shortcut section opened");
         assert!(shortcut_try_label(&section.items).is_some());
@@ -546,7 +546,7 @@ fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
 }
 
 fn mounted_dusk_shortcut() -> Vec<MountItem> {
-    let (mut core, items) = mount::<AppSettings>();
+    let (mut core, items) = mount::<BareSettings>();
     core.set_appearance(crate::ui::theme::appearance(
         kumochi_protocol::message::Look::Dusk,
     ));
@@ -718,7 +718,7 @@ fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
     let (mut panel, mut items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&items, "Settings"));
     items.extend(panel.commit().expect("Settings selected").items);
-    for (mut core, mut items) in [(panel, items), mount::<AppSettings>()] {
+    for (mut core, mut items) in [(panel, items), mount::<BareSettings>()] {
         let previous = tab_node(&items, "Appearance");
         let selected = tab_node(&items, "Privacy");
         assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));

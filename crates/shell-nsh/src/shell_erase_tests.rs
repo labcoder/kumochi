@@ -721,7 +721,7 @@ fn restarting_tells_the_window_before_it_ends() {
 }
 
 /// A shell with its dock placed and showing at rest and its profile open.
-fn placed_with_settings(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+fn placed_with_a_profile(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = super::capture_tests::connected(now);
     shell.consent = Consent::On;
     shell.apply(settings_at(1, DockPosition::Center));
@@ -749,13 +749,13 @@ fn presents(shell: &Shell) -> bool {
 #[test]
 fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     let now = Instant::now();
-    let (mut shell, heard) = placed_with_settings(now);
+    let (mut shell, heard) = placed_with_a_profile(now);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.owed.clear();
     let before = shell
         .opening
-        .expect("an open profile keeps an erase opening with the app window closed");
+        .expect("an open profile keeps an erase opening with no app window");
     let delete = |opening| SettingsPress::ConfirmErase {
         opening,
         remove_models: true,
@@ -803,7 +803,7 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
 #[test]
 fn a_departed_panel_s_confirmation_erases_nothing() {
     let now = Instant::now();
-    let (mut shell, heard) = placed_with_settings(now);
+    let (mut shell, heard) = placed_with_a_profile(now);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
@@ -867,7 +867,7 @@ fn refused(generation: u64) -> LinkEvent {
 
 /// Panel 1, shown and activated, confirms under its visit's opening.
 fn confirmed_in_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
-    let (mut shell, heard) = placed_with_settings(now);
+    let (mut shell, heard) = placed_with_a_profile(now);
     close(&mut shell);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
@@ -995,7 +995,7 @@ fn the_popout_confirms_where_delete_was_pressed() {
 #[test]
 fn a_queued_panel_appearance_press_cannot_write_the_reconnected_profile() {
     let now = Instant::now();
-    let (mut shell, heard) = placed_with_settings(now);
+    let (mut shell, heard) = placed_with_a_profile(now);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
@@ -1068,7 +1068,7 @@ fn settings_in_the_popout_tracks_the_new_profile_after_reconnect() {
 #[test]
 fn deferring_welcome_returns_chat_to_the_placed_dock() {
     let now = Instant::now();
-    let (mut shell, _) = placed_with_settings(now);
+    let (mut shell, _) = placed_with_a_profile(now);
     shell.apply(fresh(1));
     shell.erase_screen();
     assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
@@ -1095,11 +1095,11 @@ fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
         )
     };
     for stopped in [LinkState::Failed, LinkState::StoreFull] {
-        let (mut ordinary, _) = placed_with_settings(now);
+        let (mut ordinary, _) = placed_with_a_profile(now);
         assert!(ordinary.apply(LinkEvent::State(stopped)).is_none());
         assert!(opens_peek(&ordinary));
 
-        let (mut shell, _) = placed_with_settings(now);
+        let (mut shell, _) = placed_with_a_profile(now);
         shell.apply(fresh(1));
         shell.erase_screen();
         shell.owed.clear();
@@ -1121,12 +1121,12 @@ fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
 #[test]
 fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
     let now = Instant::now();
-    let (mut ordinary, _) = placed_with_settings(now);
+    let (mut ordinary, _) = placed_with_a_profile(now);
     ordinary.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     assert!(presents(&ordinary), "the fixture's hover opens the peek");
 
     for shown in [true, false] {
-        let (mut shell, heard) = placed_with_settings(now);
+        let (mut shell, heard) = placed_with_a_profile(now);
         shell.native(NativeEvent::OpenTyping, now);
         if shown {
             shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
@@ -1158,7 +1158,7 @@ fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
         assert!(shell.panel().is_none(), "a late Shown brings nothing back");
     }
 
-    let (mut shell, heard) = placed_with_settings(now);
+    let (mut shell, heard) = placed_with_a_profile(now);
     let opening = shell.opening.expect("an open profile has an opening");
     confirm(&mut shell, opening, false);
     assert_eq!(
