@@ -2212,7 +2212,11 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
             text: "a".to_owned(),
             cut: false,
             done: true,
-            turn: crate::runs::turn::Turn::replied(1),
+            turn: {
+                let mut turn = crate::runs::turn::Turn::replied(1);
+                turn.end();
+                turn
+            },
         })
     );
     session.grant(bytes);
