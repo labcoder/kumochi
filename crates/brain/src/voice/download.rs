@@ -516,6 +516,7 @@ impl Downloader {
             if let Some(final_file) = final_file {
                 #[cfg(all(test, windows))]
                 crate::platform::paused(&path);
+                check_cancel(cancel)?;
                 discard_model(final_file, parent, &path).map_err(|_| DownloadError::Io)?;
             }
             // `fetch_file` hashes the bytes already in the `.part` first.

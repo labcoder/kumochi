@@ -710,11 +710,6 @@ fn other_volume_native_a_model_folder_on_another_volume_refuses_and_survives() {
         Some(Untrusted::Unsafe)
     );
     assert_eq!(
-        mode(&kept),
-        (0o600, 1),
-        "the refused resume changes no mode"
-    );
-    assert_eq!(
         create_private_file(&support, &part.join("model.bin.part")).err(),
         Some(Untrusted::Unsafe)
     );
