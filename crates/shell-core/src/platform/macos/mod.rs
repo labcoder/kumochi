@@ -19,6 +19,8 @@ mod clipboard;
     reason = "Darwin resource-limit calls are isolated to this platform adapter"
 )]
 mod core_dumps;
+#[expect(unsafe_code, reason = "reads Quartz's display list")]
+pub mod desktop;
 mod instance;
 mod leg;
 #[cfg(test)]
