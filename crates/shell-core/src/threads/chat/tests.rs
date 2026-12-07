@@ -850,6 +850,9 @@ fn turn(frames: Vec<Result<&str, Work>>) -> Shown {
             Ok(text) => {
                 shown.text.push_str(text);
                 shown.turn.text(text.len());
+                shown
+                    .pacing
+                    .text(shown.turn.reply(), std::time::Instant::now());
             }
             Err(work) => shown.turn.work(work),
         }
