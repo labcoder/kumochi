@@ -233,7 +233,10 @@ pub(crate) struct Drawings {
 
 impl Drawings {
     /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too.
-    pub(crate) fn new(presenter: Presenter, painter: Painter, spawn: Spawn) -> Self {
+    /// The painter's stage makes its device now, off this thread, and holds it for the session,
+    /// so no first ink waits for it.
+    pub(crate) fn new(presenter: Presenter, mut painter: Painter, spawn: Spawn) -> Self {
+        painter.warm();
         Self {
             presenter,
             frames: FrameLoop::default(),
@@ -328,16 +331,6 @@ impl Drawings {
 
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
         self.watchdog
-    }
-
-    /// Holds the stage ready for a turn's first ink.
-    pub(crate) fn warm(&mut self) {
-        self.painter.warm();
-    }
-
-    /// Lets the stage go with its last host once no turn may draw.
-    pub(crate) fn cool(&mut self) {
-        self.painter.cool();
     }
 
     /// Closes the route, so a later post comes back to the stage, then settles the events it

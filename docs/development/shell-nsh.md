@@ -567,10 +567,12 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
-- **Warm stage.** Each settle also keeps the painter's stage warm while `Runs::working` holds,
-  from a typed turn's submit until its run ends, so the turn's first ink doesn't wait about
-  260 ms for the stage's device (render's `Renderer::warm`). Once nothing is working the stage
-  is cooled, so a turn that never drew leaves no device behind and idle costs nothing more.
+- **Held device.** `Drawings::new` warms the painter's stage (render's `Renderer::warm`), so
+  the stage thread makes its device and label raster after launch and holds them for the
+  session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
+  matches D1's. The hold costs about 41 MiB of committed memory and 12 MiB of GPU memory at
+  rest ("Memory across a host's life" in render.md). A lost device is still dropped, and the
+  next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads

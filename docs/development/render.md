@@ -608,11 +608,11 @@ nothing settles.
   the old thread's `Shutdown::is_finished`, so two devices never share the process.
 - **Warm.** Making the device is most of a first open: about 260 ms on Rez, against well under
   20 ms for the window, its surface and its show (`open_device` and `open_host` below). So
-  `warm()` asks the stage to make the device and the label raster before any open and keep
-  them past the last host, and `cool()` lets them go with it again; the warm also starts the
-  thread. The wish is a flag the stage reads at the top of each turn, not a control, so it
-  takes no control slot and gets no report. A device the warm can't make is left to the open,
-  which reports why.
+  `warm()` asks the stage to make the device and the label raster before any open and hold
+  them for the renderer's life, past the last host; the warm also starts the thread. The wish
+  is a flag the stage reads at the top of each turn, not a control, so it takes no control slot
+  and gets no report. A device the warm can't make, or one lost later, is left to the next
+  open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -968,8 +968,8 @@ in.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
-  way at the last host's retire, unless the owner wants the stage warm, so none is left between
-  hosts to lose. When it wasn't at rest,
+  way at the last host's retire, unless the owner holds the stage warm, so none is left between
+  hosts to lose. A warm stage drops a lost device just the same. When it wasn't at rest,
   the release forgets the surface and pins the device, and the stage drops it to be retained,
   so the next open makes a new one ("A device lost mid-frame").
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that

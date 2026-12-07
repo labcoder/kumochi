@@ -214,11 +214,6 @@ impl Painter {
         self.renderer.warm();
     }
 
-    /// Lets the stage go with its last host, as [`Renderer::cool`] does.
-    pub fn cool(&mut self) {
-        self.renderer.cool();
-    }
-
     /// Whether nothing more can be drawn: the queues are closed, as a lost lease also closes them.
     #[must_use]
     pub fn closed(&self) -> bool {

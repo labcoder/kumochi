@@ -347,18 +347,10 @@ impl Renderer {
             })
     }
 
-    /// Holds the stage's device and label raster ready for an open, as from the start of a turn
-    /// that may draw, so its first frame doesn't wait for them, until [`Renderer::cool`]. It
-    /// starts the stage thread.
+    /// Makes the stage's device and label raster ahead of any open and holds them for the
+    /// renderer's life, so a first frame never waits for them. It starts the stage thread.
     pub fn warm(&mut self) {
         if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
-            (self.wake)();
-        }
-    }
-
-    /// Lets the device and the label raster go with the last host again.
-    pub fn cool(&mut self) {
-        if self.warm.swap(false, Ordering::AcqRel) {
             (self.wake)();
         }
     }

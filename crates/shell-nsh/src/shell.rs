@@ -696,19 +696,6 @@ impl Shell {
         at.flatten()
     }
 
-    /// Keeps the drawing stage warm while a turn may draw, so its first ink doesn't wait for the
-    /// device, and lets it go once none does: a turn that never drew leaves nothing made.
-    fn warm_stage(&mut self) {
-        let working = self.chat.runs().working();
-        if let Scenes::Drawn(drawings) = &mut self.scenes {
-            if working {
-                drawings.warm();
-            } else {
-                drawings.cool();
-            }
-        }
-    }
-
     /// Settles the stage's events the pump took but won't apply.
     fn drain(&mut self, events: &Events) {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
@@ -2040,7 +2027,6 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
-    shell.warm_stage();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

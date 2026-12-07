@@ -116,7 +116,7 @@ pub(crate) struct Stage {
     /// The family labels are shaped in, the measure's.
     family: String,
     wanted: Option<Tick>,
-    /// The owner expects an open soon, so the device and the raster outlast the last host.
+    /// The owner holds the device and the raster for its life, past the last host.
     warm: bool,
     slept: bool,
     cut_short: bool,
@@ -194,16 +194,14 @@ impl Stage {
         )
     }
 
-    /// One turn: the thread's messages, a change in the owner's warm wish, every control in the
-    /// order sent, the holds that ran out,
+    /// One turn: the thread's messages, the owner's warm wish once it is made, every control in
+    /// the order sent, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        match (self.inbox.warm(), self.warm) {
-            (true, false) => self.warm(),
-            (false, true) => self.cool(),
-            _ => {}
+        if self.inbox.warm() && !self.warm {
+            self.warm();
         }
         while !self.cut_short {
             match self.inbox.control() {
@@ -465,7 +463,8 @@ impl Stage {
 
     /// Makes the device and the label raster ahead of an open, about 250 ms of device the first
     /// frame would wait for (docs/development/render.md), and keeps them past the last host. A
-    /// device that can't be made now is left to the open, which reports why.
+    /// device that can't be made now, or is lost later, is left to the next open, which makes a
+    /// new one or reports why.
     fn warm(&mut self) {
         self.warm = true;
         self.shed();
@@ -473,12 +472,6 @@ impl Stage {
             self.gpu = (self.open)(GPU_BUDGET).ok();
         }
         self.make_raster();
-    }
-
-    /// Lets the device and the raster go with the last host, as `reap` does.
-    fn cool(&mut self) {
-        self.warm = false;
-        self.reap();
     }
 
     /// Makes the label raster once; a refused raster stays refused.

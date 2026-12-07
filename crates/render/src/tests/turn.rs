@@ -1393,7 +1393,7 @@ fn settle(rig: &mut Rig) {
 
 /// Sleeps with nothing sent, a two-second backstop apart, then takes one turn. What woke it.
 #[cfg(windows)]
-fn unasked(rig: &mut Rig) -> Option<Woke> {
+pub(super) fn unasked(rig: &mut Rig) -> Option<Woke> {
     let now = Instant::now();
     let woke = rig.stage.sleep(Some(now + Duration::from_secs(2)), now);
     rig.turn();
@@ -1404,7 +1404,7 @@ fn unasked(rig: &mut Rig) -> Option<Woke> {
 /// after a lost one was torn down, and presents one picture: one answer, and the new swap chain's
 /// one present.
 #[cfg(windows)]
-fn redraws(rig: &mut Rig) {
+pub(super) fn redraws(rig: &mut Rig) {
     let (next, _) = open(rig);
     let one = shape(1);
     rig.list(next, &[(1, &one, None)], Some(rig.batch(&[&one])));
@@ -2451,11 +2451,10 @@ impl Watched {
 
 #[cfg(windows)]
 #[test]
-fn a_warm_starts_the_stage_thread_and_a_cool_one_starts_nothing() {
+fn a_warm_starts_the_stage_thread_and_answers_nothing() {
     let _lock = super::gpu::shared();
     let (sink, watched) = Watched::new();
     let mut renderer = Renderer::new(sink, FAMILY);
-    renderer.cool();
     let cold = renderer.thread().is_some();
     renderer.warm();
     let warm = renderer.thread().is_some();

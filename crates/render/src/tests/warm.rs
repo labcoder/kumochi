@@ -1,29 +1,23 @@
-//! The warm stage: while the owner wants it warm, the device and the label raster are made before
-//! any open and outlast the last host; once it doesn't, a stage with no host lets them go.
+//! The warm stage: once the owner wants it warm, the device and the label raster are made before
+//! any open and held past the last host, though a lost device still goes.
 
 use std::sync::atomic::Ordering;
 
-use super::turn::{Rig, open, rig, trace, traced};
+use super::turn::{Rig, open, redraws, rig, trace, traced, unasked};
 use crate::{
     Report, RequestId,
-    stage::{Control, Step},
+    stage::{Control, Step, Woke},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-enum Wish {
-    Warm,
-    Cold,
-}
-
-fn wish(rig: &mut Rig, warm: Wish) {
-    rig.warm.store(warm == Wish::Warm, Ordering::Release);
+fn warm(rig: &mut Rig) {
+    rig.warm.store(true, Ordering::Release);
     rig.turn();
 }
 
 #[test]
-fn a_warm_stage_keeps_its_device_past_its_last_host_and_lets_it_go_once_cold() {
+fn a_warm_stage_keeps_its_device_past_its_last_host() {
     let mut rig = rig();
-    wish(&mut rig, Wish::Warm);
+    warm(&mut rig);
     let (host, _) = open(&mut rig);
     let request = RequestId::next();
     rig.send(Control::Retire { request, host });
@@ -40,24 +34,44 @@ fn a_warm_stage_keeps_its_device_past_its_last_host_and_lets_it_go_once_cold() {
         ),
         "a warm stage keeps its device with no host"
     );
-    wish(&mut rig, Wish::Cold);
-    assert!(
-        rig.stage.device().is_none(),
-        "a cold stage with no host holds no device"
+}
+
+#[test]
+fn warming_a_stage_makes_its_raster_before_any_open_and_answers_nothing() {
+    let mut rig = rig();
+    trace();
+    warm(&mut rig);
+    assert_eq!(
+        (rig.stage.device().is_some(), traced(), rig.reports()),
+        (true, vec![Step::Raster], vec![]),
+        "the warm holds the device, makes the raster and answers nothing"
     );
 }
 
 #[test]
-fn warming_a_stage_with_no_device_makes_one_and_its_raster_before_any_open() {
-    let mut rig = rig();
-    wish(&mut rig, Wish::Warm);
-    wish(&mut rig, Wish::Cold);
-    assert!(rig.stage.device().is_none(), "cooled with no host");
-    trace();
-    wish(&mut rig, Wish::Warm);
-    assert_eq!(
-        (rig.stage.device().is_some(), traced(), rig.reports()),
-        (true, vec![Step::Raster], vec![]),
-        "the warm makes both and answers nothing"
+fn a_warm_stage_drops_a_removed_device_and_the_next_open_makes_a_new_one() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::warm::",
+            "a_warm_stage_drops_a_removed_device_and_the_next_open_makes_a_new_one"
+        ),
+        || {
+            let mut rig = rig();
+            warm(&mut rig);
+            rig.stage
+                .device()
+                .expect("the warm holds a device")
+                .remove();
+            assert_eq!(
+                unasked(&mut rig),
+                Some(Woke::Device),
+                "the removal wakes it"
+            );
+            assert!(
+                rig.stage.device().is_none(),
+                "a warm stage keeps no lost device"
+            );
+            redraws(&mut rig);
+        },
     );
 }
