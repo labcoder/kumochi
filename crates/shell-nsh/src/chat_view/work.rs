@@ -38,7 +38,7 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
         .px(px(6.0))
         .py(px(2.0))
-        .pressable(clear)
+        .pressable(clear, || theme().foreground)
         .on_press(move || {
             if list.accepts(visit) {
                 let now = !open.get_untracked();

@@ -22,7 +22,8 @@ use nsh_core::{
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use super::settings_view::{self, Kind, focus_ring};
+use super::settings_view::{self, Kind};
+use crate::ui::control::focus_ring;
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);

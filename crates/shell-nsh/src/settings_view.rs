@@ -17,7 +17,6 @@ use nsh_core::geometry::Axis;
 
 use super::erase::{Screen, row};
 use super::shell::connections::{Input, Projection};
-pub(super) use crate::ui::control::focus_ring;
 use crate::ui::control::{Pressable, clear};
 use crate::ui::theme::{LiveAppearance, Size};
 
@@ -217,13 +216,16 @@ fn section_tabs(
                     .rounded(|| px(length(Size::RadiusSm, 8.0)))
                     .px(px(12.0))
                     .py(px(8.0))
-                    .pressable(move || {
-                        if selected() {
-                            theme().secondary
-                        } else {
-                            clear()
-                        }
-                    })
+                    .pressable(
+                        move || {
+                            if selected() {
+                                theme().secondary
+                            } else {
+                                clear()
+                            }
+                        },
+                        || theme().foreground,
+                    )
                     .child(
                         view()
                             .accessibility_elements_hidden(true)
@@ -319,24 +321,28 @@ pub(super) fn action_button(
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let dim_text = disabled.clone();
+    let (dim_fill, dim_text) = (disabled.clone(), disabled.clone());
+    let ink = move || match kind {
+        _ if dim_text() => theme().muted_foreground,
+        Kind::Primary | Kind::Destructive => theme().primary_foreground,
+        Kind::Danger => theme().destructive,
+        Kind::Plain => theme().foreground,
+    };
     button()
         .disabled(disabled)
         .px(px(14.0))
         .py(px(8.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .pressable(move || match kind {
-            Kind::Primary => theme().primary,
-            Kind::Destructive => theme().destructive,
-            Kind::Plain | Kind::Danger => theme().secondary,
-        })
-        .disabled_style(|s| s.bg(|| theme().muted))
-        .child(text(label).text_color(move || match kind {
-            _ if dim_text() => theme().muted_foreground,
-            Kind::Primary | Kind::Destructive => theme().primary_foreground,
-            Kind::Danger => theme().destructive,
-            Kind::Plain => theme().foreground,
-        }))
+        .pressable(
+            move || match kind {
+                _ if dim_fill() => theme().muted,
+                Kind::Primary => theme().primary,
+                Kind::Destructive => theme().destructive,
+                Kind::Plain | Kind::Danger => theme().secondary,
+            },
+            ink.clone(),
+        )
+        .child(text(label).text_color(ink))
 }
 
 fn appearance_section(
@@ -438,6 +444,15 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                 .children(choices.into_iter().map(|(value, text)| {
                     let save = save.clone();
                     let checked = move || selected() == value;
+                    let ink = move || {
+                        if checked() {
+                            theme().primary_foreground
+                        } else if disabled() {
+                            theme().muted_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    };
                     radio()
                         .checked(checked)
                         .disabled(disabled)
@@ -445,26 +460,19 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .rounded(|| px(length(Size::RadiusSm, 8.0)))
                         .px(px(14.0))
                         .py(px(8.0))
-                        .pressable(move || {
-                            if checked() {
-                                theme().primary
-                            } else if disabled() {
-                                theme().muted
-                            } else {
-                                theme().secondary
-                            }
-                        })
-                        .child(
-                            nsh_core::element::text(strings.get(text)).text_color(move || {
+                        .pressable(
+                            move || {
                                 if checked() {
-                                    theme().primary_foreground
+                                    theme().primary
                                 } else if disabled() {
-                                    theme().muted_foreground
+                                    theme().muted
                                 } else {
-                                    theme().foreground
+                                    theme().secondary
                                 }
-                            }),
+                            },
+                            ink,
                         )
+                        .child(nsh_core::element::text(strings.get(text)).text_color(ink))
                 })),
         )
 }

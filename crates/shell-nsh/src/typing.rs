@@ -107,7 +107,13 @@ pub(crate) fn header(
                         .selected(selected)
                         .focusable(move || selected() && admitted.get())
                         .rounded(px(9.0))
-                        .pressable(clear)
+                        .pressable(clear, move || {
+                            if selected() {
+                                clear()
+                            } else {
+                                theme().foreground
+                            }
+                        })
                         .disabled(move || !admitted.get())
                         .accessibility_label(move || {
                             Some(if marked() { &attention } else { &ordinary }.clone().into())

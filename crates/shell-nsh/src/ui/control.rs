@@ -1,6 +1,7 @@
-//! The states every pressable control shares, set here once: under the pointer the control's ink
-//! fades in over its fill, a press deepens it and settles the control a touch, and a keyboard focus
-//! shows the ring. The platform animates each change, so none costs the app a frame.
+//! The states every pressable control shares, set here once: under the pointer the control's ink,
+//! the colour of its label, fades in over its fill, a press deepens it and settles the control a
+//! touch, and a keyboard focus shows the ring. The platform animates each change; nothing here
+//! runs per frame.
 
 use nsh_base::theme;
 use nsh_core::color::{Hsla, Rgba};
@@ -19,17 +20,23 @@ const SETTLE_MS: f32 = 120.0;
 
 /// The shared hover, press and focus states, for any pressable control.
 pub(crate) trait Pressable: ComponentBuilder + Styled + Sized {
-    /// Rests the control on `fill`, with the shared states over it. A disabled control keeps its
-    /// fill.
-    fn pressable(self, fill: impl Fn() -> AdaptiveColor + Clone + 'static) -> Self {
+    /// Rests the control on `fill`, with the shared states laid over it in `ink`, its label's
+    /// colour. A clear ink leaves the control at rest, as a selected tab does. A disabled control
+    /// keeps its fill.
+    fn pressable(
+        self,
+        fill: impl Fn() -> AdaptiveColor + Clone + 'static,
+        ink: impl Fn() -> AdaptiveColor + Clone + 'static,
+    ) -> Self {
         let (hover, press, disabled) = (fill.clone(), fill.clone(), fill.clone());
+        let pressed_ink = ink.clone();
         self.bg(fill)
             .transition()
             .duration(SETTLE_MS)
             .ease_out()
-            .hover(move |s| s.bg(move || inked(hover(), HOVER)))
+            .hover(move |s| s.bg(move || inked(hover(), ink(), HOVER)))
             .active(move |s| {
-                s.bg(move || inked(press(), PRESS))
+                s.bg(move || inked(press(), pressed_ink(), PRESS))
                     .scale(|| if reduce_motion() { 1.0 } else { PRESS_SCALE })
             })
             .focus_visible(focus_ring)
@@ -52,9 +59,8 @@ pub(crate) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
         .ring_offset(px(2.0))
 }
 
-/// `fill` with the theme's foreground laid over it at `amount`, in each look.
-fn inked(fill: AdaptiveColor, amount: f32) -> AdaptiveColor {
-    let ink = theme().foreground;
+/// `fill` with `ink` laid over it at `amount`, in each look.
+fn inked(fill: AdaptiveColor, ink: AdaptiveColor, amount: f32) -> AdaptiveColor {
     AdaptiveColor {
         light: over(ink.light, fill.light, amount),
         dark: over(ink.dark, fill.dark, amount),
@@ -120,6 +126,68 @@ mod tests {
                 r: 0.296,
                 g: 0.472,
                 b: 0.648,
+                a: 1.0,
+            },
+        );
+    }
+
+    #[test]
+    fn each_look_takes_its_own_ink_and_a_clear_ink_leaves_the_fill() {
+        let white = rgba(1.0, 1.0, 1.0, 1.0);
+        let black = rgba(0.0, 0.0, 0.0, 1.0);
+        let grey = rgba(0.5, 0.5, 0.5, 1.0);
+        let pressed = inked(
+            AdaptiveColor {
+                light: grey,
+                dark: grey,
+            },
+            AdaptiveColor {
+                light: black,
+                dark: white,
+            },
+            0.5,
+        );
+        close(
+            pressed.light,
+            Rgba {
+                r: 0.25,
+                g: 0.25,
+                b: 0.25,
+                a: 1.0,
+            },
+        );
+        close(
+            pressed.dark,
+            Rgba {
+                r: 0.75,
+                g: 0.75,
+                b: 0.75,
+                a: 1.0,
+            },
+        );
+        let rest = inked(
+            AdaptiveColor {
+                light: grey,
+                dark: grey,
+            },
+            clear(),
+            0.5,
+        );
+        close(
+            rest.light,
+            Rgba {
+                r: 0.5,
+                g: 0.5,
+                b: 0.5,
+                a: 1.0,
+            },
+        );
+        close(
+            rest.dark,
+            Rgba {
+                r: 0.5,
+                g: 0.5,
+                b: 0.5,
                 a: 1.0,
             },
         );
