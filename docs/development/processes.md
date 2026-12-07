@@ -129,8 +129,17 @@ reaped or lost, so one child that survives its kill never holds up another's rea
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
 `terminate` and `shut_down` report any child that couldn't be killed or wasn't reaped within
-five seconds, never an empty job. A worker stopped when the brain dies can't run a parent watch,
-so this tier makes no parent-death claim.
+five seconds, never an empty job.
+
+A Mac leaf worker ends with its brain through its own watch, since Darwin has no Job Object to
+end it (`platform/macos/leaf.rs`). Before it reads any request, the worker arms the Darwin parent
+watch below on the brain, its parent, and holds it for life. A dedicated thread then waits for
+the first loss verdict, or for the watch to close, and calls `_exit(70)`. If the watch can't be
+armed or its thread can't start, the worker exits unserved. It's dormant: no worker loop arms it
+yet. A test kills a fixture brain and sees its fixture worker end within two seconds. This is
+no kernel guarantee: a worker stopped when the brain dies can't run
+its watch, and nothing signals the group after the brain is gone, so it survives until something
+resumes or kills it.
 
 The dormant Darwin parent watch supplies exit evidence for a future parent-bound session. It
 registers just the original parent, verifies the kernel's receipt and checks lineage again
