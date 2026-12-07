@@ -26,7 +26,7 @@ enum Contact {
 #[derive(Default)]
 struct Pointer {
     geometry: Option<DockGeometry>,
-    peek: PeekPointer,
+    rules: PeekPointer,
     retry: Weak<u64>,
 }
 
@@ -60,13 +60,13 @@ impl Pointer {
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         if std::mem::replace(&mut self.geometry, geometry) != geometry {
-            self.peek.drop_press();
+            self.rules.drop_press();
         }
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
             self.retry = Weak::new();
         }
         let inside = at.and_then(|at| self.target(at)).is_some();
-        self.peek.hover(inside, holds_peek)
+        self.rules.hover(inside, holds_peek)
     }
 
     /// What the pointer at `at` would press: only a shape an owned rectangle holds.
@@ -90,36 +90,36 @@ impl Pointer {
     fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<NativeEvent> {
         match contact {
             Contact::Moved(at) => {
-                self.peek.drop_press();
-                self.peek.hover(self.target(at).is_some(), holds_peek)
+                self.rules.drop_press();
+                self.rules.hover(self.target(at).is_some(), holds_peek)
             }
             Contact::Left => {
-                self.peek.drop_press();
-                self.peek.hover(false, holds_peek)
+                self.rules.drop_press();
+                self.rules.hover(false, holds_peek)
             }
             Contact::Down(at) => {
                 let corridor = |g: DockGeometry| g.shapes.bar_or_corridor(at);
                 let start = self.geometry.is_some_and(corridor).then_some(at);
-                self.peek.press(self.target(at), start);
+                self.rules.press(self.target(at), start);
                 None
             }
             Contact::Dragged(at) => {
                 let target = self.target(at);
                 self.retain_tap(target, at);
-                self.peek.hover(target.is_some(), holds_peek)
+                self.rules.hover(target.is_some(), holds_peek)
             }
             Contact::Up(at) => {
                 let target = self.target(at);
                 self.retain_tap(target, at);
-                self.peek.release(target)
+                self.rules.release(target)
             }
         }
     }
 
     fn retain_tap(&self, target: Option<Press>, at: [i32; 2]) {
         match self.geometry {
-            Some(g) => self.peek.retain_tap(target, at, g),
-            None => self.peek.drop_press(),
+            Some(g) => self.rules.retain_tap(target, at, g),
+            None => self.rules.drop_press(),
         }
     }
 }

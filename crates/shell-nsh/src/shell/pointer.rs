@@ -44,6 +44,7 @@ impl PeekPointer {
         self.pressed.set(target.map(|press| (press, start)));
     }
 
+    /// Lets go of the press without a click.
     pub(crate) fn drop_press(&self) {
         self.pressed.set(None);
     }
@@ -146,8 +147,14 @@ mod tests {
         );
         pointer.press(Some(on(Hit::Retry(5))), None);
         assert_eq!(told(pointer.release(Some(on(Hit::Retry(6))))), None);
+        assert_eq!(
+            told(pointer.release(Some(on(Hit::Retry(5))))),
+            None,
+            "a refused release uses the press up"
+        );
         pointer.press(Some(on(Hit::Peek)), None);
         assert_eq!(told(pointer.release(None)), None);
+        assert_eq!(told(pointer.release(Some(on(Hit::Peek)))), None);
         pointer.press(Some(on(Hit::Bar)), None);
         assert_eq!(
             told(pointer.release(Some(on(Hit::Bar)))),

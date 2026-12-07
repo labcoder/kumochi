@@ -65,8 +65,9 @@ pub(super) struct Pointer {
     surface: SurfaceId,
     geometry: Cell<Option<DockGeometry>>,
     tracked: HoverBoundary,
-    // A promoted press also needs leave tracking, but doesn't hold the peek open.
-    peek: PeekPointer,
+    // Its hover is apart from the leave tracking: a promoted press needs the tracking, but
+    // doesn't hold the peek open.
+    rules: PeekPointer,
     drag: RefCell<BarDrag>,
     keys: Rc<Keys>,
     lease: RefCell<Option<Hold>>,
@@ -82,7 +83,7 @@ impl Pointer {
             ),
             geometry: Cell::default(),
             tracked: HoverBoundary::default(),
-            peek: PeekPointer::default(),
+            rules: PeekPointer::default(),
             drag: RefCell::default(),
             lease: RefCell::default(),
         }
@@ -98,12 +99,12 @@ impl Pointer {
             self.cancel();
         }
         if previous != geometry {
-            self.peek.drop_press();
+            self.rules.drop_press();
         }
         if previous.map(|g| g.proxy) != geometry.map(|g| g.proxy) {
             self.leave();
         } else if geometry.is_some_and(|g| g.preview.is_some()) {
-            self.peek.forget_hover();
+            self.rules.forget_hover();
         }
     }
 
@@ -113,13 +114,13 @@ impl Pointer {
     )]
     fn hover(&self, inside: bool) {
         // A Gate preset holds its peek open, so a pointer that leaves it tells nothing.
-        if let Some(event) = self.peek.hover(inside, crate::platform::app::holds_peek) {
+        if let Some(event) = self.rules.hover(inside, crate::platform::app::holds_peek) {
             binding::tell(event);
         }
     }
 
     fn leave(&self) {
-        self.peek.drop_press();
+        self.rules.drop_press();
         self.tracked.reset();
         self.hover(false);
     }
@@ -132,10 +133,10 @@ impl Pointer {
 
     fn button(&self, msg: u32, target: Option<Press>) -> Option<NativeEvent> {
         if msg == WM_LBUTTONDOWN {
-            self.peek.press(target, None);
+            self.rules.press(target, None);
             return None;
         }
-        self.peek.release(target)
+        self.rules.release(target)
     }
 
     fn release(&self) -> bool {
@@ -183,7 +184,7 @@ impl Pointer {
 
     pub(super) fn cancel(&self) -> bool {
         let moved = self.drag.borrow_mut().cancel();
-        self.peek.drop_press();
+        self.rules.drop_press();
         self.release();
         moved
     }
@@ -195,17 +196,17 @@ impl Pointer {
     }
 
     fn lost(&self) {
-        self.peek.drop_press();
+        self.rules.drop_press();
         self.release();
         super::preview(Preview::Refresh);
     }
 
     fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press) {
         if !press.touch_or_pen && !native::mouse_message() {
-            self.peek.drop_press();
+            self.rules.drop_press();
             return;
         }
-        self.peek.press(Some(press), Some(point));
+        self.rules.press(Some(press), Some(point));
         if press.touch_or_pen
             || !native::admitted(&self.keys)
             || native::primary_down(HWND::default()) != Some(true)
@@ -304,7 +305,7 @@ impl Pointer {
         let (effect, release) = match action {
             Action::None => return,
             Action::Preview => {
-                self.peek.drop_press();
+                self.rules.drop_press();
                 super::preview(Preview::Refresh);
                 return;
             }
@@ -322,7 +323,7 @@ impl Pointer {
                 return;
             }
         };
-        self.peek.drop_press();
+        self.rules.drop_press();
         let delivered = self.release()
             && self.geometry.get() == Some(g)
             && self.drag.borrow().awaiting_replay() == release
@@ -367,7 +368,7 @@ impl Pointer {
         match msg {
             WM_TIMER if self.timer(hwnd, wparam.0) => return Some(LRESULT(0)),
             WM_MOUSELEAVE => {
-                self.peek.drop_press();
+                self.rules.drop_press();
                 if self.tracked.on_pointer(hwnd, msg) == Some(false) {
                     self.hover(false);
                     if held && native::owner() != hwnd {
@@ -377,7 +378,7 @@ impl Pointer {
                 return Some(LRESULT(0));
             }
             WM_CAPTURECHANGED => {
-                self.peek.drop_press();
+                self.rules.drop_press();
                 let loss = Event::CaptureLost {
                     seq: input(Input::stamp),
                     released: None,
@@ -423,7 +424,7 @@ impl Pointer {
                 touch_or_pen: promoted,
             });
         if msg != WM_LBUTTONDOWN {
-            self.peek.retain_tap(target, point, g);
+            self.rules.retain_tap(target, point, g);
         }
         if held {
             let current =
@@ -444,7 +445,7 @@ impl Pointer {
             || (needs_track && self.tracked.on_pointer(hwnd, WM_MOUSEMOVE) == Some(true));
         if msg == WM_MOUSEMOVE {
             if wparam.0 & MK_LBUTTON == 0 {
-                self.peek.drop_press();
+                self.rules.drop_press();
             }
             self.hover(tracked && !promoted && target.is_some());
         } else if let Some(event) = self.button(msg, target.filter(|_| tracked)) {
@@ -740,7 +741,7 @@ mod tests {
             let start = [400, y];
             pointer.begin(HWND::default(), start, g, press);
             assert_eq!(pointer.drag.borrow().held_stamp(), None);
-            pointer.peek.retain_tap(Some(press), [405, y], g);
+            pointer.rules.retain_tap(Some(press), [405, y], g);
             assert!(matches!(
                 (pointer.button(WM_LBUTTONUP, Some(press)), click),
                 (Some(NativeEvent::PeekClicked), Click::OpenTyping)
@@ -750,7 +751,7 @@ mod tests {
                     )
             ));
             pointer.begin(HWND::default(), start, g, press);
-            pointer.peek.retain_tap(Some(press), [406, y], g);
+            pointer.rules.retain_tap(Some(press), [406, y], g);
             assert!(
                 pointer.button(WM_LBUTTONUP, Some(press)).is_none(),
                 "moving out and back is not a tap"
@@ -761,7 +762,7 @@ mod tests {
             touch_or_pen: false,
         };
         pointer.begin(HWND::default(), [400, 63], g, corridor);
-        pointer.peek.retain_tap(Some(corridor), [400, 64], g);
+        pointer.rules.retain_tap(Some(corridor), [400, 64], g);
         assert!(
             pointer.button(WM_LBUTTONUP, Some(corridor)).is_none(),
             "the card is not the corridor"

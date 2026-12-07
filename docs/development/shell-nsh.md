@@ -730,8 +730,8 @@ shorter grace cannot cut a failure's six seconds short. A stale timer only asks 
 to check the current time. Only the explicit typing route can take the foreground.
 Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
 with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
-that stays on the band or corridor within six logical pixels. Each system's input surface only
-finds the target and feeds it.
+that stays on the band or corridor within six logical pixels. Each system's input surface finds
+the target and feeds it.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
