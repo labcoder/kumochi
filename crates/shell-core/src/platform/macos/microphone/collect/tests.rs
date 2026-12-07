@@ -75,12 +75,13 @@ fn lifecycle(fake: &Fake) -> Vec<&'static str> {
 const TORN_DOWN: [&str; 6] = ["default", "create", "usage", "start", "stop", "destroy"];
 
 #[test]
-fn key_up_delivers_every_cycle_committed_before_it() {
+fn key_up_delivers_every_cycle_committed_after_the_edge() {
     let gate = CollectionGate::default();
     let (fake, mut owner) = collecting(&gate);
     let frames = f64::from(FRAMES);
-    assert!(fake.cycle(frames, LATER, 0.5));
+    assert!(fake.cycle(frames, 2, 0.75));
     assert!(fake.cycle(2.0 * frames, LATER, 0.5));
+    assert!(fake.cycle(3.0 * frames, LATER, 0.5));
     owner.stop(StopReason::Release);
     assert_eq!(
         receipt(&mut owner),
@@ -98,7 +99,7 @@ fn key_up_delivers_every_cycle_committed_before_it() {
             .all(|packet| packet.samples.iter().all(|&sample| sample == 16_384))
     );
     assert_eq!(lifecycle(&fake), TORN_DOWN);
-    assert!(!fake.cycle(3.0 * frames, LATER, 0.5));
+    assert!(!fake.cycle(4.0 * frames, LATER, 0.5));
 }
 
 #[test]
@@ -150,5 +151,24 @@ fn an_unconfirmed_teardown_keeps_the_gate_unavailable() {
     owner.stop(StopReason::Release);
     assert_eq!(receipt(&mut owner), Err(MicError::Unconfirmed));
     assert_eq!(lifecycle(&fake), TORN_DOWN);
+    assert!(gate.arm(GestureId(2)).is_err());
+}
+
+#[test]
+fn an_unconfirmed_teardown_while_opening_keeps_the_gate_unavailable() {
+    let gate = CollectionGate::default();
+    let generation = gate.arm(GestureId(1)).unwrap();
+    let fake = Arc::new(Fake::new(&generation));
+    fake.fail("usage");
+    fake.fail("destroy");
+    let hal = Arc::clone(&fake);
+    let mut owner = MicOwner::start_with(
+        generation,
+        Arc::new(AtomicBool::new(true)),
+        move |token, session, running, output| capture_with(&*hal, token, session, running, output),
+    )
+    .unwrap();
+    assert_eq!(receipt(&mut owner), Err(MicError::Unconfirmed));
+    assert_eq!(lifecycle(&fake), ["default", "create", "usage", "destroy"]);
     assert!(gate.arm(GestureId(2)).is_err());
 }
