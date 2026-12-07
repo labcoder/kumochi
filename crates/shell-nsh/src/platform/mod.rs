@@ -146,7 +146,7 @@ pub(crate) trait Host {
     fn quit_requests() -> QuitRequestOptions;
 
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
-    /// released, and nothing logs after it.
+    /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
 
     /// Registers the backend's marker components and runs `root` until the app quits.

@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 
 use async_channel::Sender;
+use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::role::Report;
 use nsh_core::desktop::QuitRequestOptions;
@@ -20,9 +21,10 @@ impl Dormant for Unsupported {}
 impl Host for Unsupported {
     const REPORT: Report = Report::wired(&[]);
 
-    type Held = ();
+    /// Never made: `start` refuses first.
+    type Held = InstanceLock;
 
-    fn start(_launch: Result<Launch, LaunchError>) -> Result<(Launch, ()), ExitCode> {
+    fn start(_launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
         Err(ExitCode::from(crate::UNSUPPORTED))
     }
 

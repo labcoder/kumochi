@@ -83,8 +83,9 @@ at process start, since there's no lock to arm behind.
 `Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker. Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain made (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
-in the lock's storage, and keeps both (`Admitted`) in the backend's slot. A refused first touch
-leaves the slot empty and releases the lock, and the link ends `Failed`. The slot fills once:
+in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
+(`main`'s line came before there was a log). A refused first touch leaves the slot empty and
+releases the lock at once, a log refusal's included, and the link ends `Failed`. The slot fills once:
 after that, or after the quit, nothing fills it again. The link never relaunches, so it offers no
 Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
 again (a `shortcut:` until a relaunch owner is chosen).
@@ -93,7 +94,8 @@ again (a `shortcut:` until a relaunch owner is chosen).
 with NativeShell's image cache off and no marker components yet. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
-released, and nothing logs after it. An ordinary quit then returns from `run_app`, which always
+released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
+worker is dropped. Closing joins the log's writer, which only the backstop's quit grace bounds. An ordinary quit then returns from `run_app`, which always
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'

@@ -135,7 +135,15 @@ fn first_touch() -> Result<(), FirstTouchError> {
         let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
         let lock = InstanceLock::try_acquire_existing(&support)?;
         Admitted::start(lock).map_err(|_| FirstTouchError::Log)
-    })
+    })?;
+    // `main`'s line came before there was a log to write it to.
+    tracing::info!(
+        build = kumochi_protocol::BUILD_ID,
+        identity = constants::DATA_DIR,
+        edition = constants::EDITION,
+        "shell started"
+    );
+    Ok(())
 }
 
 fn slot() -> MutexGuard<'static, Slot<Admitted>> {
