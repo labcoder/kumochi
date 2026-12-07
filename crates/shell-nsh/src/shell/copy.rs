@@ -459,6 +459,7 @@ mod tests {
                     last_activity_ms: ms,
                     state,
                 }),
+                last_line: String::new(),
             })
         };
         shell.apply(LinkEvent::TaskAttention {

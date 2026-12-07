@@ -27,6 +27,7 @@ impl LinkEvent {
         match self {
             Self::RunState { generation, .. }
             | Self::TaskAttention { generation, .. }
+            | Self::TaskCounts { generation, .. }
             | Self::ThreadDeleted { generation, .. }
             | Self::TurnRefused { generation, .. }
             | Self::VoiceHold { generation, .. }

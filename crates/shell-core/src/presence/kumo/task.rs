@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, Deleted, ErrorKey, Phase, RunId, TaskFact, TaskRunOutcome, TaskState,
-    ThreadId, ThreadKind, ThreadOp, ThreadRow, UserError, WorkingTask,
+    ClearChatOutcome, Deleted, ErrorKey, Phase, RunId, TaskCounts, TaskFact, TaskRunOutcome,
+    TaskState, ThreadId, ThreadKind, ThreadOp, ThreadRow, UserError, WorkingTask,
 };
 
 use super::{DONE, Facts, Mood, NEEDS_YOU, Run};
@@ -69,6 +69,8 @@ pub struct Attention {
     main: Option<ThreadId>,
     last_run: Option<Announcement>,
     notice: Option<Notice>,
+    /// The current pair's counts, until its first arrive.
+    counts: Option<TaskCounts>,
 }
 
 impl Attention {
@@ -107,6 +109,7 @@ impl Attention {
                     self.completed(row, now, wall);
                 }
             }
+            LinkEvent::TaskCounts { counts, .. } => self.counts = Some(*counts),
             LinkEvent::ThreadDeleted {
                 thread,
                 outcome: Deleted::Hidden | Deleted::Removed,
@@ -136,6 +139,7 @@ impl Attention {
         self.generation = generation;
         self.main = None;
         self.last_run = None;
+        self.counts = None;
     }
 
     fn phase(
@@ -241,6 +245,11 @@ impl Attention {
                     _ => row_run(row).is_some_and(|run| run < last.run),
                 }
         })
+    }
+
+    /// The current pair's Tasks tab counts; none before its first count arrives.
+    pub fn counts(&self) -> Option<TaskCounts> {
+        self.counts
     }
 
     /// One live task, named by the brain. Kumo's chat never counts as a task.

@@ -1,8 +1,8 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_PAGE_BYTES, MAX_PAGE_ROWS,
-    MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskFact, TaskRun,
-    TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_LAST_LINE_BYTES, MAX_PAGE_BYTES,
+    MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
@@ -20,6 +20,15 @@ const TASK_ATTENTION_ROW: &str = "
         (SELECT thread FROM task_attention WHERE priority = 1 AND activity_ms >= ?1
          ORDER BY activity_ms DESC, thread DESC LIMIT 1)
     ) AND (?4 IS NULL OR (run = ?4 AND priority = 1 AND activity_ms >= ?1))";
+
+const TASK_COUNTS: &str = "
+    SELECT count(*) FILTER (WHERE priority = 2 AND activity_ms >= ?1),
+           count(*) FILTER (WHERE activity_ms < ?1),
+           min(activity_ms) FILTER (WHERE activity_ms >= ?1)
+    FROM task_facts";
+
+/// A message's leading bytes read for its first line: enough to pass a few blank lines.
+const LAST_LINE_SCAN: usize = 4 * MAX_LAST_LINE_BYTES;
 
 fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId, rusqlite::Error> {
     #[derive(serde::Deserialize)]
@@ -113,6 +122,30 @@ impl super::Store {
     /// Fails when the saved facts cannot be read.
     pub(crate) fn task_attention_at(&self, now: i64) -> Result<Option<ThreadRow>, StoreError> {
         self.task_attention_row(now, None)
+    }
+
+    /// Counts every live task's saved state at `now`, with the wall time the next awake task
+    /// falls asleep.
+    ///
+    /// # Errors
+    /// Fails when the saved facts cannot be read.
+    pub(crate) fn task_counts_at(&self, now: i64) -> Result<(TaskCounts, Option<i64>), StoreError> {
+        self.conn
+            .query_row(TASK_COUNTS, [task_awake_since(now)], |row| {
+                let count = |at| {
+                    row.get::<_, i64>(at)
+                        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                };
+                let awake: Option<i64> = row.get(2)?;
+                Ok((
+                    TaskCounts {
+                        needs_you: count(0)?,
+                        sleeping: count(1)?,
+                    },
+                    awake.map(|activity| activity.saturating_add(TaskFact::QUIET_MS + 1)),
+                ))
+            })
+            .map_err(|_| StoreError::Read)
     }
 
     /// Reads this exact completion, only while it is still the latest awake Done of a live task.
@@ -277,6 +310,14 @@ impl Pages<'_> {
             .0
             .prepare("SELECT run, outcome, activity_ms, priority FROM task_facts WHERE thread = ?1")
             .map_err(|_| StoreError::Read)?;
+        let mut said = self
+            .0
+            .prepare(
+                "SELECT substr(CAST(text AS BLOB), 1, ?2) FROM events
+                 WHERE thread = ?1 AND kind IN ('user', 'assistant_text') AND text <> ''
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .map_err(|_| StoreError::Read)?;
         for thread in threads
             .iter_mut()
             .filter(|row| row.kind == ThreadKind::Thread)
@@ -285,6 +326,17 @@ impl Pages<'_> {
                 .query_row([bounded_id(thread.id.0)], |row| task_fact(row, 0, now))
                 .map_err(|_| StoreError::Read)?;
             thread.task = Some(fact);
+            thread.last_line = said
+                .query_row(
+                    params![
+                        bounded_id(thread.id.0),
+                        i64::try_from(LAST_LINE_SCAN).map_err(|_| StoreError::Read)?
+                    ],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()
+                .map_err(|_| StoreError::Read)?
+                .map_or_else(String::new, |text| first_line(&text));
         }
         Ok(())
     }
@@ -648,6 +700,24 @@ fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     })
 }
 
+/// The first line with text, trimmed and cut to [`MAX_LAST_LINE_BYTES`] at a character boundary.
+fn first_line(text: &[u8]) -> String {
+    let valid = match std::str::from_utf8(text) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&text[..error.valid_up_to()]).unwrap_or_default(),
+    };
+    let line = valid
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let mut end = line.len().min(MAX_LAST_LINE_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].trim_end().to_owned()
+}
+
 fn bounded_id(id: u64) -> i64 {
     i64::try_from(id).unwrap_or(i64::MAX)
 }
@@ -707,6 +777,7 @@ fn thread_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
             row.get_ref(6)?.as_str_or_null()?,
         )?,
         task: None,
+        last_line: String::new(),
     })
 }
 

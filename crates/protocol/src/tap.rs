@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use crate::frame::{FrameError, HEADER_LEN, Pipe, decode, encode};
 use crate::message::{
     AccountOp, ConnectionOp, ConnectionsView, ControlToBrain, ControlToShell, DataToBrain,
-    DataToShell, VoiceView,
+    DataToShell, TaskCounts, VoiceView,
 };
 
 /// The start of every recording, with the format's version.
@@ -176,6 +176,7 @@ impl Tapped for ControlToShell {
             Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
             Self::ProfileErase { .. } => "ProfileErase",
             Self::VoicePreview { .. } => "VoicePreview",
+            Self::TaskCounts(_) => "TaskCounts",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",
@@ -224,6 +225,10 @@ impl Tapped for ControlToShell {
                 | Self::Voice(VoiceView {
                     speech_input: _,
                     spoken_replies: _
+                })
+                | Self::TaskCounts(TaskCounts {
+                    needs_you: _,
+                    sleeping: _
                 })
         )
     }
