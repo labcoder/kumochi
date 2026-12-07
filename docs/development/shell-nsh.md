@@ -978,11 +978,11 @@ the hidden field keeps its text. Tasks shows a neutral line until the task list 
 panel. There is no task count yet. The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
-The panel, pop-out, and maintenance window render the same section views.
+The panel and pop-out render the same section views.
 Each host can save Appearance through the profile settings authority. A panel save carries
 both the current activated panel's ticket and the generation whose settings were shown.
-Delete… confirms where it was pressed, in the panel, the pop-out or the app window, with the
-same Cancel-first dialog ([Delete everything](#delete-everything)).
+Delete… confirms where it was pressed, in the panel or the pop-out, with the same Cancel-first
+dialog ([Delete everything](#delete-everything)).
 Settings updates reach every mounted view without moving the foreground.
 
 The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
@@ -1493,23 +1493,19 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 
 ## Delete everything
 
-The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
-maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The panel and app share
-Appearance and Privacy's "Your data" group.
+The app-window host opens a normal, resizable window with a taskbar entry for the maintenance
+page (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings lives only in the panel and the
+pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: nothing opens it now; its removal follows
-    Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
-    Settings --> Maintenance: maintenance status
     Maintenance --> Hidden: ordinary onboarded profile
     Maintenance --> Welcome: ordinary profile owes onboarding
     Hidden --> Welcome: ordinary profile owes onboarding
-    Settings --> Welcome: first ordinary snapshot owes onboarding
     Welcome --> Hidden: Finish later, Close or authoritative completion
 ```
 
@@ -1524,10 +1520,10 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed: the panel or the pop-out, or the app window's Settings page, which nothing opens now (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
-- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox: `Press::Confirm` from the app window, `SettingsPress::ConfirmErase` from the panel or pop-out. The pump admits it only from a host it admits now, under the current erase opening: the app window while it shows Settings, the panel under its own activated opening, the pop-out while its window is admitted.
-- The pump issues each opening (`Screen::opening`): one when the profile opens, one as a new app window shows, and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`). After it the profile is inert: the panel and pop-out withdraw, and the app window shows only the maintenance page.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
+- The pump issues each opening (`Screen::opening`): one when the profile opens, one as a new app window shows, and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`). After it the profile is inert: the panel and pop-out withdraw, and the app window shows the maintenance page once the status asks for it.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
 
@@ -1538,8 +1534,7 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never visited Settings. Nothing then reveals Settings: the close press and Escape
-do nothing there.
+launch that never showed Settings. The close press and Escape do nothing there.
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
