@@ -599,8 +599,10 @@ somewhere else:
   locked; one that a umask or a race leaves failing its checks once made is removed while its
   name still gives it. `seal_and_publish` seals it (0400 for a model, 0500 for a staged native
   library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
-  with `RENAME_EXCL`, so an arrival at the final name is kept, and flushes the folder. A failed rename puts the partial back at 0600 only when its name still
-  gives it with one link and the final name is shown not to; otherwise it stays sealed. Every
+  with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes the folder and the
+  file, whose full flush also empties the drive's cache. A failed rename puts the partial back at
+  0600 only when its name still gives it with one link and the final name is shown not to;
+  otherwise it stays sealed. Every
   partial's name ends `.part` and no sealed file's does, in any ASCII case, since APFS compares
   names that way. So `open_private_write` opens a sealed `.part` file, a publish stopped
   between seal and rename, read-only and locked, and `resume_private_write` unseals it later,

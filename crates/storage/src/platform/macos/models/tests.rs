@@ -225,11 +225,11 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
 }
 
 #[test]
-#[ignore = "sets the process umask, so it runs alone with a commissioned fixture parent: \
-            `cargo test -p kumochi-storage --lib \
-            platform::macos::models::tests::native_a_partial_refused_once_made_is_removed \
+#[ignore = "sets the process umask, so it runs alone, with STORAGE_ADMISSION_FIXTURE_PARENT \
+            commissioned: `cargo test -p kumochi-storage --lib \
+            platform::macos::models::tests::umask_a_partial_refused_once_made_is_removed \
             -- --ignored --exact --test-threads=1`"]
-fn native_a_partial_refused_once_made_is_removed() {
+fn umask_a_partial_refused_once_made_is_removed() {
     let scratch = Scratch::new();
     let support = anchor(&scratch);
     let part = support.join("product/models/part");
