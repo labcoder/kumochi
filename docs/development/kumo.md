@@ -334,7 +334,8 @@ deletion, opening the exact Done task, or disconnect can retire it early. A noti
 days past real activity no longer projects. `Attention::project` returns the matching title and
 `Facts` with the hop's deadline, leaving foreground feedback first. Opening a Done task offers
 its exact thread and run for acknowledgement; browsing lists and automatic run focus don't offer
-it.
+it. `Attention::counts` holds the current pair's Tasks tab counts as the brain sent them: none
+before the first arrives, and none again after a new pair or a disconnect.
 
 GPUI feeds only its existing confirmed-listening edge into the same mood selection. It keeps its
 existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.

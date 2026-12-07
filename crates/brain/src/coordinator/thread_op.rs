@@ -40,7 +40,7 @@ impl Coordinator {
 
 #[test]
 fn saved_attention_from_a_lost_pair_cannot_reach_the_next_pair() {
-    use kumochi_protocol::message::{ControlToShell, RunId, ThreadId};
+    use kumochi_protocol::message::{ControlToShell, RunId, TaskCounts, ThreadId};
 
     use super::{Input, Stale};
 
@@ -52,10 +52,28 @@ fn saved_attention_from_a_lost_pair_cannot_reach_the_next_pair() {
         task: None,
         completed: None,
     };
+    let counts = TaskCounts {
+        needs_you: 2,
+        sleeping: 1,
+    };
     core.handle(Input::ShellLost).expect("lost");
     core.begin_session();
 
     assert_eq!(core.handle(old), Err(Stale));
+    assert_eq!(
+        core.handle(Input::TaskCountsRead {
+            session: old_session,
+            counts,
+        }),
+        Err(Stale)
+    );
+    assert_eq!(
+        core.handle(Input::TaskCountsRead {
+            session: core.model_session(),
+            counts,
+        }),
+        Ok(vec![Effect::Control(ControlToShell::TaskCounts(counts))])
+    );
     assert_eq!(
         core.handle(Input::TaskDoneAcknowledged {
             session: old_session,

@@ -1,4 +1,5 @@
-//! The bar's task facts, from the current brain pair rather than a pending turn or a page read.
+//! The bar's task facts and the Tasks tab's counts, from the current brain pair rather than a
+//! pending turn or a page read.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,7 +70,7 @@ pub struct Attention {
     main: Option<ThreadId>,
     last_run: Option<Announcement>,
     notice: Option<Notice>,
-    /// The current pair's counts, until its first arrive.
+    /// The current pair's latest counts; none until they first arrive.
     counts: Option<TaskCounts>,
 }
 

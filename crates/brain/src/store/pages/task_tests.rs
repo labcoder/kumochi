@@ -396,6 +396,8 @@ fn task_counts_split_live_tasks_at_the_quiet_boundary_and_name_the_next_to_fall_
 fn first_line_skips_blank_lines_and_cuts_at_a_character_boundary() {
     assert_eq!(first_line(b"\n \r\n\t  the ask  \nmore"), "the ask");
     assert_eq!(first_line(b""), "");
+    assert_eq!(first_line(&[b'x'; 200]), "x".repeat(200));
+    assert_eq!(first_line(&[b'x'; 201]), "x".repeat(200));
     assert_eq!(first_line(b" \n\t\r\n"), "");
     let wide = format!("a{}", "\u{e9}".repeat(150));
     assert_eq!(
@@ -433,6 +435,13 @@ fn a_listed_task_carries_the_first_line_of_its_last_message() {
         body: None,
     };
     assert!(lines(&store).contains(&(task, "first ask".to_owned())));
+    let late = |blank| format!("{}abc", "\n".repeat(blank));
+    store.end_run(quiet, RunId(3), &[], RunEnd::Done).unwrap();
+    store.begin_turn(quiet, None, RunId(4), &late(799)).unwrap();
+    assert!(lines(&store).contains(&(quiet, "a".to_owned())));
+    store.end_run(quiet, RunId(4), &[], RunEnd::Done).unwrap();
+    store.begin_turn(quiet, None, RunId(5), &late(800)).unwrap();
+    assert!(lines(&store).contains(&(quiet, String::new())));
     store
         .end_run(
             task,
@@ -447,7 +456,7 @@ fn a_listed_task_carries_the_first_line_of_its_last_message() {
         .unwrap();
     let lines = lines(&store);
     assert!(lines.contains(&(task, "The answer".to_owned())));
-    assert!(lines.contains(&(quiet, "quiet ask".to_owned())));
+    assert!(lines.contains(&(quiet, String::new())));
     assert!(lines.contains(&(main, String::new())));
     assert_eq!(lines.len(), 3);
 }

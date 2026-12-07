@@ -1,7 +1,7 @@
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ControlToShell, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind,
-    ThreadRow,
+    ControlToShell, RunId, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId,
+    ThreadKind, ThreadRow,
 };
 
 use super::LinkEvent;
@@ -54,6 +54,22 @@ fn the_control_pipe_fences_committed_attention_and_its_clear_to_the_pair() {
         assert_eq!(task, expected);
         assert_eq!(completed, completion);
     }
+    let counts = TaskCounts {
+        needs_you: 1,
+        sleeping: 4,
+    };
+    frame::write(
+        &mut &link.control,
+        &ControlToShell::TaskCounts(counts),
+        Pipe::Control,
+    )
+    .expect("write the counts");
+    let event = next(&events);
+    assert!(event.stale(Some(7)));
+    assert!(matches!(
+        event,
+        LinkEvent::TaskCounts { generation: 8, counts: sent } if sent == counts
+    ));
     drop(link.control);
     drop(link.data);
     assert!(link.link.join().expect("link joined"));

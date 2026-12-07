@@ -711,11 +711,9 @@ fn first_line(text: &[u8]) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or_default();
-    let mut end = line.len().min(MAX_LAST_LINE_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    line[..end].trim_end().to_owned()
+    line[..line.floor_char_boundary(MAX_LAST_LINE_BYTES)]
+        .trim_end()
+        .to_owned()
 }
 
 fn bounded_id(id: u64) -> i64 {
