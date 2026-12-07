@@ -133,8 +133,8 @@ per rectangle of `Shapes::owned_rects`: the band at rest, the corridor and the c
 is open, and the band alone once a panel grew from the peek, so they never cover the typing panel.
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
-pointer while another app is active. Each move, press, drag and release goes through shell-core's
-peek rules (`hit_with_retry`, `Press::released_on`, `within_tap`) as on Windows: entering and
+pointer while another app is active. Each move, press, drag and release goes through the shared
+`PeekPointer` over shell-core's `hit_with_retry`, as on Windows: entering and
 leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
 `PeekClicked`, and one on a live Retry offer `Pick::Retry`. A mouse is never a touch, so the bar
 is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
@@ -728,6 +728,10 @@ even during the 260 ms leave grace: crossing the gap needn't close the card. A r
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
+Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
+with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
+that stays on the band or corridor within six logical pixels. Each system's input surface only
+finds the target and feeds it.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the

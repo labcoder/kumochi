@@ -6,12 +6,11 @@
 use std::cell::RefCell;
 use std::sync::Weak;
 
-use kumochi_shell_core::presence::drag::bar::within_tap;
-use kumochi_shell_core::presence::geometry::peek::{Click, Press, Visibility};
-use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::NSPoint;
 
-use crate::platform::shell::{DockGeometry, NativeEvent, Pick};
+use crate::platform::shell::pointer::PeekPointer;
+use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,13 +22,11 @@ enum Contact {
     Left,
 }
 
-/// The confirmed dock the pointer acts on, the press it holds and whether it hovers.
+/// The confirmed dock the pointer acts on, the shared rules' press and hover, and the Retry offer.
 #[derive(Default)]
 struct Pointer {
     geometry: Option<DockGeometry>,
-    /// The press, and where it began while it may still be a tap on the bar or corridor.
-    pressed: Option<(Press, Option<[i32; 2]>)>,
-    hovered: bool,
+    peek: PeekPointer,
     retry: Weak<u64>,
 }
 
@@ -63,12 +60,13 @@ impl Pointer {
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         if std::mem::replace(&mut self.geometry, geometry) != geometry {
-            self.pressed = None;
+            self.peek.drop_press();
         }
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
             self.retry = Weak::new();
         }
-        self.hover(at.and_then(|at| self.target(at)), holds_peek)
+        let inside = at.and_then(|at| self.target(at)).is_some();
+        self.peek.hover(inside, holds_peek)
     }
 
     /// What the pointer at `at` would press: only a shape an owned rectangle holds.
@@ -92,63 +90,37 @@ impl Pointer {
     fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<NativeEvent> {
         match contact {
             Contact::Moved(at) => {
-                self.pressed = None;
-                self.hover(self.target(at), holds_peek)
+                self.peek.drop_press();
+                self.peek.hover(self.target(at).is_some(), holds_peek)
             }
             Contact::Left => {
-                self.pressed = None;
-                self.hover(None, holds_peek)
+                self.peek.drop_press();
+                self.peek.hover(false, holds_peek)
             }
             Contact::Down(at) => {
                 let corridor = |g: DockGeometry| g.shapes.bar_or_corridor(at);
                 let start = self.geometry.is_some_and(corridor).then_some(at);
-                self.pressed = self.target(at).map(|press| (press, start));
+                self.peek.press(self.target(at), start);
                 None
             }
             Contact::Dragged(at) => {
                 let target = self.target(at);
                 self.retain_tap(target, at);
-                self.hover(target, holds_peek)
+                self.peek.hover(target.is_some(), holds_peek)
             }
             Contact::Up(at) => {
                 let target = self.target(at);
                 self.retain_tap(target, at);
-                Some(match self.pressed.take()?.0.released_on(target)? {
-                    Click::OpenTyping => NativeEvent::PeekClicked,
-                    Click::Retry(id) => NativeEvent::Picked(Pick::Retry(id)),
-                    Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
-                })
+                self.peek.release(target)
             }
         }
     }
 
-    /// Drops the press once the pointer leaves its shape, or a tap on the bar or corridor moves
-    /// off it or too far.
-    fn retain_tap(&mut self, target: Option<Press>, at: [i32; 2]) {
-        let Some(g) = self.geometry else {
-            self.pressed = None;
-            return;
-        };
-        if self.pressed.is_some_and(|(press, start)| {
-            Some(press) != target
-                || start.is_some_and(|start| {
-                    !g.shapes.bar_or_corridor(at) || !within_tap(start, at, g.scale)
-                })
-        }) {
-            self.pressed = None;
+    fn retain_tap(&self, target: Option<Press>, at: [i32; 2]) {
+        match self.geometry {
+            Some(g) => self.peek.retain_tap(target, at, g),
+            None => self.peek.drop_press(),
         }
-    }
-
-    /// Tells the pump the pointer entered or left the owned shapes; a preset holding the peek
-    /// open makes leaving tell nothing.
-    fn hover(&mut self, target: Option<Press>, holds_peek: fn() -> bool) -> Option<NativeEvent> {
-        let inside = target.is_some();
-        let changed = std::mem::replace(&mut self.hovered, inside) != inside;
-        (changed && (inside || !holds_peek())).then_some(NativeEvent::Pointer(if inside {
-            PeekEvent::HoverEntered
-        } else {
-            PeekEvent::HoverLeft
-        }))
     }
 }
 
@@ -403,8 +375,10 @@ mod tests {
 
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Hit;
+    use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
+    use crate::platform::shell::Pick;
 
     const AWAY: fn() -> bool = || false;
     const HELD: fn() -> bool = || true;

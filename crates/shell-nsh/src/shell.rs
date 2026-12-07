@@ -118,6 +118,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/pointer.rs"]
+pub(crate) mod pointer;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
