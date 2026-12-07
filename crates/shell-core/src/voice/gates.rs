@@ -35,8 +35,8 @@ pub enum Stage {
     Native,
     /// Recognized: its deferred delivery, then its hold, carries it.
     Recognized,
-    /// Admitted: the quiet deadline and its wake until the start is reserved, then the claim
-    /// its collection is checked under.
+    /// Admitted: the quiet deadline until the start is reserved, then the claim its collection
+    /// is checked under.
     Admitted {
         deadline: Option<Instant>,
         claim: Option<Claim>,
@@ -46,6 +46,9 @@ pub enum Stage {
 }
 
 /// One gesture's gate. The host's dispatcher steps it, so its fields are open to the host.
+// shortcut: the fields are pub while the GPUI dispatcher steps gates; they go private when
+// PR 4 moves the dispatcher's decisions here.
+#[non_exhaustive]
 pub struct Gate {
     pub gesture: GestureId,
     /// The link generation and choice revision at key-down.
@@ -294,7 +297,8 @@ impl Gates {
         self.held_back.get() > 0
     }
 
-    /// Steps every gate, keeping those `step` returns true for.
+    /// Steps every gate, keeping those `step` returns true for. The list stays borrowed, so
+    /// `step` must not call a method that reads or changes it: that would panic.
     pub fn retain(&self, step: impl FnMut(&mut Gate) -> bool) {
         self.list.borrow_mut().retain_mut(step);
     }

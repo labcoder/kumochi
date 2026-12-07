@@ -74,9 +74,13 @@ impl Presence {
         let gates = self.voice.gates.clone();
         let mut after = Vec::new();
         gates.retain(|gate| self.step(gate, &gates, now, current, &mut after));
-        self.voice.wake = gates
-            .deadline(now)
-            .map(|at| poke_after(&gates, &executor, at - now));
+        self.voice.wake = gates.deadline(now).map(|at| {
+            poke_after(
+                &gates,
+                &executor,
+                at.saturating_duration_since(executor.now()),
+            )
+        });
         for step in after {
             match step {
                 After::End(gesture, text) => {

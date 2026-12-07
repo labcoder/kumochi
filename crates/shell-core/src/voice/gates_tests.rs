@@ -61,6 +61,7 @@ fn an_admitted_hold_waits_two_seconds_for_quiet_once_and_the_earliest_wake_comes
         Some(quiet)
     );
     assert_eq!(gates.deadline(quiet), None);
+    assert_eq!(gates.deadline(quiet + Duration::from_secs(1)), None);
     push(&gates, Gate::new(G2, 1, 1, None, Authority::Acquiring));
     gates.retain(|gate| gate.gesture != G2 || gate.recheck(t0));
     assert_eq!(gates.deadline(t0), Some(t0 + Duration::from_millis(10)));
