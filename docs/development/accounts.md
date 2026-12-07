@@ -39,7 +39,8 @@ under the credential service, with the chunk's generation name as its account. T
 data protection keychain, is not synchronizable, has UI set to Fail, and is
 `WhenUnlockedThisDeviceOnly`. Only canonical Anthropic paste generation
 names (protocol's `generation_name`, the inverse of `generation_target`, which the vault's
-sweep and erase parse names with too) and chunks of 1 to 2,000 bytes pass, and both are checked before any item call. Each role
+sweep and erase parse names with too) and chunks of 1 to 2,000 bytes pass, and both are
+checked before any item call. Each role
 admits itself from its own entitlements first, as the instance item does.
 `StageWriter` (the shell) only adds, and a duplicate is refused, never updated. `StageReader` (the
 brain) only reads and deletes, and a read passes only with that protection. The chunk reaches

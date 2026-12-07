@@ -281,6 +281,8 @@ macro_rules! constant {
         unsafe { $name }
     };
 }
+#[cfg(test)]
+pub(super) use constant;
 
 /// The Security framework's keys and values this item uses.
 pub(super) struct Keys {

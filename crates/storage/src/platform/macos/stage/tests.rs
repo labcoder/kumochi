@@ -11,13 +11,7 @@ use objc2_security::{
 };
 
 use super::*;
-
-macro_rules! constant {
-    ($name:path) => {
-        // SAFETY: reads one immutable Security framework constant that the loader initialized.
-        unsafe { $name }
-    };
-}
+use crate::platform::macos::item::constant;
 
 type Pairs<'a> = Vec<(&'a CFString, &'a CFType)>;
 

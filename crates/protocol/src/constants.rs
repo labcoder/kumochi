@@ -527,6 +527,14 @@ mod tests {
                 index: 12
             })
         );
+        assert_eq!(
+            generation_name("svc", &generation_target("svc", "host", hex, 0)),
+            Some(GenerationName {
+                kind: "host",
+                generation: hex,
+                index: 0
+            })
+        );
         let upper = "0123456789ABCDEF0123456789abcdef";
         for refused in [
             String::new(),
