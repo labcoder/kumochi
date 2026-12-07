@@ -12,6 +12,15 @@ pub(super) mod credential;
 pub(super) mod entry;
 #[expect(unsafe_code, reason = "the instance item's writes call Security")]
 pub(super) mod instance;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the macOS speech worker loop arms it before serving (OSC-1159)"
+    )
+)]
+#[expect(unsafe_code, reason = "a worker whose brain is gone ends with _exit")]
+pub(super) mod leaf;
 #[expect(unsafe_code, reason = "reads the inherited sockets' options")]
 pub(super) mod pair;
 #[expect(

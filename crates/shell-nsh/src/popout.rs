@@ -21,12 +21,13 @@ use nsh_core::element::{
     element_ref, native, px, reduce_motion, signal, size, spawn, timer, view,
 };
 
-use super::surface_view::{Header, Mount, ViewPress, ViewState};
-use super::{APP_SHOWN_BY, app_window_attributes, binding};
+use crate::platform::app::{APP_SHOWN_BY, app_window_attributes, ask};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::connections::Host;
-use crate::platform::shell::{NativeEvent, WindowAsk, WindowEvent, chat};
+use crate::platform::shell::{ANSWER, NativeEvent, WindowAsk, WindowEvent, chat};
 use crate::platform::shortcut::PairedLease;
+use crate::platform::surface_view::{Header, Mount, ViewPress, ViewState};
+use crate::platform::{ADOPTED, Os, Panels as _, WINDOW_MARKER};
 
 fn declaration() -> Window {
     let declared = window()
@@ -209,9 +210,9 @@ impl Popout {
         self.shortcut.replace(Some(request.clone()));
         let native = request.clone();
         let this = Rc::clone(self);
-        super::ask(
-            move || Some(binding::restore_popout(|| native.current())),
-            Some(Instant::now() + super::ANSWER),
+        ask(
+            move || Some(Os::popout_restore(|| native.current())),
+            Some(Instant::now() + ANSWER),
             self.root,
             move |receipt| this.finish_shortcut(&request, receipt.flatten()),
         );
@@ -274,9 +275,9 @@ impl Popout {
         if let Some(window) = window {
             window.hide();
             let this = Rc::clone(self);
-            super::ask(
-                || binding::popout_hidden().then_some(()),
-                Some(Instant::now() + super::ANSWER),
+            ask(
+                || Os::popout_hidden().then_some(()),
+                Some(Instant::now() + ANSWER),
                 self.root,
                 move |receipt| this.finish_hide(generation, receipt == Some(Some(()))),
             );
@@ -433,7 +434,10 @@ impl Popout {
                 }
             },
             || {},
-            || {},
+            {
+                let field = Rc::clone(self);
+                move || field.escape()
+            },
         );
         let keys = Rc::clone(self);
         view()
@@ -441,10 +445,8 @@ impl Popout {
             .bg(|| theme().background)
             .on_key_down(move |event: &nsh_core::KeyEvent| keys.escape_sample(event))
             .child(
-                native(binding::WINDOW_MARKER)
-                    .prop(binding::ADOPTED, move || {
-                        JsonValue::Bool(adopted.state().is_some())
-                    })
+                native(WINDOW_MARKER)
+                    .prop(ADOPTED, move || JsonValue::Bool(adopted.state().is_some()))
                     .absolute()
                     .w(px(0.0))
                     .h(px(0.0)),
@@ -498,10 +500,17 @@ impl Popout {
             && !event.repeat
             && !event.default_prevented
             && event.modifiers == nsh_core::keymap::Modifiers::default()
-            && let Some(Life {
-                generation,
-                stage: Stage::Shown,
-            }) = self.life.get_untracked()
+        {
+            self.escape();
+        }
+    }
+
+    /// Esc from the root or from the message field, whose keys the root never sees.
+    fn escape(&self) {
+        if let Some(Life {
+            generation,
+            stage: Stage::Shown,
+        }) = self.life.get_untracked()
         {
             self.send(WindowEvent::Escape(generation));
         }
@@ -509,4 +518,5 @@ impl Popout {
 }
 
 #[cfg(test)]
+#[path = "popout/tests.rs"]
 mod tests;

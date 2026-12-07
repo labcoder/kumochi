@@ -8,10 +8,13 @@ use std::time::Instant;
 
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 
 use super::backstop::Backstop;
-use super::{Host, Keys};
+use super::panel::{Location, Placement, Shaped};
+use super::shell::{DockGeometry, TypingAsk, TypingEvent};
+use super::{Host, Keys, Panels};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
@@ -39,6 +42,58 @@ impl Keys for Unsupported {
     }
 }
 
+/// No window of this app exists here to hide or restore, so neither is ever confirmed, and no
+/// dock is placed for the typing panel, so every opening is refused.
+impl Panels for Unsupported {
+    fn popout_hidden() -> bool {
+        false
+    }
+
+    fn popout_restore(_current: impl Fn() -> bool) -> bool {
+        false
+    }
+
+    fn dock_geometry(_opening: u64) -> Option<DockGeometry> {
+        None
+    }
+
+    fn dock_busy() -> bool {
+        false
+    }
+
+    fn frame(_opening: u64, _position: Position) -> Option<Option<Placement>> {
+        Some(None)
+    }
+
+    fn ensure_shape(_opening: u64, _due: Instant) -> Option<Shaped> {
+        Some(Shaped::Gone)
+    }
+
+    fn lays_out_in_panel(_node: NodeId) -> bool {
+        false
+    }
+
+    fn show(opening: u64) -> Option<TypingEvent> {
+        Some(TypingEvent::Refused(opening))
+    }
+
+    fn confirm_field(_opening: u64) -> bool {
+        false
+    }
+
+    fn depart(_opening: u64) -> Option<Location> {
+        None
+    }
+
+    fn hide(_ask: &TypingAsk) -> Option<bool> {
+        Some(false)
+    }
+
+    fn panel_shown() -> Option<bool> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +103,50 @@ mod tests {
         for launch in [Launch::parse(std::iter::empty()), Err(LaunchError::Unknown)] {
             assert_eq!(Unsupported::start(launch).err(), Some(ExitCode::from(69)));
         }
+    }
+
+    #[test]
+    fn the_popout_is_never_confirmed_hidden_or_restored() {
+        assert!(
+            !Unsupported::popout_hidden(),
+            "an unconfirmed hide takes the pop-out's close path"
+        );
+        assert!(!Unsupported::popout_restore(|| true));
+    }
+
+    #[test]
+    fn the_typing_panel_is_refused_at_every_step() {
+        let ask = TypingAsk::Hide {
+            opening: 4,
+            restore: true,
+        };
+        assert_eq!(
+            (
+                Unsupported::dock_geometry(4),
+                Unsupported::dock_busy(),
+                Unsupported::frame(4, Position::BottomCenter).map(|frame| frame.is_none()),
+                Unsupported::show(4),
+                Unsupported::lays_out_in_panel(nsh_core::ROOT_ID),
+                Unsupported::confirm_field(4),
+                Unsupported::depart(4),
+                Unsupported::hide(&ask),
+                Unsupported::panel_shown(),
+            ),
+            (
+                None,
+                false,
+                Some(true),
+                Some(TypingEvent::Refused(4)),
+                false,
+                false,
+                None,
+                Some(false),
+                None,
+            )
+        );
+        assert!(matches!(
+            Unsupported::ensure_shape(4, Instant::now()),
+            Some(Shaped::Gone)
+        ));
     }
 }

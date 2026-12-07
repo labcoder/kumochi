@@ -100,6 +100,15 @@ chat-broke-off = The answer broke off.
 chat-stopped = Stopped
 chat-issue = Saved issue
 chat-screen = Screen sharing note
+chat-copy-code = Copy code
+chat-copied = Copied
+chat-copy-failed = Couldn't copy
+chat-open-link = Open link
+chat-copy-link = Copy link
+chat-link-refused = Only web and email links open from here.
+chat-open-failed = Couldn't open the link.
+chat-picture = Picture
+chat-picture-described = Picture: { $description }
 
 # The activity row: a turn's work, collapsed under its reply. It has no title (owner, 2 Dec);
 # it names a call while it runs and counts what happened once it ends.
@@ -139,6 +148,15 @@ turn-busy = Still answering earlier messages. Try again in a moment.
 another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.
 turn-too-long = That message is too long to send.
+message-send = Send
+message-send-offline = Send, unavailable while the background process isn't connected
+message-stop = Stop
+message-offline = Not connected to the background process. Your message stays here.
+message-hint = Message Kumo
+task-replace-ask = { $task } is working. Sending this stops it.
+task-replace-ask-unnamed = A task is working. Sending this stops it.
+task-replace-not-now = Not now
+task-replace-confirm = Send and stop it
 
 # Tasks
 
@@ -429,6 +447,9 @@ screen-access-pending = macOS asks only once each time { $app } opens, so turn o
 screen-access-open-settings = Open Screen Recording settings
 screen-access-path = System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording if that's the label shown)
 screen-access-granted = macOS allows Screen Recording for this app.
+# macOS shows this when the app first asks for microphone access. One plain line: the Mac bundle
+# task copies it as is.
+mac-microphone-usage = Kumo hears you through the microphone while you hold to talk.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.
 voice-installed-failed = Installed · speech input unavailable

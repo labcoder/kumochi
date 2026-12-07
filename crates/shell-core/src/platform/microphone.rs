@@ -38,10 +38,8 @@ use kumochi_protocol::message::MicPcm;
 use kumochi_protocol::message::{GestureId, ShellTuning};
 use zeroize::Zeroize;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use pcm::{Format, Packetizer, Sample};
-#[cfg(target_os = "macos")]
-pub(super) use pcm::{Format, Sample};
 
 /// The capture pump's sleep while the endpoint is empty, one wire chunk long; the reaper and
 /// the UI's hold watcher reuse it as their check interval.
@@ -447,7 +445,7 @@ impl Generation {
     /// Records the native acceptance edge once, only while this generation is running; the
     /// clock is read only after that check, and a zero reading is a timestamp fault.
     #[cfg_attr(
-        all(not(windows), not(test)),
+        all(not(windows), not(target_os = "macos"), not(test)),
         expect(dead_code, reason = "native capture and its tests record the edge")
     )]
     fn accept_edge(&self, clock: impl FnOnce() -> Result<u64, MicError>) -> Result<(), MicError> {
@@ -484,6 +482,21 @@ impl Generation {
     pub(super) fn capture_cutoff(&self, session: &AtomicBool) -> Option<u64> {
         self.collecting(session)
             .then(|| self.startup.accepted_edge.load(Ordering::Relaxed))
+    }
+
+    /// The acceptance edge for cycles a native ring committed while collecting. Unlike
+    /// [`Self::capture_cutoff`] it survives key-up, which bars new copies but keeps those; a
+    /// cancel, session loss or deadline ends it.
+    #[cfg_attr(
+        any(not(test), not(target_os = "macos")),
+        expect(dead_code, reason = "only the Mac drain keeps committed cycles")
+    )]
+    pub(super) fn committed_cutoff(&self, session: &AtomicBool) -> Option<u64> {
+        matches!(
+            self.mode(session, Instant::now()),
+            Ok(Mode::Collecting | Mode::Release)
+        )
+        .then(|| self.startup.accepted_edge.load(Ordering::Relaxed))
     }
 
     pub fn mode(&self, session: &AtomicBool, now: Instant) -> Result<Mode, MicError> {
@@ -529,7 +542,7 @@ impl Generation {
         self.running()
     }
 
-    /// A generation already collecting, for a platform adapter's own tests.
+    /// A generation already collecting from `edge`, for a platform adapter's own tests.
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         any(not(test), not(target_os = "macos")),
@@ -541,10 +554,12 @@ impl Generation {
     pub(in crate::platform) fn collecting_for_tests(
         gate: &CollectionGate,
         gesture: GestureId,
+        edge: u64,
     ) -> Result<Self, MicError> {
         let generation = gate.arm(gesture)?;
         generation.advance(ARMED, OPENING)?;
         generation.advance(OPENING, RUNNING)?;
+        generation.accept_edge(|| Ok(edge))?;
         generation.advance(RUNNING, COLLECTING)?;
         Ok(generation)
     }
@@ -819,6 +834,9 @@ impl MicOwner {
         #[cfg(windows)]
         self.generation
             .accept_edge(super::windows::microphone::collection_start)?;
+        #[cfg(target_os = "macos")]
+        self.generation
+            .accept_edge(super::macos::microphone::collection_start)?;
         self.generation.advance(RUNNING, COLLECTING)
     }
 

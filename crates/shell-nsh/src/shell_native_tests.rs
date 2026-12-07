@@ -93,6 +93,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Screen(_) => "screen",
         Next::Connections(_) => "connections",
         Next::ChatChanged => "chat changed",
+        Next::Compose(_) => "compose",
+        Next::Composer(_) => "composer",
         Next::CopyConnectionCode(_) => "copy connection code",
         Next::RaiseApp { .. } => "raise app",
         Next::Shortcut(_) => "shortcut",

@@ -7,7 +7,6 @@ use nsh_core::geometry::Bounds;
 use nsh_core::platform::Os;
 use nsh_core::storage::Storage;
 use nsh_core::{Command, Core, MountItem, Points};
-use nsh_platform_windows::DWriteTextEngine;
 
 use super::*;
 
@@ -139,7 +138,10 @@ fn a_failed_shortcut_cannot_select_a_tab_on_later_manual_focus() {
 }
 
 fn mount_restore<const REFUSED_SHORTCUT: bool>() {
-    let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(520.0), px(600.0)),
+    );
     core.mount_root(&Root::new::<BackgroundRestore<REFUSED_SHORTCUT>>(|| ()));
     let batch = core.commit().expect("the restored window fixture mounted");
     assert!(batch.items.iter().any(|item| matches!(item,
@@ -181,6 +183,36 @@ fn minimized_state_is_not_a_hide_receipt_and_a_late_receipt_cannot_close_a_reope
     }));
     popout.finish_hide(generation, true);
     assert!(reports.is_empty(), "a late hide cannot close an arrival");
+}
+
+#[test]
+fn an_unconfirmed_hide_closes_the_window_and_a_confirmed_one_keeps_it() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let popout = Popout::new(
+        Owner::detached(),
+        natives,
+        ViewState::new(),
+        signal(Mood::Ready),
+        Settings::new(crate::platform::shortcut_section),
+    );
+    let generation = generation();
+    for (hidden, kept) in [(true, true), (false, false)] {
+        // The framework's app-root ref has no platform window and ignores close requests.
+        popout
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        popout.life.set(Some(Life {
+            generation,
+            stage: Stage::Hiding,
+        }));
+        popout.finish_hide(generation, hidden);
+        assert_eq!(popout.window.borrow().is_some(), kept, "hidden: {hidden}");
+        assert!(
+            matches!(reports.try_recv(), Ok(NativeEvent::Window(WindowEvent::Report(current, WindowReport::Closed))) if current == generation)
+        );
+    }
 }
 
 #[test]
@@ -231,7 +263,10 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Points> {
 }
 
 fn opens<const X: i32>() -> OpenWindow {
-    let mut core = Core::new(DWriteTextEngine::default(), size(px(1.0), px(1.0)));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        size(px(1.0), px(1.0)),
+    );
     core.set_environment(Environment {
         os: Os::Windows,
         ..Environment::default()
