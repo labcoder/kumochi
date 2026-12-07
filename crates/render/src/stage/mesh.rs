@@ -292,7 +292,7 @@ impl Mesh {
                 round,
             } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                if round && (points.len() > ROUND_POINTS || width > ROUND_WIDTH) {
+                if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
                     return Err(Failure::Build);
                 }
                 let line = Polyline { points, closed };

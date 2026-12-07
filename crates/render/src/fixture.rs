@@ -7,7 +7,8 @@ use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::LeaseGeneration;
 
 use crate::{
-    Event, HostId, Opened, Outcome, Painter, Renderer, Report, RequestId, Tick,
+    BuildInput, Color, Cursor, Event, Failure, GeometryId, HostId, Opened, Outcome, Painter,
+    Renderer, Report, RequestId, Shape, Tick,
     limits::PICTURES,
     stage::{Control, Inbox},
 };
@@ -73,6 +74,34 @@ pub enum Asked {
 #[derive(Debug)]
 pub struct Stage {
     inbox: Inbox,
+}
+
+/// A hold's pointer line as its host builds it, in a geometry of its own: the white edge at
+/// `width`, then the pink core at three fifths of it, both round over the same points.
+///
+/// # Errors
+/// [`Failure::Build`] when the batch can't hold it.
+pub fn round_line(
+    input: &mut BuildInput,
+    points: &[[f32; 2]],
+    width: f32,
+) -> Result<GeometryId, Failure> {
+    let id = GeometryId(u64::MAX);
+    input.begin(id, Cursor::START)?;
+    input.object()?;
+    let points = input.push_points(points.iter().copied())?;
+    for (rgb, width) in [(0x00FF_FFFF, width), (0x00FF_1493, width * 0.6)] {
+        input.shape(Shape::Line {
+            points,
+            closed: false,
+            color: Color { rgb, opacity: 1.0 },
+            width,
+            dashed: false,
+            round: true,
+        })?;
+    }
+    input.end(None)?;
+    Ok(id)
 }
 
 /// A painter and the fake stage that reads its queues.

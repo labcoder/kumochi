@@ -73,7 +73,8 @@ lines stroke with lyon's default joins, ends, miter limit and tolerance (`src/li
 points: round joins and ends, a disc where its points all merge, and nothing for one point.
 It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixel line fitted
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
-refused. Its white edge and pink core are two lines, the edge first. A
+refused. A round line is built in a geometry of its own, which holds two: the caller paints
+its white edge first, then its pink core over it, as two lines on the same points. A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
@@ -1252,6 +1253,8 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 - `mesh_at_limits` times the owner's copy and the mesh build of one view at the global paint
   caps.
+- `mesh_round_line` times the mesh build of a hold's pointer line alone: its edge and core,
+  round, over 2,048 points at `ROUND_WIDTH`.
 - `draw_at_limits` times one `Gpu::draw` of `record_frame`'s frame into one image on the
   default adapter, paced a millisecond apart for at least 72 draws and three seconds.
 - `copy_labels` times copying thirteen tables at the cell cap, whose labels take several

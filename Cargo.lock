@@ -4253,9 +4253,11 @@ name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
  "kumochi-protocol",
+ "kumochi-render",
  "kumochi-scene",
  "kumochi-shell-core",
  "lyon",
+ "lyon_tessellation",
  "thiserror 2.0.21",
  "wgpu 29.0.4",
  "windows 0.62.2",

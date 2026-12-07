@@ -1,9 +1,9 @@
 //! Round lines, painted as the brain paints a hold's pointer path: a capsule per pair.
 
-use super::sampled;
+use super::{allocation, sampled};
 use crate::{
-    BuildInput, Color, Cursor, Failure, GeometryId, Mesh, Shape,
-    limits::{ROUND_INDICES, ROUND_POINTS, ROUND_VERTICES, ROUND_WIDTH},
+    BuildInput, Color, Cursor, Failure, GeometryId, Mesh, Shape, fixture,
+    limits::{ROUND_INDICES, ROUND_POINTS, ROUND_VERTICES, ROUND_WIDTH, TESSELLATOR_BYTES},
 };
 
 const PINK: Color = Color {
@@ -31,6 +31,17 @@ fn round(points: &[[f32; 2]], width: f32) -> Result<Mesh, Failure> {
     mesh.extend(&input)?;
     mesh.finish()?;
     Ok(mesh)
+}
+
+/// 2,048 points a pixel apart, turning a quarter left, then right, at every point.
+fn staircase() -> Vec<[f32; 2]> {
+    (0..ROUND_POINTS)
+        .scan([0.0_f32, 0.0], |at, n| {
+            let here = *at;
+            at[n % 2] += 1.0;
+            Some(here)
+        })
+        .collect()
 }
 
 fn covered(mesh: &Mesh, at: [f32; 2]) -> bool {
@@ -78,9 +89,51 @@ fn the_longest_widest_round_line_fits_its_bound_and_one_point_more_is_refused() 
     assert!(mesh.vertices().len() <= ROUND_VERTICES, "{mesh:?}");
     assert!(mesh.indices().len() <= ROUND_INDICES, "{mesh:?}");
     assert_eq!(round(&zigzag, ROUND_WIDTH).err(), Some(Failure::Build));
-    assert_eq!(
-        round(&zigzag[..2], ROUND_WIDTH.next_up()).err(),
-        Some(Failure::Build)
+    for width in [ROUND_WIDTH.next_up(), f32::NAN, -1.0] {
+        assert_eq!(
+            round(&zigzag[..2], width).err(),
+            Some(Failure::Build),
+            "width {width}"
+        );
+    }
+}
+
+/// lyon also rounds a join's inner side when the turn is at most a quarter and its edges are
+/// shorter than the half width allows: a 1-pixel staircase at 8K width, and a path turning
+/// exactly back at every point, stay within the bound. Mutation: [`ROUND_INDICES`] below what
+/// the staircase needs.
+#[test]
+fn a_staircase_and_a_turn_back_at_8k_width_stay_within_the_bound() {
+    let back = (0..ROUND_POINTS)
+        .map(|n| [if n % 2 == 0 { 0.0 } else { 100.0 }, 0.0])
+        .collect();
+    for (name, points) in [("staircase", staircase()), ("turn-back", back)] {
+        let mesh = round(&points, ROUND_WIDTH).expect(name);
+        assert!(mesh.vertices().len() <= ROUND_VERTICES, "{name}: {mesh:?}");
+        assert!(mesh.indices().len() <= ROUND_INDICES, "{name}: {mesh:?}");
+    }
+}
+
+/// A hold's line, its edge and core, builds in one mesh of its own, and what lyon keeps after
+/// its builds stays within its allowance.
+#[test]
+fn a_hold_s_line_builds_its_edge_and_core_within_lyons_allowance() {
+    let points = staircase();
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
+    let ((), _, [allocated, freed]) = allocation::usage(|| {
+        for _ in 0..4 {
+            input.wipe();
+            let id = fixture::round_line(&mut input, &points, ROUND_WIDTH).expect("it copies");
+            mesh.begin(id);
+            mesh.extend(&input).expect("it builds");
+            mesh.finish().expect("in one batch");
+        }
+    });
+    assert_eq!(mesh.pieces().len(), 2, "the edge, then the core");
+    let kept = allocated - freed;
+    assert!(
+        kept <= TESSELLATOR_BYTES,
+        "lyon kept {kept} bytes past its allowance of {TESSELLATOR_BYTES}"
     );
 }
 
