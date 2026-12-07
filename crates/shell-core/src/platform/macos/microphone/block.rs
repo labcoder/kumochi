@@ -1,6 +1,6 @@
 //! The IO block's side of Mac capture: per call, one cycle validated against the pin and copied
-//! into the ring while collecting, with no allocation, lock, wait or formatting on Core Audio's
-//! real-time thread.
+//! into the ring while collecting, with no allocation, lock, wait, clock read or formatting on
+//! Core Audio's real-time thread. The worker times stalls by watching `valid_cycles`.
 
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -240,11 +240,28 @@ mod tests {
         }
     }
 
-    /// One cycle over a fixture: a whole list whose non-null `mData` holds at least
-    /// `mDataByteSize` bytes.
-    fn cycle(context: &Context, input: &AudioBufferList, time: &AudioTimeStamp) {
-        // SAFETY: the list is borrowed whole for the call, and every fixture's data is that long.
-        unsafe { on_io(context, NonNull::from(input), time) };
+    /// One mono single-buffer cycle over `audio`, which it claims whole.
+    fn cycle(context: &Context, audio: &[u8], time: &AudioTimeStamp) {
+        cycle_with(context, 1, 1, Some(audio), time);
+    }
+
+    /// One cycle over a list built here from borrowed storage: its header counts `buffers` and
+    /// holds one buffer, whose data is `audio`, claimed whole, or null data claiming 16 bytes.
+    fn cycle_with(
+        context: &Context,
+        buffers: u32,
+        channels: u32,
+        audio: Option<&[u8]>,
+        time: &AudioTimeStamp,
+    ) {
+        let (bytes, data) = audio.map_or((16, std::ptr::null_mut()), |audio| {
+            let bytes = u32::try_from(audio.len()).unwrap();
+            (bytes, audio.as_ptr().cast_mut().cast())
+        });
+        let input = list(buffers, channels, bytes, data);
+        // SAFETY: the header and its one buffer are borrowed for the call, and that buffer's
+        // data is null or the borrowed `audio`, exactly as long as it claims.
+        unsafe { on_io(context, NonNull::from(&input), time) };
     }
 
     fn popped(context: &Context) -> Option<(Stamp, Vec<u8>)> {
@@ -254,9 +271,8 @@ mod tests {
     #[test]
     fn a_valid_cycle_is_counted_and_copied_only_while_collecting() {
         let (gate, context) = context();
-        let mut audio = [0xa5_u8; 16];
-        let input = list(1, 1, 16, audio.as_mut_ptr().cast());
-        cycle(&context, &input, &both());
+        let audio = [0xa5_u8; 16];
+        cycle(&context, &audio, &both());
         assert_eq!(context.valid_cycles(), 1);
         let stamp = Stamp {
             frames: 4,
@@ -265,7 +281,7 @@ mod tests {
         };
         assert_eq!(popped(&context), Some((stamp, vec![0xa5; 16])));
         gate.release(GestureId(1));
-        cycle(&context, &input, &both());
+        cycle(&context, &audio, &both());
         assert_eq!(context.valid_cycles(), 2);
         assert_eq!(popped(&context), None);
         assert_eq!(context.fault(), Ok(()));
@@ -273,24 +289,23 @@ mod tests {
 
     #[test]
     fn a_buffer_off_the_pin_faults_format_and_copies_nothing() {
-        let mut audio = [0xa5_u8; 32];
-        let data: *mut c_void = audio.as_mut_ptr().cast();
+        let audio = [0xa5_u8; 32];
         let cases = [
-            ("two buffers", list(2, 1, 16, data)),
-            ("no buffers", list(0, 1, 16, data)),
-            ("two channels", list(1, 2, 16, data)),
-            ("null data", list(1, 1, 16, std::ptr::null_mut())),
-            ("a partial frame", list(1, 1, 15, data)),
-            ("a short cycle", list(1, 1, 12, data)),
-            ("a long cycle", list(1, 1, 20, data)),
+            ("two buffers", 2, 1, Some(&audio[..16])),
+            ("no buffers", 0, 1, Some(&audio[..16])),
+            ("two channels", 1, 2, Some(&audio[..16])),
+            ("null data", 1, 1, None),
+            ("a partial frame", 1, 1, Some(&audio[..15])),
+            ("a short cycle", 1, 1, Some(&audio[..12])),
+            ("a long cycle", 1, 1, Some(&audio[..20])),
         ];
-        for (why, input) in cases {
+        for (why, buffers, channels, data) in cases {
             let (_gate, context) = context();
-            cycle(&context, &input, &both());
+            cycle_with(&context, buffers, channels, data, &both());
             assert_eq!(context.fault(), Err(MicError::Format), "{why}");
             assert_eq!(context.valid_cycles(), 0, "{why}");
             assert_eq!(popped(&context), None, "{why}");
-            cycle(&context, &list(1, 1, 16, data), &both());
+            cycle(&context, &audio[..16], &both());
             assert_eq!(context.fault(), Err(MicError::Format), "{why} stays");
         }
     }
@@ -298,32 +313,30 @@ mod tests {
     #[test]
     fn a_full_ring_faults_overflow_for_good() {
         let (_gate, context) = context();
-        let mut audio = [0xa5_u8; 16];
-        let input = list(1, 1, 16, audio.as_mut_ptr().cast());
-        cycle(&context, &input, &both());
-        cycle(&context, &input, &both());
+        let audio = [0xa5_u8; 16];
+        cycle(&context, &audio, &both());
+        cycle(&context, &audio, &both());
         assert_eq!(context.fault(), Ok(()));
-        cycle(&context, &input, &both());
+        cycle(&context, &audio, &both());
         assert_eq!(context.fault(), Err(MicError::Overflow));
         assert_eq!(
             popped(&context).map(|(_, bytes)| bytes),
             Some(vec![0xa5; 16])
         );
-        cycle(&context, &input, &both());
+        cycle(&context, &audio, &both());
         assert_eq!(context.fault(), Err(MicError::Overflow));
     }
 
     #[test]
     fn missing_timestamp_flags_mark_the_stamp_for_the_worker_to_refuse() {
         let (_gate, context) = context();
-        let mut audio = [0xa5_u8; 16];
-        let input = list(1, 1, 16, audio.as_mut_ptr().cast());
+        let audio = [0xa5_u8; 16];
         cycle(
             &context,
-            &input,
+            &audio,
             &time(AudioTimeStampFlags::SampleTimeValid),
         );
-        cycle(&context, &input, &time(AudioTimeStampFlags::HostTimeValid));
+        cycle(&context, &audio, &time(AudioTimeStampFlags::HostTimeValid));
         let first = popped(&context).unwrap().0;
         assert_eq!((first.host_time, first.sample_time), (0, 512.0));
         let second = popped(&context).unwrap().0;
@@ -349,17 +362,16 @@ mod tests {
     #[test]
     fn a_cycle_the_producer_refuses_changes_nothing() {
         let (_gate, context) = context();
-        let mut audio = [0xa5_u8; 16];
-        let data: *mut c_void = audio.as_mut_ptr().cast();
+        let audio = [0xa5_u8; 16];
         let busy = context.ring().claim();
         assert!(busy.is_some());
-        cycle(&context, &list(1, 1, 16, data), &both());
-        cycle(&context, &list(1, 2, 16, data), &both());
+        cycle(&context, &audio, &both());
+        cycle_with(&context, 1, 2, Some(&audio), &both());
         drop(busy);
         assert_eq!((context.valid_cycles(), context.fault()), (0, Ok(())));
         assert!(context.ring().close());
-        cycle(&context, &list(1, 1, 16, data), &both());
-        cycle(&context, &list(0, 1, 16, data), &both());
+        cycle(&context, &audio, &both());
+        cycle_with(&context, 0, 1, Some(&audio), &both());
         assert_eq!((context.valid_cycles(), context.fault()), (0, Ok(())));
         assert_eq!(popped(&context), None);
     }
@@ -367,12 +379,11 @@ mod tests {
     #[test]
     fn a_cycle_after_release_never_faults_a_full_ring() {
         let (gate, context) = context();
-        let mut audio = [0xa5_u8; 16];
-        let input = list(1, 1, 16, audio.as_mut_ptr().cast());
-        cycle(&context, &input, &both());
-        cycle(&context, &input, &both());
+        let audio = [0xa5_u8; 16];
+        cycle(&context, &audio, &both());
+        cycle(&context, &audio, &both());
         gate.release(GestureId(1));
-        cycle(&context, &input, &both());
+        cycle(&context, &audio, &both());
         assert_eq!((context.valid_cycles(), context.fault()), (3, Ok(())));
     }
 
