@@ -1069,6 +1069,14 @@ scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant 
 An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
+A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
+block they are in, so prose inside a list or a quote is narrowed once rather than once per
+level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on a `secondary` chip. A table draws only hairlines under its rows,
+with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
+on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
+a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
+because the Windows backend draws no gradient mask, and a tint over the rows would stack on the
+glass.
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
