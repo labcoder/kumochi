@@ -470,6 +470,12 @@ impl Connections {
         self.paste.0 = true;
     }
 
+    /// Refuse Paste in a test whatever the build's gate says.
+    #[cfg(test)]
+    pub fn refuse_key_paste(&mut self) {
+        self.paste.0 = false;
+    }
+
     fn current(&self, action: &Action) -> bool {
         self.open && Arc::ptr_eq(&action.origin, &self.origins[action.provider.index()])
     }
