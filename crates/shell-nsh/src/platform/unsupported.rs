@@ -42,7 +42,7 @@ impl Keys for Unsupported {
 /// No window of this app exists here to hide or restore, so neither is ever confirmed.
 impl Panels for Unsupported {
     fn popout_hidden() -> bool {
-        true
+        false
     }
 
     fn popout_restore(_current: impl Fn() -> bool) -> bool {
