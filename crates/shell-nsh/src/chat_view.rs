@@ -275,7 +275,7 @@ impl Conversation {
         if self.life.get().is_none() {
             return Default::default();
         }
-        if matches!(key, RowKey::Answer(_)) {
+        if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
         self.chat.with(|chat| {
