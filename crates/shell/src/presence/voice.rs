@@ -582,7 +582,8 @@ impl Presence {
                     &screen,
                     live.as_ref(),
                 );
-                if let Some((cover, input)) = cover.zip(input) {
+                if let Some(cover) = cover {
+                    let input = input.expect("a release covers only with its input's live checks");
                     self.cover(cover, input, cx);
                 }
                 self.apply_voice(steps, cx);
