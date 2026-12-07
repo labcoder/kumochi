@@ -5,18 +5,19 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, ControlToBrain, GestureId, HoldFailure, HoldStatus, ModelName, RunId,
+    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, ModelName, Phase,
+    RunId, ThreadId,
 };
 
 use super::gates::Gates;
 use super::{
-    Discard, FailureReason, FailureStage, Offer, Recognition, Refused, Stamp, State, StatusStep,
-    Unsent, discard,
+    Cancel, Discard, FailureReason, FailureStage, Offer, Recognition, Refused, Revoked, RunStep,
+    Stamp, State, StatusStep, Unsent, discard,
 };
 use crate::link::{InputCancel, LinkHandle, Session};
 use crate::platform::microphone::{Generation, MicError, Mode};
-use crate::presence::teardown::drain_hold_cancel;
-use crate::runs::Runs;
+use crate::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
+use crate::runs::{Applied, Runs, ScreenNotice};
 use crate::strings::Text;
 
 /// The most steps one call returns: a replaced hold's end and the next refusal or ticket.
@@ -38,6 +39,14 @@ pub enum Step {
     StartLine(GestureId, PhysicalPoint),
     /// A hold began: the chat's notice and the last error clear.
     TurnBegan,
+    /// The hold left: exactly one per hold that began.
+    TurnEnded,
+    /// The dock refreshes.
+    Dock,
+    /// The hold's run is thinking: its answer shows.
+    ShowAnswer,
+    /// The connection ends, after the steps before it.
+    EndSession(Session),
     /// Hide the panels, then call [`Owner::dismissed`].
     Dismiss(Ticket),
     /// Fence the spoken run, then call [`Owner::fenced`].
@@ -435,6 +444,135 @@ impl Owner<'_> {
         cx.runs.cancel_hold();
         drain(cx, covered.into_iter().chain(&deferred));
         steps.push(self.notice(ended.notice));
+        if ended.gesture.is_some() && self.state.pending.is_none() {
+            steps.push(Step::TurnEnded);
+        }
+    }
+
+    /// Any cancel: the pending hold ends, or a standing notice clears. The host drains the
+    /// returned cancel after the steps, so a refresh's page requests go first.
+    pub fn cancel(&mut self, cx: &mut Ctx<'_>) -> (Steps, Option<InputCancel>) {
+        let mut steps = Steps::default();
+        let (action, queued) = self.state.cancel(|| cancel_tracked_input(cx.link));
+        match action {
+            Cancel::End => self.end(cx, Text::HoldCancelled, queued.as_ref(), &mut steps),
+            Cancel::Refresh => steps.push(Step::Refresh),
+            Cancel::Idle => {}
+        }
+        (steps, queued)
+    }
+
+    /// Ends the pending hold if `gesture` is it, and says whether it did.
+    pub fn cancel_gesture(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        gesture: GestureId,
+        steps: &mut Steps,
+    ) -> bool {
+        let pending = self.state.owns(gesture);
+        if pending {
+            self.end(cx, Text::HoldCancelled, None, steps);
+        }
+        pending
+    }
+
+    /// A native Esc press revoked `gesture`'s input: marks go, and its pending hold ends. The
+    /// host settles the press once the steps are applied.
+    pub fn revoked(&mut self, cx: &mut Ctx<'_>, gesture: GestureId) -> Option<(Revoked, Steps)> {
+        let revoked = self.state.revoked(gesture)?;
+        let mut steps = Steps::default();
+        steps.push(Step::MarksChanged);
+        self.cancel_gesture(cx, gesture, &mut steps);
+        Some((revoked, steps))
+    }
+
+    /// Quitting: hold-to-talk stops, and a pending hold goes without a word to the brain.
+    pub fn quit(&mut self, cx: &mut Ctx<'_>, drop_views: impl FnOnce()) -> Steps {
+        let mut steps = Steps::default();
+        self.gates.follow(false);
+        let pending = self.state.pending.is_some();
+        if let Some(hold) = self.state.quit(drop_views) {
+            unused(self.gates, cx.link, hold.token(), None);
+        }
+        cx.runs.cancel_hold();
+        let _cancel = cx.runs.take_hold_cancel();
+        if pending {
+            steps.push(Step::TurnEnded);
+        }
+        steps
+    }
+
+    /// The brain was lost: unstored words go back through `restore` on the hold's own target.
+    pub fn lose(&mut self, cx: &Ctx<'_>, restore: impl FnOnce(Content) -> bool) -> Steps {
+        let mut steps = Steps::default();
+        let target = (cx.runs.thread(), cx.runs.revision());
+        if self
+            .state
+            .lose(|gesture| cx.link.was_revoked(gesture), target, restore)
+        {
+            steps.push(Step::Refresh);
+        }
+        steps
+    }
+
+    /// A run state followed into the hold: it fails it, shows its answer or takes it over.
+    pub fn run(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        run: RunId,
+        thread: ThreadId,
+        phase: Phase,
+        applied: &Applied,
+    ) -> Steps {
+        let mut steps = Steps::default();
+        match self.state.run_state(run, thread, phase, applied) {
+            RunStep::None => {}
+            RunStep::Refused { gesture, session } => {
+                let deferred = cx.link.deferred_input_cancel(gesture, session);
+                self.end(cx, Text::HoldFailed, deferred.as_ref(), &mut steps);
+            }
+            RunStep::BeforeStop => {
+                tracing::warn!(stage = ?FailureStage::Run, reason = ?FailureReason::RunBeforeStop, "held speech input failed");
+                self.end(cx, Text::HoldFailed, None, &mut steps);
+                if let Some(session) = cx.session {
+                    steps.push(Step::EndSession(session.clone()));
+                }
+            }
+            RunStep::Thinking => {
+                steps.push(self.notice(Text::HoldThinking));
+                steps.push(Step::ShowAnswer);
+            }
+            RunStep::Answered(gesture) => {
+                cx.link.microphone_gate().cancel(gesture);
+                cx.link.clear_input(gesture);
+                steps.push(Step::Dock);
+                steps.push(Step::TurnEnded);
+            }
+        }
+        steps
+    }
+
+    /// The screen notice may have changed: `offer` is published, and a hold showing the screen
+    /// under a notice that isn't `On` stops its line, the gesture's one ask.
+    pub fn screen_changed(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        offer: Option<Offer>,
+        (own_model, default): (bool, Option<&ModelName>),
+    ) -> Steps {
+        let mut steps = Steps::default();
+        self.gates.publish(offer);
+        if matches!(
+            cx.runs.screen_notice(own_model, default),
+            ScreenNotice::On(_)
+        ) {
+            return steps;
+        }
+        if let Some(gesture) = self.state.take_screen() {
+            steps.push(Step::StopLine);
+            cx.runs.releases_screen(gesture, own_model, default);
+        }
+        steps
     }
 
     /// The pending hold's notice is `text` now; every change ends here, so the chord follows.

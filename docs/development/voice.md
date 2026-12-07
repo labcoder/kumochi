@@ -1512,6 +1512,11 @@ call's own writes, in the same update: an end's cancel and drain come before its
 its marks drop, and `begin`'s queued-speech check and `State::begin` before its marks change and
 its line starts. Nothing observes either order.
 
+A hold's ends go through the owner too: `cancel`, `revoked`, `quit`, `lose`, `run` and
+`screen_changed` return steps the same way. Every path that clears the pending hold returns one
+`TurnEnded`: `end` (which cancel, Esc and a refused or early run reach), `quit`, and the run that
+takes the hold over. Session loss ends it through the cancel that follows `lose`.
+
 ```mermaid
 flowchart LR
   in["recognition, status<br/>release, receipt<br/>run state, end<br/>lost brain, Esc press"] --> shell["presence/voice.rs<br/>samples facts"]

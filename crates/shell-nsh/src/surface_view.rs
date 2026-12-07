@@ -16,6 +16,7 @@ use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::ui::button::{Kind, action_button};
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
@@ -338,13 +339,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = settings_view::action_button(
+    let action = action_button(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        settings_view::Kind::Plain,
+        Kind::Plain,
         move || !admitted.get(),
     )
     .on_press(move || {
@@ -437,11 +438,7 @@ impl Mount {
                             save(preference(generation, press));
                         }
                     },
-                    move || {
-                        if accepts() {
-                            delete(ViewPress::Settings(SettingsPress::OpenPrivacy));
-                        }
-                    },
+                    (signal(None), confirm_erase(accepts, delete)),
                     (accepts, move |input| connect(ViewPress::Connections(input))),
                 ))
         });
@@ -487,6 +484,21 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Voice(press) => SettingsPress::Voice { generation, press },
     })
+}
+
+/// Delete everything's final press from this host, sent only while it takes Settings input.
+fn confirm_erase(
+    accepts: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn(ViewPress) + Clone + 'static,
+) -> impl Fn(u64, bool) + Clone + 'static {
+    move |opening, remove_models| {
+        if accepts() {
+            press(ViewPress::Settings(SettingsPress::ConfirmErase {
+                opening,
+                remove_models,
+            }));
+        }
+    }
 }
 
 #[cfg(test)]
