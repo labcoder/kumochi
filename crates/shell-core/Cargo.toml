@@ -30,6 +30,11 @@ kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
 libc = "=0.2.191"
 objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSScreen",
+    "objc2-core-foundation",
+] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "std",
     "AVAudioApplication",
@@ -47,6 +52,13 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
     "CoreAudioBaseTypes",
     "bitflags",
     "objc2",
+] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGDisplayConfiguration",
+    "CGError",
+    "libc",
 ] }
 time = "0.3.55"
 

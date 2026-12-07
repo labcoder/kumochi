@@ -1,5 +1,6 @@
 use super::*;
 use objc2_core_foundation::CFNumber;
+use objc2_security::kSecAttrAccessControl;
 
 const PREFIX: &str = "PREFIX";
 const GROUP: &str = "PREFIX.ai.kumochi.dev.instance";
@@ -239,7 +240,7 @@ fn attributes(pairs: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary<CFStrin
 }
 
 #[test]
-fn only_a_plain_protected_item_passes_and_reads_back_exactly_32_bytes() {
+fn only_an_item_of_the_exact_class_passes_and_reads_back_exactly_32_bytes() {
     let accessible = constant!(kSecAttrAccessible);
     let access_control = constant!(kSecAttrAccessControl);
     let data = constant!(kSecValueData);
@@ -250,25 +251,27 @@ fn only_a_plain_protected_item_passes_and_reads_back_exactly_32_bytes() {
         accessible,
         constant!(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly).as_ref(),
     );
-    let plain = attributes(&[protected, (data, value.as_ref())]);
-    assert!(protection(plain.as_ref()).is_ok());
-    let mut into = [0_u8; INSTANCE_LEN];
-    assert_eq!(readback(plain.as_ref(), &mut into), Ok(()));
-    assert_eq!(into.to_vec(), bytes);
+    // Security returns an access control on plain items too; its value isn't inspected.
+    let control = CFString::from_static_str("<SecAccessControlRef: cku>");
+    let accc = (access_control, control.as_ref());
+    for plain in [
+        attributes(&[protected, (data, value.as_ref())]),
+        attributes(&[protected, accc, (data, value.as_ref())]),
+    ] {
+        assert!(protection(plain.as_ref()).is_ok());
+        let mut into = [0_u8; INSTANCE_LEN];
+        assert_eq!(readback(plain.as_ref(), &mut into), Ok(()));
+        assert_eq!(into.to_vec(), bytes);
+    }
 
-    let acl = CFString::from_static_str("acl");
     let number = CFNumber::new_i32(1);
     let text = CFString::from_static_str("value");
     let refused = [
         (
             "migratable class",
-            attributes(&[(accessible, migratable.as_ref()), (data, value.as_ref())]),
-        ),
-        (
-            "access control",
             attributes(&[
-                protected,
-                (access_control, acl.as_ref()),
+                (accessible, migratable.as_ref()),
+                accc,
                 (data, value.as_ref()),
             ]),
         ),

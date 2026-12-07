@@ -49,7 +49,7 @@ mod answer_tests;
 mod tests;
 
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
-const LIST_TOP: f32 = 16.0;
+const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
@@ -609,11 +609,15 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            if follow.get() {
+            let list = if follow.get() {
                 list.follow_end(px(1.0))
             } else {
                 list
-            }
+            };
+            view()
+                .size_full()
+                .child(list)
+                .child(scrolled_edge(move || !first_visible.get()))
         })
     }
     fn observe_cursor(self) {
@@ -638,6 +642,21 @@ impl List {
             });
         });
     }
+}
+
+/// A hairline along the list's top while rows are scrolled under it, so they meet an edge instead of
+/// being cut. A fade would need a mask (Windows draws none); a tint over the rows stacks on glass.
+fn scrolled_edge(shown: impl Fn() -> bool + 'static) -> impl IntoElement {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(1.0))
+        .pointer_events(nsh_core::PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .bg(|| theme().border)
+        .opacity(move || if shown() { 1.0_f32 } else { 0.0 })
 }
 
 pub(crate) fn content(
