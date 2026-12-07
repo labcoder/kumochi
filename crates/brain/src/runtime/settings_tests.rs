@@ -413,7 +413,10 @@ async fn names_never_reach_the_tap_in_either_direction() {
     assert!(!dumped.contains(NAME), "{dumped}");
     let lines: Vec<_> = dumped
         .lines()
-        .filter(|line| !line.contains("brain -> shell  TaskAttention ("))
+        .filter(|line| {
+            !line.contains("brain -> shell  TaskAttention (")
+                && !line.contains("brain -> shell  TaskCounts(")
+        })
         .collect();
     assert!(lines[0].contains("brain -> shell  Settings ("), "{dumped}");
     assert!(lines[1].contains("brain -> shell  Account ("), "{dumped}");

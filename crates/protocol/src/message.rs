@@ -52,8 +52,9 @@ pub use issues::{
     StateVersion,
 };
 pub use pages::{
-    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, PageEvent, PageEventKind, PageOf,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadRow, WorkingTask,
+    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
+    PageEventKind, PageOf, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor,
+    ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -978,6 +979,8 @@ pub enum ControlToShell {
         /// Playback admission or terminal state.
         state: VoicePreviewState,
     },
+    /// The tasks tab's counts, current on connect and on change. Appended.
+    TaskCounts(TaskCounts),
 }
 
 /// What a screen hold carried into its turn. It never says the window was sent: a run can end
@@ -1384,10 +1387,10 @@ mod issue_tests;
 mod tests {
     use super::{
         CAPABILITY_LEN, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain, DataToShell,
-        Effort, Hello, Incarnation, MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_PAGE_BYTES,
-        MAX_PAGE_ROWS, MAX_SLUG_BYTES, MAX_STEP_LABEL, MAX_STEPS, ModelChoice, ModelInfo,
-        ModelName, ModelSlug, RunId, SceneId, Secret, Step, ThreadCursor, ThreadId, ThreadKind,
-        ThreadRow,
+        Effort, Hello, Incarnation, MAX_LAST_LINE_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS,
+        MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_SLUG_BYTES, MAX_STEP_LABEL, MAX_STEPS, ModelChoice,
+        ModelInfo, ModelName, ModelSlug, RunId, SceneId, Secret, Step, ThreadCursor, ThreadId,
+        ThreadKind, ThreadRow,
     };
     use crate::frame::{self, HEADER_LEN, Pipe};
 
@@ -1417,6 +1420,22 @@ mod tests {
                 Some(msg)
             );
         }
+    }
+
+    #[test]
+    fn task_counts_append_as_the_last_control_tag() {
+        use super::TaskCounts;
+
+        let counts = ControlToShell::TaskCounts(TaskCounts {
+            needs_you: 3,
+            sleeping: 200,
+        });
+        let bytes = frame::encode(&counts, Pipe::Control).unwrap();
+        assert_eq!(&bytes[HEADER_LEN..], &[46, 3, 200, 1]);
+        assert_eq!(
+            frame::read(&mut bytes.as_slice(), Pipe::Control).unwrap(),
+            Some(counts)
+        );
     }
 
     /// Hello and mismatch stay readable before the paired-build check; Welcome retains its
@@ -1794,6 +1813,7 @@ mod tests {
                 last_activity_ms: i64::MIN,
                 state: super::TaskState::Sleeping,
             }),
+            last_line: "🌥".repeat(MAX_LAST_LINE_BYTES / 4),
         };
         let list = DataToShell::ThreadList {
             request: u32::MAX,
@@ -1805,9 +1825,10 @@ mod tests {
             }),
         };
         // Per row: id, a 2-byte length and 320 bytes of title, time, kind, Some, a 1-byte length
-        // and 64 bytes of slug, effort, connection.
+        // and 64 bytes of slug, effort, connection, the task, then a 2-byte length and 200 bytes
+        // of last line.
         let task_len = 1 + 1 + 10 + 1 + 10 + 1;
-        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len;
+        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200;
         let bytes = frame::encode(&list, Pipe::Data).unwrap();
         assert_eq!(MAX_PAGE_ROWS, 50);
         assert_eq!(MAX_PAGE_BYTES, 32 * 1024);

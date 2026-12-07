@@ -514,7 +514,9 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         loop {
             match self.next_wire_control().await? {
                 Some(
-                    ControlToShell::HistoryCleanupPending(_) | ControlToShell::TaskAttention { .. },
+                    ControlToShell::HistoryCleanupPending(_)
+                    | ControlToShell::TaskAttention { .. }
+                    | ControlToShell::TaskCounts(_),
                 ) => {}
                 other => return Ok(other),
             }

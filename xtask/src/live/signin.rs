@@ -338,6 +338,7 @@ mod tests {
             kind: ThreadKind::Thread,
             choice: None,
             task: None,
+            last_line: String::new(),
         };
         vec![
             Ok(Frame::Control(ControlToShell::Settings {
