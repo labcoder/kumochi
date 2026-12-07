@@ -16,11 +16,12 @@ use nsh_core::element::{
 };
 
 use crate::platform::app::{APP_SHOWN_BY, ask};
-use crate::platform::settings_view::{Kind, action_button, body, focus_ring, heading, muted};
+use crate::platform::settings_view::{Kind, action_button, body, heading, muted};
 use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
 use crate::platform::{ADOPTED, Os, Panels as _, QUIT_MARKER};
+use crate::ui::control::focus_ring;
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

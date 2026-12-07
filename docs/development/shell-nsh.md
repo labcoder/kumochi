@@ -322,6 +322,20 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
+Every pressable control takes its states from `ui::control::Pressable`, set once there:
+- `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
+  colour, so a primary button tints toward its own text in both looks.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
+  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
+  control at rest, as the selected header tab does over its pill.
+- Keyboard focus draws `focus_ring`: two points of `ring`, two points out.
+- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
+  changes, never per frame. A disabled control keeps its resting fill.
+
+Text views can't take that trait, so their classes carry the same states. A link tints under the
+pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
+Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
+
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
 file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports
@@ -649,6 +663,9 @@ flowchart LR
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
   - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
     admits no screen hold.
+- **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
+  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
 
@@ -1807,7 +1824,9 @@ wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
-editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+editing attempt. Save and Restore read the route when pressed and stay mounted across a route
+change: a remounted, focused Save would leave the section and retire the attempt its own check
+needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

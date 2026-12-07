@@ -16,7 +16,8 @@ use super::super::erase::Screen;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
-use super::{Kind, Mode, action, body, focus_ring, heading, length, muted};
+use super::{Kind, Mode, action, body, heading, length, muted};
+use crate::ui::control::{Pressable, focus_ring};
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,17 +222,19 @@ fn preview(
                 .child(
                     button()
                         .disabled(disabled)
-                        .focus_visible(focus_ring)
                         .px(px(14.0))
                         .py(px(8.0))
                         .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                        .bg(move || {
-                            if disabled() {
-                                theme().muted
-                            } else {
-                                theme().secondary
-                            }
-                        })
+                        .pressable(
+                            move || {
+                                if disabled() {
+                                    theme().muted
+                                } else {
+                                    theme().secondary
+                                }
+                            },
+                            || theme().foreground,
+                        )
                         .on_press(move || {
                             press(if status().0.active {
                                 VoicePress::StopSample
@@ -307,29 +310,32 @@ fn microphone(
                         let checked = move || read().is_some_and(|mic| mic.selected == id);
                         let checked_fill = checked.clone();
                         let checked_text = checked.clone();
+                        let ink = move || {
+                            if checked_text() {
+                                theme().primary_foreground
+                            } else {
+                                theme().foreground
+                            }
+                        };
                         radio()
                             .checked(checked)
                             .disabled(disabled)
-                            .focus_visible(focus_ring)
                             .px(px(10.0))
                             .py(px(6.0))
-                            .bg(move || {
-                                if checked_fill() {
-                                    theme().primary
-                                } else {
-                                    theme().secondary
-                                }
-                            })
+                            .pressable(
+                                move || {
+                                    if checked_fill() {
+                                        theme().primary
+                                    } else {
+                                        theme().secondary
+                                    }
+                                },
+                                ink.clone(),
+                            )
                             .on_change(move |_: &bool| {
                                 press(VoicePress::Microphone { revision, item });
                             })
-                            .child(text(label).text_color(move || {
-                                if checked_text() {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().foreground
-                                }
-                            }))
+                            .child(text(label).text_color(ink))
                     }))
                     .into_element()
             }
@@ -501,30 +507,33 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
                 .gap(px(6.0))
                 .children(STT_UNLOAD_OPTIONS.into_iter().map(move |(policy, label)| {
                     let press = press.clone();
+                    let ink = move || {
+                        if read().choice == Some(policy) {
+                            theme().primary_foreground
+                        } else {
+                            theme().foreground
+                        }
+                    };
                     radio()
                         .checked(move || read().choice == Some(policy))
                         .disabled(move || {
                             let state = read();
                             state.choice.is_none() || state.pending
                         })
-                        .focus_visible(focus_ring)
                         .px(px(10.0))
                         .py(px(6.0))
-                        .bg(move || {
-                            if read().choice == Some(policy) {
-                                theme().primary
-                            } else {
-                                theme().secondary
-                            }
-                        })
+                        .pressable(
+                            move || {
+                                if read().choice == Some(policy) {
+                                    theme().primary
+                                } else {
+                                    theme().secondary
+                                }
+                            },
+                            ink,
+                        )
                         .on_change(move |_: &bool| press(VoicePress::Idle(policy)))
-                        .child(text(local(label)).text_color(move || {
-                            if read().choice == Some(policy) {
-                                theme().primary_foreground
-                            } else {
-                                theme().foreground
-                            }
-                        }))
+                        .child(text(local(label)).text_color(ink))
                 })),
         )
         .child(line(move || feedback(&read())))
