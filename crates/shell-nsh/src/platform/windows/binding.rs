@@ -31,8 +31,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+pub(super) use crate::platform::ADOPTED;
+use crate::platform::WINDOW_MARKER;
 use crate::platform::shell::NativeEvent;
-pub(super) use crate::platform::{ADOPTED, WINDOW_MARKER};
 
 /// The marker's component name, which the root mounts.
 pub(super) const MARKER: &str = "shell/marker";
