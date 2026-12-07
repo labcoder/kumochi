@@ -197,7 +197,9 @@ impl crate::platform::Dock for super::Mac {
 
     fn finish_cleanup() {}
 
-    fn peek_retry(_offer: std::sync::Weak<u64>) {}
+    fn peek_retry(offer: std::sync::Weak<u64>) {
+        super::pointer::retry(offer);
+    }
 }
 
 #[cfg(test)]
