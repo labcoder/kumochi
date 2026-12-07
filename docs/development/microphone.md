@@ -253,7 +253,19 @@ against a scripted fake.
   `Unconfirmed` for good: nothing touches the registration again, and the gate
   stays unavailable.
 
-Nothing builds a `Source` outside tests yet.
+`platform::macos::microphone::collect` runs one hold through the shared stream
+sequence. It starts IO and reports Running only once a valid cycle has arrived,
+so Running means input flows. The generation's start deadline bounds that wait.
+Accepting Running takes the acceptance edge from the host clock, as Windows
+takes its QPC edge. Once Running is sent the worker drains every 20 ms poll and
+checks the device. Input that stops advancing for two cycles plus 100 ms is
+`Unavailable`. At key-up it closes the ring and drains it once more, so every
+cycle committed before key-up is kept. The shared sequence then stops the
+source and checks it again, so a permission revoked before the receipt still
+discards the whole hold.
+
+Nothing builds a `Source` outside tests yet: `MicOwner::start_reserved` still
+refuses on macOS.
 
 The capture worker drains the ring in order. Each published cycle must carry a
 host time and a whole, forward sample time, or the hold fails and later cycles

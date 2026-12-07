@@ -445,7 +445,7 @@ impl Generation {
     /// Records the native acceptance edge once, only while this generation is running; the
     /// clock is read only after that check, and a zero reading is a timestamp fault.
     #[cfg_attr(
-        all(not(windows), not(test)),
+        all(not(windows), not(target_os = "macos"), not(test)),
         expect(dead_code, reason = "native capture and its tests record the edge")
     )]
     fn accept_edge(&self, clock: impl FnOnce() -> Result<u64, MicError>) -> Result<(), MicError> {
@@ -834,6 +834,9 @@ impl MicOwner {
         #[cfg(windows)]
         self.generation
             .accept_edge(super::windows::microphone::collection_start)?;
+        #[cfg(target_os = "macos")]
+        self.generation
+            .accept_edge(super::macos::microphone::collection_start)?;
         self.generation.advance(RUNNING, COLLECTING)
     }
 
