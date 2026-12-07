@@ -116,9 +116,11 @@ window:
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
   (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
   pump sends one only after this Place's deadline, so the newer ask wins.
-- **Read back.** As on Windows, Place answers `Done` only once the window reads back at its frame
-  and visible; otherwise it hides the window and answers `Os`. Hide answers `Os` if the window
-  still reads back visible.
+- **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
+  its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
+  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
+  still reads back visible. Unlike Windows, it checks once, with no retries, and reads neither the
+  window level nor the pointer panels.
 - **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
   dock was placed.
 - **Retire** forgets the binding, then hides.
