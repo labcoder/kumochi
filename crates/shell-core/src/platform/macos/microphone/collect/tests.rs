@@ -177,7 +177,7 @@ fn input_that_keeps_arriving_never_reads_as_stalled() {
     let gate = CollectionGate::default();
     let (fake, mut owner) = collecting(&gate);
     let frames = f64::from(FRAMES);
-    let until = Instant::now() + Duration::from_millis(300);
+    let until = Instant::now() + Duration::from_millis(400);
     let (mut cycles, mut forwarded) = (0_u32, 0_u32);
     while Instant::now() < until {
         cycles += 1;
@@ -185,7 +185,8 @@ fn input_that_keeps_arriving_never_reads_as_stalled() {
         while owner.pcm.try_recv().is_ok() {
             forwarded += 1;
         }
-        thread::sleep(Duration::from_millis(10));
+        // Longer than a poll, so some polls see no new cycle; shorter than the stall bound.
+        thread::sleep(Duration::from_millis(50));
     }
     owner.stop(StopReason::Release);
     let packets = (cycles * FRAMES).div_ceil(960);
