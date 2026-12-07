@@ -60,7 +60,6 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGError",
     "libc",
 ] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray"] }
 time = "0.3.55"
 
 [target.'cfg(windows)'.dependencies]
