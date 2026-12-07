@@ -1605,7 +1605,9 @@ fn a_hold_s_run_a_newer_one_replaced_still_tells_its_end_once() {
 /// A typed run a newer one replaced keeps no live record, so its late call can't show running.
 #[test]
 fn a_replaced_typed_run_s_late_call_never_shows_running() {
-    use kumochi_protocol::message::{Tool, Work};
+    use kumochi_protocol::message::{CallOutcome, Tool, Work};
+
+    use crate::runs::turn::Entry;
 
     let call = || DataToShell::Work {
         run: RunId(5),
@@ -1625,13 +1627,25 @@ fn a_replaced_typed_run_s_late_call_never_shows_running() {
             state(&mut runs, 5, Phase::Interrupted, None);
         }
         data(&mut runs, call());
-        assert_eq!(
-            runs.shown().and_then(|shown| shown
-                .turn
-                .groups()
-                .iter()
-                .find_map(|(_, group)| group.running())),
-            None,
+        let shown = runs
+            .shown()
+            .expect("the late call opens the replaced run's view");
+        assert_eq!(shown.run, RunId(5));
+        let entries: Vec<_> = shown
+            .turn
+            .groups()
+            .iter()
+            .flat_map(|(_, group)| group.entries())
+            .collect();
+        assert!(
+            matches!(
+                entries.as_slice(),
+                [Entry::Call {
+                    call: 0,
+                    tool: Tool::Draw,
+                    outcome: Some(CallOutcome::Stopped),
+                }]
+            ),
             "ended first: {ended_first}"
         );
     }
