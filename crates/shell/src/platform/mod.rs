@@ -1,11 +1,9 @@
 //! The operating system behind small, safe functions. The live shell uses Windows.
 
 #[cfg(target_os = "macos")]
-pub(crate) mod logging;
+pub(crate) use kumochi_shell_core::platform::macos::Admitted;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-pub(crate) use macos::logging::Admitted;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::screen_access;
 
