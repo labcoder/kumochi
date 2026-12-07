@@ -47,7 +47,7 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
         id,
         exe,
         profile: wildcard(),
-        background: false,
+        ui: Ui::Regular,
         microphone: Microphone::Unused,
     }
 }
@@ -69,6 +69,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
         args(&full).expect("complete"),
         Args {
             mode: Mode::Dev,
+            shell: Shell::Gpui,
             first_light: false,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
@@ -209,7 +210,7 @@ fn each_role_is_signed_for_its_own_group_and_the_shared_one() {
 #[test]
 fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
     let brain = Role {
-        background: true,
+        ui: Ui::Background,
         ..role(BRAIN, BRAIN_EXE)
     };
     let shell = role("ai.kumochi.dev.shell", SHELL_EXE);
@@ -252,6 +253,49 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
 
 fn here(package: &str) -> String {
     format!("path+file:///Users/a%20b/kumochi/crates/x#{package}@0.1.2")
+}
+
+#[test]
+fn the_nativeshell_shells_binary_is_taken_as_the_bundles_shell() {
+    let members = [
+        ("kumochi-shell".to_owned(), here("kumochi-shell")),
+        ("kumochi-shell-nsh".to_owned(), here("kumochi-shell-nsh")),
+        ("kumochi-brain".to_owned(), here("kumochi-brain")),
+    ];
+    let artifact = |package: &str, name: &str, exe: &str| {
+        json!({
+            "reason": "compiler-artifact",
+            "package_id": here(package),
+            "target": { "name": name, "kind": ["bin"] },
+            "executable": exe,
+        })
+        .to_string()
+    };
+    let stdout = [
+        artifact("kumochi-shell", "kumochi", "/t/gpui"),
+        artifact("kumochi-shell-nsh", "kumochi-nsh", "/t/nsh"),
+        artifact("kumochi-brain", "kumochid", "/t/kumochid"),
+    ]
+    .join("\n");
+    let staged = [
+        ("kumochi".to_owned(), PathBuf::from("/t/nsh")),
+        ("kumochid".to_owned(), PathBuf::from("/t/kumochid")),
+    ];
+    assert_eq!(
+        artifacts(stdout.as_bytes(), &members, Shell::Nsh).expect("both"),
+        staged
+    );
+    let gpui_only = [
+        artifact("kumochi-shell", "kumochi", "/t/gpui"),
+        artifact("kumochi-brain", "kumochid", "/t/kumochid"),
+    ]
+    .join("\n");
+    assert_eq!(
+        artifacts(gpui_only.as_bytes(), &members, Shell::Nsh)
+            .expect_err("no NativeShell shell")
+            .to_string(),
+        "Cargo built no kumochi-nsh"
+    );
 }
 
 #[test]
@@ -311,7 +355,7 @@ fn only_each_workspace_binary_artifact_is_taken() {
         .concat()
         .join("\n")
     };
-    let taken = |extra: &[String]| artifacts(lines(extra).as_bytes(), &members);
+    let taken = |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Shell::Gpui);
     assert_eq!(
         taken(&[]).expect("both"),
         [
@@ -355,13 +399,13 @@ fn only_each_workspace_binary_artifact_is_taken() {
         "Cargo built more than one kumochid"
     );
     assert_eq!(
-        artifacts(shell.as_bytes(), &members)
+        artifacts(shell.as_bytes(), &members, Shell::Gpui)
             .expect_err("missing")
             .to_string(),
         "Cargo built no kumochid"
     );
     assert_eq!(
-        artifacts(lines(&[]).as_bytes(), &members[..1])
+        artifacts(lines(&[]).as_bytes(), &members[..1], Shell::Gpui)
             .expect_err("not a member")
             .to_string(),
         "the workspace has no kumochi-brain"
@@ -531,10 +575,12 @@ fn beta_is_a_flag_given_at_most_once() {
 }
 
 #[test]
-fn first_light_is_a_dev_flag_given_at_most_once() {
+fn first_light_is_a_dev_flag_for_the_nativeshell_shell_given_at_most_once() {
     let full = [
         "--identity",
         SHA1,
+        "--shell",
+        "nsh",
         "--shell-profile",
         "s",
         "--brain-profile",
@@ -547,9 +593,17 @@ fn first_light_is_a_dev_flag_given_at_most_once() {
         [&full[..], &["--first-light"]].concat(),
     ] {
         let parsed = args(&list).expect("first light");
-        assert_eq!((parsed.mode, parsed.first_light), (Mode::Dev, true));
+        assert_eq!(
+            (parsed.mode, parsed.shell, parsed.first_light),
+            (Mode::Dev, Shell::Nsh, true)
+        );
     }
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
+    let gpui: Vec<&str> = [&full[..2], &full[4..]].concat();
+    assert_eq!(
+        refused(&[&["--first-light"][..], &gpui].concat()),
+        "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
+    );
     for flags in [["--first-light", "--beta"], ["--beta", "--first-light"]] {
         assert_eq!(
             refused(&[&flags[..], &full].concat()),
@@ -563,21 +617,92 @@ fn first_light_is_a_dev_flag_given_at_most_once() {
 }
 
 #[test]
-fn only_first_light_adds_the_brains_feature_to_the_dev_build() {
-    let dev = [
-        "build",
-        "--locked",
-        "--message-format=json-render-diagnostics",
-        "-p",
-        "kumochi-shell",
-        "-p",
-        "kumochi-brain",
+fn the_shell_flag_takes_only_nsh_once_and_the_gpui_shell_is_the_default() {
+    let full = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
     ];
-    assert_eq!(build_args(None), dev);
+    assert_eq!(args(&full).expect("default").shell, Shell::Gpui);
+    let nsh = [&["--shell", "nsh"][..], &full].concat();
     assert_eq!(
-        build_args(Some(FIRST_LIGHT)),
-        [&dev[..], &["--features", "kumochi-brain/first-light"]].concat()
+        args(&nsh)
+            .map(|parsed| (parsed.shell, parsed.first_light))
+            .expect("nsh"),
+        (Shell::Nsh, false),
+        "the NativeShell shell builds without first light too"
     );
+    let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
+    assert_eq!(
+        refused(&[&["--shell", "nsh"][..], &nsh].concat()),
+        "--shell given twice"
+    );
+    for value in [&["--shell", "gpui"][..], &["--shell", "NSH"], &["--shell"]] {
+        assert_eq!(
+            refused(&[&full[..], value].concat()),
+            "--shell takes only nsh"
+        );
+    }
+}
+
+#[test]
+fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
+    let dev = |shell: &'static str| {
+        [
+            "build",
+            "--locked",
+            "--message-format=json-render-diagnostics",
+            "-p",
+            shell,
+            "-p",
+            "kumochi-brain",
+        ]
+    };
+    assert_eq!(build_args(Shell::Gpui, None), dev("kumochi-shell"));
+    assert_eq!(build_args(Shell::Nsh, None), dev("kumochi-shell-nsh"));
+    assert_eq!(
+        build_args(Shell::Nsh, Some(FIRST_LIGHT)),
+        [
+            &dev("kumochi-shell-nsh")[..],
+            &[
+                "--features",
+                "kumochi-brain/first-light,kumochi-shell-nsh/first-light"
+            ]
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn the_nativeshell_shells_binary_is_the_one_its_manifest_declares() {
+    let manifest: toml::Table =
+        toml::from_str(include_str!("../../../crates/shell-nsh/Cargo.toml")).expect("a manifest");
+    let bins = manifest["bin"].as_array().expect("its binaries");
+    assert_eq!(bins.len(), 1);
+    assert_eq!(bins[0]["name"].as_str(), Some(NSH_BIN));
+    assert_eq!(
+        format!("{NSH_BIN}.exe"),
+        kumochi_protocol::constants::NSH_SHELL_EXE
+    );
+}
+
+#[test]
+fn the_nativeshell_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
+    let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+    assert_eq!(
+        (shell.exe, shell.ui, shell.microphone, brain.ui),
+        (SHELL_EXE, Ui::MenuBar, Microphone::Reads, Ui::Background)
+    );
+    let info = info(&shell).expect("info");
+    assert_eq!(info["LSUIElement"], json!(true));
+    assert!(info.get("LSBackgroundOnly").is_none());
+    let text = plist(&info).expect("a plist");
+    assert_eq!(to_json(text.as_bytes()).expect("plutil reads it"), info);
 }
 
 #[test]
@@ -1149,14 +1274,14 @@ fn a_catalog_line_is_one_exact_plain_message() {
 
 #[test]
 fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
-    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
+    let [shell, brain] = roles(&AppleIds::DEV, Shell::Gpui, wildcard(), wildcard());
     assert_eq!(
-        (shell.exe, shell.background, shell.microphone),
-        (SHELL_EXE, false, Microphone::Reads)
+        (shell.exe, shell.ui, shell.microphone),
+        (SHELL_EXE, Ui::Regular, Microphone::Reads)
     );
     assert_eq!(
-        (brain.exe, brain.background, brain.microphone),
-        (BRAIN_EXE, true, Microphone::Unused)
+        (brain.exe, brain.ui, brain.microphone),
+        (BRAIN_EXE, Ui::Background, Microphone::Unused)
     );
     assert_eq!(
         info(&shell).expect("info")["NSMicrophoneUsageDescription"],
@@ -1177,6 +1302,7 @@ fn every_first_light_feature_is_one_its_package_declares() {
         let manifest = match package {
             "kumochi-brain" => include_str!("../../../crates/brain/Cargo.toml"),
             "kumochi-shell" => include_str!("../../../crates/shell/Cargo.toml"),
+            "kumochi-shell-nsh" => include_str!("../../../crates/shell-nsh/Cargo.toml"),
             other => panic!("no manifest listed for {other}"),
         };
         let manifest: toml::Table = toml::from_str(manifest).expect("a manifest");
