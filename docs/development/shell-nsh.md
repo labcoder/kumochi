@@ -838,6 +838,12 @@ tab. A shortcut restore rechecks the paired session and binding at the native fo
 Only confirmed native focus grants its tab request; a refusal leaves later manual focus alone.
 An OS restore keeps its current tab and shows its contents even without foreground focus.
 
+The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
+`popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
+in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
+answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
+confirmed grants no tab.
+
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
 layout uses 28-point Chat margins and a 190-point sidebar. NativeShell remembers the placement

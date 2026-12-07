@@ -42,7 +42,6 @@ mod dock_view;
 )]
 mod fullscreen;
 mod keys;
-mod popout;
 mod quit_question;
 mod shortcut;
 #[expect(
@@ -98,7 +97,7 @@ use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
 use super::shortcut::Section as ShortcutSection;
-use super::{clipboard, surface_view, typing_view};
+use super::{clipboard, popout, surface_view, typing_view};
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
