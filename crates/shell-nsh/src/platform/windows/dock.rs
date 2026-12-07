@@ -23,7 +23,8 @@ use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
-use crate::platform::shell::{DockGeometry, DockPicture, NativeEvent, Presentation};
+use crate::platform::shell::peek::DockPicture;
+use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {

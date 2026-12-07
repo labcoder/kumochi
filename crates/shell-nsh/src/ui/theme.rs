@@ -26,6 +26,13 @@ impl LiveAppearance {
         }
     }
 
+    #[cfg_attr(
+        all(test, not(windows)),
+        expect(
+            dead_code,
+            reason = "only the Windows root and its mounted tests use it until the macOS root (OSC-1400)"
+        )
+    )]
     pub(crate) fn apply(self, saved: AppearanceSettings, fixture: Option<Look>) {
         let previous = self.saved.get_untracked();
         if previous != saved {
@@ -173,6 +180,13 @@ const fn effective(requested: Backdrop, drawable: Backdrop) -> Backdrop {
 }
 
 /// The ground the peek and the panel draw: `requested` within `drawable`, following both.
+#[cfg_attr(
+    all(test, not(windows)),
+    expect(
+        dead_code,
+        reason = "only the Windows root and its mounted tests use it until the macOS root (OSC-1400)"
+    )
+)]
 pub(crate) fn backdrop(
     requested: impl Fn() -> Backdrop + 'static,
     drawable: Signal<Backdrop>,
