@@ -318,8 +318,8 @@ mod native {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
-        // Said outright, so the clear pixels take the pointer too, which AppKit does only after
-        // an explicit no; if a launch shows them passing it through, fill at about 0.01 alpha.
+        // Said outright, so the clear pixels take the pointer too, which AppKit is reported to
+        // do only after an explicit no; if a launch shows them passing it through, fill at about 0.01 alpha.
         panel.setIgnoresMouseEvents(false);
         panel.setContentView(Some(&view(mtm)));
         panel
@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn beside_the_open_corridor_above_the_card_nothing_is_owned() {
+    fn beside_the_open_corridor_above_the_card_nothing_is_pressed_or_hovered() {
         let mut open = pointer(Visibility::Open);
         assert_eq!(open.target([671, 10]), None);
         assert_eq!(open.target([768, 63]), None);
