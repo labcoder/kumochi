@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{
     AccountRecovery, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin, KeyRecoveryRead,
-    KeyRejection, KeyRemovalFailure, KeyStageId, KeyStagePlan, SavedSignInFailure,
+    KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan, SavedSignInFailure,
 };
 use kumochi_scene::text::Bounded;
 use zeroize::Zeroizing;
@@ -1054,7 +1054,7 @@ fn a_paste_expires_at_its_deadline_and_its_late_write_sends_nothing() {
 
 fn key_lines(model: &Connections, now: Instant) -> (Vec<Text>, Option<Text>) {
     let row = &model.rows(now)[Provider::ClaudeKey.index()];
-    (row.notes.clone(), row.notice)
+    (row.notes.to_vec(), row.notice)
 }
 
 #[test]
@@ -1110,6 +1110,25 @@ fn the_key_row_warns_before_a_paste_replaces_a_saved_key_and_names_each_failure(
     assert_eq!(
         key_lines(&model, now),
         (warned.clone(), Some(Text::AccountSendFailed))
+    );
+
+    let mut model = pasting(now, KeyView::Ready);
+    let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
+    let read = model.paste(&paste, now).expect("the current Paste");
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), now, |_| true);
+    assert_eq!(key_lines(&model, now), (notes.to_vec(), None), "saving");
+    let refused = ControlToShell::AnthropicKeyStage {
+        request: 1,
+        result: Err(KeyStageFailure::Unavailable),
+    };
+    assert!(
+        model
+            .receive(&key_reply(CURRENT, refused), now, unexpected)
+            .is_none()
+    );
+    assert_eq!(
+        key_lines(&model, now),
+        (warned.clone(), Some(Text::AnthropicSaveFailed))
     );
 
     for (view, notice) in [

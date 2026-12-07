@@ -122,6 +122,12 @@ impl PartialEq for Action {
 
 impl Eq for Action {}
 
+/// The key row's notes while it offers Paste: the replace note follows the others.
+const KEY_NOTES: [Text; 4] = {
+    let [intro, disclosure, billing] = KeyPaste::NOTES;
+    [intro, disclosure, billing, Text::AnthropicReplaceNote]
+};
+
 /// A provider's status and the controls currently available.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -130,7 +136,7 @@ pub struct Row {
     pub needs_you: bool,
     pub actions: Vec<Action>,
     /// Lines under the title, in order.
-    pub notes: Vec<Text>,
+    pub notes: &'static [Text],
     /// Why a failed row failed, announced with its status.
     pub notice: Option<Text>,
 }
@@ -311,19 +317,22 @@ impl Connections {
                 origin: Arc::clone(&self.origins[provider.index()]),
             })
             .collect::<Vec<_>>();
-            let mut notes = Vec::new();
-            let mut notice = None;
-            if provider == Provider::ClaudeKey {
-                notes.extend(KeyPaste::NOTES);
-                if actions
+            let (notes, notice): (&[Text], _) = if provider == Provider::ClaudeKey {
+                let offered = actions
                     .iter()
-                    .any(|action| action.kind == ActionKind::PasteKey)
-                {
-                    notes.push(Text::AnthropicReplaceNote);
-                }
-                notice = (status == Status::Failed)
-                    .then(|| self.key.notice().unwrap_or(self.key.status_text()));
-            }
+                    .any(|action| action.kind == ActionKind::PasteKey);
+                (
+                    if offered {
+                        &KEY_NOTES
+                    } else {
+                        &KeyPaste::NOTES
+                    },
+                    (status == Status::Failed)
+                        .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
+                )
+            } else {
+                (&[], None)
+            };
             Row {
                 provider,
                 status,

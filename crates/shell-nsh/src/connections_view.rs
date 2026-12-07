@@ -171,7 +171,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
         .border_b_1()
         .border_color(|| theme().border)
         .child(body(strings.get(provider.title())))
-        .children(row.notes.into_iter().map(|note| muted(strings.get(note))))
+        .children(row.notes.iter().map(|note| muted(strings.get(*note))))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)

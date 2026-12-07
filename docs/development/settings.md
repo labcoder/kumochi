@@ -679,9 +679,9 @@ for a failure or a GitHub device flow waiting for the user, even while Settings 
 not setting up an optional connection does not light the dot.
 
 Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
-`KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), the same lines the
-GPUI row shows, plus the replace note whenever the row offers Paste, so Welcome and Settings
-warn before a paste replaces a saved key. Its notice is `KeyPaste::notice`, naming the
+`KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,
+plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a
+paste replaces a saved key. The GPUI row's "Key saved" line has no NativeShell counterpart yet. Its notice is `KeyPaste::notice`, naming the
 clipboard, format, rejection, offline, save or removal failure, or else
 `KeyPaste::status_text`. Other rows have neither yet.
 
