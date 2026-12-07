@@ -556,17 +556,18 @@ impl Shell {
     }
 }
 
-/// What the turn's rows show: its work, and while paced, how many of its parts have begun to
-/// show, since a part's row appears only once some of its text does.
+/// What the turn's rows show: its work, and while paced, how many of its parts show text or the
+/// cut caption, since a part's row appears only once one of them does.
 fn rows(shown: &Shown) -> (u32, Option<usize>) {
-    let revealed = shown.pacing.revealed();
     (
         shown.turn.rows(),
         shown.pacing.paced().then(|| {
-            shown
-                .turn
-                .groups()
-                .partition_point(|&(at, _)| at < revealed)
+            (0..=shown.turn.groups().len())
+                .filter(|&part| {
+                    let (text, cut) = shown.part(part);
+                    cut || !text.is_empty()
+                })
+                .count()
         }),
     )
 }
@@ -712,6 +713,69 @@ mod tests {
             assert_eq!(shown(&shell), "One. ", "{ending}");
             assert_eq!(shell.chat.runs().pace_deadline(), None, "{ending}");
         }
+    }
+
+    #[test]
+    fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
+        use kumochi_protocol::message::{SegmentId, Tool, Work};
+        use kumochi_shell_core::speaker::Frontier;
+
+        let mut shell = Shell::new(LinkHandle::detached());
+        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+        let _ = shell.apply(settings_at(1, DockPosition::Center));
+        let data = |message| LinkEvent::Data {
+            generation: 1,
+            message,
+            bytes: 8,
+        };
+        let run = RunId(7);
+        for event in [
+            LinkEvent::RunState {
+                generation: 1,
+                run,
+                thread: ThreadId(1),
+                phase: Phase::Answering,
+                origin: None,
+                error: None,
+            },
+            data(DataToShell::ReplySpeech { run, spoken: true }),
+            data(DataToShell::AssistantText {
+                run,
+                delta: "Here's a soft background.".into(),
+            }),
+            data(DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 25,
+            }),
+            data(DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            }),
+        ] {
+            let _ = shell.apply(event);
+        }
+        let mut m = shell.chat.0.borrow_mut();
+        let seen = |m: &Model| {
+            let shown = m.runs.shown().unwrap();
+            (shown.part(0).0.to_owned(), rows(shown).1)
+        };
+        assert_eq!(seen(&m), (String::new(), Some(0)), "the sentence waits");
+        let level = Frontier {
+            run,
+            started: Some(SegmentId(0)),
+            finished: None,
+            silent: false,
+        };
+        m.runs.frontier(level, Instant::now());
+        assert_eq!(
+            seen(&m),
+            ("Here's a soft background.".to_owned(), Some(1)),
+            "speech reached the first part, so its row must be projected"
+        );
     }
 
     #[test]
