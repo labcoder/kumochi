@@ -11,7 +11,7 @@ use gpui_kit::Window;
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::release::{Cover, Live, Screen};
-use kumochi_shell_core::voice::{FailureReason, FailureStage, ReceiptStep, Revoked, State};
+use kumochi_shell_core::voice::{FailureReason, FailureStage, Revoked, State};
 
 use super::gesture::ReleaseInput;
 use super::ink::Sampler;
@@ -748,20 +748,8 @@ impl Presence {
     }
 
     fn finish_voice(&mut self) {
-        let link = &self.link;
-        let Some(hold) = self
-            .voice
-            .state
-            .finish(|session, message| link.send_control(session, message))
-        else {
-            return;
-        };
-        if link.audio_session() == kumochi_protocol::message::AudioSession::Legacy
-            || link.input_is(hold.token().gesture())
-        {
-            tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::ReleaseSend, "held speech input failed");
-            link.end(hold.session());
-        }
+        let (mut owner, ctx) = owner!(self);
+        owner.finish(&ctx);
     }
 
     /// The brain was lost with a hold's turn unstored: its words go back into an empty composer
