@@ -114,6 +114,7 @@ fn confirm(opening: u64, key: impl FnOnce() -> bool) -> bool {
 /// dock is busy or the keyboard is being taken.
 // shortcut: the keyboard goes back to the app in front, which a non-activating panel never took
 // it from, only as the panel orders out after its fade; until then keys reach the blurred panel.
+// Order the panel out on a restore hide if first light shows keys lost during the fade.
 fn stop(ask: &TypingAsk) -> Option<bool> {
     if dock::busy() {
         return None;
@@ -261,6 +262,7 @@ impl crate::platform::Panels for super::Mac {
         let keyboard = Keyboard {
             panel: window.isKeyWindow(),
             own,
+            // -hash agrees with -isEqual:, the documented way to compare running apps.
             front: front.map(|app| NSObjectProtocol::hash(&*app)),
         };
         Some(keyboard.location())
@@ -287,9 +289,13 @@ impl crate::platform::Panels for super::Mac {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use nsh_platform_macos::objc2_foundation::{NSPoint, NSSize};
 
     use super::*;
+    use crate::platform::Panels;
+    use crate::platform::macos::Mac;
 
     fn hide(opening: u64) -> TypingAsk {
         TypingAsk::Hide {
@@ -371,5 +377,45 @@ mod tests {
         assert!(fits(at(50.4, 759.6), points, 900.0));
         assert!(!fits(at(50.0, 40.0), points, 900.0));
         assert!(!fits(at(51.0, 760.0), points, 900.0));
+        assert!(fits(at(50.5, 759.5), points, 900.0));
+        assert!(!fits(at(50.51, 760.0), points, 900.0));
+        assert!(!fits(at(50.0, 759.49), points, 900.0));
+        let sized =
+            |width, height| NSRect::new(NSPoint::new(50.0, 760.0), NSSize::new(width, height));
+        assert!(!fits(sized(301.0, 100.0), points, 900.0));
+        assert!(!fits(sized(300.0, 99.0), points, 900.0));
+    }
+
+    #[test]
+    fn the_panel_never_activates_and_sits_above_the_dock_on_every_workspace() {
+        for pointer in [WindowPointerEvents::None, WindowPointerEvents::Auto] {
+            let mut want = WindowAttributes::default();
+            want.pointer_events = Some(pointer);
+            want.focusable = Some(true);
+            want.activate = Some(false);
+            want.level = Some(WindowLevel::AboveDock);
+            want.workspaces = Some(Workspaces::All);
+            assert_eq!(<Mac as Panels>::panel_input(pointer), want);
+        }
+    }
+
+    #[test]
+    fn a_frame_asks_again_while_the_dock_is_busy_and_is_refused_unplaced() {
+        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
+        assert!(matches!(
+            <Mac as Panels>::frame(1, Position::TopCenter),
+            Some(None)
+        ));
+    }
+
+    #[test]
+    fn a_shape_past_its_deadline_or_for_another_opening_is_gone_even_while_the_dock_is_busy() {
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(serve(1));
+        let shape =
+            |opening, due| dock::while_placing(|| <Mac as Panels>::ensure_shape(opening, due));
+        assert!(shape(1, later).is_none());
+        assert!(matches!(shape(1, Instant::now()), Some(Shaped::Gone)));
+        assert!(matches!(shape(2, later), Some(Shaped::Gone)));
     }
 }
