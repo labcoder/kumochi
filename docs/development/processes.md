@@ -299,12 +299,12 @@ the disconnected window, so no child starts.
   stop, which Darwin can report without `WUNTRACED`, counts as alive. An interrupted wait is
   retried. Any other error is **Lost**: custody is gone, never success, and the child is never
   signalled again.
-- **Quit against spawn.** One atomic word holds SPAWN and QUIT, and the process has only one: every
-  link it prepares claims against the same word. The owner claims it right before
-  the spawn, only while both bits are clear, and `LinkHandle::begin_quit` sets QUIT on it. Quit
-  first means no child from any link. Claim first means the owner holds whatever the spawn made,
-  sees QUIT on its next poll and retires it. SPAWN is cleared only when the spawn made no child or
-  the child was reaped, so each replacement needs a fresh claim. QUIT is never cleared.
+- **Quit against spawn.** One atomic word holds SPAWN and QUIT, and the process has only one:
+  every link it prepares claims against the same word. The owner claims it right before the spawn,
+  only while both bits are clear, and `LinkHandle::begin_quit` sets QUIT on it. Quit first means
+  no child from any link. Claim first means the owner holds whatever the spawn made, sees QUIT on
+  its next poll and retires it. SPAWN is cleared only when the spawn made no child or the child
+  was reaped, so each replacement needs a fresh claim. QUIT is never cleared.
 - **Retirement.** On Quit, on `retire` (link loss, or startup cancelled before readiness) or when
   the link drops the owner, the owner waits for the child to exit, then sends one SIGKILL and
   waits once more. A failed kill isn't retried. A child still unreaped after that is
