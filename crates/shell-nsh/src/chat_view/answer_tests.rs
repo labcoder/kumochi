@@ -14,11 +14,13 @@ use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, Root, Scope, SharedString, computed, signal,
     spawn,
 };
+use nsh_core::platform::InputModality;
 use nsh_core::platform::Os;
+use nsh_core::tailwind::state;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    Points, PressEvent, Size, TextEngine, TextLayout, ViewKind, ViewProps,
+    Points, PressEvent, ResolvedTextStyle, Size, TextEngine, TextLayout, ViewKind, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -192,6 +194,44 @@ impl Mounted {
             .collect()
     }
 
+    /// Each mounted link in text order: where it goes, its span's node and whether Tab stops at it.
+    fn link_stops(&self) -> Vec<(String, NodeId, bool)> {
+        let mut links: Vec<(u32, String, NodeId, bool)> = self
+            .text
+            .values()
+            .flat_map(|t| {
+                t.link_hrefs.iter().map(|href| {
+                    let link = t.links[usize::try_from(href.link).expect("a link index fits")];
+                    (
+                        link.start,
+                        href.href.to_string(),
+                        link.node,
+                        link.focus_stop,
+                    )
+                })
+            })
+            .collect();
+        links.sort_unstable_by_key(|&(start, ..)| start);
+        links
+            .into_iter()
+            .map(|(_, href, node, stop)| (href, node, stop))
+            .collect()
+    }
+
+    /// The style a link's first character is drawn with.
+    fn link_style(&self, node: NodeId) -> ResolvedTextStyle {
+        self.text
+            .values()
+            .find_map(|t| {
+                let link = t.links.iter().find(|l| l.node == node)?;
+                t.spans
+                    .iter()
+                    .find(|s| s.start <= link.start && link.start < s.end)
+                    .map(|s| s.style)
+            })
+            .expect("a mounted link")
+    }
+
     #[expect(
         clippy::field_reassign_with_default,
         reason = "PressEvent is non-exhaustive"
@@ -312,6 +352,60 @@ fn untrusted_markdown_reaches_nothing_until_an_allowed_link_is_pressed() {
         "a press opens the address, a load never happens"
     );
     assert_eq!(m.reached, Vec::<String>::new(), "presses loaded nothing");
+}
+
+#[test]
+fn each_link_is_a_tab_stop_that_shows_its_focus_and_opens_on_return() {
+    let mut m = Mounted::new(
+        "See [one](https://example.com/one), then [two](mailto:kumo@example.com) and [three](file:///C:/x.txt).",
+    );
+    let links = m.link_stops();
+    assert_eq!(
+        links
+            .iter()
+            .map(|(href, _, stop)| (href.as_str(), *stop))
+            .collect::<Vec<_>>(),
+        [
+            ("https://example.com/one", true),
+            ("mailto:kumo@example.com", true),
+            ("file:///C:/x.txt", true),
+        ]
+    );
+    let (one, two, three) = (links[0].1, links[1].1, links[2].1);
+
+    let resting = m.link_style(one);
+    assert_eq!(resting.background, None, "an unfocused link has no box");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(one, state::FOCUSED);
+    m.settle();
+    let focused = m.link_style(one);
+    assert_eq!(
+        focused.background.map(|b| b.color),
+        Some(resting.color),
+        "Tab's link sits on the link color"
+    );
+    assert_ne!(focused.color, resting.color, "its words turn to read on it");
+    m.core.set_states(one, 0);
+    // A blur no focus follows lets go at the next frame.
+    m.core.run_frame(m.clock.now());
+    m.settle();
+    assert_eq!(
+        m.link_style(one).background,
+        None,
+        "the box leaves with the focus"
+    );
+
+    // Return presses the focused link as the platform does: a press no pointer made.
+    for (node, opened) in [(two, vec!["mailto:kumo@example.com"]), (three, Vec::new())] {
+        assert!(
+            m.core
+                .component_event(node, EventKind::Press, &EventPayload::None),
+            "the link takes Return's press"
+        );
+        m.settle();
+        assert_eq!(m.opened(), opened);
+    }
+    assert!(m.says(REFUSED), "a file link stays shut on Return too");
 }
 
 #[test]

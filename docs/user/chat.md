@@ -62,6 +62,8 @@ blocks and tables, which scroll sideways when they're wider than the chat. While
 being written you see its plain text. **Copy code** at a code block's top right copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
+Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it
+as a link.
 Pictures in an answer are never downloaded: you see their description and address instead, and
 pressing one opens that address in your browser, like a link. Line breaks show as they were
 written.
