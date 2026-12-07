@@ -16,7 +16,7 @@ fn lock(path: &Path) -> Arc<SessionLock> {
 fn open_native(store: &FakeStore, service: &str, path: &Path) -> Vault<FakeStore> {
     Vault::with_lock(
         store.clone(),
-        None,
+        crate::platform::credential::PasteStage::Shared,
         service,
         lock(path),
         authority::Missing::Create,
@@ -62,7 +62,15 @@ fn erase_without_protected_files_refuses_without_changes() {
     ));
     let target = plant(&store, &service, 1, Some(authority));
 
-    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+    assert_eq!(
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            held
+        ),
+        Erased::Remains
+    );
     assert_eq!(ours(&store, &service), [target]);
     let files: Vec<_> = std::fs::read_dir(scratch.dir())
         .expect("profile directory")
@@ -83,7 +91,12 @@ fn recorded_names_go_and_a_name_without_a_row_is_left_alone() {
         "two GitHub and two key chunks, and the stranger"
     );
 
-    let erased = Vault::erase(store.clone(), &service, lock(&path));
+    let erased = Vault::erase(
+        store.clone(),
+        crate::platform::credential::PasteStage::Shared,
+        &service,
+        lock(&path),
+    );
 
     assert_eq!(
         erased,
@@ -108,7 +121,7 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     let held = lock(&path);
     let mut vault = Vault::with_lock(
         store.clone(),
-        None,
+        crate::platform::credential::PasteStage::Shared,
         &service,
         Arc::clone(&held),
         authority::Missing::Create,
@@ -124,7 +137,12 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     drop(vault);
 
     assert_eq!(
-        Vault::erase(store.clone(), &service, Arc::clone(&held)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            Arc::clone(&held)
+        ),
         Erased::Clean { others: 1 },
         "a generation without a row was never this file's, whatever its stamp"
     );
@@ -132,7 +150,12 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     assert!(present(&store, &foreign) && present(&store, &fixed));
     store.delete(&foreign).expect("its owner deletes it");
     assert_eq!(
-        Vault::erase(store.clone(), &service, Arc::clone(&held)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            Arc::clone(&held)
+        ),
         Erased::Clean { others: 0 },
         "v6 never writes the names earlier builds wrote"
     );
@@ -152,7 +175,12 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     store.0.lock().expect("fake lock").sticky_deletes = 3;
 
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Remains
     );
     assert_eq!(
@@ -161,7 +189,12 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
         "the second pass deleted it again"
     );
     assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
+        Vault::erase(
+            store,
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Clean { others: 0 },
         "a retry proves the absence in a later lifetime"
     );
@@ -175,7 +208,12 @@ fn a_refused_delete_remains_and_keeps_its_row() {
     store.0.lock().expect("fake lock").refuse_deletes = true;
 
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Remains
     );
     assert_eq!(ours(&store, &service).len(), 4, "every name is still there");
@@ -202,7 +240,12 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
     ] {
         let name = plant(&store, &service, seed, stamp);
         assert_eq!(
-            Vault::erase(store.clone(), &service, lock(&path)),
+            Vault::erase(
+                store.clone(),
+                crate::platform::credential::PasteStage::Shared,
+                &service,
+                lock(&path)
+            ),
             Erased::Remains,
             "a stamp names a path, not a profile, so any name may be this profile's"
         );
@@ -211,7 +254,12 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
     }
     assert!(!own.exists(), "an erase never makes an authority");
     assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
+        Vault::erase(
+            store,
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Clean { others: 0 }
     );
 }
@@ -226,12 +274,22 @@ fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
     store.0.lock().expect("fake lock").sticky_deletes = 2;
 
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Remains
     );
     assert_eq!(ours(&store, &service).len(), 0);
     assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
+        Vault::erase(
+            store,
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Clean { others: 0 }
     );
 }
@@ -252,7 +310,15 @@ fn an_authority_with_a_second_name_is_never_opened() {
             std::fs::hard_link(&outside, &file).expect("a sidecar with a second name");
         }
 
-        assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+        assert_eq!(
+            Vault::erase(
+                store.clone(),
+                crate::platform::credential::PasteStage::Shared,
+                &service,
+                held
+            ),
+            Erased::Remains
+        );
         assert_eq!(
             ours(&store, &service).len(),
             4,
@@ -270,7 +336,12 @@ fn an_earlier_builds_name_stays_and_keeps_the_erase_owed() {
     for (name, stamp) in account_targets(&service).zip([Some(own.as_path()), None]) {
         plant_named(&store, &name, stamp);
         assert_eq!(
-            Vault::erase(store.clone(), &service, lock(&path)),
+            Vault::erase(
+                store.clone(),
+                crate::platform::credential::PasteStage::Shared,
+                &service,
+                lock(&path)
+            ),
             Erased::Remains,
             "another profile of this edition may own it, whatever its stamp says"
         );
@@ -288,7 +359,12 @@ fn with_no_authority_an_earlier_builds_name_still_remains() {
     plant_named(&store, &staging, None);
 
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(
+            store.clone(),
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            lock(&path)
+        ),
         Erased::Remains
     );
     assert!(present(&store, &staging), "and it's never touched");
@@ -310,6 +386,14 @@ fn a_side_file_that_appears_after_the_check_stops_the_erase() {
         std::fs::hard_link(&outside, &planted).expect("a side file with a second name");
     }));
 
-    assert_eq!(Vault::erase(store, &service, held), Erased::Remains);
+    assert_eq!(
+        Vault::erase(
+            store,
+            crate::platform::credential::PasteStage::Shared,
+            &service,
+            held
+        ),
+        Erased::Remains
+    );
     assert!(journal.exists(), "the erase reached its first delete");
 }

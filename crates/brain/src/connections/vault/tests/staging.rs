@@ -514,8 +514,13 @@ fn open_split(
     service: &str,
     path: &Path,
 ) -> Vault<FakeStore> {
-    Vault::with_stores(private.clone(), Some(staging.clone()), service, path)
-        .expect("split test vault")
+    Vault::with_stores(
+        private.clone(),
+        crate::platform::credential::PasteStage::Own(Box::new(staging.clone())),
+        service,
+        path,
+    )
+    .expect("split test vault")
 }
 
 /// The staged chunks land in the staging store; the same names in the private store are decoys a
@@ -677,4 +682,69 @@ fn failed_candidate_writes_and_refused_removes_delete_only_staged_names() {
     );
     assert_eq!(private.names(), before);
     assert_eq!(loaded(&mut vault).as_deref(), Some(OLD));
+}
+
+fn open_refused(private: &FakeStore, service: &str, path: &Path) -> Vault<FakeStore> {
+    Vault::with_stores(private.clone(), PasteStage::Refused, service, path)
+        .expect("refused-stage test vault")
+}
+
+/// A brain the stage doesn't admit refuses each paste before minting a plan: none reaches the
+/// private store, and the saved key stays.
+#[test]
+fn an_unreachable_stage_refuses_every_paste_and_keeps_the_saved_key() {
+    let (_scratch, path, service, private) = setup("paste-refused");
+    let mut vault = open_refused(&private, &service, &path);
+    vault.save_anthropic_key(OLD.as_bytes()).expect("old key");
+    let saved = private.names();
+    for _ in 0..2 {
+        assert!(matches!(
+            vault.begin_anthropic_paste(NEW.len()),
+            Err(KeyError::Vault(VaultError::Store(
+                CredentialStoreError::Unsupported
+            )))
+        ));
+    }
+    let staged: i64 = raw(&path)
+        .query_row(
+            "SELECT count(*) FROM generations WHERE store = 'staging'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("staging rows");
+    assert_eq!(staged, 0, "no plan was minted");
+    assert_eq!(private.names(), saved);
+    assert_eq!(loaded(&mut vault).as_deref(), Some(OLD));
+}
+
+/// A paste interrupted while the stage was reachable stays owed while it isn't, with its chunks
+/// left where the shell wrote them, and is swept once the stage is back.
+#[test]
+fn an_unreachable_stage_keeps_its_pastes_owed_until_it_is_back() {
+    let (_scratch, path, service, private) = setup("paste-refused-owed");
+    let staging = FakeStore::default();
+    let mut vault = open_split(&private, &staging, &service, &path);
+    vault.save_anthropic_key(OLD.as_bytes()).expect("old key");
+    let plan = vault.begin_anthropic_paste(NEW.len()).expect("plan");
+    let staged = plant(&staging, &service, &plan, NEW.as_bytes());
+    drop(vault);
+    let state = || -> String {
+        raw(&path)
+            .query_row(
+                "SELECT state FROM generations WHERE store = 'staging'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the paste's row")
+    };
+    // Two lifetimes: a sweep proves a name gone only in a later lifetime than its retirement.
+    for _ in 0..2 {
+        let mut vault = open_refused(&private, &service, &path);
+        assert_eq!(state(), "removed", "retired, and its sweep still owed");
+        assert_eq!(staging.names(), staged, "nothing deleted the chunks");
+        assert_eq!(loaded(&mut vault).as_deref(), Some(OLD));
+    }
+    let _vault = open_split(&private, &staging, &service, &path);
+    assert!(staging.names().is_empty(), "the reachable stage was swept");
+    assert_eq!(state(), "swept");
 }

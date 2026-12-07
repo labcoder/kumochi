@@ -22,7 +22,9 @@ use super::records::{Account, MAX_RECORD_BYTES, Record, RevocationList};
 use crate::platform::SessionLock;
 #[cfg(debug_assertions)]
 use crate::platform::credential::native_session_lock_path;
-use crate::platform::credential::{CredentialStore, CredentialStoreError, Owner, SecretBytes};
+use crate::platform::credential::{
+    CredentialStore, CredentialStoreError, Owner, PasteStage, SecretBytes,
+};
 
 pub(crate) mod erase;
 mod github;
@@ -75,8 +77,8 @@ pub enum DeleteResult {
 pub struct Vault<S: CredentialStore> {
     authority: Authority,
     store: S,
-    /// Where the shell stages a pasted key, when that isn't `store` itself.
-    staging: Option<S>,
+    /// Where the shell stages a pasted key.
+    stage: PasteStage,
     service: String,
     paste: Option<authority::WritePlan>,
     /// The stamp on every generation this vault writes, when the authority's path fits one.
@@ -193,7 +195,7 @@ impl<S: CredentialStore> Vault<S> {
         let session = SessionLock::try_acquire(&path)?;
         Self::with_lock(
             store,
-            None,
+            crate::platform::credential::admitted_stage(),
             CREDENTIAL_SERVICE,
             Arc::new(session),
             authority::Missing::Refuse,
@@ -208,11 +210,12 @@ impl<S: CredentialStore> Vault<S> {
     /// Returns an authority failure.
     pub(in crate::connections) fn open_held(
         store: S,
+        stage: PasteStage,
         session: Arc<SessionLock>,
     ) -> Result<Self, VaultError> {
         Self::with_lock(
             store,
-            None,
+            stage,
             CREDENTIAL_SERVICE,
             session,
             authority::Missing::Refuse,
@@ -222,54 +225,53 @@ impl<S: CredentialStore> Vault<S> {
     /// Takes the lock at `path`, then opens the fixture authority beside it and sweeps once.
     #[cfg(test)]
     pub(crate) fn with_service(store: S, service: &str, path: &Path) -> Result<Self, VaultError> {
-        Self::with_stores(store, None, service, path)
+        Self::with_stores(store, PasteStage::Shared, service, path)
     }
 
-    /// `Self::with_service` with pasted keys staged in `staging`, when given.
+    /// `Self::with_service` with pasted keys staged in `stage`.
     #[cfg(test)]
     pub(crate) fn with_stores(
         store: S,
-        staging: Option<S>,
+        stage: PasteStage,
         service: &str,
         path: &Path,
     ) -> Result<Self, VaultError> {
         let session = Arc::new(SessionLock::try_acquire(path)?);
-        Self::with_fixture_lock(store, staging, service, session)
+        Self::with_fixture_lock(store, stage, service, session)
     }
 
     /// Opens a fixture authority under its held scratch lock without machine custody.
     #[cfg(any(test, all(windows, debug_assertions, feature = "test-support")))]
     pub(crate) fn with_fixture_lock(
         store: S,
-        staging: Option<S>,
+        stage: PasteStage,
         service: &str,
         session: Arc<SessionLock>,
     ) -> Result<Self, VaultError> {
         let authority = Authority::open_legacy_fixture(&session, authority::Missing::Create)?;
         Ok(Self::with_authority(
-            store, staging, service, session, authority,
+            store, stage, service, session, authority,
         ))
     }
 
     /// Opens the authority beside `session`'s lock and sweeps owned retired generations.
-    /// `missing` says whether a missing authority is created. Pasted keys are staged in
-    /// `staging`, or in `store` itself when that is the store the shell writes, as on Windows.
+    /// `missing` says whether a missing authority is created. Pasted keys are staged in `stage`.
     pub(crate) fn with_lock(
         store: S,
-        staging: Option<S>,
+        stage: PasteStage,
         service: &str,
         session: Arc<SessionLock>,
         missing: authority::Missing,
     ) -> Result<Self, VaultError> {
         let authority = Authority::open(&session, missing)?;
         Ok(Self::with_authority(
-            store, staging, service, session, authority,
+            store, stage, service, session, authority,
         ))
     }
 
     fn with_authority(
         store: S,
-        staging: Option<S>,
+        stage: PasteStage,
         service: &str,
         session: Arc<SessionLock>,
         authority: Authority,
@@ -278,7 +280,7 @@ impl<S: CredentialStore> Vault<S> {
         let mut vault = Self {
             authority,
             store,
-            staging,
+            stage,
             service: service.to_owned(),
             paste: None,
             owner,
@@ -832,12 +834,15 @@ impl<S: CredentialStore> Vault<S> {
         }
     }
 
-    /// The store a generation's chunks were recorded in. Staging never falls back to the private
-    /// store: without its own staging store, this vault's shell writes into `store`.
-    fn store_for(&self, store: authority::Store) -> &S {
-        match (store, &self.staging) {
-            (authority::Store::Staging, Some(staging)) => staging,
-            _ => &self.store,
+    /// The store a generation's chunks were recorded in. A stage of its own never falls back to
+    /// the private store, and an unreachable one refuses every call, so its names stay owed.
+    fn store_for(&self, store: authority::Store) -> &dyn CredentialStore {
+        match (store, &self.stage) {
+            (authority::Store::Staging, PasteStage::Own(stage)) => stage.as_ref(),
+            (authority::Store::Staging, PasteStage::Refused) => &Unreachable,
+            (authority::Store::Private, _) | (authority::Store::Staging, PasteStage::Shared) => {
+                &self.store
+            }
         }
     }
 
@@ -858,6 +863,23 @@ impl<S: CredentialStore> Vault<S> {
                 tracing::warn!(%error, "a credential cleanup wasn't recorded");
             }
         }
+    }
+}
+
+/// The paste stage of a process that can't reach it: every call refused.
+struct Unreachable;
+
+impl CredentialStore for Unreachable {
+    fn get(&self, _: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
+        Err(CredentialStoreError::Unsupported)
+    }
+
+    fn set(&self, _: &str, _: &SecretBytes) -> Result<(), CredentialStoreError> {
+        Err(CredentialStoreError::Unsupported)
+    }
+
+    fn delete(&self, _: &str) -> Result<(), CredentialStoreError> {
+        Err(CredentialStoreError::Unsupported)
     }
 }
 

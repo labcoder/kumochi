@@ -17,7 +17,7 @@ use kumochi_protocol::constants::account_targets;
 
 use super::{Vault, VaultError, generation};
 use crate::connections::authority::{Authority, Kind, Observed};
-use crate::platform::credential::{CredentialStore, Owner};
+use crate::platform::credential::{CredentialStore, Owner, PasteStage};
 use crate::platform::{self, SessionLock};
 
 /// Every kind the authority keeps a head for.
@@ -53,7 +53,12 @@ pub(crate) enum Erased {
 impl<S: CredentialStore> Vault<S> {
     /// Erases every name this profile's authority knows, in two authority lifetimes. `Clean` is
     /// the proof the caller needs before it deletes the authority.
-    pub(crate) fn erase(store: S, service: &str, session: Arc<SessionLock>) -> Erased {
+    pub(crate) fn erase(
+        store: S,
+        stage: PasteStage,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Erased {
         let path = session.authority_path().to_path_buf();
         // The authority and SQLite's side files must be plain files with one name. Holding them
         // while SQLite opens them by path keeps that path on the files checked; once open, SQLite's
@@ -81,7 +86,7 @@ impl<S: CredentialStore> Vault<S> {
             };
         }
         let lock = Arc::clone(&session);
-        let opened = Self::for_erase(store, service, session);
+        let opened = Self::for_erase(store, stage, service, session);
         drop(held);
         let Ok(mut vault) = opened else {
             return Erased::Remains;
@@ -101,12 +106,17 @@ impl<S: CredentialStore> Vault<S> {
             .unwrap_or(Erased::Remains)
     }
 
-    fn for_erase(store: S, service: &str, session: Arc<SessionLock>) -> Result<Self, VaultError> {
+    fn for_erase(
+        store: S,
+        stage: PasteStage,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Result<Self, VaultError> {
         let authority = Authority::open_for_erase(&session)?;
         Ok(Self {
             authority,
             store,
-            staging: None,
+            stage,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(session.authority_path()),
@@ -201,7 +211,7 @@ mod tests {
         lock: &Arc<SessionLock>,
         lifetime: Lifetime,
     ) -> Erased {
-        Vault::for_erase(store.clone(), service, Arc::clone(lock))
+        Vault::for_erase(store.clone(), PasteStage::Shared, service, Arc::clone(lock))
             .map_or(Erased::Remains, |mut vault| {
                 vault.erase_pass(lifetime).unwrap_or(Erased::Remains)
             })
@@ -332,7 +342,7 @@ mod tests {
         let vault = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
@@ -361,7 +371,7 @@ mod tests {
         let wrap = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
@@ -474,7 +484,7 @@ mod tests {
         let wrap = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),

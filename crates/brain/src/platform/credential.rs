@@ -95,6 +95,63 @@ pub(crate) fn admitted_store() -> Result<NativeCredentialStore, CredentialStoreE
     }
 }
 
+/// Where the shell stages a pasted key for the vault to adopt.
+pub(crate) enum PasteStage {
+    /// In the vault's own store, which the shell writes too: Credential Manager on Windows.
+    #[cfg_attr(
+        not(any(windows, test, all(debug_assertions, feature = "test-support"))),
+        expect(
+            dead_code,
+            reason = "only Credential Manager is also the shell's stage"
+        )
+    )]
+    Shared,
+    /// In a store of its own that the vault only reads and deletes: the Mac instance group.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        expect(dead_code, reason = "only the Mac stages in a store of its own")
+    )]
+    Own(Box<dyn CredentialStore>),
+    /// Out of this process's reach: a paste is refused, and a staged name stays owed.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(
+            dead_code,
+            reason = "Credential Manager is always the stage on Windows"
+        )
+    )]
+    Refused,
+}
+
+impl fmt::Debug for PasteStage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Shared => "Shared",
+            Self::Own(_) => "Own",
+            Self::Refused => "Refused",
+        })
+    }
+}
+
+/// This platform's paste stage, asked only once [`admitted_store`] has opened. On the Mac it is
+/// the instance group when this process is admitted there as the brain, refused otherwise.
+pub(crate) fn admitted_stage() -> PasteStage {
+    #[cfg(windows)]
+    {
+        PasteStage::Shared
+    }
+    #[cfg(target_os = "macos")]
+    {
+        super::macos::credential::StageStore::admit().map_or(PasteStage::Refused, |stage| {
+            PasteStage::Own(Box::new(stage))
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        PasteStage::Refused
+    }
+}
+
 /// First light's legacy check, once the pair is authenticated and before any state opens: every
 /// name an earlier build wrote
 /// must be absent, `live` is asked before each one, and the first answer stands for the process,
@@ -315,6 +372,12 @@ mod tests {
             admitted_store(),
             Err(CredentialStoreError::Unsupported)
         ));
+    }
+
+    /// A test binary isn't admitted to the instance group either, so its paste stage is refused.
+    #[test]
+    fn an_unadmitted_brain_gets_a_refused_paste_stage() {
+        assert!(matches!(admitted_stage(), PasteStage::Refused));
     }
 
     #[test]
