@@ -4926,6 +4926,10 @@ mod tests {
 
     #[test]
     fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
+        // It needs `font_generation` unchanged, which a registering test bumps.
+        let _fonts = crate::text::tests::REGISTERING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let surface = Surface::new(Default::default());
         surface.resized((400, 200), 1.0);
         let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");

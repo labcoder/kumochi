@@ -300,6 +300,37 @@ index 49c101e1e3..f5b32d5990 100644
                      // Drawn again with its new label.
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
+diff --git a/src/image.rs b/src/image.rs
+index 4df32c312f..f245536952 100644
+--- a/src/image.rs
++++ b/src/image.rs
+@@ -1960,8 +1960,10 @@ mod tests {
+         assert_eq!(small.cost(), (w * h * 4) as usize);
+     }
+ 
++    #[cfg(feature = "svg")]
+     const SVG_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="24" height="24" fill="#f00"/><rect x="24" width="24" height="24" fill="#00f" fill-opacity="0.5"/></svg>"##;
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_decodes_at_the_size_shown() {
+         let picture = decoded(SVG_LOGO, 192).unwrap();
+@@ -1985,6 +1987,7 @@ mod tests {
+         assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 64).is_err());
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_size_is_in_points() {
+         let source = ImageSource {
+@@ -2003,6 +2006,7 @@ mod tests {
+         assert_eq!(natural(odd.natural, None), (10.5, 10.0));
+     }
+ 
++    #[cfg(feature = "svg")]
+     #[test]
+     fn svg_tints_through_alpha() {
+         // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
 index dfc110131766..95600c52b89b 100644
 --- a/src/input.rs
@@ -418,6 +449,104 @@ index a38f04b..39051f6 100644
              return;
          }
          surface.resized(size, 1.0);
+diff --git a/src/richedit.rs b/src/richedit.rs
+index f39ac5fcdb..476dd004c7 100644
+--- a/src/richedit.rs
++++ b/src/richedit.rs
+@@ -42,7 +42,10 @@ use windows::{
+             ClientToScreen, GetDC, GetDeviceCaps, GetSysColor, HBITMAP, HDC, HPALETTE, HRGN,
+             LOGPIXELSY, ReleaseDC, SYS_COLOR_INDEX, ScreenToClient,
+         },
+-        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
++        System::{
++            Com::CoIncrementMTAUsage,
++            LibraryLoader::{GetProcAddress, LoadLibraryW},
++        },
+         UI::{
+             Controls::RichEdit::{
+                 CHARFORMAT2W, CHARFORMATW, CHARRANGE, EM_EXGETSEL, EM_EXSETSEL, EM_GETSCROLLPOS,
+@@ -84,13 +87,15 @@ unsafe impl Sync for Lib {}
+ unsafe impl Send for Lib {}
+ 
+ /// Loads `msftedit.dll` once (`None`: it is missing, which no supported
+-/// Windows is).
++/// Windows is), and keeps COM up for as long: msftedit holds COM objects,
++/// such as the spell checker, for the process, so the last apartment ending
++/// must not unload their DLLs under it.
+ fn lib() -> Option<&'static Lib> {
+     static LIB: OnceLock<Option<Lib>> = OnceLock::new();
+     LIB.get_or_init(|| {
+         // SAFETY: loading a system library by name and reading its exports:
+         // a function with CreateTextServices' signature and GUID data.
+-        unsafe {
++        let lib = unsafe {
+             let module = LoadLibraryW(w!("msftedit.dll")).ok()?;
+             let create = GetProcAddress(module, windows::core::s!("CreateTextServices"))?;
+             let guid = |name: windows::core::PCSTR| {
+@@ -112,7 +117,16 @@ fn lib() -> Option<&'static Lib> {
+                 host2: guid(windows::core::s!("IID_ITextHost2"))
+                     .unwrap_or(GUID::from_u128(0x13e670f5_1a5a_11cf_abeb_00aa00b65ea1)),
+             })
++        };
++        // SAFETY: a plain call; the usage is held for the process, like the
++        // library.
++        if let Err(error) = unsafe { CoIncrementMTAUsage() } {
++            log::warn!(
++                "COM may unload RichEdit's components: {:#010x}",
++                error.code().0
++            );
+         }
++        lib
+     })
+     .as_ref()
+ }
+@@ -1899,6 +1913,46 @@ mod tests {
+         e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
+     }
+ 
++    /// COM stays up once an editor's thread has ended: a thread that never
++    /// initialized it is in the process's multithreaded apartment. It runs in
++    /// a process of its own, where no other test's thread holds COM up.
++    #[test]
++    fn com_outlives_the_threads_that_made_editors() {
++        const ALONE: &str = "NSH_COM_LIFETIME_ALONE";
++        if std::env::var_os(ALONE).is_none() {
++            let alone = std::process::Command::new(std::env::current_exe().expect("test binary"))
++                .args([
++                    "--exact",
++                    "richedit::tests::com_outlives_the_threads_that_made_editors",
++                ])
++                .env(ALONE, "1")
++                .output()
++                .expect("the test's own process");
++            let report = String::from_utf8_lossy(&alone.stdout);
++            assert!(
++                alone.status.success() && report.contains(" 1 passed;"),
++                "alone: {}\n{report}",
++                alone.status
++            );
++            return;
++        }
++        use windows::Win32::System::Com::{
++            APTTYPE, APTTYPE_MTA, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA,
++            CoGetApartmentType,
++        };
++        std::thread::spawn(|| drop(editor()))
++            .join()
++            .expect("editor thread");
++        let apartment = std::thread::spawn(|| {
++            let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
++            // SAFETY: both outputs are writable.
++            unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.map(|()| (kind, qualifier))
++        })
++        .join()
++        .expect("probe thread");
++        assert_eq!(apartment, Ok((APTTYPE_MTA, APTTYPEQUALIFIER_IMPLICIT_MTA)));
++    }
++
+     /// Where the ink of "MMMM" lands (pixels: left, top, right, bottom),
+     /// drawn in the client rectangle (200, 100)–(600, 200) through a target
+     /// of `scale` with the transform scaled by `k`.
 diff --git a/src/scroll.rs b/src/scroll.rs
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
@@ -2993,7 +3122,7 @@ index 0000000..c168267
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index a4734bb..6f23735 100644
+index a4734bb..34fae7f 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -4375,6 +4375,9 @@ mod tests {
@@ -3006,6 +3135,17 @@ index a4734bb..6f23735 100644
          let surface = Surface::new(Default::default());
          let (view, input, cfg) =
              make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");
+@@ -4923,6 +4926,10 @@ mod tests {
+ 
+     #[test]
+     fn failed_composition_end_migration_preserves_pending_gdi_until_retry_succeeds() {
++        // It needs `font_generation` unchanged, which a registering test bumps.
++        let _fonts = crate::text::tests::REGISTERING
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
+         let surface = Surface::new(Default::default());
+         surface.resized((400, 200), 1.0);
+         let (view, input, cfg) = make_input_with_family(&surface, 502, "Segoe UI", "alpha beta");
 diff --git a/src/window.rs b/src/window.rs
 index 245fd192b95a..ed163555b56e 100644
 --- a/src/window.rs
