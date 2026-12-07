@@ -225,6 +225,35 @@ fn native_a_partial_is_published_sealed_and_an_arrival_is_kept() {
 }
 
 #[test]
+#[ignore = "sets the process umask, so it runs alone, with STORAGE_ADMISSION_FIXTURE_PARENT \
+            commissioned: `cargo test -p kumochi-storage --lib \
+            platform::macos::models::tests::umask_a_partial_refused_once_made_is_removed \
+            -- --ignored --exact --test-threads=1`"]
+fn umask_a_partial_refused_once_made_is_removed() {
+    let scratch = Scratch::new();
+    let support = anchor(&scratch);
+    let part = support.join("product/models/part");
+    create_private_dir(&support, &part).expect("private folders");
+    let source = part.join("model.bin.part");
+    // SAFETY: umask only swaps the process's creation mask; this test runs alone.
+    let previous = unsafe { libc::umask(0o277) };
+    let refused = create_private_file(&support, &source).err();
+    // SAFETY: as above, putting the previous mask back.
+    unsafe { libc::umask(previous) };
+    assert_eq!(refused, Some(Untrusted::Unsafe), "made at 0400, not 0600");
+    assert!(absent(&source), "the refused partial is removed");
+    drop(partial(&support, &source, b"retry"));
+    assert_eq!(mode(&source), (0o600, 1), "the name is free for a retry");
+    assert_eq!(
+        remove_private_tree(&support, &support.join("product")),
+        Ok(())
+    );
+    scratch
+        .cleanup()
+        .expect("identity-checked cleanup; uncertainty leaves reported residual");
+}
+
+#[test]
 #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
 fn native_only_a_partial_name_is_published_and_only_to_a_final_name() {
     let scratch = Scratch::new();
