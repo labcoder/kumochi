@@ -171,7 +171,9 @@ impl Shown {
     #[must_use]
     pub fn part(&self, part: usize) -> (&str, bool) {
         let range = self.turn.part(part);
-        let end = range.end.min(self.text.len()).min(self.pacing.revealed());
+        let end = self
+            .text
+            .floor_char_boundary(range.end.min(self.pacing.revealed()));
         let text = self.text.get(range.start.min(end)..end).unwrap_or_default();
         (text, self.cut && range.end > self.text.len())
     }

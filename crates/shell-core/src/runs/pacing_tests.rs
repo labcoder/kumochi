@@ -112,7 +112,6 @@ fn every_fail_open_shows_all_received_and_stays_open() {
         pacing.text(12, t0);
         pacing.frontier(level(Some(0), None), t0);
         pacing.segment(SegmentId(2), 12, t0);
-        pacing.spoken();
         assert_eq!((pacing.revealed(), pacing.deadline()), (12, None), "{why}");
     }
 }
@@ -229,6 +228,31 @@ mod ingress {
         assert_eq!(shown(&runs), "One. ");
         runs.apply_data(DataToShell::RunEnd { run: RUN }, 1);
         assert_eq!(shown(&runs), "One. Two.");
+    }
+
+    #[test]
+    fn a_segment_end_inside_a_character_shows_the_text_before_it() {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "Café".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: 4,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(level(Some(0), None), Instant::now());
+        assert_eq!(shown(&runs), "Caf");
     }
 
     #[test]
