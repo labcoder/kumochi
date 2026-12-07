@@ -635,6 +635,53 @@ pub(super) fn retire(window: Option<HWND>) {
     }
 }
 
+impl crate::platform::Dock for super::Windows {
+    type CleanupFailure = CleanupFailure;
+
+    fn present(want: Presentation) {
+        present(want);
+    }
+
+    fn settle(id: u64) {
+        preview(Preview::Settle(id));
+    }
+
+    fn offer(id: Option<u64>) -> Option<bool> {
+        offer(id)
+    }
+
+    fn tooltip(text: &str) {
+        super::tray::tooltip(text);
+    }
+
+    fn tray_menu(
+        ticket: TrayTicket,
+        at: [i32; 2],
+        root: nsh_core::element::Owner,
+        natives: &Sender<NativeEvent>,
+    ) {
+        super::tray::ask_menu(ticket, at, root, natives);
+    }
+
+    fn watch_cleanup(reports: Sender<CleanupFailure>) {
+        watch_cleanup(reports);
+    }
+
+    fn finish_cleanup() {
+        finish_cleanup();
+    }
+
+    fn peek_retry(offer: std::sync::Weak<u64>) {
+        peek_retry(offer);
+    }
+}
+
+impl crate::platform::Log for CleanupFailure {
+    fn log(self) {
+        CleanupFailure::log(self);
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};

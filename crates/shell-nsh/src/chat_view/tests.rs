@@ -832,6 +832,34 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
 }
 
 #[test]
+fn day_labels_follow_the_local_date_across_midnight() {
+    let noon = SystemTime::UNIX_EPOCH + Duration::from_hours(12);
+    let clock = nsh_core::time::Clock::manual(noon);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted
+        .chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 1..=1, None));
+    mounted.change(Change::Publish);
+    let at = |m: &mut Mounted, seconds: u64| {
+        clock.advance_to(clock.now() + Duration::from_secs(seconds));
+        m.flush(Frames::Hold);
+        m.text
+            .values()
+            .map(|t| t.text.clone())
+            .filter(|t| ["Today", "Yesterday", "Jan 1, 1970"].contains(&t.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(at(&mut mounted, 0), ["Today"]);
+    assert_eq!(at(&mut mounted, 12 * 3_600 - 1), ["Today"]);
+    assert_eq!(at(&mut mounted, 1), ["Yesterday"]);
+    mounted.change(Change::Open(false));
+    assert_eq!(at(&mut mounted, 24 * 3_600), [""; 0]);
+    mounted.change(Change::Open(true));
+    assert_eq!(at(&mut mounted, 0), ["Jan 1, 1970"]);
+}
+
+#[test]
 fn a_writing_reply_keeps_one_width_while_it_grows() {
     let mut mounted = Mounted::new(0);
     let run = RunId(7);

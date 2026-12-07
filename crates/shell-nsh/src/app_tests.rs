@@ -1,0 +1,237 @@
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+
+use nsh_core::access::Access;
+use nsh_core::element::{
+    Component, NoEvent, ParentElement, Root, Scope, image, video, view, web_view,
+};
+use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
+
+use super::*;
+
+#[test]
+fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
+    let a = dock_window_attributes();
+    assert_eq!(
+        (
+            a.close_on_press,
+            a.frame,
+            a.level,
+            a.pointer_events,
+            a.transparent
+        ),
+        (
+            Some(false),
+            Some(WindowFrameStyle::None),
+            Some(WindowLevel::AboveDock),
+            Some(WindowPointerEvents::None),
+            Some(true)
+        )
+    );
+    assert_eq!(
+        [
+            a.resizable,
+            a.movable,
+            a.minimizable,
+            a.maximizable,
+            a.focusable,
+            a.activate,
+            a.taskbar,
+            a.shadow
+        ],
+        [Some(false); 8]
+    );
+    assert_eq!(
+        a.closable, None,
+        "the quit's close route is the framework's own"
+    );
+}
+
+const REMOTE: &str = "https://example.invalid/kumo";
+
+struct Remote;
+
+impl Component for Remote {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        view()
+            .child(image(REMOTE))
+            .child(video(REMOTE.to_owned()))
+            .child(web_view(REMOTE.to_owned()))
+    }
+}
+
+/// The sources a remote image, video and web view mount with under `access`.
+fn remote_sources(access: Access) -> Vec<Option<String>> {
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Size::new(Points(440.0), Points(500.0)),
+    );
+    core.set_access(Arc::new(access));
+    core.mount_root(&Root::new::<Remote>(|| ()));
+    core.commit()
+        .expect("mounted")
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Image { source, .. } => {
+                Some(source.as_ref().map(|source| source.uri.to_string()))
+            }
+            MountItem::NativeProps {
+                props: NativeProps::Video(props),
+                ..
+            } => Some(props.source.as_deref().map(str::to_owned)),
+            MountItem::NativeProps {
+                props: NativeProps::WebView(props),
+                ..
+            } => Some(match &props.source {
+                WebSource::Uri(uri) => Some(uri.to_string()),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_roots_capabilities_refuse_every_remote_source() {
+    // As the engine builds a Rust app's access from its root's declared capabilities.
+    let access = Access {
+        declared: app_capabilities(),
+        granted: None,
+    };
+    assert_eq!(remote_sources(access), [None, None, None]);
+}
+
+#[test]
+fn a_root_that_declares_nothing_would_load_every_remote_source() {
+    assert_eq!(
+        remote_sources(Access::all()),
+        [
+            Some(REMOTE.to_owned()),
+            Some(REMOTE.to_owned()),
+            Some(REMOTE.to_owned())
+        ]
+    );
+}
+
+struct Greeting;
+
+impl Component for Greeting {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use kumochi_shell_core::onboarding::Welcome;
+
+        let screen = signal(Screen {
+            assistant: "Kumo".to_owned(),
+            ..Screen::default()
+        });
+        super::super::welcome_view::welcome(
+            Welcome::Greeting,
+            0,
+            Settings {
+                screen,
+                ..Settings::new(super::super::shortcut_section)
+            },
+            |_| {},
+            |_, _, _, _| {},
+        )
+    }
+}
+
+#[test]
+fn the_greeting_editor_resolves_readable_ink_and_caret_in_each_look() {
+    use nsh_core::{Core, MountItem, Points, Size};
+
+    for (look, color) in [
+        (theme::Look::Day, 0x1B1A_2BFF),
+        (theme::Look::Dusk, 0xF5F3_FFFF),
+    ] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(440.0), Points(500.0)),
+        );
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_appearance(theme::appearance(look));
+        core.mount_root(&Root::new::<Greeting>(|| ()));
+        let mounted = core.commit().expect("the greeting mounted");
+        let config = mounted
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Input { config, .. } => Some(config),
+                _ => None,
+            })
+            .expect("the greeting editor");
+        assert_eq!(config.style.color.0, color, "{look:?} text");
+        assert_eq!(
+            config.caret_color.map(|color| color.0),
+            Some(color),
+            "{look:?} caret"
+        );
+    }
+}
+
+#[test]
+fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {
+    let (send, reports) = async_channel::unbounded();
+    let (done, logged) = async_channel::bounded(1);
+    let (finish_write, writing) = async_channel::bounded::<()>(1);
+    let failure = 7_u8;
+    send.try_send(failure).expect("the cleanup report");
+    drop(send);
+    let mut writer = pin!(record_cleanups(reports, done, |reported| {
+        assert_eq!(reported, failure);
+        async { writing.recv().await.expect("the write finished") }
+    }));
+    let mut quit = pin!(shell::retired(
+        None::<std::future::Ready<()>>,
+        || logged.recv(),
+        std::future::pending(),
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(writer.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(quit.as_mut().poll(&mut cx), Poll::Pending);
+    finish_write
+        .try_send(())
+        .expect("finish the blocking write");
+    assert_eq!(writer.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(quit.as_mut().poll(&mut cx), Poll::Ready(()));
+}
+
+#[test]
+fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_question() {
+    let access = nsh_core::access::Access {
+        declared: app_capabilities(),
+        granted: None,
+    };
+    assert_eq!(
+        access.check_window(WindowKind::Normal, &dock_window_attributes(), 0),
+        Ok(())
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Panel, &WindowAttributes::default(), 1),
+        Ok(())
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Normal, &app_window_attributes(), 2),
+        Ok(()),
+        "the setup and maintenance host still has a slot"
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
+        Ok(()),
+        "the pop-out has a separate normal window slot"
+    );
+    assert_eq!(
+        access.check_window(WindowKind::Dialog, &quit_question::attributes(), 4),
+        Ok(()),
+        "the quit question opens over every other window"
+    );
+    assert!(access.allows_application(), "the root owns explicit quit");
+}

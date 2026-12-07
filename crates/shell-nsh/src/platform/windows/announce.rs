@@ -27,7 +27,8 @@ use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Res
 
 use super::binding;
 use super::dock::{PeekOpening, peek_opening};
-use crate::platform::shell::{ANSWER, Announcement};
+use crate::platform::shell::voice_settings::Work;
+use crate::platform::shell::{Announcement, NativeEvent};
 
 pub(super) fn start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
     let (send, receive) = async_channel::unbounded::<(Announcement, Instant)>();
@@ -57,10 +58,6 @@ pub(super) fn start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announceme
         })
     });
     send
-}
-
-pub(super) fn post(speech: &Sender<(Announcement, Instant)>, said: Announcement) {
-    speech.try_send((said, Instant::now() + ANSWER)).ok();
 }
 
 pub(super) fn deliver(
@@ -266,6 +263,16 @@ unsafe extern "system" fn host(this: *mut c_void, out: *mut *mut c_void) -> HRES
 
 fn gone() -> HRESULT {
     HRESULT(UIA_E_ELEMENTNOTAVAILABLE.cast_signed())
+}
+
+impl crate::platform::Aids for super::Windows {
+    fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
+        start(link, root)
+    }
+
+    fn microphones(natives: &Sender<NativeEvent>, work: Work) {
+        super::voice_devices::work(natives, work);
+    }
 }
 
 #[cfg(test)]

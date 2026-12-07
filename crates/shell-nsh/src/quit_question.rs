@@ -15,10 +15,12 @@ use nsh_core::element::{
     effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
-use super::{APP_SHOWN_BY, binding};
+use crate::platform::app::{APP_SHOWN_BY, ask};
 use crate::platform::settings_view::{Kind, action_button, body, focus_ring, heading, muted};
+use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
+use crate::platform::{ADOPTED, Os, Panels as _, QUIT_MARKER};
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -151,9 +153,9 @@ impl QuitQuestion {
         };
         window.hide();
         let this = Rc::clone(self);
-        super::ask(
-            move || binding::quit_hidden(ticket.serial()).then_some(()),
-            Some(Instant::now() + super::ANSWER),
+        ask(
+            move || Os::quit_hidden(ticket.serial()).then_some(()),
+            Some(Instant::now() + ANSWER),
             self.root,
             move |receipt| {
                 window.close();
@@ -161,9 +163,9 @@ impl QuitQuestion {
                     this.closed(ticket);
                 } else {
                     let root = this.root;
-                    super::ask(
-                        move || binding::quit_hidden(ticket.serial()).then_some(()),
-                        Some(Instant::now() + super::ANSWER),
+                    ask(
+                        move || Os::quit_hidden(ticket.serial()).then_some(()),
+                        Some(Instant::now() + ANSWER),
                         root,
                         move |receipt| {
                             if receipt == Some(Some(())) {
@@ -208,7 +210,7 @@ impl QuitQuestion {
                 this.set(ticket, Status::Ready);
             }
             if !state.focused && !asked.get() {
-                asked.set(binding::activate_quit(ticket.serial()));
+                asked.set(Os::quit_activate(ticket.serial()));
             }
             if state.focused && !keyboard.replace(true) {
                 cancel.focus();
@@ -234,8 +236,8 @@ impl QuitQuestion {
             .gap(px(14.0))
             .bg(|| theme().background)
             .child(
-                native(binding::QUIT_MARKER)
-                    .prop(binding::ADOPTED, move || {
+                native(QUIT_MARKER)
+                    .prop(ADOPTED, move || {
                         if adopted.state().is_some() {
                             JsonValue::from(ticket.serial())
                         } else {

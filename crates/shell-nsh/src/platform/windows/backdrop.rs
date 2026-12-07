@@ -41,7 +41,7 @@ impl Drop for Watch {
 
 /// Why a system that has the brush isn't watched; the dock stays Solid.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Unwatched {
+pub(crate) enum Unwatched {
     #[error("can't read the transparency setting; the dock stays Solid")]
     Read,
     #[error("can't follow the transparency setting; the dock stays Solid")]
@@ -105,5 +105,11 @@ fn os_build() -> u32 {
         info.dwBuildNumber
     } else {
         0
+    }
+}
+
+impl crate::platform::Log for Unwatched {
+    fn log(self) {
+        tracing::warn!("{self}");
     }
 }

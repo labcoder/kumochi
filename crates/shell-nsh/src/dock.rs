@@ -12,6 +12,7 @@ use nsh_core::element::{
 use nsh_core::time::now;
 
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::platform::{Dock, Os};
 use crate::ui::kumo::{self, Preset};
 use crate::ui::theme::{Backdrop, Tone};
 use crate::ui::{card, motion};
@@ -152,7 +153,7 @@ pub(super) fn content(
             reveal,
             copy,
             appearance,
-            super::dock::peek_retry,
+            <Os as Dock>::peek_retry,
         ))
 }
 
