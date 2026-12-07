@@ -14,20 +14,20 @@ use sha2::{Digest as _, Sha256};
 #[cfg(target_os = "macos")]
 #[path = "host_machine/macos.rs"]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 mod native;
 #[cfg(windows)]
 #[path = "host_machine/windows.rs"]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 mod native;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 mod unix;
@@ -37,7 +37,7 @@ pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 const ANCHOR: &str = "host.anchor";
@@ -83,12 +83,19 @@ impl Machine {
         if let Some(held) = &self.held {
             return (held.custody()? == self.custody).then_some(self.custody);
         }
-        cfg!(any(test, feature = "test-support")).then_some(self.custody)
+        cfg!(any(test, all(debug_assertions, feature = "test-support"))).then_some(self.custody)
     }
 
     /// Supplies deterministic, independent anchor and custody evidence to authority tests and
     /// fixtures.
-    #[cfg(any(test, all(feature = "test-support", any(windows, target_os = "macos"))))]
+    #[cfg(any(
+        test,
+        all(
+            debug_assertions,
+            feature = "test-support",
+            any(windows, target_os = "macos")
+        )
+    ))]
     pub(crate) const fn test(id: u8, custody: u8) -> Self {
         Self {
             anchor: Some([id; 32]),
@@ -103,7 +110,7 @@ impl Machine {
 /// create it at a missing canonical name. Maintenance never creates it and can hold custody alone.
 #[cfg(all(
     any(windows, target_os = "macos"),
-    not(any(test, feature = "test-support"))
+    not(any(test, all(debug_assertions, feature = "test-support")))
 ))]
 pub(crate) fn current(authority_path: &Path, access: Access) -> Option<Machine> {
     native::in_root(authority_path, &native::local_root()?, access)
@@ -111,7 +118,10 @@ pub(crate) fn current(authority_path: &Path, access: Access) -> Option<Machine> 
 
 /// Test builds, including dependents' fixtures, never touch an installed anchor or depend on
 /// where it is; native filesystem tests use scratch.
-#[cfg(all(any(windows, target_os = "macos"), any(test, feature = "test-support")))]
+#[cfg(all(
+    any(windows, target_os = "macos"),
+    any(test, all(debug_assertions, feature = "test-support"))
+))]
 pub(crate) fn current(authority_path: &Path, _: Access) -> Option<Machine> {
     authority_path.is_absolute().then_some(Machine::test(1, 1))
 }
@@ -124,7 +134,7 @@ pub(crate) const fn current(_: &Path, _: Access) -> Option<Machine> {
 
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 fn load_anchor(
@@ -159,7 +169,7 @@ fn load_anchor(
 
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
@@ -170,7 +180,7 @@ fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
 
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 #[cfg_attr(
-    all(feature = "test-support", not(test)),
+    all(debug_assertions, feature = "test-support", not(test)),
     expect(dead_code, reason = "fixtures never resolve the installed anchor")
 )]
 fn stage_name() -> io::Result<String> {

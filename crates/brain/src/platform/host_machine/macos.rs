@@ -16,7 +16,7 @@ use super::{ANCHOR, Access, Machine, load_anchor, unix};
 /// A dataless file placeholder, from Darwin's sys/stat.h.
 const SF_DATALESS: u32 = 0x4000_0000;
 
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 pub(super) fn local_root() -> Option<PathBuf> {
     kumochi_storage::application_support_dir().ok()
 }
