@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 24] = [
+const DEPENDENCIES: [&str; 25] = [
     "arc-swap",
     "async-channel",
     "block2",
@@ -36,6 +36,7 @@ const DEPENDENCIES: [&str; 24] = [
     "objc2-core-audio",
     "objc2-core-audio-types",
     "thiserror",
+    "time",
     "tracing",
     "tracing-appender",
     "tracing-subscriber",
