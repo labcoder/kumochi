@@ -782,8 +782,17 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     );
     panel_press(&mut shell, 1, delete(opening + 1));
     assert_eq!(sent(&heard), [], "not the pump's erase opening");
+    shell.owed.clear();
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [erase(1, true)]);
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
+        "the panel withdraws"
+    );
+    assert!(shell.panel().is_none());
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [], "one press per opening");
 }
@@ -857,13 +866,18 @@ fn the_popout_confirms_where_delete_was_pressed() {
     shell.native(NativeEvent::Window(delete), now);
     assert_eq!(sent(&heard), [], "not shown yet");
     shell.window_event(super::WindowEvent::Report(window, WindowReport::Shown), now);
+    shell.owed.clear();
     shell.native(NativeEvent::Window(delete), now);
     assert_eq!(sent(&heard), [erase(1, false)]);
-    assert_eq!(
-        shell.screen.page,
-        Page::Hidden,
-        "no app window opens for it"
+    assert!(shell.inert());
+    assert!(
+        shell.owed.iter().any(|owed| matches!(
+            owed,
+            Owed::Next(Next::Window(super::WindowAsk::Hide(hidden))) if *hidden == window
+        )),
+        "the pop-out withdraws"
     );
+    assert_eq!(shell.page, Page::Hidden, "no app window opens for it");
 }
 
 #[test]

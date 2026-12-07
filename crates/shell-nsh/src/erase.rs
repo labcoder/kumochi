@@ -349,7 +349,11 @@ pub(super) fn consent(
         visible() && held.is_some() && held == screen.with(|s| s.opening)
     };
     (
-        move || consent.set(screen.with_untracked(|s| s.opening)),
+        move || {
+            if visible() {
+                consent.set(screen.with_untracked(|s| s.opening));
+            }
+        },
         when(shows, move || {
             confirmation(screen, consent, confirm.clone())
         }),
