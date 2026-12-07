@@ -71,13 +71,11 @@ use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::logging;
-use kumochi_shell_core::platform::presence::CleanupFailure;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::{Report, Role};
-use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
+use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
-use nsh_core::NodeId;
 use nsh_core::desktop::{QuitMode, WindowKind};
 use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
@@ -94,12 +92,9 @@ use super::app::{
 };
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
-use super::shell::tray::Ticket;
-use super::shell::voice_settings::Work;
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
-use super::shell::{Announcement, Presentation, WatchAsk};
 use super::shortcut::Section as ShortcutSection;
 use super::{Aids as _, Dock, Keys, Log as _, Os, Surfaces, Watch as _};
 use super::{clipboard, panel, popout, surface_view};
@@ -725,113 +720,6 @@ impl super::Host for Windows {
     }
 }
 
-impl super::Surfaces for Windows {
-    fn watch(route: Sender<NativeEvent>) {
-        binding::watch(route);
-    }
-
-    fn answer(request: Request, node: Option<NodeId>) -> Option<Receipt> {
-        binding::run(request, node)
-    }
-
-    fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply {
-        capture::answer(slot, op, held)
-    }
-}
-
-impl super::Dock for Windows {
-    type CleanupFailure = CleanupFailure;
-
-    fn present(want: Presentation) {
-        dock::present(want);
-    }
-
-    fn settle(id: u64) {
-        dock::preview(dock::Preview::Settle(id));
-    }
-
-    fn offer(id: Option<u64>) -> Option<bool> {
-        dock::offer(id)
-    }
-
-    fn tooltip(text: &str) {
-        tray::tooltip(text);
-    }
-
-    fn tray_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
-        tray::ask_menu(ticket, at, root, natives);
-    }
-
-    fn watch_cleanup(reports: Sender<CleanupFailure>) {
-        dock::watch_cleanup(reports);
-    }
-
-    fn finish_cleanup() {
-        dock::finish_cleanup();
-    }
-}
-
-impl super::Watch for Windows {
-    type Summary = fullscreen::Summary;
-    type Unwatched = backdrop::Unwatched;
-
-    fn screen_prepare(route: &Sender<NativeEvent>) {
-        watch::prepare(route);
-    }
-
-    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-        watch::run(ask, route);
-    }
-
-    fn screen_shutdown() {
-        watch::shutdown();
-    }
-
-    fn fullscreen_start() {
-        fullscreen::start();
-    }
-
-    fn fullscreen_stop() -> Option<fullscreen::Summary> {
-        fullscreen::stop()
-    }
-
-    fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), backdrop::Unwatched> {
-        backdrop::start(route)
-    }
-
-    fn backdrop_stop() {
-        backdrop::stop();
-    }
-}
-
-impl super::Aids for Windows {
-    fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
-        announce::start(link, root)
-    }
-
-    fn microphones(natives: &Sender<NativeEvent>, work: Work) {
-        voice_devices::work(natives, work);
-    }
-}
-
-impl super::Log for CleanupFailure {
-    fn log(self) {
-        CleanupFailure::log(self);
-    }
-}
-
-impl super::Log for fullscreen::Summary {
-    fn log(self) {
-        fullscreen::Summary::log(self);
-    }
-}
-
-impl super::Log for backdrop::Unwatched {
-    fn log(self) {
-        tracing::warn!("{self}");
-    }
-}
-
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
     let (launch, lock) = startup::start(InstanceLock::admit_current_session, launch, || {
@@ -898,6 +786,7 @@ mod tests {
     use std::os::windows::ffi::OsStringExt;
     use std::task::{Context, Poll, Waker};
 
+    use kumochi_shell_core::platform::presence::CleanupFailure;
     use nsh_core::desktop::WindowAttributes;
 
     use super::*;

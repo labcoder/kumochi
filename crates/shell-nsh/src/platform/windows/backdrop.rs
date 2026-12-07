@@ -107,3 +107,9 @@ fn os_build() -> u32 {
         0
     }
 }
+
+impl crate::platform::Log for Unwatched {
+    fn log(self) {
+        tracing::warn!("{self}");
+    }
+}

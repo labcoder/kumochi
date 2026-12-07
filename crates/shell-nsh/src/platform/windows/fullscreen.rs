@@ -399,6 +399,12 @@ impl Summary {
     }
 }
 
+impl crate::platform::Log for Summary {
+    fn log(self) {
+        Summary::log(self);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
