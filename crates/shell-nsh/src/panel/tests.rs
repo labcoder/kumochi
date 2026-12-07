@@ -1327,7 +1327,7 @@ impl Component for DeletingSettings {
     }
 }
 
-/// The fresh shell's window while the brain erases (`true`), or after an attempt left something.
+/// The fresh shell's window while a retry erases (`true`), or after an attempt left something.
 struct MaintenanceWindow<const ERASING: bool>;
 
 impl<const ERASING: bool> Component for MaintenanceWindow<ERASING> {
@@ -1389,7 +1389,7 @@ fn the_deleting_row_reads_the_same_on_both_sides_of_the_restart() {
     let (_window, window) = mount::<MaintenanceWindow<true>>();
     for (side, items) in [
         ("the asking shell", &settings),
-        ("the fresh shell", &window),
+        ("the window during a retry", &window),
     ] {
         assert_eq!(row(items, "Deleting…"), [true; 3], "{side}");
         assert_eq!(
