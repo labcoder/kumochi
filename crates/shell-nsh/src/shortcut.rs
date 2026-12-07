@@ -22,7 +22,7 @@ use nsh_core::{
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use super::settings_view::{self, Kind};
+use crate::ui::button::Kind;
 use crate::ui::control::focus_ring;
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
@@ -209,7 +209,7 @@ pub(crate) fn section(
 }
 
 fn action_button(label: String, disabled: impl Fn() -> bool + Clone + 'static) -> ButtonElement {
-    settings_view::action_button(label, Kind::Plain, disabled)
+    crate::ui::button::action_button(label, Kind::Plain, disabled)
         .px(px(12.0))
         .py(px(6.0))
 }

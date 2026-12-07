@@ -24,8 +24,8 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::settings_view::{Kind, action};
 use super::shell::chat::{Chat, Input, Visit};
+use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, focus_ring};
 
 #[path = "chat_view/answer.rs"]

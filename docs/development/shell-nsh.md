@@ -189,8 +189,14 @@ The pop-out and the quit question still answer dormant.
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
-  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
+  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
+  window began letting clicks through), the mouse's screen location in that same root view. A
+  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
+  crossed the dock rather than under the item (a first-light check). The pick goes
+  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
+  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
   Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
@@ -321,6 +327,9 @@ Code names a token and never writes a raw colour, length or timing:
 - The springs are `ui::motion`'s `window` and `kumo`, each a response (how
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
+
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
 
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -768,7 +777,18 @@ to check the current time. Only the explicit typing route can take the foregroun
 Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
 with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
 that stays on the band or corridor within six logical pixels. Each system's input surface finds
-the target and feeds it.
+the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
+
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and on Windows a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin them.
+- `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
+
+The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
+system.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the

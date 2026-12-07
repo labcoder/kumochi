@@ -16,9 +16,11 @@ use super::super::erase::Screen;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
-use super::{Kind, Mode, action, body, heading, length, muted};
+use super::Mode;
+use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, focus_ring};
-use crate::ui::theme::Size;
+use crate::ui::text::{body, heading, muted};
+use crate::ui::theme::{Size, length};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
