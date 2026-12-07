@@ -474,3 +474,43 @@ fn a_held_send_comes_back_to_the_box_when_its_pair_opens_and_sends_nothing_itsel
         "only the box sends them, if it still holds them"
     );
 }
+
+#[test]
+fn the_draw_fixture_asks_once_its_pair_admits_turns() {
+    let (link, sent) = LinkHandle::recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    shell.fixture = Some("Draw the timing fixture.");
+    let typed = |sent: &Receiver<DataToBrain>| -> Vec<DataToBrain> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .collect()
+    };
+    let _ = shell.apply(LinkEvent::State(LinkState::Connecting));
+    assert_eq!(typed(&sent), [], "no session, no question");
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(1)),
+            text: "Draw the timing fixture.".into(),
+        }]
+    );
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(typed(&sent), [], "asked once");
+    for phase in [Phase::Thinking, Phase::Done] {
+        let _ = shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: ThreadId(1),
+            phase,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
+    }
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(typed(&sent), [], "asked once, even once its run has ended");
+}

@@ -22,12 +22,12 @@ the attempt is live. It compares the change count sampled at the action before a
 items, before asking the one item for its `public.utf8-plain-text` bytes, and after that read
 even when it found none. It copies the bytes only when they fit in 2,048 and decodes them strictly,
 with no NUL, and it never writes the pasteboard. Every AppKit call goes through a small
-Objective-C shim, `shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
+Objective-C shim, `crates/shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
 exception inside Objective-C. The release profile is `panic = "abort"`, so objc2's catch, whose
-closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded: AppKit may hold the
-provider's whole data first. Other platforms refuse the read. A validated paste stays in a zeroizing
-buffer until the brain replies with a one-use staging plan; only its trimmed
-byte length describes the key on the pipe.
+closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded and wiped: AppKit may
+hold the provider's whole data first, and frees it unwiped. Other platforms refuse the read. A
+validated paste stays in a zeroizing buffer until the brain replies with a one-use staging plan;
+only its trimmed byte length describes the key on the pipe.
 The shell-core writer puts chunks in Credential Manager at those authority-owned
 names in the background, then the shell sends `AnthropicKeyStaged { plan }`.
 On macOS the brain's account items sit in its private group, which the shell can't reach. So a

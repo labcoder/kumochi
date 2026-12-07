@@ -141,7 +141,23 @@ is never tapped. A new placement reads where the pointer is and tells it after `
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
-included where it lies outside them. The bar's drag and its preview aren't on the Mac yet.
+included where it lies outside them.
+
+**The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
+`BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
+pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
+moves the dock's own window to the preview's envelope and confirms it with the saved `position`
+and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
+root out as a Place does, so a Hide or newer Place inside it supersedes it, and a preview changed
+inside it moves again. The pointer forgets its hover while a preview shows, and the next move
+enters again. A release within the tap clicks. A release past it tells `BarReleased` and holds
+the preview, ignoring the pointer, until the pump's replay ends it: its Place, as every Place
+does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
+settles at once. Another button pressed over the panels, a press whose release went unseen, a
+presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
+panel while a preview shows. There's no Esc during the drag, since the panels never take the
+keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -440,8 +456,7 @@ link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell r
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
 speech to drawing steps. The drawing owner's
-profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
-on. The event channel is unbounded and always drained. The link
+profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 
@@ -487,9 +502,9 @@ order. A poll that finds nothing waiting starts the count again. Only the link's
 the native senders the root keeps never hold a dead link open, and the native route's end only
 stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
 
-**The drawing's route.** `serve` is `run` with no stage route, which is what production runs, so
-the two routes and `TURNS` above are unchanged. Given a `Stage` (the drawing owner's tests do),
-`run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
+**The drawing's route.** `serve` is `run` with no stage route when the shell doesn't draw, so
+the two routes and `TURNS` above are unchanged. Given the drawing owner and its `Stage` (a Gate
+build, below, and the drawing owner's tests), `run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
 with a third turn per poll. After every event of any route, including each event within a link
 batch, the pump settles the drawing (`Driver::settle`, below) and keeps one timer, made by
 the stage's `timer` for the next deadline. A new deadline replaces it and the old one drops,
@@ -508,9 +523,12 @@ attempt limit again until the next open `Connected`.
 
 ### The drawing owner's port
 
-`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell, built ahead of the
-switch. `Shell` holds `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner, but only tests
-build the second (`Shell::drawing`), so production still refuses every drawing. `Drawings` holds the
+`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell. `Shell` holds
+`Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
+`Drawings::started` for the owner and its stage route, which it gives only when the backend's
+`Host::REPORT` wires `Role::Drawing` (Windows; the Mac has no render stage) and the build has the
+Gate identity, and `serve` puts it in place of the refuser. Every other build still refuses every
+drawing; the switch drops the Gate condition. `Drawings` holds the
 presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
 renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
@@ -609,7 +627,7 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
-- **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
+- **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
@@ -618,26 +636,29 @@ flowchart LR
   makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
   it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
   Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
-  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot for the
-  switch: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
+  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
   the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
   once it has one, and always the family. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Production calls
-  neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
-  so it measures nothing, opens no host and still refuses every drawing. What the next parts
-  inherit:
+  nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
+  build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
+  opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - The switch puts `Drawings::start` and its route in `serve`, and `text_profiles` on the link.
+  - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
+    admits no screen hold.
+- **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
+  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+as their backends, and `Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
 components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
 question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
@@ -1627,8 +1648,9 @@ machine stretches them.
 - The Mac dock's pointer is unproved in the app: the pointer panels' first click without
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
-  2x are native rows. The tests drive the pointer's rules over
-  confirmed geometry without a window.
+  2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
+  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
   on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
@@ -1779,7 +1801,9 @@ wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
-editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+editing attempt. Save and Restore read the route when pressed and stay mounted across a route
+change: a remounted, focused Save would leave the section and retire the attempt its own check
+needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
