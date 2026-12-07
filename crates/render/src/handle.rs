@@ -6,6 +6,7 @@ use std::{
     fmt, io,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -104,6 +105,7 @@ pub struct Renderer {
     excluding: Option<RequestId>,
     restoring: Option<RequestId>,
     tick: bool,
+    warm: Arc<AtomicBool>,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
 }
@@ -144,8 +146,8 @@ impl Shutdown {
 
 impl Renderer {
     /// A handle whose stage thread posts every event to `sink` and shapes labels in `family`,
-    /// the measure's. It starts nothing: the first [`Renderer::open`] starts the thread. Without
-    /// a wake it comes back closed.
+    /// the measure's. It starts nothing: the first [`Renderer::open`] or [`Renderer::warm`] starts
+    /// the thread. Without a wake it comes back closed.
     #[must_use]
     pub fn new(sink: Box<dyn EventSink>, family: &str) -> Self {
         let Some(signal) = Signal::new().map(Arc::new) else {
@@ -214,6 +216,7 @@ impl Renderer {
     pub(crate) fn linked(wake: impl Fn() + Send + Sync + 'static) -> (Self, Inbox) {
         let id = fresh();
         let (frames, controls, inbox) = queues(id);
+        let warm = inbox.warmth();
         let mut leases = Vec::with_capacity(FRAME_BUFFERS);
         leases.extend((0..FRAME_BUFFERS).map(|_| FrameLease::new(id)));
         let renderer = Self {
@@ -234,6 +237,7 @@ impl Renderer {
             excluding: None,
             restoring: None,
             tick: false,
+            warm,
             start: None,
             thread: None,
         };
@@ -341,6 +345,16 @@ impl Renderer {
                 buf: item.buf,
                 input: item.input,
             })
+    }
+
+    /// Makes the stage's device and label raster ahead of any open and holds them for the
+    /// renderer's life, so a first frame never waits for them. It starts the stage thread, so
+    /// as with an open, warm a replacement only once the earlier renderer's `Shutdown` is
+    /// finished, or the two stages' devices share the process.
+    pub fn warm(&mut self) {
+        if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
+            (self.wake)();
+        }
     }
 
     /// Asks for one tick at the next refresh; one is outstanding until a report carries it.

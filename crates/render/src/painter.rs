@@ -209,6 +209,11 @@ impl Painter {
         self.renderer.want_tick();
     }
 
+    /// Holds the stage ready for an open, as [`Renderer::warm`] does.
+    pub fn warm(&mut self) {
+        self.renderer.warm();
+    }
+
     /// Whether nothing more can be drawn: the queues are closed, as a lost lease also closes them.
     #[must_use]
     pub fn closed(&self) -> bool {
@@ -390,7 +395,8 @@ impl Painter {
             | Report::Restacked { .. }
             | Report::Excluded { .. }
             | Report::Restored { .. }
-            | Report::Tick(_) => {}
+            | Report::Tick(_)
+            | Report::Warmed => {}
         }
         taken
     }

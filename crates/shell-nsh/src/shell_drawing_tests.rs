@@ -613,3 +613,15 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
     };
     assert_eq!((settled, drawn_stage(&shell)), (Some(above), Some(above)));
 }
+
+#[test]
+fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
+    let (painter, stage) = fixture::painter();
+    let before = stage.warm();
+    let _drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    assert_eq!(
+        (before, stage.warm(), stage.controls()),
+        (false, true, vec![]),
+        "warm from the owner's start, with no turn, and no control slot taken"
+    );
+}

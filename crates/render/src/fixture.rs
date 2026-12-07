@@ -120,6 +120,12 @@ pub fn closed() -> Painter {
 }
 
 impl Stage {
+    /// Whether the painter wants the stage warm.
+    #[must_use]
+    pub fn warm(&self) -> bool {
+        self.inbox.warm()
+    }
+
     /// Every request queued, oldest first.
     #[must_use]
     pub fn controls(&self) -> Vec<Asked> {

@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::runs::TaskReplacement;
 
-use super::super::{Next, Owed, Shell};
+use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
 
 /// What the box asks of the pump.
@@ -190,12 +190,17 @@ impl Shell {
         });
     }
 
-    /// Asks the draw-timing fixture's question once the pair admits turns, as a typed send would,
-    /// with no box to answer.
+    /// Asks the draw-timing fixture's question once the pair admits turns and a drawing stage has
+    /// made its device, as a typed send would, with no box to answer.
     pub(in crate::platform::shell) fn ask_fixture(&mut self) {
         let Some(ask) = self.fixture else {
             return;
         };
+        if let Scenes::Drawn(drawings) = &self.scenes
+            && !drawings.warmed()
+        {
+            return;
+        }
         let Some(session) = self.open_session() else {
             return;
         };

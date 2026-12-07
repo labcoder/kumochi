@@ -415,7 +415,8 @@ retains the device instead ("A device lost mid-frame").
   makes a new one. With no host held, the mesh's reservations and lyon's working memory go
   too, and so does a made label raster (a refused one stays refused): an open reserves the
   mesh at its cap again before it makes the window, and the next build with labels makes the
-  raster. A refused open whose configure handed work keeps its device only until
+  raster. A stage the owner holds warm keeps the healthy device, the mesh and the raster
+  instead; a lost or stranded device goes all the same. A refused open whose configure handed work keeps its device only until
   the idle read that proves its rest, which reaps it too. A singleton device (below) opens
   only once nothing in the process holds the removed one; until then an open answers
   `Device`, and each later open tries again.
@@ -573,15 +574,17 @@ stage thread that reads them is "The stage thread" below.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
   restore or retire receipt; a
-  host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
-  answers each control it takes with exactly one report, one that changes nothing included.
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; and the warm done
+  (`Warmed`), which answers no control. The stage answers each control it takes with exactly
+  one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  twelve at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire, restack
-  and tick, an `Ended`, a `Stopped`, and two kept for the capture cover's receipts.
+  thirteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
+  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture cover's
+  receipts.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -612,6 +615,15 @@ nothing settles.
   fails closes both queues and `open` answers none. A renderer whose wake can't be made comes
   back already closed. Starting late lets a replacement be built at once and opened only after
   the old thread's `Shutdown::is_finished`, so two devices never share the process.
+- **Warm.** Making the device is most of a first open: about 300 ms on Rez, against well under
+  20 ms for the window, its surface and its show (`open_device` and `open_host` below). So
+  `warm()` asks the stage to make the device and the label raster before any open and hold
+  them for the renderer's life, past the last host; the warm also starts the thread, so a
+  replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
+  is a flag the stage reads at the top of each turn, not a control, so it takes no control slot;
+  once it has made the device and the raster, or left one it couldn't make to the next open, the
+  stage reports `Warmed`, once, so an owner can hold work that shouldn't wait on them until then. A device the warm can't make, or one lost
+  later, is left to the next open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -967,7 +979,8 @@ in.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
-  way at the last host's retire, so none is left between hosts to lose. When it wasn't at rest,
+  way at the last host's retire, unless the owner holds the stage warm, so none is left between
+  hosts to lose. A warm stage drops a lost device just the same. When it wasn't at rest,
   the release forgets the surface and pins the device, and the stage drops it to be retained,
   so the next open makes a new one ("A device lost mid-frame").
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
@@ -1127,8 +1140,8 @@ same way.
 
 `stage/platform/windows/raster.rs` shapes and draws one geometry's labels into the label page, a
 premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
-stage thread makes it at the first label it meets, in the family `Renderer::new` was given, the
-measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
+stage thread makes it at the first label it meets, or at the warm, in the family `Renderer::new`
+was given, the measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
 then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
 Windows there is no raster, so every label fails the same way.
 
@@ -1253,6 +1266,10 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 - `mesh_at_limits` times the owner's copy and the mesh build of one view at the global paint
   caps.
+- `open_device` times the process's first `Gpu::open` on the default adapter and then a second
+  once the first is dropped; `open_host` times a fresh stage's first open, from the send to its
+  receipt, and `open_host_warmed` the same after the process has made and dropped a device.
+  Each needs a fresh process, and the hosts show topmost and empty for a moment.
 - `mesh_round_line` times the mesh build of a hold's pointer line alone: its edge and core,
   round, over 2,048 points at `ROUND_WIDTH`.
 - `draw_at_limits` times one `Gpu::draw` of `record_frame`'s frame into one image on the
@@ -1314,7 +1331,7 @@ numbers, and the fixture draws no labels, so the label raster and its page are n
 | Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44, +22 MiB | 23 ms |
 | Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12, +22 MiB | 14 ms |
 | Device dropped once no host holds it | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
-| Device dropped, mesh and label raster given back (now) | +112 to +113 MiB | +102 MiB | +12.6 to +12.7 MiB | +0.1, +2 MiB | 79 to 81 ms |
+| Device dropped, mesh and label raster given back (a stage not held warm) | +112 to +113 MiB | +102 MiB | +12.6 to +12.7 MiB | +0.1, +2 MiB | 79 to 81 ms |
 | Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | +0.1, +2 MiB | 81 to 82 ms |
 
 - GPU memory comes back at the retire itself; committed memory comes back over the next few
