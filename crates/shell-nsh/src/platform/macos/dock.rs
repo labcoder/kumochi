@@ -28,26 +28,28 @@ thread_local! {
     static PICTURE: Cell<DockPicture> = Cell::new(DockPicture::default());
     /// The surface the dock was last placed for, whose window a bar preview moves.
     static SURFACE: Cell<Option<SurfaceId>> = const { Cell::new(None) };
+    /// Where the pump last asked the dock placed, until a Hide; a display change places it again.
+    static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
 }
 
-// shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
-// area and scale until the next Place; watch the screen-parameters notification (OSC-1432).
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on,
 /// or a window that doesn't read back at its frame and visible, hides it. A resize lays the root
-/// out at once, which runs other UI-thread asks inside it, so the dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
+/// out at once, which runs other UI-thread asks inside it, so the dock shows only if `surface`
+/// still holds `window` after it and no Hide or newer Place ran there.
 pub(super) fn place(
     window: &NSWindow,
     surface: SurfaceId,
     position: Position,
     mtm: MainThreadMarker,
 ) -> Outcome {
+    SURFACE.set(Some(surface));
+    WANTED.set(Some(position));
     let Some((geometry, frame)) = geometry(position, mtm) else {
         window.orderOut(None);
         hidden();
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
-    SURFACE.set(Some(surface));
     let outer = PLACING.replace(true);
     window.setFrame_display(frame, true);
     PLACING.set(outer);
@@ -71,12 +73,29 @@ pub(super) fn place(
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
+    WANTED.set(None);
     window.orderOut(None);
     forget();
     if window.isVisible() {
         return Outcome::Failed(Failure::Os);
     }
     Outcome::Done
+}
+
+/// The displays changed: places the dock again where the pump last asked, over the new desktop, as
+/// Windows does on its display change, and tells the pump if where it shows changed. Inside a
+/// Place's resize it is a newer Place, which supersedes that one.
+pub(super) fn displays_changed() {
+    let (Some(surface), Some(position), Some(mtm)) =
+        (SURFACE.get(), WANTED.get(), MainThreadMarker::new())
+    else {
+        return;
+    };
+    let Some(window) = binding::window(surface) else {
+        return;
+    };
+    pointer::cancel();
+    place(&window, surface, position, mtm);
 }
 
 /// Draws the placed dock as the pump wants it; the envelope holds the peek and the panel, so the
