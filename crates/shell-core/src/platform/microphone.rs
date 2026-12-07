@@ -38,10 +38,8 @@ use kumochi_protocol::message::MicPcm;
 use kumochi_protocol::message::{GestureId, ShellTuning};
 use zeroize::Zeroize;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use pcm::{Format, Packetizer, Sample};
-#[cfg(target_os = "macos")]
-pub(super) use pcm::{Format, Sample};
 
 /// The capture pump's sleep while the endpoint is empty, one wire chunk long; the reaper and
 /// the UI's hold watcher reuse it as their check interval.
@@ -529,7 +527,7 @@ impl Generation {
         self.running()
     }
 
-    /// A generation already collecting, for a platform adapter's own tests.
+    /// A generation already collecting from `edge`, for a platform adapter's own tests.
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         any(not(test), not(target_os = "macos")),
@@ -541,10 +539,12 @@ impl Generation {
     pub(in crate::platform) fn collecting_for_tests(
         gate: &CollectionGate,
         gesture: GestureId,
+        edge: u64,
     ) -> Result<Self, MicError> {
         let generation = gate.arm(gesture)?;
         generation.advance(ARMED, OPENING)?;
         generation.advance(OPENING, RUNNING)?;
+        generation.accept_edge(|| Ok(edge))?;
         generation.advance(RUNNING, COLLECTING)?;
         Ok(generation)
     }
