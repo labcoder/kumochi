@@ -1499,8 +1499,8 @@ anything that changes it: a screen release checks the Hold, its pair and its lea
 showing the display and again after telling the screen watch, right before the send, each time
 through `permits`, which reads the input, Esc trust and lease fresh and never caches them. Packet
 forwarding, zeroizing a rejected packet and the order "proof to the gate, then
-`VoiceHoldStopped`, then the receipt's step" stay on the source's own task, and the capture
-inhibit's gates below stay a shell adapter.
+`VoiceHoldStopped`, then the receipt's step" stay on the source's own task. The capture
+inhibit's gates below live in shell-core; their dispatcher stays in the shell for now.
 
 ```mermaid
 flowchart LR
@@ -1512,7 +1512,7 @@ flowchart LR
 
 ### The capture inhibit
 
-Each held gesture has a gate (`presence/voice/inhibit.rs`) from key-down until its retirement
+Each held gesture has a gate (shell-core `voice/gates.rs`) from key-down until its retirement
 is proved. The native callback takes the inhibit at key-down without waiting: a double tap's
 second press moves the first tap's token, any other press acquires, and a busy owner or an older
 gate not yet retired leaves the gate acquiring. With hold-to-talk off a press takes nothing. A
@@ -1534,10 +1534,12 @@ stateDiagram-v2
     Ending --> [*]: retired on its proof
 ```
 
-One dispatcher task per presence handles UI-side acquire, bind and retirement. The native
-callback, changes from the output owner, the microphone receipt and the dispatcher's timers
-wake it through one bounded channel. A busy owner has an attempt budget of three, with a
-10 ms timer as a fallback wake.
+One dispatcher task per presence (`presence/voice/inhibit.rs`) handles UI-side acquire, bind
+and retirement. The native callback, changes from the output owner, the microphone receipt and
+the dispatcher's timer wake it through one bounded channel. A busy owner has an attempt budget
+of three, with a wake 10 ms later as a fallback. The gates hold their wakes and the admission
+deadline as instants, and after each pass the dispatcher reads one `now`, steps every gate
+under it, and arms one timer for the earliest instant after it (`Gates::deadline`).
 
 Before starting the microphone, the dispatcher rechecks the session, settings, input and mode
 and asks the output owner for a capture claim. Legacy has no playback device, so its claim

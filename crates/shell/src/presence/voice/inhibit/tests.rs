@@ -11,7 +11,6 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::speaker::{Command, Snapshot, Tail};
 
-use super::{Authority, Gates};
 use crate::input::hold::Intent;
 use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::microphone::MicError;
@@ -20,35 +19,7 @@ use crate::presence::voice::tests::{chord, listen, native, source, until};
 use crate::presence::voice_wiring_tests::{gate, hold, key_down, ready, status};
 use crate::presence::{EscapePanel, Presence};
 use crate::strings::Text;
-
-impl Gates {
-    /// Whether `gesture` has a gate, and whether it holds a token.
-    pub(in crate::presence) fn held(&self, gesture: GestureId) -> Option<bool> {
-        self.list
-            .borrow()
-            .iter()
-            .find(|gate| gate.gesture == gesture)
-            .map(|gate| matches!(gate.authority, Authority::Held(_)))
-    }
-
-    /// The rechecks `gesture`'s gate has left.
-    pub(in crate::presence) fn rechecks(&self, gesture: GestureId) -> Option<u8> {
-        self.list
-            .borrow()
-            .iter()
-            .find(|gate| gate.gesture == gesture)
-            .map(|gate| gate.rechecks)
-    }
-
-    /// The run `gesture`'s gate fences.
-    pub(in crate::presence) fn run(&self, gesture: GestureId) -> Option<(u64, RunId)> {
-        self.list
-            .borrow()
-            .iter()
-            .find(|gate| gate.gesture == gesture)
-            .and_then(|gate| gate.run)
-    }
-}
+use kumochi_shell_core::voice::gates::{self, Stage};
 
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
@@ -296,19 +267,20 @@ fn a_skipped_recognition_after_transfer_exhaustion_leaves_collection_reusable(
         chord(&deliver, Edge::Down, start + Duration::from_millis(20));
     });
     cx.run_until_parked();
-    for _ in 0..super::RECHECKS {
-        cx.background_executor.advance_clock(super::RECHECK);
+    for _ in 0..gates::RECHECKS {
+        cx.background_executor.advance_clock(gates::RECHECK);
         cx.run_until_parked();
     }
     owner.read_with(cx, |owner, _| {
-        let gates = owner.voice.gates.list.borrow();
-        let gate = gates
-            .iter()
-            .find(|gate| gate.gesture == G2)
+        owner
+            .voice
+            .gates
+            .gate(G2, |gate| {
+                assert_eq!(gate.rechecks, 0);
+                assert!(matches!(gate.stage, Stage::Ending));
+                assert!(gate.mic.is_none());
+            })
             .expect("second gate");
-        assert_eq!(gate.rechecks, 0);
-        assert!(matches!(gate.stage, super::Stage::Ending));
-        assert!(gate.mic.is_none());
     });
     cx.update(|_| {
         deadline(&deliver, start, 321);
@@ -830,7 +802,7 @@ fn the_quiet_deadline_expires_when_reached_exactly(cx: &mut TestAppContext) {
     let started = starts(&owner, cx);
     hold(&owner, 1, cx);
     status(&owner, 1, 1, HoldStatus::Admitted, cx);
-    cx.background_executor.advance_clock(super::QUIET_WAIT);
+    cx.background_executor.advance_clock(gates::QUIET_WAIT);
     cx.run_until_parked();
     owner.read_with(cx, |owner, _| {
         assert!(owner.voice.state.pending.is_none(), "expired");
@@ -846,7 +818,7 @@ fn a_recording_outlives_the_quiet_deadline(cx: &mut TestAppContext) {
     let (owner, _data, _controls) = ready(cx);
     let (_finish, _token) = listening(&owner, None, cx);
     cx.background_executor
-        .advance_clock(super::QUIET_WAIT + Duration::from_secs(1));
+        .advance_clock(gates::QUIET_WAIT + Duration::from_secs(1));
     cx.run_until_parked();
     owner.read_with(cx, |owner, _| {
         assert!(owner.voice.state.pending.is_some(), "still recording");
@@ -1025,7 +997,7 @@ fn a_release_before_the_owner_accepts_collection_is_a_cancel(cx: &mut TestAppCon
         );
     });
     release(owner, 1, Some(DOWN), cx);
-    cx.background_executor.advance_clock(super::RECHECK);
+    cx.background_executor.advance_clock(gates::RECHECK);
     finish.send(()).expect("drains");
     until(cx, |_| token.finished());
     cx.run_until_parked();
@@ -1081,20 +1053,18 @@ fn an_admission_before_a_busy_bind_still_starts_the_hold(cx: &mut TestAppContext
         owner.voice_status(1, G1, HoldStatus::Admitted, cx);
     });
     owner.read_with(cx, |owner, _| {
-        let gates = owner.voice.gates.list.borrow();
-        let gate = gates
-            .iter()
-            .find(|gate| gate.gesture == G1)
+        owner
+            .voice
+            .gates
+            .gate(G1, |gate| {
+                assert!(!gate.bound, "the bind is still busy");
+                assert!(matches!(gate.stage, Stage::Admitted { .. }), "admitted");
+                assert_eq!(gate.rechecks, 2);
+            })
             .expect("gate 1");
-        assert!(!gate.bound, "the bind is still busy");
-        assert!(
-            matches!(gate.stage, super::Stage::Admitted { .. }),
-            "admitted"
-        );
-        assert_eq!(gate.rechecks, 2);
     });
     assert_eq!(started.get(), 0);
-    cx.background_executor.advance_clock(super::RECHECK);
+    cx.background_executor.advance_clock(gates::RECHECK);
     cx.run_until_parked();
     assert_eq!(started.get(), 1, "bound, then started");
 }
@@ -1137,7 +1107,7 @@ fn a_stale_press_dropped_while_acquiring_leaves_the_next_press_usable(cx: &mut T
                 ControlToBrain::Settings(SettingsOp::RemoveVoice(VoicePart::SpeechInput)),
             ));
         });
-        cx.background_executor.advance_clock(super::RECHECK);
+        cx.background_executor.advance_clock(gates::RECHECK);
         cx.run_until_parked();
         owner.read_with(cx, |owner, _| {
             assert_eq!(owner.voice.gates.held(G1), None, "dropped: {recognized}");
@@ -1175,7 +1145,7 @@ fn turning_hold_to_talk_off_reaches_the_next_press_at_once(cx: &mut TestAppConte
     let (commands, _tail) = answering(&owner, cx);
     owner.update(cx, |owner, cx| {
         owner.follow_voice_input(cx);
-        assert!(owner.voice.gates.on.get(), "on before the save");
+        assert!(owner.voice.gates.on(), "on before the save");
         assert!(owner.save_hold_to_talk(false, cx), "saved");
         // A press before the next link batch.
         owner.voice.gates.warm(
@@ -1260,7 +1230,7 @@ fn a_release_while_the_copies_wait_wins_and_copies_nothing(cx: &mut TestAppConte
             cx,
         );
     });
-    cx.background_executor.advance_clock(super::RECHECK);
+    cx.background_executor.advance_clock(gates::RECHECK);
     finish.send(()).expect("drains");
     until(cx, |_| token.finished());
     cx.run_until_parked();
@@ -1304,7 +1274,7 @@ fn a_cancel_while_the_copies_wait_copies_nothing(cx: &mut TestAppContext) {
             cx,
         );
     });
-    cx.background_executor.advance_clock(super::RECHECK);
+    cx.background_executor.advance_clock(gates::RECHECK);
     cx.run_until_parked();
     owner.read_with(cx, |owner, _| {
         let hold = owner.voice.state.pending.as_ref().expect("draining");
@@ -1386,7 +1356,7 @@ fn a_key_up_native_input_took_before_acceptance_releases_nothing(cx: &mut TestAp
     });
     // The key-up's delayed delivery comes at a valid point.
     release(owner, 1, Some(DOWN), cx);
-    cx.background_executor.advance_clock(super::RECHECK);
+    cx.background_executor.advance_clock(gates::RECHECK);
     cx.run_until_parked();
     let sent: Vec<_> = std::iter::from_fn(|| ready.controls.try_recv().ok()).collect();
     assert!(
