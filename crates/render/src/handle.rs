@@ -6,6 +6,7 @@ use std::{
     fmt, io,
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -104,6 +105,7 @@ pub struct Renderer {
     excluding: Option<RequestId>,
     restoring: Option<RequestId>,
     tick: bool,
+    warm: Arc<AtomicBool>,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
 }
@@ -214,6 +216,7 @@ impl Renderer {
     pub(crate) fn linked(wake: impl Fn() + Send + Sync + 'static) -> (Self, Inbox) {
         let id = fresh();
         let (frames, controls, inbox) = queues(id);
+        let warm = inbox.warmth();
         let mut leases = Vec::with_capacity(FRAME_BUFFERS);
         leases.extend((0..FRAME_BUFFERS).map(|_| FrameLease::new(id)));
         let renderer = Self {
@@ -234,6 +237,7 @@ impl Renderer {
             excluding: None,
             restoring: None,
             tick: false,
+            warm,
             start: None,
             thread: None,
         };
@@ -341,6 +345,22 @@ impl Renderer {
                 buf: item.buf,
                 input: item.input,
             })
+    }
+
+    /// Holds the stage's device and label raster ready for an open, as from the start of a turn
+    /// that may draw, so its first frame doesn't wait for them, until [`Renderer::cool`]. It
+    /// starts the stage thread.
+    pub fn warm(&mut self) {
+        if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
+            (self.wake)();
+        }
+    }
+
+    /// Lets the device and the label raster go with the last host again.
+    pub fn cool(&mut self) {
+        if self.warm.swap(false, Ordering::AcqRel) {
+            (self.wake)();
+        }
     }
 
     /// Asks for one tick at the next refresh; one is outstanding until a report carries it.

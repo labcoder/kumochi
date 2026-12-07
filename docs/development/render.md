@@ -606,6 +606,13 @@ nothing settles.
   fails closes both queues and `open` answers none. A renderer whose wake can't be made comes
   back already closed. Starting late lets a replacement be built at once and opened only after
   the old thread's `Shutdown::is_finished`, so two devices never share the process.
+- **Warm.** Making the device is most of a first open: about 260 ms on Rez, against well under
+  20 ms for the window, its surface and its show (`open_device` and `open_host` below). So
+  `warm()` asks the stage to make the device and the label raster before any open and keep
+  them past the last host, and `cool()` lets them go with it again; the warm also starts the
+  thread. The wish is a flag the stage reads at the top of each turn, not a control, so it
+  takes no control slot and gets no report. A device the warm can't make is left to the open,
+  which reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -961,7 +968,8 @@ in.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same
-  way at the last host's retire, so none is left between hosts to lose. When it wasn't at rest,
+  way at the last host's retire, unless the owner wants the stage warm, so none is left between
+  hosts to lose. When it wasn't at rest,
   the release forgets the surface and pins the device, and the stage drops it to be retained,
   so the next open makes a new one ("A device lost mid-frame").
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
@@ -1247,6 +1255,10 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 - `mesh_at_limits` times the owner's copy and the mesh build of one view at the global paint
   caps.
+- `open_device` times the process's first `Gpu::open` on the default adapter and then a second
+  once the first is dropped; `open_host` times a fresh stage's first open, from the send to its
+  receipt, and `open_host_warmed` the same after the process has made and dropped a device.
+  Each needs a fresh process, and the hosts show topmost and empty for a moment.
 - `draw_at_limits` times one `Gpu::draw` of `record_frame`'s frame into one image on the
   default adapter, paced a millisecond apart for at least 72 draws and three seconds.
 - `copy_labels` times copying thirteen tables at the cell cap, whose labels take several

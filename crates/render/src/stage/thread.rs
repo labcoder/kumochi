@@ -116,6 +116,8 @@ pub(crate) struct Stage {
     /// The family labels are shaped in, the measure's.
     family: String,
     wanted: Option<Tick>,
+    /// The owner expects an open soon, so the device and the raster outlast the last host.
+    warm: bool,
     slept: bool,
     cut_short: bool,
     sink: Box<dyn EventSink>,
@@ -170,6 +172,7 @@ impl Stage {
             raster: Labels::Unmade,
             family,
             wanted: None,
+            warm: false,
             slept: false,
             cut_short: false,
             sink,
@@ -191,11 +194,17 @@ impl Stage {
         )
     }
 
-    /// One turn: the thread's messages, every control in the order sent, the holds that ran out,
+    /// One turn: the thread's messages, a change in the owner's warm wish, every control in the
+    /// order sent, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
+        match (self.inbox.warm(), self.warm) {
+            (true, false) => self.warm(),
+            (false, true) => self.cool(),
+            _ => {}
+        }
         while !self.cut_short {
             match self.inbox.control() {
                 Ok(Control::Barrier {
@@ -442,7 +451,7 @@ impl Stage {
     /// proved stays. The mesh's reservations and a made label raster go too, whatever the device
     /// does; the next open makes them again, and a refused raster stays refused.
     fn reap(&mut self) {
-        let unheld = self.live.is_none() && self.slots.iter().all(Option::is_none);
+        let unheld = !self.warm && self.live.is_none() && self.slots.iter().all(Option::is_none);
         let bare = self.bare();
         self.gpu
             .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
@@ -451,6 +460,34 @@ impl Stage {
             if let Labels::Ready(_) = self.raster {
                 self.raster = Labels::Unmade;
             }
+        }
+    }
+
+    /// Makes the device and the label raster ahead of an open, about 250 ms of device the first
+    /// frame would wait for (docs/development/render.md), and keeps them past the last host. A
+    /// device that can't be made now is left to the open, which reports why.
+    fn warm(&mut self) {
+        self.warm = true;
+        self.shed();
+        if self.gpu.is_none() {
+            self.gpu = (self.open)(GPU_BUDGET).ok();
+        }
+        self.make_raster();
+    }
+
+    /// Lets the device and the raster go with the last host, as `reap` does.
+    fn cool(&mut self) {
+        self.warm = false;
+        self.reap();
+    }
+
+    /// Makes the label raster once; a refused raster stays refused.
+    fn make_raster(&mut self) {
+        if matches!(self.raster, Labels::Unmade) {
+            #[cfg(test)]
+            step(Step::Raster);
+            self.raster = Raster::new(&self.family)
+                .map_or(Labels::Refused, |raster| Labels::Ready(Box::new(raster)));
         }
     }
 
@@ -612,11 +649,8 @@ impl Stage {
             .filter_map(|object| batch.shapes(object))
             .flatten()
             .any(|shape| matches!(shape, Shape::Text { .. }));
-        if texts && matches!(self.raster, Labels::Unmade) {
-            #[cfg(test)]
-            step(Step::Raster);
-            self.raster = Raster::new(&self.family)
-                .map_or(Labels::Refused, |raster| Labels::Ready(Box::new(raster)));
+        if texts {
+            self.make_raster();
         }
         match &mut self.raster {
             Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part),

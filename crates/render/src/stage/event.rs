@@ -6,7 +6,8 @@ use std::{
     fmt,
     ops::{Deref, DerefMut},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     time::{Duration, Instant},
@@ -451,13 +452,15 @@ pub(crate) enum Control {
     Tick,
 }
 
-/// The stage thread's end of the owner's two queues, frames and control requests, and the id of
-/// the renderer that sends on them, which every event it makes carries.
+/// The stage thread's end of the owner's two queues, frames and control requests, the owner's
+/// standing wish for a warm stage, and the id of the renderer that sends on them, which every
+/// event it makes carries. The wish is a flag, not a request, so it takes no control slot.
 #[derive(Debug)]
 pub(crate) struct Inbox {
     renderer: u64,
     frames: Receiver<Submission>,
     controls: Receiver<Control>,
+    warm: Arc<AtomicBool>,
 }
 
 /// Both queues at their bounds, [`FRAME_BUFFERS`] frames and [`CONTROL_SLOTS`] requests, and the
@@ -469,6 +472,7 @@ pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Contr
         renderer,
         frames: frames_in,
         controls: controls_in,
+        warm: Arc::new(AtomicBool::new(false)),
     };
     (frames, controls, inbox)
 }
@@ -482,5 +486,15 @@ impl Inbox {
     /// The oldest queued request, without waiting.
     pub(crate) fn control(&self) -> Result<Control, TryRecvError> {
         self.controls.try_recv()
+    }
+
+    /// Whether the owner wants the stage warm.
+    pub(crate) fn warm(&self) -> bool {
+        self.warm.load(Ordering::Acquire)
+    }
+
+    /// The owner's end of the warm wish.
+    pub(crate) fn warmth(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.warm)
     }
 }

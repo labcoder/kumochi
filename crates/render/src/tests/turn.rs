@@ -94,6 +94,9 @@ pub(super) struct Rig {
     renderer: u64,
     #[cfg(windows)]
     signal: Arc<Signal>,
+    /// The owner's end of the warm wish.
+    #[cfg(windows)]
+    pub(super) warm: Arc<AtomicBool>,
     pub(super) stage: Stage,
     events: Receiver<Event>,
     _lock: Lock,
@@ -113,6 +116,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
     let lock = ();
     let renderer = fresh();
     let (frames, controls, inbox) = queues(renderer);
+    #[cfg(windows)]
+    let warm = inbox.warmth();
     let signal = Arc::new(Signal::new().expect("an event"));
     let timer = Timer::new().expect("a timer");
     #[cfg_attr(
@@ -128,6 +133,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
         renderer,
         #[cfg(windows)]
         signal,
+        #[cfg(windows)]
+        warm,
         stage,
         events,
         _lock: lock,
@@ -537,7 +544,7 @@ pub(super) fn opened() -> (Rig, HostId, HWND) {
 
 /// Opens a host on `rig`'s stage.
 #[cfg(windows)]
-fn open(rig: &mut Rig) -> (HostId, HWND) {
+pub(super) fn open(rig: &mut Rig) -> (HostId, HWND) {
     let host = HostId::next();
     rig.send(Control::Open {
         open: Open::default(),
@@ -2440,6 +2447,32 @@ impl Watched {
             self.alive.load(Ordering::Relaxed),
         )
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_warm_starts_the_stage_thread_and_a_cool_one_starts_nothing() {
+    let _lock = super::gpu::shared();
+    let (sink, watched) = Watched::new();
+    let mut renderer = Renderer::new(sink, FAMILY);
+    renderer.cool();
+    let cold = renderer.thread().is_some();
+    renderer.warm();
+    let warm = renderer.thread().is_some();
+    let exit = joined(renderer.shutdown());
+    assert_eq!(
+        (cold, warm, watched.rest(), exit),
+        (
+            false,
+            true,
+            vec![Report::Stopped {
+                host: None,
+                gone: true
+            }],
+            Exit::Ended
+        ),
+        "a warm answers nothing; the stop is all the route hears"
+    );
 }
 
 #[cfg(windows)]

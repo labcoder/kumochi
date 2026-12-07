@@ -330,6 +330,16 @@ impl Drawings {
         self.watchdog
     }
 
+    /// Holds the stage ready for a turn's first ink.
+    pub(crate) fn warm(&mut self) {
+        self.painter.warm();
+    }
+
+    /// Lets the stage go with its last host once no turn may draw.
+    pub(crate) fn cool(&mut self) {
+        self.painter.cool();
+    }
+
     /// Closes the route, so a later post comes back to the stage, then settles the events it
     /// still holds without applying them, so their leases are home.
     pub(crate) fn drain(&mut self, events: &Events) {

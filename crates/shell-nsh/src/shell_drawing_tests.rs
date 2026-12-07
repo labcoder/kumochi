@@ -613,3 +613,48 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
     };
     assert_eq!((settled, drawn_stage(&shell)), (Some(above), Some(above)));
 }
+
+#[test]
+fn a_typed_turn_warms_the_stage_from_its_submit_and_its_end_without_a_drawing_lets_it_go() {
+    use kumochi_protocol::message::{Phase, RunId, RunOrigin, ThreadId};
+
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    let mut shell = Shell::drawing(LinkHandle::detached(), drawings);
+    let warm = |shell: &mut Shell| {
+        settle(shell, &mut |_| {}, &mut |_| {});
+        stage.warm()
+    };
+    let (main, run) = (ThreadId(1), RunId(1));
+    let idle = warm(&mut shell);
+    let turn = {
+        let mut runs = shell.chat.runs_mut();
+        runs.connected(1);
+        runs.settings(main);
+        runs.submit("Draw it.", |_| true).expect("the turn is sent");
+        runs.newest_submission()
+    };
+    let submitted = warm(&mut shell);
+    let origin = Some(RunOrigin::Typed { turn });
+    shell
+        .chat
+        .runs_mut()
+        .apply_state(run, main, Phase::Thinking, origin);
+    let thinking = warm(&mut shell);
+    shell
+        .chat
+        .runs_mut()
+        .apply_state(run, main, Phase::Done, None);
+    let done = warm(&mut shell);
+    shell
+        .chat
+        .runs_mut()
+        .apply_data(DataToShell::RunEnd { run }, 0);
+    let ended = warm(&mut shell);
+    assert_eq!(
+        (idle, submitted, thinking, done, ended),
+        (false, true, true, true, false),
+        "warm from the submit until the run's end"
+    );
+    assert_eq!(stage.controls(), vec![], "the warm takes no control slot");
+}
