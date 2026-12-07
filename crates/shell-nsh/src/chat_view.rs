@@ -26,7 +26,6 @@ use time::{Date, UtcDateTime, macros::format_description};
 
 use super::settings_view::{Kind, action, focus_ring};
 use super::shell::chat::{Chat, Input, Visit};
-use crate::ui::theme::Tone;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -610,11 +609,15 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            if follow.get() {
+            let list = if follow.get() {
                 list.follow_end(px(1.0))
             } else {
                 list
-            }
+            };
+            view()
+                .size_full()
+                .child(list)
+                .child(scrolled_edge(move || !first_visible.get()))
         })
     }
     fn observe_cursor(self) {
@@ -641,24 +644,19 @@ impl List {
     }
 }
 
-/// The list's top inset fades from the ground's tint, so a row scrolled under the header leaves
-/// softly instead of being cut. A gradient over the rows: Windows draws no gradient mask.
-fn top_fade() -> impl IntoElement {
-    let tint = || {
-        let t = theme();
-        t.color(Tone::Glass.token()).unwrap_or(t.background)
-    };
+/// A hairline along the list's top while rows are scrolled under it, so they meet an edge instead of
+/// being cut. A fade would need a mask (Windows draws none); a tint over the rows stacks on glass.
+fn scrolled_edge(shown: impl Fn() -> bool + 'static) -> impl IntoElement {
     view()
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .h(px(LIST_TOP))
+        .h(px(1.0))
         .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
-        .bg_linear_to_b()
-        .gradient_from(tint)
-        .gradient_to(move || tint().opacity(0.0))
+        .bg(|| theme().border)
+        .opacity(move || if shown() { 1.0 } else { 0.0 })
 }
 
 pub(crate) fn content(
@@ -715,13 +713,7 @@ pub(crate) fn content(
     view()
         .size_full()
         .flex_col()
-        .child(
-            view()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(list.rows())
-                .child(top_fade()),
-        )
+        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
         .child(when(
             move || {
                 conversation.page.with(|p| match p.tail {
