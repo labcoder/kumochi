@@ -3,19 +3,20 @@
 //! identity (or, with `--beta`, a Developer ID one), checked as shipped, and its brain launched
 //! once to show the system accepts its entitlements.
 
-use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE};
 use serde_json::{Value, json};
 
 use plist::{catalog_line, plist};
+use process::{bounded, command, pipe, wait_for};
 
 mod plist;
+mod process;
 
 const APP_ID: &str = "com.apple.application-identifier";
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
@@ -38,20 +39,19 @@ const SIGN_WAIT: Duration = Duration::from_secs(120);
 const TOOL_WAIT: Duration = Duration::from_secs(30);
 /// The longest the Dev build may take, so a hung build fails packaging instead of stalling it.
 const BUILD_WAIT: Duration = Duration::from_mins(30);
-/// How long a stopped tool's pipes get to close; one a helper outside its group keeps open fails
-/// the task instead.
-const STOP_GRACE: Duration = Duration::from_secs(2);
 /// More development certificates than any profile carries.
 const MAX_CERTIFICATES: usize = 64;
-/// The default-off feature that admits a Dev brain for first light.
-// shortcut: the bundled GPUI shell has no first-light feature, add the shell's once the bundle
-// builds the NativeShell shell.
-const FIRST_LIGHT: &str = "kumochi-brain/first-light";
+/// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
+const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
+/// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
+/// executable's stem.
+const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
-                    build the Dev shell and brain (--first-light: with the brain's first-light
-                    feature, for first light only, never with --beta), nest the brain
+    "  mac-bundle [--beta | --first-light] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+                    build the Dev shell and brain (--shell nsh: the NativeShell shell, as a
+                    menu bar app; --first-light: with its and the brain's first-light features,
+                    for first light only, so only with --shell nsh and never with --beta), nest the brain
                     in the shell app as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
@@ -68,9 +68,40 @@ enum Mode {
     Beta,
 }
 
+/// Which shell the bundle carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    /// The GPUI shell, `kumochi-shell`.
+    Gpui,
+    /// The `NativeShell` shell, `kumochi-shell-nsh`.
+    Nsh,
+}
+
+impl Shell {
+    /// Its Cargo package and binary target.
+    fn package(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Gpui => ("kumochi-shell", SHELL_EXE),
+            Self::Nsh => ("kumochi-shell-nsh", NSH_BIN),
+        }
+    }
+}
+
+/// How an app shows itself, which its `Info.plist` sets before any of its code runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ui {
+    /// A Dock icon and an app menu: the GPUI shell.
+    Regular,
+    /// Neither, as a menu bar app (`LSUIElement`): the `NativeShell` shell.
+    MenuBar,
+    /// No UI at all (`LSBackgroundOnly`): the brain.
+    Background,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     mode: Mode,
+    shell: Shell,
     first_light: bool,
     identity: String,
     shell_profile: PathBuf,
@@ -109,7 +140,7 @@ struct Role<'a> {
     id: &'a str,
     exe: &'a str,
     profile: Profile,
-    background: bool,
+    ui: Ui,
     microphone: Microphone,
 }
 
@@ -122,6 +153,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     };
     let [shell, brain] = roles(
         &ids,
+        args.shell,
         read(&args.shell_profile, "shell")?,
         read(&args.brain_profile, "brain")?,
     );
@@ -151,7 +183,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let (team, prefix) = (&shell.profile.team, &shell.profile.prefix);
 
     std::fs::create_dir(&args.out).context("creating the output folder, which must not exist")?;
-    let built = build(args.first_light.then_some(FIRST_LIGHT))?;
+    let built = build(args.shell, args.first_light.then_some(FIRST_LIGHT))?;
     let shell_app = args
         .out
         .join(format!("{}.app", ProductIdentity::DEV.data_dir));
@@ -192,14 +224,17 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 /// The shell, which will capture the microphone, and the brain nested in it as a background helper.
-fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
+fn roles(ids: &AppleIds, kind: Shell, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
     [
         Role {
             name: "shell",
             id: ids.shell,
             exe: SHELL_EXE,
             profile: shell,
-            background: false,
+            ui: match kind {
+                Shell::Gpui => Ui::Regular,
+                Shell::Nsh => Ui::MenuBar,
+            },
             microphone: Microphone::Reads,
         },
         Role {
@@ -207,7 +242,7 @@ fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
             id: ids.brain,
             exe: BRAIN_EXE,
             profile: brain,
-            background: true,
+            ui: Ui::Background,
             microphone: Microphone::Unused,
         },
     ]
@@ -217,6 +252,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let mut first_light = false;
+    let mut shell_kind = None;
     while let Some(flag) = args.next() {
         if flag == "--beta" {
             ensure!(mode == Mode::Dev, "--beta given twice");
@@ -226,6 +262,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         if flag == "--first-light" {
             ensure!(!first_light, "--first-light given twice");
             first_light = true;
+            continue;
+        }
+        if flag == "--shell" {
+            ensure!(shell_kind.is_none(), "--shell given twice");
+            // Only `nsh`: the GPUI shell is the default, with no flag.
+            ensure!(
+                args.next().as_deref() == Some("nsh"),
+                "--shell takes only nsh"
+            );
+            shell_kind = Some(Shell::Nsh);
             continue;
         }
         let (name, slot) = match flag.as_str() {
@@ -246,6 +292,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
     );
+    let shell_kind = shell_kind.unwrap_or(Shell::Gpui);
+    ensure!(
+        !first_light || shell_kind == Shell::Nsh,
+        "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
+    );
     let identity = identity.context("mac-bundle needs --identity")?;
     // Only an exact certificate hash, so codesign never picks an identity by name.
     ensure!(
@@ -254,6 +305,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     );
     Ok(Args {
         mode,
+        shell: shell_kind,
         first_light,
         identity: identity.to_ascii_uppercase(),
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
@@ -612,8 +664,10 @@ fn info(role: &Role<'_>) -> Result<Value> {
         "CFBundleVersion": env!("CARGO_PKG_VERSION"),
         "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
     });
-    if role.background {
-        info["LSBackgroundOnly"] = Value::Bool(true);
+    match role.ui {
+        Ui::Regular => {}
+        Ui::MenuBar => info["LSUIElement"] = Value::Bool(true),
+        Ui::Background => info["LSBackgroundOnly"] = Value::Bool(true),
     }
     if role.microphone == Microphone::Reads {
         info["NSMicrophoneUsageDescription"] = Value::String(catalog_line(
@@ -624,14 +678,14 @@ fn info(role: &Role<'_>) -> Result<Value> {
     Ok(info)
 }
 
-/// The Cargo arguments of the Dev build, with `features` when given.
-fn build_args(features: Option<&'static str>) -> Vec<&'static str> {
+/// The Cargo arguments of the Dev build of `shell` and the brain, with `features` when given.
+fn build_args(shell: Shell, features: Option<&'static str>) -> Vec<&'static str> {
     let mut args = vec![
         "build",
         "--locked",
         "--message-format=json-render-diagnostics",
         "-p",
-        "kumochi-shell",
+        shell.package().0,
         "-p",
         "kumochi-brain",
     ];
@@ -642,7 +696,7 @@ fn build_args(features: Option<&'static str>) -> Vec<&'static str> {
 }
 
 /// The Dev shell and brain binaries Cargo builds now, by executable name.
-fn build(features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
+fn build(shell: Shell, features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
     metadata.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);
@@ -650,15 +704,16 @@ fn build(features: Option<&'static str>) -> Result<Vec<(String, PathBuf)>> {
         serde_json::from_slice(&bounded("cargo metadata", &mut metadata, None, TOOL_WAIT)?)
             .context("Cargo's metadata")?;
     let mut command = Command::new(cargo);
-    command.args(build_args(features));
+    command.args(build_args(shell, features));
     let shown = features.map_or_default(|list| format!(" --features {list}"));
+    let package = shell.package().0;
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the Dev build failed; `cargo build -p kumochi-shell -p kumochi-brain{shown}` shows why"
+            "the Dev build failed; `cargo build -p {package} -p kumochi-brain{shown}` shows why"
         )
     })?;
-    artifacts(&stdout, &members(&metadata)?)
+    artifacts(&stdout, &members(&metadata)?, shell)
 }
 
 /// Each workspace package's opaque Cargo ID, by name.
@@ -681,11 +736,19 @@ fn members(metadata: &Value) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Exactly one `compiler-artifact` of each workspace package's binary target, matched by the
-/// package's exact ID.
-fn artifacts(stdout: &[u8], members: &[(String, String)]) -> Result<Vec<(String, PathBuf)>> {
+/// Exactly one `compiler-artifact` of `shell`'s and the brain's binary targets, matched by each
+/// package's exact ID, by the executable name the bundle carries it as.
+fn artifacts(
+    stdout: &[u8],
+    members: &[(String, String)],
+    shell: Shell,
+) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    for (package, exe) in [("kumochi-shell", SHELL_EXE), ("kumochi-brain", BRAIN_EXE)] {
+    let (shell_package, shell_bin) = shell.package();
+    for (package, exe, staged) in [
+        (shell_package, shell_bin, SHELL_EXE),
+        ("kumochi-brain", BRAIN_EXE, BRAIN_EXE),
+    ] {
         let id = members
             .iter()
             .find(|(name, _)| name == package)
@@ -706,7 +769,7 @@ fn artifacts(stdout: &[u8], members: &[(String, String)]) -> Result<Vec<(String,
             .next()
             .with_context(|| format!("Cargo built no {exe}"))?;
         ensure!(found.next().is_none(), "Cargo built more than one {exe}");
-        built.push((exe.to_owned(), path));
+        built.push((staged.to_owned(), path));
     }
     Ok(built)
 }
@@ -769,182 +832,6 @@ fn launch(program: &mut Command, wait: Duration) -> Result<()> {
         "the signed brain ended with {status}, not {UNAVAILABLE}"
     );
     Ok(())
-}
-
-/// Waits up to `wait` for `child`. At the deadline, or when polling fails, it's stopped and
-/// reaped; `None` means the deadline passed.
-fn wait_for(child: &mut Child, wait: Duration) -> Result<Option<ExitStatus>> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Ok(Some(status)),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => {
-                end(child)?;
-                return Ok(None);
-            }
-            Err(error) => {
-                end(child)?;
-                return Err(error.into());
-            }
-        }
-    }
-}
-
-/// Stops the process group `child` leads, then reaps it. The group is signalled while its
-/// unreaped leader keeps the id from being reused.
-fn end(child: &mut Child) -> Result<ExitStatus> {
-    let stopped = stop_group(child.id());
-    let status = reap(child)?;
-    stopped?;
-    Ok(status)
-}
-
-/// Kills `child` alone, whose group was stopped already, and reaps it.
-fn reap(child: &mut Child) -> Result<ExitStatus> {
-    if let Err(error) = child.kill() {
-        // A leader that's still running after a failed kill isn't waited on.
-        return child
-            .try_wait()?
-            .ok_or(error)
-            .context("stopping a child process");
-    }
-    child.wait().context("reaping a child process")
-}
-
-/// Kills every process in group `group`.
-fn stop_group(group: u32) -> Result<()> {
-    let status = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{group}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .context("stopping a process group")?;
-    ensure!(
-        status.success(),
-        "stopping a process group failed ({status})"
-    );
-    Ok(())
-}
-
-/// Runs `program` with `args` and then `path`, for at most [`SIGN_WAIT`]; its stdout.
-fn command(program: &str, args: &[&str], path: &Path) -> Result<Vec<u8>> {
-    let mut command = Command::new(program);
-    command.args(args).arg(path);
-    bounded(program, &mut command, None, SIGN_WAIT)
-}
-
-/// Runs `program` with `args` on `input`, for at most [`TOOL_WAIT`]; its stdout.
-fn pipe(program: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
-    let mut command = Command::new(program);
-    command.args(args);
-    bounded(program, &mut command, Some(input), TOOL_WAIT)
-}
-
-/// Runs `command` in its own process group within `wait`, feeding `input` and draining both
-/// outputs as it runs, so a large one can't stall it. At the deadline the whole group is stopped
-/// once, so a helper holding a pipe ends too; a pipe still open [`STOP_GRACE`] later fails the
-/// task instead of holding it. The child is reaped on every path, and only after its pipes settle.
-/// Its stderr isn't shown, because it can name the team or the identity.
-fn bounded(
-    program: &str,
-    command: &mut Command,
-    input: Option<&[u8]>,
-    wait: Duration,
-) -> Result<Vec<u8>> {
-    use std::io::Read as _;
-    let deadline = Instant::now() + wait;
-    let mut child = command
-        .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting {program}"))?;
-    let (sent, received) = std::sync::mpsc::channel();
-    // Detached, not scoped: a pipe a helper outside the group keeps open must not hold the task.
-    let feed = sent.clone();
-    let stdin = child.stdin.take();
-    let input = input.map(<[u8]>::to_vec);
-    std::thread::spawn(move || {
-        let written = match (stdin, input) {
-            (Some(mut stdin), Some(input)) => stdin.write_all(&input),
-            _ => Ok(()),
-        };
-        feed.send((0, written.map(|()| Vec::new()))).ok();
-    });
-    let outputs: [Option<Box<dyn std::io::Read + Send>>; 2] = [
-        child
-            .stdout
-            .take()
-            .map(|out| -> Box<dyn std::io::Read + Send> { Box::new(out) }),
-        child
-            .stderr
-            .take()
-            .map(|err| -> Box<dyn std::io::Read + Send> { Box::new(err) }),
-    ];
-    for (stream, pipe) in (1..).zip(outputs) {
-        let sent = sent.clone();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let read = match pipe {
-                Some(mut pipe) => pipe.read_to_end(&mut bytes).map(|_| bytes),
-                None => Ok(bytes),
-            };
-            sent.send((stream, read)).ok();
-        });
-    }
-    drop(sent);
-    let mut streams = [None, None, None];
-    // Set once, when the group is stopped: every pipe still open shares this one grace.
-    let mut grace: Option<Instant> = None;
-    let mut gathered = Ok(());
-    for _ in 0..3 {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let next = received.recv_timeout(left).or_else(|_| {
-            let until = *grace.get_or_insert_with(|| {
-                // Refused only when no member is left to stop; the grace bounds the wait either way.
-                stop_group(child.id()).ok();
-                Instant::now() + STOP_GRACE
-            });
-            received
-                .recv_timeout(until.saturating_duration_since(Instant::now()))
-                .with_context(|| format!("{program}'s output stayed open after it was stopped"))
-        });
-        match next {
-            Ok((stream, result)) => streams[stream] = Some(result),
-            Err(error) => {
-                gathered = Err(error);
-                break;
-            }
-        }
-    }
-    let late = grace.is_some();
-    let status = if late {
-        reap(&mut child).map(Some)
-    } else {
-        wait_for(
-            &mut child,
-            deadline.saturating_duration_since(Instant::now()),
-        )
-    };
-    gathered?;
-    let status = status?
-        .filter(|_| !late)
-        .with_context(|| format!("{program} didn't finish within {wait:?}"))?;
-    let [written, out, err] = streams.map(|stream| stream.context("a pipe result"));
-    let err = err??;
-    ensure!(
-        status.success(),
-        "{program} failed ({status}, {} bytes of stderr withheld)",
-        err.len()
-    );
-    written??;
-    out?.map_err(Into::into)
 }
 
 fn to_json(plist: &[u8]) -> Result<Value> {
