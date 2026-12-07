@@ -26,8 +26,8 @@ thread_local! {
     static PICTURE: Cell<DockPicture> = Cell::new(DockPicture::default());
 }
 
-// shortcut: a display change doesn't place the dock again; watch the screen-parameters
-// notification once the dock presents more than its window.
+// shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
+// area and scale until the next Place; watch the screen-parameters notification with the pointer (B8).
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on
 /// hides it. A resize lays the root out at once, which runs other UI-thread asks inside it, so the
 /// dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
@@ -47,37 +47,61 @@ pub(super) fn place(
     window.setFrame_display(frame, true);
     PLACING.set(outer);
     if binding::window(surface).as_deref() != Some(window) {
+        redraw();
         return Outcome::Failed(Failure::Gone);
     }
     if !current(turn) {
+        redraw();
         return Outcome::Failed(Failure::Os);
     }
     window.orderFrontRegardless();
     super::tray::placed(geometry.position.standard_index());
-    confirm(PICTURE.get().current().place(geometry));
+    draw(geometry);
     Outcome::Done
 }
 
-/// Hides `window`, the dock, in place, forgetting what was presented; a dock never placed is
-/// hidden already.
+/// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
     window.orderOut(None);
-    PICTURE.set(DockPicture::default());
-    hidden();
+    forget();
     Outcome::Done
 }
 
 /// Draws the placed dock as the pump wants it; the envelope holds the peek and the panel, so the
-/// window stays put. A Place running now draws it when it ends.
+/// window stays put. A Place running now draws it when it ends, and a dock not placed drops it.
 pub(super) fn present(want: Presentation) {
+    if !busy() && PLACED.get().is_none() {
+        return;
+    }
     let mut picture = PICTURE.get();
     picture.request(want);
     PICTURE.set(picture);
     if !busy()
         && let Some(placed) = PLACED.get()
     {
-        confirm(picture.current().place(placed));
+        draw(placed);
     }
+}
+
+/// Confirms the dock shows at `g` as the pump wants it drawn.
+fn draw(g: DockGeometry) {
+    confirm(PICTURE.get().current().place(g));
+}
+
+/// A Place that didn't show the dock still draws what was presented during it on the dock a nested
+/// Place showed, once no other Place is running.
+fn redraw() {
+    if !busy()
+        && let Some(placed) = PLACED.get()
+    {
+        draw(placed);
+    }
+}
+
+/// Records the dock hidden by the pump, forgetting what was presented.
+fn forget() {
+    PICTURE.set(DockPicture::default());
+    hidden();
 }
 
 /// A Place is setting the frame, so the panel's asks wait for it.
@@ -176,7 +200,7 @@ mod tests {
         (placed, heard)
     }
 
-    fn told(heard: &Receiver<NativeEvent>) -> Vec<Option<DockGeometry>> {
+    fn heard_placements(heard: &Receiver<NativeEvent>) -> Vec<Option<DockGeometry>> {
         std::iter::from_fn(|| heard.try_recv().ok())
             .map(|event| match event {
                 NativeEvent::DockPlaced(geometry) => geometry,
@@ -197,35 +221,64 @@ mod tests {
     fn a_presented_peek_is_told_once_and_a_reopen_takes_the_next_opening() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
         present(OPEN);
-        assert_eq!(told(&heard), []);
+        assert_eq!(heard_placements(&heard), []);
         present(Presentation::default());
-        assert_eq!(told(&heard), [Some(placed)]);
+        assert_eq!(heard_placements(&heard), [Some(placed)]);
         present(OPEN);
-        assert_eq!(told(&heard), [Some(opened(placed, 2))]);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
     }
 
     #[test]
     fn a_present_during_a_place_is_drawn_when_it_ends() {
         let (placed, heard) = a_placed_dock();
         PLACING.set(true);
-        assert!(busy());
         present(OPEN);
-        assert_eq!(told(&heard), []);
+        assert_eq!(heard_placements(&heard), []);
         PLACING.set(false);
-        confirm(PICTURE.get().current().place(placed));
-        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+        draw(placed);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
     }
 
     #[test]
-    fn a_present_to_a_hidden_dock_waits_for_its_place() {
+    fn a_superseded_place_draws_a_present_on_the_dock_a_nested_place_showed() {
+        let (placed, heard) = a_placed_dock();
+        PLACING.set(true);
+        present(OPEN);
+        redraw();
+        assert_eq!(heard_placements(&heard), []);
+        PLACING.set(false);
+        redraw();
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+    }
+
+    #[test]
+    fn a_present_to_a_dock_not_placed_is_dropped() {
         let (placed, heard) = a_placed_dock();
         PLACED.set(None);
         present(OPEN);
-        assert_eq!(told(&heard), []);
-        confirm(PICTURE.get().current().place(placed));
-        assert_eq!(told(&heard), [Some(opened(placed, 1))]);
+        draw(placed);
+        assert_eq!(heard_placements(&heard), [Some(placed)]);
+    }
+
+    #[test]
+    fn a_pump_hide_forgets_the_picture_and_a_failed_place_keeps_it() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        forget();
+        draw(placed);
+        assert_eq!(
+            heard_placements(&heard),
+            [Some(opened(placed, 1)), None, Some(placed)]
+        );
+        present(OPEN);
+        hidden();
+        draw(placed);
+        assert_eq!(
+            heard_placements(&heard),
+            [Some(opened(placed, 2)), None, Some(opened(placed, 3))]
+        );
     }
 
     #[test]

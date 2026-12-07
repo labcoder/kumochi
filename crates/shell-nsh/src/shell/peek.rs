@@ -503,6 +503,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_open_peek_keeps_its_opening_and_a_reopen_takes_the_next() {
+        let rest = DockGeometry::new(Position::TopCenter, [0, 0, 2560, 1392], 1.0, None)
+            .expect("a geometry");
+        let open = DockGeometry {
+            visibility: Some(Visibility::Open),
+            ..rest
+        };
+        let opening = |g: DockGeometry| g.peek_opening.map(NonZeroU64::get);
+        let first = open.confirmed_after(Some(rest));
+        assert_eq!(opening(first), Some(1));
+        assert_eq!(opening(open.confirmed_after(Some(first))), Some(1));
+        let closed = rest.confirmed_after(Some(first));
+        assert_eq!(opening(closed), None);
+        assert_eq!(opening(open.confirmed_after(Some(closed))), Some(2));
+        LAST_PEEK_OPENING.set(u64::MAX);
+        assert_eq!(opening(open.confirmed_after(None)), None);
+    }
+
+    #[test]
     fn opening_a_window_does_not_hide_the_panel_until_native_arrival() {
         let now = Instant::now();
         let mut shell = Shell::new(super::super::LinkHandle::detached());
