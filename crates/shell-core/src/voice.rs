@@ -22,6 +22,7 @@ use crate::strings::Text;
 
 mod failure;
 pub mod gates;
+pub mod line;
 
 pub use failure::{FailureReason, FailureStage};
 

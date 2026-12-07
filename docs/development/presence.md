@@ -852,7 +852,8 @@ What the callers owe:
 ## A screen hold's pointer line
 
 While a screen hold's keys are down, the shell draws where the pointer goes, in the drawing
-overlay, as the picture will show it. `presence/ink.rs` holds the three pieces.
+overlay, as the picture will show it. Shell-core's `voice/line.rs` holds the sampler and the
+painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
 
 - **The sampler.** `Sampler` owns one hold's [path recorder](input.md#a-holds-pointer-path) and
   the line as the overlay strokes it: the recorder's points and then the pointer's own place.
@@ -867,7 +868,8 @@ overlay, as the picture will show it. `presence/ink.rs` holds the three pieces.
   1.5 image pixels for the core and 2.5 with the edge. A width on screen is the picture's width
   mapped back to the display: the brain shrinks a display to fit 1,280 by 720 and never enlarges
   it, so on a 2,560 by 1,440 display the line is 6 physical pixels of pink inside 10 of white.
-  Neither crate sees the other's numbers; a test on each side pins the same literals.
+  Neither crate sees the other's numbers: the brain's test and the shell's stroke test pin the
+  same literals, and a core-side pin comes with the first NativeShell consumer.
 - **What a frame costs.** GPUI takes each path by value, so the line is two exactly sized
   allocations per frame, handed to GPUI like every other stroke in the overlay. A line that
   needs more vertices than the stroke scratch holds is refused, not grown.
