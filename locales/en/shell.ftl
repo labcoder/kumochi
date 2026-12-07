@@ -12,6 +12,12 @@ action-retry = Retry
 action-stop = Stop
 action-quit = Quit
 action-open-app = Open { $app }
+action-quit-app = Quit { $app }
+quit-question = Quit { $app }?
+quit-working = Kumo is still working on a task. Quitting stops it, and the task shows as Interrupted. You can ask Kumo to carry on next time.
+quit-suppress = Don't show this again
+quit-cancel = Cancel
+quit-save-failed = Couldn't save the preference. You can still quit.
 action-chat = Chat…
 
 # Dock

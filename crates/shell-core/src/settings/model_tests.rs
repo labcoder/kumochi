@@ -44,6 +44,7 @@ fn saved(default_model: ModelChoice) -> SettingsView {
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
+        warn_on_working_quit: true,
     }
 }
 

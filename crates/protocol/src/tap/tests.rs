@@ -170,6 +170,7 @@ fn view() -> ControlToShell {
             shortcut: crate::message::ShortcutView::Default,
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
+            warn_on_working_quit: true,
         },
         answer: true,
     }
@@ -555,6 +556,14 @@ fn a_forged_payload_for_an_unlisted_op_still_prints_redacted() {
         forged.describe(),
         format!("Settings ({} bytes)", forged.len)
     );
+}
+
+#[test]
+fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
+    let change = ControlToBrain::Settings(SettingsOp::SetWarnOnWorkingQuit(false));
+    let change = record(Direction::ToBrain, &change);
+    assert_eq!(change.describe(), "Settings (3 bytes)");
+    assert_eq!(change.payload, None);
 }
 
 #[test]

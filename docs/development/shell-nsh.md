@@ -89,10 +89,10 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
-The root grants NativeShell app lifecycle and four windows, including the overlay capability
+The root grants NativeShell app lifecycle and five windows, including the overlay capability
 required for the dock's click-through. The other windows are the typing panel,
-the [pop-out](#open-as-window), and the setup and maintenance host
-([Delete everything](#delete-everything)).
+the [pop-out](#open-as-window), the setup and maintenance host
+([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
@@ -713,19 +713,27 @@ at medium priority.
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
-activation toggles the panel; secondary activation opens the menu. Its **Settings…** opens the app window's Settings ([Delete everything](#delete-everything)). Its
+activation toggles the panel. The surface reducer joins a tray click and the panel's departure
+within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
+opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
+**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings. Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
-Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
-labels come from the English catalog once per proxy, its check follows the last placement Windows
-read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
+Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is
+told to the pump. Its position check follows the last placement Windows read back. Retry is absent
+unless the pump offered it for a permanent link failure. An available Retry is the
 first item and has the same offer ID as the link on the card; an old press or menu can never
 retry a newer failure. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
-asks the one quit. The proxy's callback reads only the tray's own state, never the dock, since the
+goes through the working-task question below. The proxy's callback reads only the tray's own state,
+never the dock, since the
 pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,
-so a tray message inside a turn still reaches the pump. The dock's drop removes the icon before the
+so a tray message inside a turn still reaches the pump. The pump fences capture before asking for
+the menu. The framework's UI task only arms one proxy timer; its procedure runs the modal loop
+outside the framework's batch drain and outside a dock turn. Retiring the icon cancels its active
+menu and returns any ticket that was still queued.
+The dock's drop removes the icon before the
 proxy's window goes, and `WM_NCDESTROY` removes it if the window goes first. After Explorer
 restarts, the icon is added again; a refused re-add marks the tray lost. An icon refused at its
 first add isn't recovered by `TaskbarCreated`, so that session has no tray menu, and the link's
@@ -736,8 +744,8 @@ waits up to `ANSWER` for its answer. Only a tray that answers it shows Retry, wi
 and its icon not lost, makes the shell wait: the backstop's attempt limit is suspended until the
 user picks. Anything else quits as before: an unplaced dock, no answer in time, a stale answer, a
 lost tray, the dock's end or a refused placement, while asked or waiting. A Retry pick counts once:
-the link tries again on the blocking pool, the attempt limit is armed again and Retry is greyed
-out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
+the link tries again on the blocking pool, the attempt limit is armed again and Retry is removed;
+the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
 `TaskbarCreated` can quit a shell whose icon is still there.
 
 ### Fullscreen on the primary display
@@ -1079,6 +1087,17 @@ sequenceDiagram
 
 ## Quit
 
+The tray asks for confirmation only when the current brain says a task is Working and the
+confirmed warning preference is enabled. An ordinary reply is not a task. The separate question
+opens centered on the primary display with Cancel focused; Escape and the close button cancel.
+**Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
+checked Quit, the pump waits up to two seconds for the current connection's authoritative settings
+answer; if it cannot confirm the save, the question stays open and the user can quit without
+saving. Cancel during a save stops the quit, not a preference write the brain has already accepted.
+The question blocks capture until the adapter reads back a native hide or destruction of that
+exact window. A queued question revokes capture before it opens. If both proofs fail, capture
+stays fenced until restart, but the tray remains usable. Other exits do not open this question.
+
 There is one way out, owned by the root: a quit, or the restart an erase asks for (below).
 There is one quit, owned by the root. Every way out asks it: the dock window's close press (the
 window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
@@ -1133,16 +1152,15 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 ## Delete everything
 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
-maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
-opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
+maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The panel and app share
+Appearance and Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: tray Settings…
-    Hidden --> Settings: panel Delete… opens Privacy
+    Hidden --> Settings: Delete… opens Privacy
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1178,8 +1196,8 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never visited Settings. Nothing then reveals Settings: tray Settings…, the close press
-and Escape do nothing there.
+launch that never visited Settings. Nothing then reveals Settings: the close press and Escape
+do nothing there.
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.

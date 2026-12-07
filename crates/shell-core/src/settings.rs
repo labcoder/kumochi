@@ -105,6 +105,13 @@ pub struct Completion {
     pub(crate) field: Field,
 }
 
+/// The ordered answer to one shell's request to stop warning on a working-task quit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuitWarningAnswer {
+    pub request: u64,
+    pub saved: bool,
+}
+
 /// What a queued settings operation changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -120,6 +127,7 @@ enum Slot {
     HoldToTalk(bool),
     TalkBack(bool),
     ShowScreen(bool),
+    QuitWarning(u64),
     Voice(VoicePart, VoiceAction),
     /// The default model; the choice itself is `Settings::model_queued`.
     Model,
@@ -144,6 +152,7 @@ impl Slot {
             | (Self::HoldToTalk(_), Self::HoldToTalk(_))
             | (Self::TalkBack(_), Self::TalkBack(_))
             | (Self::ShowScreen(_), Self::ShowScreen(_))
+            | (Self::QuitWarning(_), Self::QuitWarning(_))
             | (Self::Model, Self::Model)
             | (Self::Onboarding, Self::Onboarding)
             | (Self::OnboardingStep, Self::OnboardingStep) => true,
@@ -164,6 +173,7 @@ impl Slot {
             | Self::HoldToTalk(_)
             | Self::TalkBack(_)
             | Self::ShowScreen(_)
+            | Self::QuitWarning(_)
             | Self::Voice(..)
             | Self::Model
             | Self::Onboarding
@@ -208,6 +218,7 @@ pub struct Settings {
     assistant: FieldState,
     user: FieldState,
     pending: VecDeque<Pending>,
+    quit_warning_answer: Option<QuitWarningAnswer>,
     offline_position: Option<DockIntent>,
     voice: Option<(u64, VoiceView)>,
     voice_feedback: [VoiceFeedback; VoicePart::COUNT],
@@ -308,11 +319,18 @@ impl Settings {
                 _ => self.shortcut.authoritative(pair, view.shortcut),
             }
         }
+        let suppress_warning = !view.warn_on_working_quit;
         self.view = Some(view);
         if update != Update::Answer {
             return None;
         }
         let pending = self.pending.pop_front()?;
+        if let Slot::QuitWarning(request) = pending.slot {
+            self.quit_warning_answer = Some(QuitWarningAnswer {
+                request,
+                saved: !pending.failed && suppress_warning,
+            });
+        }
         if !pending.failed && matches!(pending.slot, Slot::SttUnload(_)) {
             self.stt_error = None;
         }
@@ -355,6 +373,10 @@ impl Settings {
     /// The link generation that supplied the current settings view.
     pub fn view_generation(&self) -> Option<u64> {
         self.view_generation
+    }
+
+    pub fn take_quit_warning_answer(&mut self) -> Option<QuitWarningAnswer> {
+        self.quit_warning_answer.take()
     }
 
     pub fn notice(&self) -> Option<&UserError> {
@@ -572,6 +594,7 @@ impl Settings {
                 | Slot::HoldToTalk(_)
                 | Slot::TalkBack(_)
                 | Slot::ShowScreen(_)
+                | Slot::QuitWarning(_)
                 | Slot::Voice(..)
                 | Slot::Model
                 | Slot::Onboarding
@@ -870,6 +893,7 @@ impl Settings {
         self.talk_back_deferred = false;
         self.appearance_send_failed = false;
         self.pending.clear();
+        self.quit_warning_answer = None;
         self.models.clear();
         self.model_queued = None;
         self.assistant.saving = false;

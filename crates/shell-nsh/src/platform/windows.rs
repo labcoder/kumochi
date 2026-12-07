@@ -44,11 +44,12 @@ mod dock_view;
 mod fullscreen;
 mod keys;
 mod popout;
+mod quit_question;
 pub(super) mod shortcut;
 mod surface_view;
-#[cfg_attr(
-    not(test),
-    expect(unsafe_code, reason = "loads the tray's system icon")
+#[expect(
+    unsafe_code,
+    reason = "loads the icon and defers its menu on the owned proxy"
 )]
 mod tray;
 mod typing;
@@ -182,6 +183,7 @@ impl Component for EmptyApp {
             shared_view,
         );
         let popout = popout::Popout::new(root, natives.clone(), shared_view, mood, settings);
+        let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
@@ -274,6 +276,10 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
+                Next::Tray(shell::tray::Ask::Menu(ticket, at)) => {
+                    tray::ask_menu(ticket, at, root, &poster);
+                }
+                Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();
@@ -806,8 +812,8 @@ fn dock_window_attributes() -> WindowAttributes {
 pub(super) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
-    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(4);
+    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
+    windows.max = Some(5);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -965,7 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_grant_admits_the_click_through_dock_and_its_typing_panel() {
+    fn the_window_grant_admits_the_dock_its_panel_both_app_windows_and_the_quit_question() {
         let access = nsh_core::access::Access {
             declared: app_capabilities(),
             granted: None,
@@ -987,6 +993,11 @@ mod tests {
             access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
             Ok(()),
             "the pop-out has a separate normal window slot"
+        );
+        assert_eq!(
+            access.check_window(WindowKind::Dialog, &quit_question::attributes(), 4),
+            Ok(()),
+            "the quit question opens over every other window"
         );
         assert!(access.allows_application(), "the root owns explicit quit");
     }
