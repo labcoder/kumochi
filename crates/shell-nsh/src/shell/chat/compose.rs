@@ -125,7 +125,7 @@ impl Compose {
 }
 
 impl Shell {
-    fn open_session(&self) -> Option<Session> {
+    pub(in crate::platform::shell) fn open_session(&self) -> Option<Session> {
         self.session.clone().filter(Session::open)
     }
 

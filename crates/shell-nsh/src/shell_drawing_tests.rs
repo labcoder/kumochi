@@ -679,7 +679,7 @@ fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
 #[test]
 fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
     let jobs = Jobs::default();
-    let (mut shell, heard, _stage) = escapable(&jobs);
+    let (mut shell, heard, stage) = escapable(&jobs);
     let _ = shell.apply(answering());
     let _ = shell.apply(scene(1, begin(A), 10));
     open(&mut shell);
@@ -697,6 +697,8 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
         1,
         "the late commit is admitted and dropped: no preparation follows its admission"
     );
+    shell.drawn();
+    assert_eq!(opens(&stage), [], "nothing of the late commit opens a host");
 }
 
 #[test]

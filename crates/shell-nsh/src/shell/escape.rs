@@ -32,7 +32,7 @@ impl Shell {
         let runs = self.chat.runs();
         let Scenes::Drawn(drawings) = &self.scenes else {
             let activity = Activity {
-                working: runs.working(),
+                working: runs.working() && self.open_session().is_some(),
                 ..Activity::default()
             };
             return escape::decide(activity, panel);
@@ -60,7 +60,7 @@ impl Shell {
                     let effects = driver.presenter().clear(Instant::now());
                     owner::scene_effects(driver, effects);
                 }
-                AfterClear::Tell(Some(message)) => owner::stop_run(driver, message),
+                AfterClear::Tell(Some(message)) => driver.tell(message),
                 AfterClear::Tell(None) => {}
             }
         });

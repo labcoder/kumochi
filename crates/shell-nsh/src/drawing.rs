@@ -421,9 +421,9 @@ impl Driver<'_> {
     }
 
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
-    /// presenter credits. Esc's stop reaches the presenter, which drops its run's later commits;
-    /// no other stop is recorded in the runs here, so every frame is a live run's to them and none
-    /// goes through `scene_disposition`.
+    /// presenter credits. Esc's stop of a drawing held or moving reaches the presenter, which drops
+    /// its run's later commits; no other stop is recorded in the runs here, so every frame is a
+    /// live run's to them and none goes through `scene_disposition`.
     /// A frame of the current session places the drawings first, so a new one takes the best stage.
     pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
         if self.generation() == Some(generation) {

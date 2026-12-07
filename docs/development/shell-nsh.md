@@ -1271,10 +1271,10 @@ sequenceDiagram
   one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
   open question closes as Not now does, stopping nothing, and a playing voice sample stops; else
   shell-core's `escape` order decides. A working run or a moving drawing stops first, through one
-  stop path (`Runs::stop`, and the presenter's cut before the brain hears), even a sent turn's
-  run that hasn't started yet; else a shown drawing clears; else the panel dismisses. The
-  pop-out's Esc never dismisses; its field reports Esc to the same order, since the root never
-  sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
+  stop path (`Runs::stop`, and for a drawing held or moving, the presenter's cut before the brain
+  hears), even a sent turn's run that hasn't started yet; else a shown drawing clears; else the
+  panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
+  since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
