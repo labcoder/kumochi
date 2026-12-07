@@ -7,7 +7,7 @@ use std::fmt;
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
-use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
+use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::runs::TaskReplacement;
 
 use super::super::{Next, Owed, Shell};
