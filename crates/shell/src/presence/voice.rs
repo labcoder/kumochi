@@ -4,17 +4,16 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, PointerPath};
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, ModelName, Phase, RunId,
-    ThreadId,
+    CaptureFor, GestureId, HoldStatus, LeaseGeneration, ModelName, Phase, RunId, ThreadId,
 };
 
 use gpui_kit::Window;
 use kumochi_shell_core::link::InputCancel;
-use kumochi_shell_core::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
+use kumochi_shell_core::presence::teardown::cancel_tracked_input;
 pub(super) use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::{
-    self, Cancel, Discard, FailureReason, FailureStage, ReceiptStep, Release, RunStep, Source,
-    State, StatusStep, VoiceOnly,
+    Cancel, FailureReason, FailureStage, ReceiptStep, Release, RunStep, Source, State, VoiceOnly,
 };
 
 use super::gesture::ReleaseInput;
@@ -25,7 +24,7 @@ use super::{Context, Presence, Session};
 use crate::input::TalkHeld;
 use crate::input::hold::Intent;
 use crate::input::path::PathRecorder;
-use crate::platform::microphone::{Generation, Mode};
+use crate::platform::microphone::Generation;
 use crate::runs::{HoldRelease, ScreenNotice};
 use crate::strings::Text;
 
@@ -40,7 +39,9 @@ pub(super) use inhibit::{Gates, HoldBack, Offer};
 mod recovery_tests;
 
 #[cfg(test)]
-use crate::platform::microphone::{Finalization, MicOwner};
+use crate::platform::microphone::{Finalization, MicOwner, Mode};
+#[cfg(test)]
+use kumochi_protocol::message::ControlToBrain;
 #[cfg(test)]
 use kumochi_protocol::message::DataToBrain;
 #[cfg(test)]
@@ -61,6 +62,23 @@ mod marks_tests;
 #[cfg(all(test, windows, debug_assertions))]
 #[path = "barge_in_tests.rs"]
 mod barge_in_tests;
+
+/// The hold owner over a presence's voice, and the link, session and runs it borrows.
+macro_rules! owner {
+    ($this:ident) => {
+        (
+            Owner {
+                state: &mut $this.voice.state,
+                gates: &$this.voice.gates,
+            },
+            Ctx {
+                link: &$this.link,
+                session: $this.session.as_ref(),
+                runs: &mut $this.runs,
+            },
+        )
+    };
+}
 
 #[derive(Default)]
 pub(super) struct Voice {
@@ -145,42 +163,13 @@ impl Presence {
     }
 
     pub(super) fn voice_notice(&mut self, text: Text, cx: &mut Context<'_, Self>) {
-        tracing::debug!(stage = ?FailureStage::Notice, reason = ?text, "held speech input notice");
-        // Every change to the pending hold ends in a notice, so the chord follows its keys here;
-        // a hold waiting on the speech it cut keeps it.
-        if !self.voice.state.notice(text) && self.cut_gesture().is_none() {
-            self.talk_escape.release();
-        }
-        self.refresh_dock(cx);
-        if self
-            .runs_changed(cx)
-            .and_then(|()| self.pointer_changed(cx))
-            .is_err()
-        {
-            tracing::error!("can't update voice input status");
-        }
+        let (mut owner, _) = owner!(self);
+        let step = owner.notice(text);
+        self.apply_voice([step], cx);
     }
 
-    /// Discards an unstarted generation, and tells `session` the hold stopped. A gate that holds
-    /// it is the one discard authority: its dispatcher discards it through the owner.
     fn unused_voice(&self, token: &Generation, session: Option<&Session>) {
-        if self.voice.gates.unused(token, session) {
-            return;
-        }
-        let gesture = token.gesture();
-        match voice::discard(token, session) {
-            Discard::Nothing => {}
-            Discard::Cancel => self.link.microphone_gate().cancel(gesture),
-            Discard::Stop(session) => {
-                if !self
-                    .link
-                    .send_control(session, ControlToBrain::VoiceHoldStopped { gesture })
-                {
-                    tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::StopSend, "held speech input failed");
-                    self.link.end(session);
-                }
-            }
-        }
+        owner::unused(&self.voice.gates, &self.link, token, session);
     }
 
     /// Mirrors whether hold-to-talk can take a hold for the native callback.
@@ -194,12 +183,7 @@ impl Presence {
         &mut self,
         covered: impl IntoIterator<Item = &'a InputCancel>,
     ) -> bool {
-        let sent = drain_hold_cancel(&self.link, self.session.as_ref(), &mut self.runs, covered);
-        if !sent && let Some(session) = &self.session {
-            tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::CancelDrain, "held speech input failed");
-            self.link.end(session);
-        }
-        sent
+        owner::drain(&mut owner!(self).1, covered)
     }
 
     fn end_voice(&mut self, text: Text, cx: &mut Context<'_, Self>) {
@@ -212,27 +196,9 @@ impl Presence {
         covered: Option<&InputCancel>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.stop_line(cx);
-        let ended = self.voice.state.end(text);
-        // A press that revoked this hold's input for dispatch sends its cancel; the runs' is skipped.
-        let deferred = ended
-            .gesture
-            .zip(self.session.as_ref())
-            .and_then(|(gesture, session)| {
-                self.link
-                    .deferred_input_cancel(gesture, session.generation())
-            });
-        if let Some(gesture) = ended.gesture {
-            self.marks_dropped(gesture, cx);
-            self.link.microphone_gate().cancel(gesture);
-            self.link.clear_input(gesture);
-        }
-        if let Some((token, session)) = &ended.unused {
-            self.unused_voice(token, Some(session));
-        }
-        self.runs.cancel_hold();
-        self.drain_voice_cancel(covered.into_iter().chain(&deferred));
-        self.voice_notice(ended.notice, cx);
+        let (mut steps, (mut owner, mut ctx)) = (Steps::default(), owner!(self));
+        owner.end(&mut ctx, text, covered, &mut steps);
+        self.apply_voice(steps, cx);
     }
 
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<'_, Self>) {
@@ -690,36 +656,9 @@ impl Presence {
         }
         match intent {
             Intent::Warm(gesture) => {
-                if let Some(reason) = self
-                    .settings
-                    .read(cx)
-                    .hold_to_talk_notice()
-                    .or_else(|| self.link.voice_stop_pending().then_some(Text::TurnBusy))
-                {
-                    tracing::debug!(stage = ?FailureStage::Admission, ?reason, "held speech input refused");
-                    return;
-                }
-                if let Some(session) = self
-                    .session
-                    .as_ref()
-                    .filter(|s| s.generation() == stamp.session)
-                {
-                    let run = self.link.output().spoken(stamp.session);
-                    self.voice
-                        .gates
-                        .capture(gesture, run.map(|run| (stamp.session, run)));
-                    if !self.link.send_control(
-                        session,
-                        ControlToBrain::KeyDown {
-                            gesture,
-                            t_qpc: qpc,
-                        },
-                    ) {
-                        tracing::debug!(stage = ?FailureStage::Admission, reason = ?FailureReason::WarmSend, "held speech input refused");
-                    }
-                } else {
-                    tracing::debug!(stage = ?FailureStage::Admission, reason = ?FailureReason::NoSession, "held speech input refused");
-                }
+                let off = self.settings.read(cx).hold_to_talk_notice();
+                let (mut owner, ctx) = owner!(self);
+                owner.key_down(&ctx, off, gesture, stamp, qpc);
             }
             Intent::Recognized {
                 gesture,
@@ -779,10 +718,6 @@ impl Presence {
         );
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "admission keeps each fixed refusal diagnostic beside its cleanup"
-    )]
     fn recognize_voice(
         &mut self,
         gesture: GestureId,
@@ -792,180 +727,101 @@ impl Presence {
         pointer: Option<PhysicalPoint>,
         cx: &mut Context<'_, Self>,
     ) {
-        let Ok(token) = generation else {
-            if let Err(reason) = generation {
-                tracing::warn!(stage = ?FailureStage::Admission, ?reason, "held speech input refused");
-            }
-            let notice = self.voice.state.unarmed_notice();
-            self.voice_notice(notice, cx);
-            return;
-        };
-        // A gesture holding no inhibit gets no hold, and leaves a pending one alone.
-        let Ok(spoken) = self
-            .voice
-            .gates
-            .recognize(self.link.output(), gesture, &token)
-        else {
-            tracing::debug!(stage = ?FailureStage::Admission, reason = ?FailureReason::NoInhibit, "held speech input refused");
-            if matches!(voice::discard(&token, None), Discard::Cancel) {
-                self.link.microphone_gate().cancel(gesture);
-            }
-            self.link.clear_input(gesture);
-            if let Some(notice) = self
-                .voice
-                .state
-                .no_inhibit(|| self.settings.read(cx).hold_to_talk_notice())
-            {
-                self.voice_notice(notice, cx);
-            }
-            return;
-        };
-        if let Some(notice) = self.task_replacement_notice() {
-            self.unused_voice(&token, None);
-            self.link.clear_input(gesture);
-            self.voice_notice(notice, cx);
-            return;
-        }
-        let audio = self.link.audio_session();
         let settings = self.settings.read(cx);
-        if let Some(notice) = State::held_back(
-            audio,
-            || {
-                self.link.admits_voice(stamp.session)
-                    && settings.view().is_some()
-                    && !settings.show_screen_pending()
-            },
-            || settings.hold_to_talk_notice(),
-            || self.link.voice_stop_pending(),
-        ) {
-            tracing::debug!(stage = ?FailureStage::Admission, reason = ?notice, "held speech input refused");
-            self.unused_voice(&token, self.session.as_ref());
-            self.link.clear_input(gesture);
-            self.voice.state.admission_refused(notice);
-            self.refresh_dock(cx);
-            self.refresh_conversation(cx);
-            return;
-        }
-        if let Some(notice) = self.voice.state.replace_hold() {
-            self.end_voice(notice, cx);
-        }
-        let Some(session) = self.session.clone() else {
-            tracing::debug!(stage = ?FailureStage::Admission, reason = ?FailureReason::NoSession, "held speech input refused");
-            self.unused_voice(&token, None);
-            self.link.clear_input(gesture);
-            self.voice_notice(Text::HoldFailed, cx);
-            return;
+        let facts = Facts {
+            hold_to_talk: settings.hold_to_talk_notice(),
+            view: settings.view().is_some(),
+            show_pending: settings.show_screen_pending(),
         };
-        if self
-            .dismiss_settings(cx)
-            .and_then(|()| self.dismiss_threads(cx))
-            .and_then(|()| self.dismiss_text(cx))
-            .is_err()
-        {
-            tracing::warn!(stage = ?FailureStage::Admission, reason = ?FailureReason::DismissPanels, "held speech input failed");
-            self.unused_voice(&token, Some(&session));
-            self.link.clear_input(gesture);
-            self.voice_notice(Text::HoldFailed, cx);
-            return;
-        }
-        let admission = self.voice.state.admission(
-            || {
-                let target = (self.runs.thread(), self.runs.revision());
-                stamp.current(target, self.link.choice_revision(), self.session.as_ref())
-            },
-            || self.link.input_is(gesture),
-            || token.mode(&session.alive(), Instant::now()) == Ok(Mode::Preparing),
-            || {
-                self.talk_escape
-                    .acquire(|| self.native.register_talk_escape())
-                    .is_ok()
-            },
-        );
-        // A refused brain stop ends the connection before any microphone can open.
-        if admission.fence
-            && let Some((_, run)) = spoken.filter(|(at, _)| *at == stamp.session)
-            && !self.fence_spoken(run, &session, cx)
-        {
-            tracing::warn!(stage = ?FailureStage::Admission, reason = ?FailureReason::FenceSend, "held speech input failed");
-            self.unused_voice(&token, None);
-            self.link.clear_input(gesture);
-            self.voice_notice(Text::HoldFailed, cx);
-            return;
-        }
-        if let Some(reason) = admission.refused {
-            tracing::debug!(stage = ?FailureStage::Admission, ?reason, "held speech input refused");
-            self.unused_voice(&token, Some(&session));
-            self.link.clear_input(gesture);
-            self.voice_notice(Text::HoldFailed, cx);
-            return;
-        }
-        // Nothing of the screen is taken now, after every refusal above. The runs model reads
-        // the notice the dock's icon shows, and its answer says which hold this is.
-        // Only the offer its first input was seen under, and only while it is still published.
-        let (offer, request) = {
-            let offer = self
-                .voice
-                .gates
-                .offer_of(gesture)
-                .filter(|seen| Some(*seen) == self.publish_offer(cx));
-            let (own_model, default) = self.screen_inputs(cx);
-            let request = self.runs.begin_screen_hold(
-                gesture,
-                qpc,
-                own_model,
-                default,
-                offer.map(|o| o.revision),
-            );
-            (offer, request)
-        };
-        let recognition = voice::Recognition::new(&session, &request);
-        self.link.watch_revoke(gesture, stamp.session);
-        let sent = match request {
-            Err(reason) => {
-                tracing::warn!(stage = ?FailureStage::Admission, ?reason, "held speech input failed");
-                false
-            }
-            Ok(_) if !self.drain_voice_cancel(None::<&InputCancel>) => {
-                tracing::warn!(stage = ?FailureStage::Admission, reason = ?FailureReason::CancelDrain, "held speech input failed");
-                false
-            }
-            Ok(request) => {
-                let sent = self.link.send_control(&session, request);
-                if !sent {
-                    tracing::warn!(stage = ?FailureStage::Admission, reason = ?FailureReason::RecognitionSend, "held speech input failed");
+        let (mut owner, ctx) = owner!(self);
+        let steps = owner.recognized(ctx, facts, gesture, generation, stamp, qpc, pointer);
+        self.apply_voice(steps, cx);
+    }
+
+    /// Applies the hold owner's steps in order, answering each ticket.
+    fn apply_voice(&mut self, steps: impl IntoIterator<Item = Step>, cx: &mut Context<'_, Self>) {
+        for step in steps {
+            match step {
+                // The chord follows the hold's keys; a hold waiting on the speech it cut keeps it.
+                Step::Notice { release } => {
+                    if release && self.cut_gesture().is_none() {
+                        self.talk_escape.release();
+                    }
+                    self.refresh_dock(cx);
+                    if self
+                        .runs_changed(cx)
+                        .and_then(|()| self.pointer_changed(cx))
+                        .is_err()
+                    {
+                        tracing::error!("can't update voice input status");
+                    }
                 }
-                sent
-            }
-        };
-        if sent {
-            let screen = recognition.screen;
-            // The keys of a new hold are down: marks of the answer before it go now.
-            self.marks_changed(cx);
-            // The line starts only once the brain was told this hold shows the screen, and
-            // only from where the pointer was read: without that the picture goes alone.
-            if screen && let Some(origin) = pointer {
-                self.start_line(gesture, origin, cx);
-            }
-            let unretired = audio == kumochi_protocol::message::AudioSession::QueuedRequired
-                && self.link.output().queued_speaking(session.generation());
-            self.voice
-                .state
-                .begin(token, stamp, session, screen, offer, unretired);
-            self.chat_notice.clear();
-            self.error = None;
-            self.refusal = None;
-            self.voice_notice(Text::HoldPreparing, cx);
-        } else {
-            let session = match recognition.unsent {
-                voice::Unsent::DiscardRun => {
-                    self.runs.discard_unpublished_hold(gesture);
-                    None
+                Step::Refresh => {
+                    self.refresh_dock(cx);
+                    self.refresh_conversation(cx);
                 }
-                voice::Unsent::StopOn(session) => Some(session),
-            };
-            self.unused_voice(&token, session);
-            self.link.clear_input(gesture);
-            self.voice_notice(recognition.notice, cx);
+                Step::StopLine => {
+                    self.stop_line(cx);
+                }
+                Step::MarksDropped(gesture) => self.marks_dropped(gesture, cx),
+                // The keys of a new hold are down: marks of the answer before it go now.
+                Step::MarksChanged => self.marks_changed(cx),
+                Step::StartLine(gesture, origin) => self.start_line(gesture, origin, cx),
+                Step::TurnBegan => {
+                    self.chat_notice.clear();
+                    self.error = None;
+                    self.refusal = None;
+                }
+                Step::Dismiss(ticket) => {
+                    let dismissed = self
+                        .dismiss_settings(cx)
+                        .and_then(|()| self.dismiss_threads(cx))
+                        .and_then(|()| self.dismiss_text(cx))
+                        .is_ok();
+                    let (talk_escape, native) = (&mut self.talk_escape, &self.native);
+                    let (mut owner, ctx) = owner!(self);
+                    let escape = || {
+                        talk_escape
+                            .acquire(|| native.register_talk_escape())
+                            .is_ok()
+                    };
+                    let steps = owner.dismissed(&ctx, ticket, dismissed, Instant::now(), escape);
+                    self.apply_voice(steps, cx);
+                }
+                Step::Fence(ticket, run) => {
+                    let fenced = self.fence_spoken(run, &ticket.session, cx);
+                    let (mut owner, ctx) = owner!(self);
+                    let steps = owner.fenced(&ctx, ticket, fenced);
+                    self.apply_voice(steps, cx);
+                }
+                // Only the offer the first input saw, while it is still published.
+                Step::Begin(ticket) => {
+                    let offer = self
+                        .voice
+                        .gates
+                        .offer_of(ticket.gesture)
+                        .filter(|seen| Some(*seen) == self.publish_offer(cx));
+                    let (own_model, default) = self.screen_inputs(cx);
+                    let (mut owner, ctx) = owner!(self);
+                    let steps = owner.begin(ctx, ticket, offer, own_model, default);
+                    self.apply_voice(steps, cx);
+                }
+                Step::Admitted { dispatch } => {
+                    #[cfg(any(test, feature = "gate-recorder"))]
+                    super::diagnostics::record(cx, format_args!("hold admitted"));
+                    if dispatch {
+                        self.dispatch(cx);
+                    }
+                }
+                #[cfg_attr(
+                    not(any(test, feature = "gate-recorder")),
+                    expect(unused_variables, reason = "only a gate run notes the failure")
+                )]
+                Step::Failed(reason) => {
+                    #[cfg(any(test, feature = "gate-recorder"))]
+                    crate::platform::rearm_note(failed_line(reason));
+                }
+            }
         }
     }
 
@@ -1021,33 +877,12 @@ impl Presence {
         status: HoldStatus,
         cx: &mut Context<'_, Self>,
     ) {
-        let speech = || self.settings.read(cx).speech_input_status();
-        match self.voice.state.status(generation, gesture, status, speech) {
-            StatusStep::Refused(reason) => {
-                tracing::debug!(stage = ?FailureStage::Brain, ?reason, "held speech input refused");
-            }
-            StatusStep::Ignored => {}
-            // The waiter is installed, then checked at once.
-            StatusStep::Admit => {
-                #[cfg(any(test, feature = "gate-recorder"))]
-                super::diagnostics::record(cx, format_args!("hold admitted"));
-                if self
-                    .voice
-                    .gates
-                    .admit(gesture, cx.background_executor().now())
-                {
-                    self.dispatch(cx);
-                }
-            }
-            StatusStep::Notice(text) => self.voice_notice(text, cx),
-            StatusStep::End(text) => self.end_voice(text, cx),
-            StatusStep::Failed(reason, text) => {
-                tracing::warn!(stage = ?FailureStage::Brain, ?reason, "held speech input failed");
-                #[cfg(any(test, feature = "gate-recorder"))]
-                crate::platform::rearm_note(failed_line(reason));
-                self.end_voice(text, cx);
-            }
-        }
+        let now = cx.background_executor().now();
+        let settings = self.settings.read(cx);
+        let speech = || settings.speech_input_status();
+        let (mut owner, ctx) = owner!(self);
+        let steps = owner.status(ctx, generation, gesture, status, speech, now);
+        self.apply_voice(steps, cx);
     }
 }
 
