@@ -392,8 +392,7 @@ impl Presence {
                 .pending
                 .as_ref()
                 .filter(|_| listening)
-                .map(|hold| hold.level().clone())
-                .unwrap_or_default();
+                .map_or_default(|hold| hold.level().clone());
             self.kumo
                 .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, cx));
         }
