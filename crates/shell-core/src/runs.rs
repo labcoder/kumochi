@@ -150,7 +150,7 @@ pub struct Shown {
 
 impl Shown {
     /// An unpaced run that delivered `bytes` of reply and no work.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn replied(bytes: usize) -> Self {
         Self {
@@ -161,7 +161,7 @@ impl Shown {
     }
 
     /// An unpaced run that delivered `bytes` of reply and no work, then ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn ended(bytes: usize) -> Self {
         Self {

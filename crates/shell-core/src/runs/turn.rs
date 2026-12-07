@@ -53,7 +53,7 @@ pub struct Tally {
 
 impl Turn {
     /// A turn that delivered `bytes` of reply and no work.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn replied(bytes: usize) -> Self {
         let mut turn = Self::default();
@@ -62,7 +62,7 @@ impl Turn {
     }
 
     /// A turn that delivered `bytes` of reply and then ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn ended(bytes: usize) -> Self {
         let mut turn = Self::replied(bytes);

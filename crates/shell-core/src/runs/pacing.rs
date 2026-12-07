@@ -49,7 +49,7 @@ enum State {
 
 impl Pacing {
     /// An unpaced run that received `bytes`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn replied(bytes: usize) -> Self {
         let mut pacing = Self::default();
