@@ -175,14 +175,31 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
 /// Measures prepared Gate images, or builds the images before sampling.
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut args = args.peekable();
-    for (form, test) in [
-        ("render", "the_hand_over_against_a_direct_present"),
-        ("painter", "the_painter_against_recording_alone"),
-        ("memory", "the_drawing_device_across_a_host_s_life"),
+    for (form, package, test) in [
+        (
+            "render",
+            "kumochi-render",
+            "tests::bench::the_hand_over_against_a_direct_present",
+        ),
+        (
+            "painter",
+            "kumochi-render",
+            "tests::bench::the_painter_against_recording_alone",
+        ),
+        (
+            "memory",
+            "kumochi-render",
+            "tests::bench::the_drawing_device_across_a_host_s_life",
+        ),
+        (
+            "voice",
+            "kumochi-shell-core",
+            "voice::level::tests::the_voice_level_per_chunk",
+        ),
     ] {
         if args.next_if_eq(form).is_some() {
             ensure!(args.next().is_none(), "use bench {form}");
-            return render(form, test);
+            return in_crate(form, package, test);
         }
     }
     let (seconds, images, workload, paint_check) = options(args)?;
@@ -237,21 +254,22 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     run.finish(measured)
 }
 
-/// One of the renderer's measurements: its in-crate test, built in release and run on the
-/// default adapter. It needs libtest's pass line, since `--exact` matching no test still exits 0.
-fn render(form: &str, test: &str) -> Result<()> {
+/// A measurement that can't be reached from outside its crate: the package's ignored `test`,
+/// built in release and run alone, the renderer's on the default adapter. It needs libtest's pass
+/// line, since `--exact` matching no test still exits 0.
+fn in_crate(form: &str, package: &str, test: &str) -> Result<()> {
     let output = std::process::Command::new("cargo")
         .args([
             "test",
             "--release",
             "--locked",
             "-p",
-            "kumochi-render",
+            package,
             "--lib",
             "--",
         ])
         .args(["--ignored", "--exact", "--nocapture"])
-        .arg(format!("tests::bench::{test}"))
+        .arg(test)
         .stderr(std::process::Stdio::inherit())
         .output()
         .context("cargo starts")?;
