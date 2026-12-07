@@ -117,7 +117,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
 use nsh_core::NodeId;
-use nsh_core::desktop::QuitRequestOptions;
+use nsh_core::desktop::{QuitRequestOptions, WindowAttributes, WindowPointerEvents};
 use nsh_core::element::{Owner, Root};
 
 pub(crate) use app::shortcut_section;
@@ -321,6 +321,9 @@ pub(crate) trait Panels {
     /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`
     /// to ask again: inside a dock turn, or until the panel is identified, shown, passive and fits.
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped>;
+
+    /// The typing panel's window attributes for taking `pointer` input, merged over the shared ones.
+    fn panel_input(pointer: WindowPointerEvents) -> WindowAttributes;
 
     /// Whether the laid-out `node` sits inside the identified panel.
     fn lays_out_in_panel(node: NodeId) -> bool;

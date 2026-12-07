@@ -78,6 +78,34 @@ pub(super) fn present(want: Presentation) {
     redraw();
 }
 
+/// Admits the typing panel's opening `ticket` into the dock placed at `position`, and gives the
+/// geometry the dock confirms for it; none for another opening or place.
+pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometry> {
+    if PLACED.get().is_some_and(|g| g.position == position) {
+        let mut picture = PICTURE.get();
+        picture.admit(ticket);
+        PICTURE.set(picture);
+        redraw();
+    }
+    panel_geometry(ticket).filter(|g| g.position == position)
+}
+
+/// The geometry the placed dock confirms for the typing panel's opening `ticket`.
+pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
+    PLACED
+        .get()
+        .filter(|g| g.panel == Some(ticket) && g.preview.is_none())
+}
+
+/// Runs `run` as a Place setting the frame would, for the typing panel's tests.
+#[cfg(test)]
+pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
+    let outer = PLACING.replace(true);
+    let ran = run();
+    PLACING.set(outer);
+    ran
+}
+
 /// Confirms the dock shows at `g` as the pump wants it drawn.
 fn draw(g: DockGeometry) {
     confirm(PICTURE.get().current().place(g));
@@ -255,6 +283,28 @@ mod tests {
         present(OPEN);
         draw(placed);
         assert_eq!(heard_placements(&heard), [Some(placed)]);
+    }
+
+    #[test]
+    fn only_the_wanted_opening_is_admitted_at_the_placed_position() {
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        assert_eq!(admit_panel(5, Position::MiddleLeft), None);
+        assert_eq!(admit_panel(6, Position::TopCenter), None);
+        assert_eq!(heard_placements(&heard), []);
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(admit_panel(5, Position::TopCenter), Some(admitted));
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
+        assert_eq!(panel_geometry(5), Some(admitted));
+        assert_eq!(panel_geometry(6), None);
     }
 
     #[test]

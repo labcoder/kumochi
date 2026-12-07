@@ -65,7 +65,7 @@ impl Placement {
         clippy::as_conversions,
         reason = "NSH takes f32 desktop points; the adapter checks the exact physical result"
     )]
-    fn points(self) -> [f32; 4] {
+    pub(super) fn points(self) -> [f32; 4] {
         self.shape.rect.map(|v| v as f32 / self.scale)
     }
 
@@ -88,7 +88,9 @@ fn passive() -> WindowAttributes {
     attrs
 }
 
-fn input_attributes(pointer: WindowPointerEvents) -> WindowAttributes {
+/// The panel's input attributes where Kumochi takes the foreground for it: focusable only while it
+/// takes the pointer.
+pub(crate) fn input_attributes(pointer: WindowPointerEvents) -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
     attrs.focusable = Some(matches!(pointer, WindowPointerEvents::Auto));
     attrs.pointer_events = Some(pointer);
@@ -522,7 +524,7 @@ impl Panel {
         let [x, y, width, height] = frame.points();
         let reused = self.window.borrow().clone();
         if let Some(window) = reused {
-            window.set(input_attributes(WindowPointerEvents::None));
+            window.set(Os::panel_input(WindowPointerEvents::None));
             frame.place(&window);
             window.show();
             if window.state().is_some_and(|state| state.visible) {
@@ -531,7 +533,7 @@ impl Panel {
             return;
         }
         let mut attributes = typing_view::panel_window_attributes();
-        attributes.merge(&input_attributes(WindowPointerEvents::None));
+        attributes.merge(&Os::panel_input(WindowPointerEvents::None));
         let panel = Rc::clone(self);
         self.window_life.set(Some(opening));
         let opened = open_window(
@@ -805,7 +807,7 @@ impl Panel {
     /// The field holds the foreground: its window takes keys, and the pointer only once the newest
     /// placement's region is installed.
     fn admit_input(&self, window: &WindowRef) {
-        let mut attributes = input_attributes(WindowPointerEvents::Auto);
+        let mut attributes = Os::panel_input(WindowPointerEvents::Auto);
         if !self.fit.get().current() {
             attributes.pointer_events = Some(WindowPointerEvents::None);
         }

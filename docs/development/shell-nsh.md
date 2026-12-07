@@ -132,6 +132,25 @@ so this placement holds. The dock's window shows on every workspace (`workspaces
 follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
 again yet. Capture exclusion still answers `Failed`.
 
+**The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
+panel's marker names the window it sits in, never the host's or the dock's. Its window never
+activates the app: `Panels::panel_input` makes it a non-activating panel (`activate: false`) that
+stays focusable while it takes no pointer, above the dock and on every workspace. So it takes the
+keyboard while another app stays in front, the way a menu bar app's panel does.
+- **Frame** serves the opening once no earlier one holds or is taking the keyboard, and the dock
+  admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
+- **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
+  frame, the placement is installed. The panel takes the pointer over its whole rectangle.
+- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
+  `Refused`. A refusal stays for that opening.
+- **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
+  is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
+  activation.
+- **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
+  out after its fade; until then keys reach the blurred panel.
+
+The pop-out and the quit question still answer dormant.
+
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
@@ -225,8 +244,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces` and `Dock` have their own markers, `DormantSurfaces` and `DormantDock`, which only
-`Unsupported` carries, since the Mac binds the dock's window and shows the menu bar item. A dormant `REPORT` wires none of those roles, so the pump fails the
+runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
+menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
