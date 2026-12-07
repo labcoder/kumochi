@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
-    AppearanceSettings, AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId,
-    LeaseGeneration, Narration, SettingsView,
+    AppearanceSettings, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration,
+    SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -20,7 +20,7 @@ use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::link::{
-    self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
+    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::screen_watch::Changed;
@@ -51,6 +51,7 @@ use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
 };
 use crate::platform::welcome_view::WelcomeInput;
+use crate::platform::{Host as _, Os};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -1526,6 +1527,10 @@ impl Shell {
                 self.forget_scenes();
                 self.prefs.disconnected();
                 match state {
+                    // Nothing can retry first light's link, so its failure ends the shell.
+                    LinkState::Failed | LinkState::StoreFull if !self.link.retries() => {
+                        self.ask_quit()
+                    }
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
                     LinkState::Failed | LinkState::StoreFull if self.offer_on_page() => None,
                     LinkState::Failed | LinkState::StoreFull
@@ -2103,14 +2108,14 @@ pub(crate) async fn retired<B: Future>(
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
-/// Starts the scene dropper, then the link with the ordinary queued speaker.
+/// Starts the scene dropper, then the backend's link with the ordinary queued speaker.
 /// `None` when either can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
 pub(crate) fn started() -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
-        .and_then(|()| link::prepare(sender, AudioSession::QueuedRequired, Narration::Plain))
+        .and_then(|()| Os::link(sender))
         .and_then(|(link, start)| start.spawn(|_| DrawingText::default()).map(|()| link))
         .ok();
     (link, events)

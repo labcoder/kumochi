@@ -43,8 +43,12 @@ pub(crate) mod chat_view;
 pub(crate) mod counting;
 #[path = "../dock.rs"]
 pub(crate) mod dock_view;
+#[cfg(not(windows))]
+mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg_attr(
     not(windows),
     expect(
@@ -82,14 +86,16 @@ pub(crate) mod shortcut;
 pub(crate) mod surface_view;
 #[path = "../typing.rs"]
 pub(crate) mod typing_view;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[path = "../welcome_view.rs"]
 pub(crate) mod welcome_view;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) use macos::Mac as Os;
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::Unsupported as Os;
 #[cfg(windows)]
 pub(crate) use windows::Windows as Os;
@@ -102,13 +108,13 @@ use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
-use kumochi_shell_core::instance::InstanceLock;
-use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
 use nsh_core::NodeId;
+use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::{Owner, Root};
 
 pub(crate) use app::shortcut_section;
@@ -127,9 +133,21 @@ pub(crate) trait Host {
     /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
     const REPORT: Report;
 
-    /// Admits the launch and takes the session lock, which `main` holds for the process's life,
-    /// before the backstop arms; an `Err` is the process's exit code.
-    fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode>;
+    /// What `start` admitted, which `main` holds for the process's life.
+    type Held;
+
+    /// Admits the launch before the backstop arms; an `Err` is the process's exit code.
+    fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Self::Held), ExitCode>;
+
+    /// Prepares the root's link, which reports on `events`.
+    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+
+    /// Which requests beyond the app's own reach the root's one quit.
+    fn quit_requests() -> QuitRequestOptions;
+
+    /// The one quit's last step, off the engine thread: what the backend holds for the process is
+    /// released, and nothing logs after it.
+    fn release();
 
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;

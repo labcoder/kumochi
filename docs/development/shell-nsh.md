@@ -23,7 +23,8 @@ with the release identity exits with code 69 (unsupported) before it does anythi
 never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
 Gate identity pass this check, including a release-profile build with
 `kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional, and off Windows every build exits 69. The refusal, and its test, go away when this
+optional. On the Mac only a debug Dev build with the `first-light` feature passes
+([The Mac](#the-mac-first-light)); everywhere else off Windows every build exits 69. The refusal, and its test, go away when this
 shell takes over.
 
 ## Staging it beside a brain
@@ -66,9 +67,38 @@ On Windows, `main` goes in this order:
 6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
-it only through `Host::start`, and the root through the traits [below](#platform-contract). Off
-Windows, the Mac included, `Os` is `Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
-no NativeShell backend here for other systems yet.
+it only through `Host::start`, and the root through the traits [below](#platform-contract). On
+the Mac, `Os` is `Mac` ([The Mac](#the-mac-first-light)). On any other system it's
+`Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
+opened or logged: there's no NativeShell backend here for other systems yet.
+
+### The Mac (first light)
+
+The Mac's shell is its brain's parent, and the brain is a helper inside the shell's bundle, so
+nothing is taken before the brain is ready. `Mac::start` reads the flags and nothing else, and only
+in a debug Dev build with this crate's `first-light` feature, which turns on shell-core's; any
+other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
+at process start, since there's no lock to arm behind.
+
+`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker. Its first
+touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
+brain made (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
+in the lock's storage, and keeps both (`Admitted`) in the backend's slot. A refused first touch
+leaves the slot empty and releases the lock, and the link ends `Failed`. The slot fills once:
+after that, or after the quit, nothing fills it again. The link never relaunches, so it offers no
+Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner opens the app
+again (a `shortcut:` until a relaunch owner is chosen).
+
+`Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
+with NativeShell's image cache off and no marker components yet. The root asks NativeShell for
+the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
+step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
+released, and nothing logs after it. An ordinary quit then returns from `run_app`, which always
+answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
+or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
+ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
+`main` holds its lock, and empties it if the quit didn't. Every other role answers dormant
+(below), so nothing is bound or drawn on the Mac yet.
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -130,7 +160,9 @@ registers its own components under them in `Host::run`.
 
 | Trait | Functions | Thread |
 |---|---|---|
-| `Host` | `REPORT`, `start`, `run(root)` | `main` |
+| `Host` | `REPORT`, `Held`, `start`, `run(root)` | `main` |
+| | `link(events)`, `quit_requests()` | engine |
+| | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
 | `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
 | | `tray_menu(ticket, at, root, natives)` | engine |
@@ -145,8 +177,9 @@ What a backend reports from the UI thread, which writes no log, is a `Log`: the 
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
 type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
 
-`Unsupported` answers every trait, though `start` refuses before the root runs. Its `REPORT`
-wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+`dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
+Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
+runs. Their `REPORT` wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
@@ -337,8 +370,9 @@ the framework. What it does with each event:
   next `Connected`. `Reconnecting` waits for the link, which reconnects on its own after a first
   loss, and with no flag re-arms the backstop's attempt limit. `OutputUnavailable` means it won't
   come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
-  way, unless the dock is placed with a live tray that confirms it shows Retry: then the shell
-  waits for a Retry or Quit pick ([the tray](#the-tray)).
+  way, unless the link can retry (`LinkHandle::retries`; the Mac's first light link can't) and
+  the dock is placed with a live tray that confirms it shows Retry: then the shell waits for a
+  Retry or Quit pick ([the tray](#the-tray)).
 - **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
   `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
@@ -790,7 +824,7 @@ restarts, the icon is added again; a refused re-add marks the tray lost. An icon
 first add isn't recovered by `TaskbarCreated`, so that session has no tray menu, and the link's
 `Failed` still quits.
 
-When the link fails for good and the dock was placed, the pump asks the tray to offer Retry and
+When the link fails for good, can retry and the dock was placed, the pump asks the tray to offer Retry and
 waits up to `ANSWER` for its answer. Only a tray that answers it shows Retry, with its proxy alive
 and its icon not lost, makes the shell wait: the backstop's attempt limit is suspended until the
 user picks. Anything else quits as before: an unplaced dock, no answer in time, a stale answer, a
@@ -1320,7 +1354,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
    1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
    however they end. The no-op is a best-effort barrier, not proof that the retire ran.
-5. It calls NativeShell's `quit()`, once.
+5. It calls `Host::release` on the blocking pool and waits for it: nothing on Windows, where
+   `main` holds the lock until the process ends; the Mac's slot empties.
+6. It calls NativeShell's `quit()`, once.
 
 The link's `Restarting` (an erase this shell asked for may be recorded) takes the same one ask
 as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin_quit` or
@@ -1328,19 +1364,21 @@ as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin
 restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
 that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
 the window's restarting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
-proof run as above, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
+proof run as above, then `Host::release`, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
 because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
 request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
 
-With `--quit-after-ms`, `main` takes the deadline from taking the lock. The app can't carry an
+With `--quit-after-ms`, `main` takes the deadline from the start. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it
 mounts the root, which can come late (up to 10 s after a replaced process): none at all when it
 mounted late. The root's task waits those milliseconds on NativeShell's `timer`, starting one
 commit after the mount, so the quit can trail the deadline by that commit, and then asks the quit.
 
 The root sets `QuitMode::Explicit`: closing an individual window, including the last window,
-doesn't end the app. Once `quit()` runs, NativeShell stops the engine and `run_app` ends the
-process: 0 when the Windows message loop ends with 0, or 1 when it ends with a nonzero code.
+doesn't end the app. It asks for the backend's `Host::quit_requests`: none beyond the app's own
+on Windows, the system's on the Mac. Once `quit()` runs on Windows, NativeShell stops the engine
+and `run_app` ends the process: 0 when the Windows message loop ends with 0, or 1 when it ends
+with a nonzero code. The Mac ends as [The Mac](#the-mac-first-light) says.
 The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
@@ -1541,9 +1579,9 @@ same revision; the backend's and `nsh-base`'s default features are off, and the 
 network features are banned (above). `deny.toml` allows that one git source.
 
 A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
-features off and `shader` on. It's a macOS dev-dependency only, so the Mac's tests lay out text
-with Core Text (`platform::TextEngine`, the platform's engine in headless tests on Windows and
-macOS) while the refused Mac binary links nothing from it. `deny.toml` bans its `updater`,
+features off and `shader` on. It's a macOS dependency: the Mac backend runs its `run_app`, and the
+Mac's tests lay out text with Core Text (`platform::TextEngine`, the platform's engine in headless
+tests on Windows and macOS). `deny.toml` bans its `updater`,
 `websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
 `webview` or `media` features: its URL-loading, web view and media code is always compiled. A
 remote image or web view is refused only by the capabilities the root declares, which grant no
