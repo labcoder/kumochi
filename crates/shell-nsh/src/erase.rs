@@ -34,6 +34,8 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
+    /// The brain refused an erase whose Settings host has since closed.
+    Refused,
     Welcome(Welcome),
 }
 
@@ -47,8 +49,8 @@ pub(crate) struct Screen {
     pub(crate) retry: Option<u64>,
     /// This build may send a confirmation. While it can't, the final button stays disabled.
     pub(crate) offered: bool,
-    /// The opening a confirmation made now is for: the pump issues one per Settings shown on an
-    /// open ordinary profile, and a new connection or a spent press ends it.
+    /// The opening a confirmation made now is for: the pump issues one when an ordinary profile
+    /// opens and at each Settings host's visit, and a new connection or a spent press ends it.
     pub(crate) opening: Option<u64>,
     /// The app window this is for: the pump issues one each time the page leaves `Hidden`, and a
     /// close or unshown press about an earlier one changes nothing.
@@ -348,6 +350,12 @@ pub(crate) fn content(
                     .p(pad)
                     .child(welcome(step, window, settings, tell, onboard.clone()))
                     .into_element(),
+                Page::Refused => scroll()
+                    .size_full()
+                    .child(view().p(pad).child(refused_page(screen, move || {
+                        tell(Press::Close { window });
+                    })))
+                    .into_element(),
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
                     let refs = settings_view::section_refs();
@@ -596,6 +604,38 @@ fn confirmation(
                         ),
                 ),
         )
+}
+
+/// The brain's refusal of an erase whose Settings host has closed, with the row's own lines.
+fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElement {
+    let strings = Strings::english();
+    let (status, link) = screen.with(|screen| (screen.status, screen.link));
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
+    view()
+        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .child(heading(
+            strings.get(Text::EraseTitle),
+            Size::TextHeading,
+            Size::LeadingHeading,
+        ))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .gap(gap)
+                .children(
+                    row(status, link)
+                        .lines
+                        .into_iter()
+                        .map(|line| body(strings.with_app(line))),
+                ),
+        )
+        .child(view().flex_row().child(action(
+            strings.get(Text::EraseClose),
+            Kind::Plain,
+            || false,
+            close,
+        )))
+        .into_element()
 }
 
 fn maintenance_page(

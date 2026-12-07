@@ -595,6 +595,9 @@ pub(crate) struct Shell {
     /// The opening a confirmation is taken for now, and the last one issued.
     opening: Option<u64>,
     openings: u64,
+    /// A confirmation went and its answer hasn't been shown: a refusal opens the app window if
+    /// the host that asked has closed.
+    refusal_owed: bool,
     /// The app window the page is shown in: [`Screen::window`].
     window: u64,
 }
@@ -647,6 +650,7 @@ impl Shell {
             consent: erase::Consent::SHIPPED,
             opening: None,
             openings: 0,
+            refusal_owed: false,
             window: 0,
         }
     }

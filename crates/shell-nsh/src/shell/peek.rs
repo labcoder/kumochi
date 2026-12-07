@@ -276,7 +276,7 @@ impl Shell {
                 Event::BackToDock(tab)
             }
             WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
-                self.surface_settings(SettingsHost::Window(generation), press, now);
+                self.surface_settings(SettingsHost::Window(generation), press);
                 return;
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
@@ -292,7 +292,12 @@ impl Shell {
                 {
                     peek.window_hiding = None;
                 }
-                Event::Window(generation, report)
+                let shown = report == WindowReport::Shown;
+                self.surface(Event::Window(generation, report), now);
+                if shown && self.window_admitted(generation) {
+                    self.host_visited();
+                }
+                return;
             }
             _ => return,
         };
@@ -436,17 +441,25 @@ impl Shell {
                         .panel()
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
-                    self.surface_settings(SettingsHost::Panel(id), press, now);
+                    self.surface_settings(SettingsHost::Panel(id), press);
                 }
                 return;
             }
         };
+        let activated = matches!(report, PanelReport::Activated);
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);
+            if activated
+                && self
+                    .panel()
+                    .is_some_and(|p| p.activated && p.opening.id() == id)
+            {
+                self.host_visited();
+            }
         }
     }
 
-    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress, now: Instant) {
+    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress) {
         match press {
             SettingsPress::Appearance { generation, change } => {
                 self.appearance_pressed(generation, change);
@@ -457,7 +470,7 @@ impl Shell {
             SettingsPress::ConfirmErase {
                 opening,
                 remove_models,
-            } => self.confirm_erase(opening, remove_models, now),
+            } => self.confirm_erase(opening, remove_models),
         }
     }
 

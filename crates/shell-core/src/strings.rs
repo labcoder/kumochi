@@ -495,6 +495,7 @@ texts! {
     EraseOldHelp => "erase-old-help",
     EraseOldGuide => "erase-old-guide",
     EraseRestarting => "erase-restarting",
+    EraseClose => "erase-close",
     EraseErasing => "erase-erasing",
     EraseOwed => "erase-owed",
     EraseIncomplete => "erase-incomplete",

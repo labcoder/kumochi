@@ -74,6 +74,14 @@ impl Shell {
         }
     }
 
+    /// A Settings host's visit began: a dialog made in an earlier visit, in any host, confirms
+    /// nothing now.
+    pub(super) fn host_visited(&mut self) {
+        if self.opening.is_some() && !self.inert() {
+            self.issue_opening();
+        }
+    }
+
     /// A fresh opening: a confirmation made under an older one sends nothing.
     fn issue_opening(&mut self) {
         self.openings += 1;
@@ -126,7 +134,7 @@ impl Shell {
                 }
                 target.get_or_insert(SettingsTarget::Section(Section::default()));
             }
-            Page::Maintenance => target = None,
+            Page::Maintenance | Page::Refused => target = None,
             Page::Settings => {}
         }
         self.owed.push(Owed::Next(Next::RaiseApp {
@@ -225,14 +233,14 @@ impl Shell {
                 press,
             ),
             Press::Close { window } if window == self.window => match self.page {
-                Page::Settings => self.page = Page::Hidden,
+                Page::Settings | Page::Refused => self.page = Page::Hidden,
                 Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden | Page::Maintenance => {}
             },
             Press::Confirm {
                 opening,
                 remove_models,
-            } if self.page == Page::Settings => self.confirm_erase(opening, remove_models, now),
+            } if self.page == Page::Settings => self.confirm_erase(opening, remove_models),
             Press::TryAgain { offer } => {
                 let _refused = chat.runs_mut().try_again(offer, send);
             }
@@ -244,7 +252,7 @@ impl Shell {
                         self.owed.push(Owed::Act(act));
                     }
                 }
-                Page::Settings => self.page = Page::Hidden,
+                Page::Settings | Page::Refused => self.page = Page::Hidden,
                 Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden => {}
             },
@@ -254,9 +262,10 @@ impl Shell {
     }
 
     /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
-    /// build may make; the next consent needs a new opening.
+    /// build may make; the next consent needs a new opening. The host stays up and its row reads
+    /// the request; only maintenance withdraws it.
     #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
-    pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool, now: Instant) {
+    pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
         if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
             return;
         }
@@ -276,11 +285,7 @@ impl Shell {
             .runs_mut()
             .confirm_erase(remove_models, &KeyPaste::default(), send);
         self.issue_opening();
-        // The profile is the erase's now: a typing panel shown or asked is refused, the window
-        // is hidden and a hovered peek is left.
-        if self.inert() {
-            self.withdraw_profile_surfaces(now);
-        }
+        self.refusal_owed = self.erase_status() == EraseStatus::Requesting;
     }
 
     /// The page the erase status asks for, and the screen handed to the root when it changed.
@@ -289,9 +294,27 @@ impl Shell {
             return;
         }
         let status = self.erase_status();
+        // The profile is the erase's now: a typing panel shown or asked is refused, the pop-out
+        // is hidden and a hovered peek is left.
+        if matches!(status, EraseStatus::Maintenance(_)) && self.page != Page::Maintenance {
+            self.withdraw_profile_surfaces(Instant::now());
+        }
+        // A refusal reads in the host that asked; once that host has closed, the app window
+        // shows it, once.
+        if status != EraseStatus::Requesting && std::mem::take(&mut self.refusal_owed) {
+            let shown_elsewhere = self.panel().is_some() || self.popout().is_some();
+            if matches!(status, EraseStatus::Refused(_))
+                && self.page == Page::Hidden
+                && !shown_elsewhere
+            {
+                self.show(Page::Refused);
+            }
+        }
         self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
             _ if self.page == Page::Maintenance => Page::Hidden,
+            EraseStatus::Refused(_) => self.page,
+            _ if self.page == Page::Refused => Page::Hidden,
             _ => self.page,
         });
         self.settle_microphone();
