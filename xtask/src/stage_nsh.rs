@@ -66,7 +66,7 @@ fn new_folder(mut args: impl Iterator<Item = String>) -> Result<PathBuf> {
 /// Creates `folder`, which must not be there yet, and copies the built shell and brain in
 /// `images` into it under their staged names. Each image is checked for its role before the
 /// folder is made, so a pair that doesn't fit leaves nothing behind.
-fn stage(images: &Path, folder: &Path) -> Result<()> {
+pub(crate) fn stage(images: &Path, folder: &Path) -> Result<()> {
     for (built, _, role) in PAIR {
         hermetic::require_compatible(&images.join(built), role)?;
     }

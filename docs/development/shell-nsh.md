@@ -672,6 +672,15 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
+- **Held device.** `Drawings::new` warms the painter's stage (render's `Renderer::warm`), so
+  the stage thread makes its device and label raster after launch and holds them for the
+  session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
+  matches D1's. The hold costs the shell about 80 MiB of private bytes at rest (138 to 217 MiB)
+  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on Rez with the release
+  shell before and after, four interleaved 60-second samples on 7 December 2026; the brain and
+  its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
+  the fixture draws no labels, so it makes no label raster or Direct2D device, and the gap
+  hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
@@ -695,7 +704,8 @@ flowchart LR
   - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
     this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
-  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed` (or
+  stopped, so a refusal still shows), so step 0 times first ink in a session already up, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding

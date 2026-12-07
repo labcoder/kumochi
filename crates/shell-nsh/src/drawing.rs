@@ -187,6 +187,10 @@ enum Restack {
 
 /// The drawing owner's state beside the shell's link: the presenter, the painter, and what the
 /// pump owes them.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts: a sample changed, a refusal owed, a cut owed, the stage warmed"
+)]
 pub(crate) struct Drawings {
     presenter: Presenter,
     frames: FrameLoop,
@@ -229,11 +233,17 @@ pub(crate) struct Drawings {
     covers: Covers,
     /// What the host's drawing slot owes the capture owner, oldest first.
     bound: Vec<Bound>,
+    /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
+    /// stopped.
+    warmed: bool,
 }
 
 impl Drawings {
     /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too.
-    pub(crate) fn new(presenter: Presenter, painter: Painter, spawn: Spawn) -> Self {
+    /// The painter's stage makes its device now, off this thread, and holds it for the session,
+    /// so no first ink waits for it.
+    pub(crate) fn new(presenter: Presenter, mut painter: Painter, spawn: Spawn) -> Self {
+        painter.warm();
         Self {
             presenter,
             frames: FrameLoop::default(),
@@ -257,7 +267,14 @@ impl Drawings {
             lease: None,
             covers: Covers::default(),
             bound: Vec::new(),
+            warmed: false,
         }
+    }
+
+    /// Whether a first frame would wait for no warm: the stage has done it, made the device or left
+    /// it to the first open, or has stopped.
+    pub(crate) fn warmed(&self) -> bool {
+        self.warmed
     }
 
     /// The drawing owner and its stage route when a build with `report` draws ([`draws`]), its
@@ -476,6 +493,7 @@ impl Driver<'_> {
                 },
             ) => self.frame(tick.interval),
             Some(Report::Barrier { .. }) => owner::overdue(self, now),
+            Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
     }
@@ -660,6 +678,7 @@ impl Driver<'_> {
         let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         drawings.host.stopped(port, &frames, None, false, terms);
         drawings.refuse = true;
+        drawings.warmed = true;
     }
 
     /// The dock's last confirmed placement pass named `anchor`, or none is confirmed: a host opening

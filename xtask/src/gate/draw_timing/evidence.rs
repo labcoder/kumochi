@@ -226,6 +226,11 @@ pub(super) fn report(
         samples[0].key.scene,
         ms(samples[0].first - samples[0].call)?
     )?;
+    writeln!(
+        report,
+        "cold_launch_ready_to_first_shown_ms={}",
+        ms(samples[0].shown - header(text.lines().next(), brain_pid)?)?
+    )?;
     let mut previous: Option<(i64, Active, i64)> = None;
     for (at, brain) in samples.iter().enumerate() {
         let source = if brain.key.index == 0 {

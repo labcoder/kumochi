@@ -495,6 +495,12 @@ fn a_shell_without_an_observer_is_timed_to_each_step_shown() {
         RECEIPT
     );
     let report = fs::read_to_string(dir.join("draw-timing.txt")).unwrap();
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "cold_launch_ready_to_first_shown_ms=138.000000"),
+        "the pair's ready to step 0 shown: {report}"
+    );
     let steps: Vec<_> = report
         .lines()
         .filter(|line| line.starts_with("step="))

@@ -777,9 +777,13 @@ activation and first accepted overlay paint by run, scene and index, and the rep
 them as before. The gate has
 no independent swapchain identity for this overlay, so the report says “present not
 matched”; it does not infer a display time from other surfaces.
+`cold_launch_ready_to_first_shown_ms` is the brain's `ready` stamp to step 0's: first ink in a
+session that has just started, which includes any wait for a drawing device. It is information
+beside the timing of record, not a bar.
 
 `--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
-build's `--draw-timing` asks the same question once its pair admits turns, through the
+build's `--draw-timing` asks the same question once its pair admits turns and its drawing
+stage reports `Warmed`, so step 0 times the shell held for its session, through the
 same submission a typed send makes, the shell quits on its own after 30 seconds, and the
 brain's receipt alone gives the report. A NativeShell trial isn't narrated. The narration-time
 field is zero with the current presenter; authored entrances and delays still count.
