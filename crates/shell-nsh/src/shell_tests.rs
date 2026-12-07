@@ -21,6 +21,8 @@ use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
 mod compose;
+#[path = "shell/chat/tasks_tests.rs"]
+mod tasks;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
