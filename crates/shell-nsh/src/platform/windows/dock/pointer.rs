@@ -42,8 +42,11 @@ struct Hold {
 }
 
 fn timer_id(stamp: u64) -> Option<usize> {
-    // Input stamps start at one; timer one belongs to the proxy's keyboard dispatcher.
-    usize::try_from(stamp).ok()?.checked_add(1)
+    // Timer one belongs to keys; the highest ID belongs to the tray.
+    usize::try_from(stamp)
+        .ok()?
+        .checked_add(1)
+        .filter(|&id| id < usize::MAX)
 }
 
 #[expect(

@@ -693,6 +693,9 @@ Done; the separate compare-to-latest write is described under [thread ops](#thre
   same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
   `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
+  `SettingsOp::SetWarnOnWorkingQuit` appends tag 22. The confirmed preference follows the saved
+  microphone choice in `SettingsView`, before the existing `Settings.answer` bit in that envelope.
+  The settings exchanges still carry only name and length in KTAP v2.
   `OnboardingStep` keeps tags 0–3 for the original pages and appends Ready, Language and
   Greeting at 4–6, then Voice at 7. Progress order is separate from tag order. The existing build check
   still refuses mismatched shells and brains, and the tap records no settings payload.

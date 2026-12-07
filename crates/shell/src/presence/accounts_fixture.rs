@@ -73,6 +73,7 @@ fn fixture_snapshot() -> Snapshot {
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
+        warn_on_working_quit: true,
     }
 }
 
@@ -193,17 +194,12 @@ impl State {
             "the fixed fixture generation is current"
         );
         let error = match self {
-            Self::Backlog => Some(ErrorKey::RevocationBacklog),
-            Self::Retry => Some(ErrorKey::AccountOffline),
-            Self::ProviderSignIn => Some(ErrorKey::AccountRefused),
+            Self::Backlog => Some((ErrorKey::RevocationBacklog, Action::Retry)),
+            Self::Retry => Some((ErrorKey::AccountOffline, Action::Retry)),
+            Self::ProviderSignIn => Some((ErrorKey::AccountRefused, Action::SignIn)),
             _ => None,
         };
-        if let Some(key) = error {
-            let action = if self == Self::ProviderSignIn {
-                Action::SignIn
-            } else {
-                Action::Retry
-            };
+        if let Some((key, action)) = error {
             model
                 .accounts
                 .error(&UserError::new(key, Vec::new(), vec![action]).expect("fixed error"));
