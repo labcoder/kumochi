@@ -489,6 +489,7 @@ texts! {
     EraseInUse => "erase-in-use",
     EraseLocalBusy => "erase-local-busy",
     EraseUnsent => "erase-unsent",
+    EraseRequesting => "erase-requesting",
     EraseBusy => "erase-busy",
     EraseFailed => "erase-failed",
     EraseOldHelp => "erase-old-help",

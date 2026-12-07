@@ -146,29 +146,25 @@ pub(crate) struct Row {
 }
 
 pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
-    if link == LinkState::Restarting || status == EraseStatus::Requesting {
-        return Row {
-            open: Some(false),
-            status: Some(Text::EraseErasing),
-            lines: vec![],
-        };
-    }
-    let (open, lines) = match status {
-        EraseStatus::Available => (Some(true), vec![]),
-        EraseStatus::NotSent(NotSent::Busy) => (Some(true), vec![Text::EraseLocalBusy]),
-        EraseStatus::NotSent(NotSent::Unsent) => (Some(true), vec![Text::EraseUnsent]),
-        EraseStatus::Offline => (Some(false), vec![Text::EraseOffline]),
-        EraseStatus::InUse => (Some(false), vec![Text::EraseInUse]),
-        EraseStatus::Refused(Refusal::Busy) => (None, vec![Text::EraseBusy]),
-        EraseStatus::Refused(Refusal::Failed) => (None, vec![Text::EraseFailed]),
+    let (open, status, lines) = match status {
+        // The asking shell's last frame, which the fresh shell's window carries on.
+        _ if link == LinkState::Restarting => (Some(false), Some(Text::EraseErasing), vec![]),
+        EraseStatus::Requesting => (Some(false), Some(Text::EraseRequesting), vec![]),
+        EraseStatus::Available => (Some(true), None, vec![]),
+        EraseStatus::NotSent(NotSent::Busy) => (Some(true), None, vec![Text::EraseLocalBusy]),
+        EraseStatus::NotSent(NotSent::Unsent) => (Some(true), None, vec![Text::EraseUnsent]),
+        EraseStatus::Offline => (Some(false), None, vec![Text::EraseOffline]),
+        EraseStatus::InUse => (Some(false), None, vec![Text::EraseInUse]),
+        EraseStatus::Refused(Refusal::Busy) => (None, None, vec![Text::EraseBusy]),
+        EraseStatus::Refused(Refusal::Failed) => (None, None, vec![Text::EraseFailed]),
         EraseStatus::Refused(Refusal::TooOld) => {
-            (None, vec![Text::EraseTooOld, Text::EraseOldHelp])
+            (None, None, vec![Text::EraseTooOld, Text::EraseOldHelp])
         }
-        EraseStatus::Maintenance(_) | EraseStatus::Requesting => (None, vec![]),
+        EraseStatus::Maintenance(_) => (None, None, vec![]),
     };
     Row {
         open,
-        status: None,
+        status,
         lines,
     }
 }
@@ -211,15 +207,10 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
         Maintenance::Starting | Maintenance::Opening => {
             return Status {
-                lines: vec![match link {
-                    // The fresh shell's first connection carries on the row the old one left.
-                    LinkState::Connecting
-                    | LinkState::Connected
-                    | LinkState::Reconnecting
-                    | LinkState::Restarting => Line::Status(Text::EraseErasing),
-                    LinkState::Failed => Line::Problem(Text::Failed),
-                    LinkState::StoreFull => Line::Problem(Text::StoreFull),
-                    LinkState::OutputUnavailable => Line::Problem(Text::OutputUnavailable),
+                lines: vec![if failed {
+                    Line::Problem(link_text(link))
+                } else {
+                    Line::Status(link_text(link))
                 }],
                 try_again: None,
                 retry: retry.filter(|_| failed),
@@ -530,6 +521,17 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
         .into_element()
 }
 
+/// What the window says of the link while it has no erase state to show.
+fn link_text(link: LinkState) -> Text {
+    match link {
+        LinkState::Failed => Text::Failed,
+        LinkState::StoreFull => Text::StoreFull,
+        LinkState::OutputUnavailable => Text::OutputUnavailable,
+        LinkState::Connecting | LinkState::Connected => Text::Connecting,
+        LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
+    }
+}
+
 /// The Delete everything row as both sides of the restart draw it: Settings until the asking
 /// shell exits, then the fresh shell's maintenance window, so the hand-off reads as one row.
 pub(super) fn erase_row(under: AnyElement, control: Option<AnyElement>) -> impl IntoElement {
@@ -715,20 +717,25 @@ mod tests {
                 "{status:?}"
             );
         }
-        // Paper's "Deleting…" until the asking shell exits, with Delete… still there, disabled.
-        for (status, link) in [
-            (EraseStatus::Requesting, LinkState::Connected),
-            (EraseStatus::Requesting, LinkState::Restarting),
-            (EraseStatus::Available, LinkState::Restarting),
-        ] {
+        // Under the title, with Delete… still there, disabled: the request, then Paper's
+        // "Deleting…" as the asking shell's last frame.
+        assert_eq!(
+            row(EraseStatus::Requesting, LinkState::Connected),
+            Row {
+                open: Some(false),
+                status: Some(Text::EraseRequesting),
+                lines: vec![]
+            }
+        );
+        for status in [EraseStatus::Requesting, EraseStatus::Available] {
             assert_eq!(
-                row(status, link),
+                row(status, LinkState::Restarting),
                 Row {
                     open: Some(false),
                     status: Some(Text::EraseErasing),
                     lines: vec![]
                 },
-                "{status:?} {link:?}"
+                "{status:?}"
             );
         }
     }
@@ -807,30 +814,22 @@ mod tests {
         );
     }
 
-    /// The fresh shell's window opens on the line the asking shell's row left, whatever its first
-    /// connection is doing; only a link that won't come back says so, as the row's problem.
+    /// What went wrong reads as the row's problem line; a reconnect or a connection still coming
+    /// keeps the link's own words.
     #[test]
-    fn the_window_carries_on_the_row_across_the_restart() {
-        for link in [
-            LinkState::Connecting,
-            LinkState::Connected,
-            LinkState::Reconnecting,
-            LinkState::Restarting,
+    fn failures_read_as_the_row_s_problem() {
+        for (link, line) in [
+            (LinkState::Failed, Line::Problem(Text::Failed)),
+            (LinkState::StoreFull, Line::Problem(Text::StoreFull)),
+            (LinkState::Connecting, Line::Status(Text::Connecting)),
+            (
+                LinkState::OutputUnavailable,
+                Line::Status(Text::OutputUnavailable),
+            ),
         ] {
             assert_eq!(
                 maintenance(Maintenance::Starting, link, None).lines,
-                [Line::Status(Text::EraseErasing)],
-                "{link:?}"
-            );
-        }
-        for (link, problem) in [
-            (LinkState::Failed, Text::Failed),
-            (LinkState::StoreFull, Text::StoreFull),
-            (LinkState::OutputUnavailable, Text::OutputUnavailable),
-        ] {
-            assert_eq!(
-                maintenance(Maintenance::Starting, link, None).lines,
-                [Line::Problem(problem)],
+                [line],
                 "{link:?}"
             );
         }
@@ -871,7 +870,7 @@ mod tests {
         assert_eq!(
             maintenance(Maintenance::Starting, LinkState::Reconnecting, Some(3)),
             Status {
-                lines: vec![Line::Status(Text::EraseErasing)],
+                lines: vec![Line::Status(Text::Reconnecting)],
                 try_again: None,
                 retry: None,
                 quit: true,

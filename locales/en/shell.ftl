@@ -520,6 +520,7 @@ erase-offline = Connect to the background process to delete this profile.
 erase-in-use = Wait for the current operation to finish before deleting this profile.
 erase-local-busy = The request wasn’t sent. Wait for the current operation to finish.
 erase-unsent = Couldn’t send the request to the background process.
+erase-requesting = Requesting deletion…
 erase-close = Close
 erase-busy = This profile is in use. Nothing was deleted. When the current work has finished, reopen { $app } to request deletion again.
 erase-failed = Couldn’t start deleting this profile. Nothing was deleted.
