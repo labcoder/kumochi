@@ -62,6 +62,13 @@ pub(crate) enum Input {
     Retry,
 }
 
+/// The Tasks tab's visit: Browse lists tasks only while a tab shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TasksInput {
+    Enter,
+    Leave,
+}
+
 #[derive(Clone)]
 pub(crate) struct Chat(Rc<RefCell<Model>>);
 
@@ -73,6 +80,9 @@ impl fmt::Debug for Chat {
 
 struct Model {
     threads: Threads,
+    /// The task list and the open task's history, sharing the read slots with `threads`.
+    browse: Threads,
+    tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
     day_at: fn(i64) -> Day,
@@ -143,6 +153,7 @@ impl Model {
             pair.grant(credit);
         }
         self.threads.disconnected();
+        self.browse.disconnected();
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
@@ -155,14 +166,21 @@ impl Model {
             self.project();
         }
     }
+
+    fn leave_tasks(&mut self) {
+        self.tasks = None;
+        self.browse.hide();
+    }
 }
 
 impl Chat {
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
-        let (_, mut threads) = Threads::bounded_pair();
+        let (browse, mut threads) = Threads::bounded_pair();
         threads.show();
         Self(Rc::new(RefCell::new(Model {
             threads,
+            browse,
+            tasks: None,
             runs: Runs::for_chat_history(),
             phase: None,
             day_at,
@@ -254,6 +272,7 @@ impl Chat {
         {
             m.disconnected(Some(pair));
             m.threads.connected();
+            m.browse.connected();
         }
         m.runs.settings(view.main_thread);
         m.threads.follow(Some(view.main_thread));
@@ -294,6 +313,19 @@ impl Chat {
         m.refresh();
     }
 
+    fn tasks_input(&self, visit: Visit, input: TasksInput) {
+        let mut m = self.0.borrow_mut();
+        match input {
+            TasksInput::Enter => {
+                m.tasks = Some(visit);
+                m.browse.show();
+                m.requests = true;
+            }
+            TasksInput::Leave if m.tasks.as_ref() == Some(&visit) => m.leave_tasks(),
+            TasksInput::Leave => {}
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_input(&self, input: Input) {
         let visit = self.0.borrow().visit.clone();
@@ -322,6 +354,17 @@ impl Chat {
             })
         });
         m.refresh();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listed_for_tests(&self) -> Vec<ThreadId> {
+        self.0
+            .borrow()
+            .browse
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .collect()
     }
 
     /// Ends the live answer as the brain's terminal phase would.
@@ -403,24 +446,45 @@ impl Shell {
         }
     }
 
+    pub(super) fn tasks_input(&self, visit: Visit, input: TasksInput) {
+        if input == TasksInput::Leave || self.admits_chat(visit.host()) {
+            self.chat.tasks_input(visit, input);
+        }
+    }
+
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.pace(now);
         self.compose_settle();
-        let host = self.chat.0.borrow().visit.as_ref().map(Visit::host);
-        let Some(host) = host else { return };
-        if !self.admits_chat(host) {
-            self.chat.0.borrow_mut().visit = None;
-            return;
+        let hosts = {
+            let m = self.chat.0.borrow();
+            [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
+        };
+        let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
+        let mut model = self.chat.0.borrow_mut();
+        if chat == Some(false) {
+            model.visit = None;
         }
+        if tasks == Some(false) {
+            model.leave_tasks();
+        }
+        let chat = chat == Some(true) && model.threads.open.is_some();
+        let tasks = tasks == Some(true);
         let Some(session) = self.session.as_ref().filter(|s| s.open()) else {
             return;
         };
-        let mut m = self.chat.0.borrow_mut();
-        if m.retry_at.is_some_and(|at| now < at) || !m.requests || m.threads.open.is_none() {
+        if !(chat || tasks) || model.retry_at.is_some_and(|at| now < at) || !model.requests {
             return;
         }
-        m.retry_at = None;
-        match self.link.try_send_pages(session, &mut m.threads) {
+        model.retry_at = None;
+        let m = &mut *model;
+        let mut sent = PageSend::Queued;
+        if chat {
+            sent = self.link.try_send_pages(session, &mut m.threads);
+        }
+        if tasks && sent == PageSend::Queued {
+            sent = self.link.try_send_pages(session, &mut m.browse);
+        }
+        match sent {
             PageSend::Queued => m.requests = false,
             PageSend::Busy => {
                 let at = now + Duration::from_millis(16);
@@ -428,7 +492,7 @@ impl Shell {
                 self.owed.push(Owed::Next(Next::Wake(at)));
             }
             PageSend::Refused => {
-                drop(m);
+                drop(model);
                 if let Some(end) = self.end_session() {
                     self.owed.push(Owed::Act(end));
                 }
@@ -444,6 +508,7 @@ impl Shell {
                     m.disconnected(None);
                 }
                 m.threads.connected();
+                m.browse.connected();
             }
             LinkEvent::State(_) | LinkEvent::Connected(_) => {
                 m.disconnected(None);
@@ -461,7 +526,10 @@ impl Shell {
             }
             _ if m.runs.maintenance_connection() => return,
             _ if self.session.as_ref().is_none_or(|s| !s.open()) => return,
-            LinkEvent::ThreadsChanged => m.threads.changed(),
+            LinkEvent::ThreadsChanged => {
+                m.threads.changed();
+                m.browse.changed();
+            }
             &LinkEvent::RunState {
                 generation,
                 run,
@@ -512,6 +580,7 @@ impl Shell {
                     }
                 }
                 m.threads.run_state(thread);
+                m.browse.run_state(thread);
             }
             _ => return,
         }
@@ -568,6 +637,14 @@ impl Shell {
                 let credit = m.threads.receive(message, bytes);
                 m.refresh();
                 credit
+            }
+            DataToShell::Page { request, .. }
+            | DataToShell::ThreadList { request, .. }
+            | DataToShell::PageFailed { request }
+                if m.browse.owns_request(request) =>
+            {
+                m.requests = true;
+                m.browse.receive(message, bytes)
             }
             _ => bytes,
         };

@@ -130,6 +130,8 @@ pub(crate) use peek::{DockGeometry, Presentation};
 /// window's end, and the quit.
 pub(crate) enum NativeEvent {
     Chat(chat::Visit, chat::Input),
+    /// The Tasks tab of `Visit`'s host.
+    Tasks(chat::Visit, chat::TasksInput),
     /// The message box on the Chat tab of `Visit`'s host.
     Compose(chat::Visit, chat::compose::Input),
     /// Physical placement read back by the UI thread, or no confirmed line.
@@ -244,6 +246,7 @@ impl fmt::Debug for NativeEvent {
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
+            Self::Tasks(_, _) => "Tasks",
             Self::Compose(_, _) => "Compose",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
@@ -765,6 +768,10 @@ impl Shell {
         let next = match event {
             NativeEvent::Chat(visit, input) => {
                 self.chat_input(visit, input);
+                None
+            }
+            NativeEvent::Tasks(visit, input) => {
+                self.tasks_input(visit, input);
                 None
             }
             NativeEvent::Compose(visit, input) => {
