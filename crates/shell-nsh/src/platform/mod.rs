@@ -64,7 +64,7 @@ pub(crate) mod settings_view;
     not(windows),
     expect(
         dead_code,
-        reason = "only Windows' backend reports keys, tray picks and the watch until B and C"
+        reason = "only Windows' backend reports some of its events (shell-nsh.md) until B and C"
     )
 )]
 #[path = "../shell.rs"]
