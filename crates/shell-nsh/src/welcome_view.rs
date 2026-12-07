@@ -15,9 +15,12 @@ use nsh_core::geometry::{Bounds, Points};
 use nsh_core::keymap::Modifiers;
 
 use super::erase::{Press, Screen};
-use super::settings_view::{Kind, Settings, action, body, heading, length, muted};
+use super::settings_view::Settings;
 use crate::platform::shell::connections::Host;
+use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
+use crate::ui::text::{body, heading, muted};
+use crate::ui::theme::length;
 use crate::ui::theme::{Size, text_input};
 
 #[derive(Clone, Default, PartialEq, Eq)]

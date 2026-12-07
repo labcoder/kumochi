@@ -180,6 +180,11 @@ pub(crate) fn backdrop(
     computed(move || effective(requested(), drawable.get()))
 }
 
+/// The theme's number for `size`, or `fallback` while the theme file lacks it.
+pub(crate) fn length(size: Size, fallback: f32) -> f32 {
+    theme().number(size.token()).unwrap_or(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

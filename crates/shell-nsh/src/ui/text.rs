@@ -1,0 +1,29 @@
+//! The app's text styles: body, muted and heading, on the theme's type tokens.
+
+use nsh_base::theme;
+use nsh_core::element::{AccessibilityRole, Accessible, FontWeight, IntoElement, Styled, px, text};
+
+use super::theme::{Size, length};
+
+pub(crate) fn body(content: String) -> impl IntoElement {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().foreground)
+}
+
+pub(crate) fn muted(content: String) -> impl IntoElement {
+    text(content)
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().muted_foreground)
+}
+
+pub(crate) fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
+    text(content)
+        .role(AccessibilityRole::Header)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(move || px(length(size, 20.0)))
+        .line_height(move || px(length(leading, 26.0)))
+        .text_color(|| theme().foreground)
+}

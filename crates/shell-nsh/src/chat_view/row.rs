@@ -16,7 +16,8 @@ use nsh_core::element::{
 
 use super::answer;
 use super::{Conversation, Input, List};
-use crate::platform::settings_view::{Kind, action, length};
+use crate::ui::button::{Kind, action};
+use crate::ui::theme::length;
 use crate::ui::theme::{Size, Tone};
 use std::rc::Rc;
 

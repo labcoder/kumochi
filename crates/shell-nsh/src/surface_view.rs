@@ -338,13 +338,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = settings_view::action_button(
+    let action = crate::ui::button::action_button(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        settings_view::Kind::Plain,
+        crate::ui::button::Kind::Plain,
         move || !admitted.get(),
     )
     .on_press(move || {

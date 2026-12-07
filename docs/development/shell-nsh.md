@@ -322,6 +322,9 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
   colour, so a primary button tints toward its own text in both looks.

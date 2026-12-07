@@ -2,7 +2,6 @@
 //! and asks the pump to send; the owner keeps the draft across window lifetimes, and only an
 //! accepted send of exactly its words clears it.
 
-use crate::platform::settings_view;
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
     control::{Pressable, clear},
@@ -444,9 +443,9 @@ fn send_row(
             move || {
                 let (named, offline) = (named.clone(), offline.clone());
                 let send = send.clone();
-                settings_view::action_button(
+                crate::ui::button::action_button(
                     Strings::english().get(Text::MessageSend),
-                    settings_view::Kind::Primary,
+                    crate::ui::button::Kind::Primary,
                     move || !sendable(),
                 )
                 .py(px(4.0))
@@ -471,9 +470,9 @@ fn send_row(
         ))
         .child(when(working, move || {
             let stop = stop.clone();
-            settings_view::action_button(
+            crate::ui::button::action_button(
                 Strings::english().get(Text::MessageStop),
-                settings_view::Kind::Plain,
+                crate::ui::button::Kind::Plain,
                 move || !admitted.get(),
             )
             .py(px(4.0))
@@ -538,18 +537,18 @@ fn question(
                 .text_color(|| theme().foreground),
             )
             .child(
-                settings_view::action_button(
+                crate::ui::button::action_button(
                     Strings::english().get(Text::TaskReplaceNotNow),
-                    settings_view::Kind::Plain,
+                    crate::ui::button::Kind::Plain,
                     move || !admitted.get(),
                 )
                 .element_ref(&not_now)
                 .on_press(move || declined(compose::Input::NotNow)),
             )
             .child(
-                settings_view::action_button(
+                crate::ui::button::action_button(
                     Strings::english().get(Text::TaskReplaceConfirm),
-                    settings_view::Kind::Destructive,
+                    crate::ui::button::Kind::Destructive,
                     move || !admitted.get(),
                 )
                 .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),
