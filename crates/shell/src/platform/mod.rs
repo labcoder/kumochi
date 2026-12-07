@@ -2,6 +2,10 @@
 
 pub(crate) use kumochi_shell_core::platform::{host, input, microphone};
 
+mod presence;
+
+pub(crate) use presence::{MaskUpdate, PresenceEvent, PresenceLabels, PresenceSurface, ProxyNote};
+
 /// Where a test says the pointer is. A test that sets it never reads the real one, which is
 /// wherever the person at the desk left it.
 #[cfg(test)]
@@ -89,12 +93,11 @@ pub(crate) use kumochi_shell_core::platform::{data_dir, session_id};
 pub(crate) use windows::ScreenSources;
 #[cfg(windows)]
 pub(crate) use windows::{
-    Affinity, Deliver, EscapeHotkey, EventTime, Foreground, HostWatch, MaskUpdate, OverlayWindows,
-    PresenceError, PresenceEvent, PresenceLabels, PresenceNative, PresenceSurface, ProxyHandle,
-    ProxyNote, activate_presence_window, client_origin, configure_presence_window, cursor_position,
-    exclude_window, hide_presence_window, host_at, performance_counter, performance_frequency,
-    place_presence_window, restore_foreground, restore_window_affinity, watch_host,
-    window_affinity, window_handle, work_area,
+    Affinity, Deliver, EscapeHotkey, EventTime, Foreground, HostWatch, OverlayWindows,
+    PresenceError, PresenceNative, ProxyHandle, activate_presence_window, client_origin,
+    configure_presence_window, cursor_position, exclude_window, hide_presence_window, host_at,
+    performance_counter, performance_frequency, place_presence_window, restore_foreground,
+    restore_window_affinity, watch_host, window_affinity, window_handle, work_area,
 };
 #[cfg(all(test, windows))]
 pub(crate) use windows::{with_raw_keys, with_raw_modifiers};

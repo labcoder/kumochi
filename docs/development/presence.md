@@ -1,5 +1,11 @@
 # Presence and native surfaces
 
+`platform/presence.rs` defines the shared presence payloads, not the native behavior.
+`Observe` stays an owned, implicitly `'static` callback invoked synchronously on the UI thread.
+The proxy's timing notes retain their Windows counter and physical-coordinate meanings.
+Keyboard delivery stays in the Windows adapter because its event time carries a Win32
+keyboard layout. Native owners, handles, errors and window operations are unchanged.
+
 Overlay hit testing belongs to the presenter's `OverlayOwner`, not to a view. The native
 `OverlayWindows` adapter binds the dock paint window and body proxy in the Dock layer,
 panels in Panels, and every newly created drawing host in Overlay before it can be shown.

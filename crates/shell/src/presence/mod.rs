@@ -3,6 +3,7 @@
 
 #[cfg(debug_assertions)]
 mod accounts_fixture;
+#[cfg(windows)]
 mod carry;
 mod deletes;
 pub(crate) mod diagnostics;
@@ -80,7 +81,7 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 use kumochi_protocol::constants;
-use kumochi_shell_core::presence::{frame_rate, geometry, kumo, perch, pulling, thread_selection};
+use kumochi_shell_core::presence::{frame_rate, geometry, kumo, pulling, thread_selection};
 
 use crate::escape::{Activity, Escape, EscapeHold, Panel as EscapePanel, TalkEscape};
 use crate::input::Effect;
@@ -155,8 +156,10 @@ struct Presence {
     chat_notice: crate::chat_notice::ChatNotice,
     events: Sender<PresenceEvent>,
     /// The channel's receiving end, for a drop's drains.
+    #[cfg(any(windows, test))]
     events_in: Receiver<PresenceEvent>,
     /// The carry after the snap and its drop target.
+    #[cfg(windows)]
     carry: carry::Carry,
     link: LinkHandle,
     /// The connection the UI last applied `Connected` for, until its next state.
@@ -551,7 +554,10 @@ impl Presence {
             PresenceEvent::ShowStatus => self.set_panel(PanelVisibility::Visible, cx)?,
             // Hover opens the peek; a press does nothing until C2a's pull starts there.
             PresenceEvent::DockPressed { .. } => {}
-            PresenceEvent::HostChanged { .. } => self.carry_event(&event, cx),
+            PresenceEvent::HostChanged { .. } => {
+                #[cfg(windows)]
+                self.carry_event(&event, cx);
+            }
             PresenceEvent::PointerChanged { entered_qpc } => {
                 self.pointer_moved(entered_qpc, cx)?;
             }
@@ -1033,7 +1039,9 @@ pub(crate) fn open(
             chat: cx.new(|_| chat),
             chat_notice: crate::chat_notice::ChatNotice::default(),
             events,
+            #[cfg(any(windows, test))]
             events_in: event_changes,
+            #[cfg(windows)]
             carry: carry::Carry::default(),
             link,
             session: None,

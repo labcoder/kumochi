@@ -58,6 +58,7 @@ impl Presence {
                 kumo.pull_step(dt);
             });
             self.show_pull(window, cx);
+            #[cfg(windows)]
             self.follow_carry(cx);
         }
         if paced.is_none() || self.kumo.read(cx).pull_wants_frame() || self.dock.read(cx).undrawn {

@@ -51,6 +51,7 @@ impl KumoView {
     }
 
     /// The live drag, once its neck has snapped: the carry.
+    #[cfg(windows)]
     pub(in crate::presence) fn carrying(&self) -> Option<Generation> {
         let Phase::Live(generation) = self.pulling.phase() else {
             return None;
@@ -60,6 +61,7 @@ impl KumoView {
     }
 
     /// `at`, a point in the peek, in physical screen pixels at the pull's scale.
+    #[cfg(windows)]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
