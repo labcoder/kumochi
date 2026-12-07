@@ -214,6 +214,7 @@ mod tests {
             assert_eq!(ring.pop(|stamp, _| stamp.sample_time), Some(16.0), "{why}");
         }
     }
+
     #[test]
     fn a_refused_push_still_zeroizes_the_staged_cycle() {
         let ring = ring();
