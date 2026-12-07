@@ -19,13 +19,22 @@ pub enum Group {
     Sleeping,
 }
 
-/// A card's second line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A card's second line. Its Debug never prints what was said.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Line<'a> {
     /// A working task's live phase.
     Phase(Phase),
     /// The first line of the task's last message.
     Said(&'a str),
+}
+
+impl std::fmt::Debug for Line<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Phase(phase) => f.debug_tuple("Phase").field(phase).finish(),
+            Self::Said(said) => write!(f, "Said({} bytes)", said.len()),
+        }
+    }
 }
 
 /// A card's delete, while it isn't settled.
@@ -116,10 +125,10 @@ pub fn overview<'a>(
     }
     let list = if !browse.online() {
         List::Offline
-    } else if browse.failed {
-        List::Failed
     } else if browse.listed {
         List::Ready
+    } else if browse.failed {
+        List::Failed
     } else {
         List::Loading
     };
@@ -153,16 +162,18 @@ pub enum Open {
     Task(ThreadId),
 }
 
-/// Makes input's target follow a changed tab or intent, and returns the intent that holds:
-/// the Tasks tab addresses its open task or a new one, and every other view addresses Kumo.
-/// A refused open, such as a task that holds a delete slot, holds as the overview, and so does
-/// a new task whose first message was sent before the tab was left, since its card shows there.
+/// Makes input's target follow a changed tab or intent, and returns the intent that holds.
+/// The Tasks tab addresses its open task or a new one; every other tab, and a hidden panel
+/// (pass `Tab::Chat`), addresses Kumo. A refused open, such as a task that holds a delete slot,
+/// keeps the target it had. A new task whose first message is still unanswered when the tab is
+/// left returns as the overview, where its card shows. Call [`reconcile`] first after any link
+/// event or confirmed delete, so a stale intent never undoes the target it moved.
+#[must_use]
 pub fn apply(tab: Tab, open: Open, runs: &mut Runs, browse: &mut Threads) -> Open {
+    let left_new = tab != Tab::Tasks && runs.target() == Target::New && runs.new_task_owed();
     let wanted = match (tab, open) {
         (Tab::Tasks, Open::Task(thread)) => Target::Task(thread),
-        (Tab::Tasks, Open::New) if !runs.new_task_owed() || runs.target() == Target::New => {
-            Target::New
-        }
+        (Tab::Tasks, Open::New) => Target::New,
         _ => Target::Kumo,
     };
     if runs.target() != wanted {
@@ -178,14 +189,17 @@ pub fn apply(tab: Tab, open: Open, runs: &mut Runs, browse: &mut Threads) -> Ope
     }
     if tab == Tab::Tasks {
         reconcile(runs, browse)
+    } else if left_new {
+        Open::Overview
     } else {
         open
     }
 }
 
-/// After a link event that may move input's target, the Tasks tab's intent that follows it:
-/// a new task that was named, a reply refused back to New, or a delete that returned to Kumo.
-/// Call only while the Tasks tab is shown.
+/// After a link event or a confirmed delete, which can move input's target, the Tasks tab's
+/// intent that follows it: a new task that was named, a reply refused back to New, or a delete
+/// that returned to Kumo. Call only while the Tasks tab is shown.
+#[must_use]
 pub fn reconcile(runs: &Runs, browse: &mut Threads) -> Open {
     let held = match runs.target() {
         Target::Kumo => Open::Overview,

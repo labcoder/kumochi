@@ -444,11 +444,11 @@ impl Runs {
         self.target
     }
 
-    /// A turn typed to a new task is unanswered, so its task may still be named.
+    /// A turn typed to the current New selection is unanswered, so its task may still be named.
     pub fn new_task_owed(&self) -> bool {
         self.submitted
             .iter()
-            .any(|submitted| submitted.thread.is_none())
+            .any(|submitted| submitted.thread.is_none() && submitted.revision == self.revision)
     }
 
     /// What the brain last answered about the target's model choice, Kumo's main chat included.

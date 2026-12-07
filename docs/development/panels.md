@@ -79,19 +79,23 @@ Done, Earlier and Sleeping.
 - Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
 - The tab's number and "Show sleeping" come from the brain's `TaskCounts`, since pages hold only
   the rows read so far.
-- `List` says whether the list is offline, loading its first page, failed, or ready, so the empty
-  line never shows before a page lands.
+- `List` says whether the list is offline, loading its first page, failed before one landed, or
+  ready, so the empty line never shows before a page lands.
+- A card's said line prints only its length under `Debug`.
 
 The tab holds `Open::{Overview, New, Task(id)}` as intent only; `Runs` alone owns the input
 target. `tasks::apply` runs on every tab or intent change:
-- The Tasks tab addresses its open task, or New. Every other view, and the overview, addresses Kumo.
+- The Tasks tab addresses its open task, or New. Every other tab, the overview, and a hidden panel
+  (which passes the Chat tab) address Kumo.
 - It calls `select_thread` or `back_to_kumo` only when the target differs, because each one
   cancels a hold and forgets held texts.
-- It returns the intent that holds. A refused open, such as a task holding a delete slot, holds as
-  the overview. So does a new task whose first message was sent before the tab was left, since its
-  card shows there.
+- It returns the intent that holds. A refused open, such as a task holding a delete slot, keeps the
+  target it had. A new task whose first message is still unanswered when the tab is left returns as
+  the overview, since its card shows there. Turns owed to Kumo or to an older New selection never
+  hold back a new task.
 
-`tasks::reconcile` runs after each link event that can move the target:
+`tasks::reconcile` runs after each link event or confirmed delete that can move the target, before
+any `apply`, so a stale intent never undoes the move:
 - A new task's first `RunState` turns New into `Task(id)`.
 - A pre-run refusal turns a task back into New.
 - A confirmed delete turns it into the overview.

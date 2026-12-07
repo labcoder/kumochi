@@ -81,6 +81,8 @@ fn the_overview_groups_live_tasks_in_spec_order_newest_activity_first() {
         row(6, TaskState::Sleeping, AT - 40, ""),
         row(7, TaskState::Done, AT - 50, ""),
         row(8, TaskState::Done, AT - 1, "Stale answer"),
+        row(9, TaskState::NeedsYou, AT - 5, ""),
+        row(10, TaskState::Done, AT - TaskFact::QUIET_MS - 1, ""),
     ]);
     let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
     for phase in [Phase::Thinking, Phase::Answering] {
@@ -111,15 +113,15 @@ fn the_overview_groups_live_tasks_in_spec_order_newest_activity_first() {
     assert_eq!(
         ids(&shown.groups),
         [
-            (Group::NeedsYou, vec![4, 2]),
+            (Group::NeedsYou, vec![9, 4, 2]),
             (Group::Working, vec![8]),
             (Group::Done, vec![3, 7]),
             (Group::Earlier, vec![5]),
         ]
     );
     let card = |group: usize, at: usize| shown.groups[group].1[at];
-    assert_eq!(card(0, 0).line, None);
-    assert_eq!(card(0, 1).line, Some(Line::Said("Which folder?")));
+    assert_eq!(card(0, 1).line, None);
+    assert_eq!(card(0, 2).line, Some(Line::Said("Which folder?")));
     assert_eq!(card(1, 0).line, Some(Line::Phase(Phase::Answering)));
     assert_eq!(
         [card(2, 0).pending, card(2, 1).pending, card(3, 0).pending],
@@ -135,7 +137,7 @@ fn the_overview_groups_live_tasks_in_spec_order_newest_activity_first() {
         all.groups.last().map(|(group, _)| *group),
         Some(Group::Sleeping)
     );
-    assert_eq!(ids(&all.groups[4..]), [(Group::Sleeping, vec![6])]);
+    assert_eq!(ids(&all.groups[4..]), [(Group::Sleeping, vec![6, 10])]);
     assert_eq!(
         overview(
             &browse,
@@ -164,6 +166,12 @@ fn a_search_shows_sleeping_hits_and_the_list_reports_why_it_is_empty() {
     assert_eq!(list(&browse), List::Loading);
     browse.failed = true;
     assert_eq!(list(&browse), List::Failed);
+    browse.listed = true;
+    assert_eq!(
+        list(&browse),
+        List::Ready,
+        "a failed history read never hides a listed page"
+    );
     browse.failed = false;
     browse.search("report");
     browse.rows = vec![row(6, TaskState::Sleeping, AT - 40, "")];
@@ -265,9 +273,15 @@ fn a_new_task_follows_its_naming_and_a_sent_one_left_behind_returns_as_its_card(
         Open::New
     );
     runs.submit("start a task", |_| true).expect("sent");
+    let revision = runs.revision();
     assert_eq!(
         apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
         Open::New
+    );
+    assert_eq!(
+        runs.revision(),
+        revision,
+        "an unchanged New selects nothing again"
     );
     let _named = runs.apply_run_state(
         RunId(11),
@@ -287,7 +301,8 @@ fn a_new_task_follows_its_naming_and_a_sent_one_left_behind_returns_as_its_card(
     );
     assert_eq!(
         apply(Tab::Chat, Open::New, &mut runs, &mut browse),
-        Open::New
+        Open::New,
+        "nothing sent"
     );
     assert_eq!(
         apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
@@ -296,12 +311,109 @@ fn a_new_task_follows_its_naming_and_a_sent_one_left_behind_returns_as_its_card(
     runs.submit("start another", |_| true).expect("sent");
     assert_eq!(
         apply(Tab::Chat, Open::New, &mut runs, &mut browse),
-        Open::New
-    );
-    assert_eq!(runs.target(), Target::Kumo);
-    assert_eq!(
-        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
         Open::Overview
     );
     assert_eq!(runs.target(), Target::Kumo);
+    let _named = runs.apply_run_state(
+        RunId(12),
+        ThreadId(23),
+        Phase::Thinking,
+        None,
+        Some(RunOrigin::Typed { turn: 1 }),
+    );
+    assert_eq!(
+        runs.target(),
+        Target::Kumo,
+        "a selection left behind is never promoted"
+    );
+    assert_eq!(
+        apply(Tab::Tasks, Open::Overview, &mut runs, &mut browse),
+        Open::Overview
+    );
+}
+
+#[test]
+fn turns_owed_elsewhere_never_hold_back_a_new_task() {
+    let mut runs = connected_runs();
+    let mut browse = listed(Vec::new());
+    runs.submit("ask Kumo", |_| true).expect("sent");
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!(
+        apply(Tab::Chat, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    runs.submit("an older new task", |_| true).expect("sent");
+    assert_eq!(
+        apply(Tab::Tasks, Open::Overview, &mut runs, &mut browse),
+        Open::Overview
+    );
+    assert_eq!(
+        apply(Tab::Tasks, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+    assert_eq!(runs.target(), Target::New);
+    assert_eq!(
+        apply(Tab::Chat, Open::New, &mut runs, &mut browse),
+        Open::New
+    );
+}
+
+#[test]
+fn overview_debug_never_contains_what_a_task_said() {
+    let marker = "zqx private last line";
+    let browse = listed(vec![row(2, TaskState::Done, AT - 1, marker)]);
+    let attention = Attention::paired_for_tests(GENERATION, MAIN);
+    let runs = connected_runs();
+    let shown = overview(
+        &browse,
+        &attention,
+        &runs,
+        None,
+        (GENERATION, wall()),
+        Sleeping::Hidden,
+    );
+    assert_eq!(shown.groups[0].1[0].line, Some(Line::Said(marker)));
+    let debug = format!("{shown:?}");
+    assert!(!debug.contains(marker), "{debug}");
+    assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+    assert!(debug.contains("Said(21 bytes)"), "{debug}");
+}
+
+#[test]
+fn a_working_card_shows_thinking_until_its_answer_streams() {
+    let browse = listed(vec![row(8, TaskState::Done, AT - 1, "Old answer")]);
+    let mut attention = Attention::paired_for_tests(GENERATION, MAIN);
+    attention.apply(
+        &LinkEvent::RunState {
+            generation: GENERATION,
+            thread: ThreadId(8),
+            run: RunId(80),
+            phase: Phase::Thinking,
+            origin: None,
+            error: None,
+        },
+        || panic!("run phases read no clock"),
+    );
+    let runs = connected_runs();
+    let shown = overview(
+        &browse,
+        &attention,
+        &runs,
+        None,
+        (GENERATION, wall()),
+        Sleeping::Hidden,
+    );
+    assert_eq!(ids(&shown.groups), [(Group::Working, vec![8])]);
+    assert_eq!(
+        shown.groups[0].1[0].line,
+        Some(Line::Phase(Phase::Thinking))
+    );
 }
