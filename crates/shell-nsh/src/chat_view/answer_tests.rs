@@ -461,15 +461,21 @@ fn copy_code_reports_what_the_clipboard_did() {
 }
 
 #[test]
-fn copy_code_shows_quietly_at_rest_and_in_full_on_the_keyboard() {
+fn copy_code_shows_quietly_at_rest_and_in_full_under_the_pointer_or_with_the_focus() {
     let mut m = Mounted::new("```\nlet x = 1;\n```");
     let copy = m.button("Copy code");
     let header = m.parents[&copy];
+    let block = m.parents[&header];
     assert_eq!(m.opacity[&header], super::answer::COPY_AT_REST);
-    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(block, state::HOVERED);
+    m.settle();
+    assert_eq!(m.opacity[&header], 1.0, "under the pointer");
+    m.core.set_states(block, 0);
+    m.settle();
+    assert_eq!(m.opacity[&header], super::answer::COPY_AT_REST);
     m.core.set_states(copy, state::FOCUSED);
     m.settle();
-    assert_eq!(m.opacity[&header], 1.0);
+    assert_eq!(m.opacity[&header], 1.0, "with the focus");
 }
 
 #[test]
