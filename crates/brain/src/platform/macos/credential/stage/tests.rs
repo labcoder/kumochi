@@ -5,9 +5,8 @@ use kumochi_protocol::constants::{CREDENTIAL_CHUNK_SIZE, CREDENTIAL_SERVICE, gen
 use kumochi_storage::ItemError;
 use zeroize::Zeroizing;
 
-use super::Chunks;
+use super::{Chunks, StageStore};
 use crate::platform::credential::{CredentialStore, CredentialStoreError};
-use crate::platform::macos::credential::{Items, MacCredentialStore};
 
 /// Answers each call with its script and records every name it was asked for.
 #[derive(Debug)]
@@ -37,18 +36,27 @@ impl Chunks for Script {
     }
 }
 
+impl Chunks for Arc<Script> {
+    fn read(&self, name: &str, into: &mut [u8]) -> Result<usize, ItemError> {
+        Script::read(self, name, into)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), ItemError> {
+        Script::delete(self, name)
+    }
+}
+
 fn staged(
     read: Result<Vec<u8>, ItemError>,
     delete: Result<(), ItemError>,
-) -> (MacCredentialStore, Arc<Script>) {
+) -> (StageStore<Arc<Script>>, Arc<Script>) {
     let script = Arc::new(Script {
         read,
         delete,
         asked: Mutex::new(Vec::new()),
     });
-    let chunks: Arc<dyn Chunks> = Arc::<Script>::clone(&script);
-    let store = MacCredentialStore {
-        items: Items::Stage(chunks),
+    let store = StageStore {
+        chunks: Arc::clone(&script),
     };
     (store, script)
 }
@@ -77,7 +85,7 @@ fn delete_refusal(refusal: ItemError) -> Result<(), CredentialStoreError> {
 #[test]
 fn a_process_the_instance_group_doesnt_admit_gets_no_stage() {
     assert!(matches!(
-        MacCredentialStore::staging(),
+        StageStore::admit(),
         Err(CredentialStoreError::Unsupported)
     ));
 }
@@ -150,10 +158,6 @@ fn deleting_a_staged_chunk_succeeds_once_it_is_gone() {
 #[test]
 fn the_stage_writes_nothing() {
     let (store, script) = staged(Ok(vec![1]), Ok(()));
-    assert!(matches!(
-        store.query(&name(), &[]),
-        Err(CredentialStoreError::Unsupported)
-    ));
     let secret = Secret::new(Zeroizing::new(vec![1, 2, 3]));
     assert!(matches!(
         store.set(&name(), &secret),

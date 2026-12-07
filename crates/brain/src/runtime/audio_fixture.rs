@@ -695,7 +695,12 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
     let held = Arc::clone(&profile);
     let worker = Worker::new(
         Box::new(move || {
-            Vault::with_fixture_lock(Offline, None, "test-accounts", Arc::clone(&held))
+            Vault::with_fixture_lock(
+                Offline,
+                crate::platform::credential::PasteStage::Shared,
+                "test-accounts",
+                Arc::clone(&held),
+            )
         }),
         Arc::clone(&clock),
     );

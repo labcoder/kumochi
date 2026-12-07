@@ -19,7 +19,7 @@ use crate::connections::records::{
 use crate::connections::vault::{DeleteResult, SaveResult, SavedSignIn, Vault};
 use crate::platform::SessionLock;
 use crate::platform::credential::{
-    CredentialStore, CredentialStoreError, NativeCredentialStore, admitted_store,
+    CredentialStore, CredentialStoreError, NativeCredentialStore, admitted_stage, admitted_store,
 };
 
 /// How often a patient load tries the session lock [guess]: Windows releases a dead brain's
@@ -264,7 +264,9 @@ impl Worker<NativeCredentialStore> {
             Box::new(move || {
                 admitted_store()
                     .map_err(VaultError::from)
-                    .and_then(|store| Vault::open_held(store, Arc::clone(&profile)))
+                    .and_then(|store| {
+                        Vault::open_held(store, admitted_stage(), Arc::clone(&profile))
+                    })
             }),
             clock,
         )

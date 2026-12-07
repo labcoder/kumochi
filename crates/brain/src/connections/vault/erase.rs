@@ -17,7 +17,7 @@ use kumochi_protocol::constants::account_targets;
 
 use super::{Vault, VaultError, generation};
 use crate::connections::authority::{Authority, Kind, Observed};
-use crate::platform::credential::{CredentialStore, Owner};
+use crate::platform::credential::{CredentialStore, Owner, PasteStage};
 use crate::platform::{self, SessionLock};
 
 /// Every kind the authority keeps a head for.
@@ -53,7 +53,12 @@ pub(crate) enum Erased {
 impl<S: CredentialStore> Vault<S> {
     /// Erases every name this profile's authority knows, in two authority lifetimes. `Clean` is
     /// the proof the caller needs before it deletes the authority.
-    pub(crate) fn erase(store: S, service: &str, session: Arc<SessionLock>) -> Erased {
+    pub(crate) fn erase(
+        store: S,
+        stage: PasteStage,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Erased {
         let path = session.authority_path().to_path_buf();
         // The authority and SQLite's side files must be plain files with one name. Holding them
         // while SQLite opens them by path keeps that path on the files checked; once open, SQLite's
@@ -81,7 +86,7 @@ impl<S: CredentialStore> Vault<S> {
             };
         }
         let lock = Arc::clone(&session);
-        let opened = Self::for_erase(store, service, session);
+        let opened = Self::for_erase(store, stage, service, session);
         drop(held);
         let Ok(mut vault) = opened else {
             return Erased::Remains;
@@ -101,12 +106,17 @@ impl<S: CredentialStore> Vault<S> {
             .unwrap_or(Erased::Remains)
     }
 
-    fn for_erase(store: S, service: &str, session: Arc<SessionLock>) -> Result<Self, VaultError> {
+    fn for_erase(
+        store: S,
+        stage: PasteStage,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Result<Self, VaultError> {
         let authority = Authority::open_for_erase(&session)?;
         Ok(Self {
             authority,
             store,
-            staging: None,
+            stage,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(session.authority_path()),
@@ -122,6 +132,10 @@ impl<S: CredentialStore> Vault<S> {
         let mut clean = true;
         for kind in KINDS {
             for row in self.authority.retired_kind(kind)? {
+                if self.unreachable() == Some(row.store()) {
+                    clean = false;
+                    continue;
+                }
                 let store = self.store_for(row.store());
                 let found = lifetime == Lifetime::Verifying
                     && generation::any_present(store, &self.service, &row);
@@ -201,7 +215,7 @@ mod tests {
         lock: &Arc<SessionLock>,
         lifetime: Lifetime,
     ) -> Erased {
-        Vault::for_erase(store.clone(), service, Arc::clone(lock))
+        Vault::for_erase(store.clone(), PasteStage::Shared, service, Arc::clone(lock))
             .map_or(Erased::Remains, |mut vault| {
                 vault.erase_pass(lifetime).unwrap_or(Erased::Remains)
             })
@@ -332,7 +346,7 @@ mod tests {
         let vault = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
@@ -361,7 +375,7 @@ mod tests {
         let wrap = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
@@ -474,7 +488,7 @@ mod tests {
         let wrap = |authority| Vault {
             authority,
             store: store.clone(),
-            staging: None,
+            stage: PasteStage::Shared,
             service: service.to_owned(),
             paste: None,
             owner: Owner::new(lock.authority_path()),
@@ -551,5 +565,88 @@ mod tests {
             open_erase().erase_pass(Lifetime::Verifying).unwrap(),
             Erased::Clean { others: 0 }
         );
+    }
+
+    /// A staged paste is erased in the stage the shell wrote it to; while that stage is unreachable
+    /// it stays owed.
+    #[test]
+    fn an_erase_reaches_the_paste_stage_and_stays_owed_while_it_is_unreachable() {
+        let profile = Scratch::new("erase-stage");
+        let lock = Arc::new(SessionLock::try_acquire(&profile.dir().join(SESSION_LOCK)).unwrap());
+        let store = FakeStore::default();
+        let staging = FakeStore::default();
+        let service = "erase-stage";
+        let wrap = |authority, stage| Vault {
+            authority,
+            store: store.clone(),
+            stage,
+            service: service.to_owned(),
+            paste: None,
+            owner: Owner::new(lock.authority_path()),
+            _session: Arc::clone(&lock),
+        };
+        let own = || PasteStage::Own(Box::new(staging.clone()));
+        let chunk = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7; 16]));
+        let mut original = wrap(
+            Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap(),
+            own(),
+        );
+        original.save_anthropic_key(b"offline-key-fixture").unwrap();
+        let revision = original
+            .authority
+            .current(Kind::AnthropicKey)
+            .unwrap()
+            .revision;
+        let staged = original.authority.begin_paste(revision, 16).unwrap();
+        let staged_name = kumochi_protocol::constants::generation_target(
+            service,
+            "anthropic",
+            &staged.generation().hex(),
+            0,
+        );
+        staging.set(&staged_name, &chunk()).unwrap();
+        drop(original);
+        let state = || -> String {
+            rusqlite::Connection::open(lock.authority_path())
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM generations WHERE store = 'staging'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let open_erase = |stage| {
+            wrap(
+                Authority::open_for_erase_with_custody(&lock, 1, 1).unwrap(),
+                stage,
+            )
+        };
+
+        for lifetime in [Lifetime::First, Lifetime::Verifying] {
+            assert_eq!(
+                open_erase(PasteStage::Refused)
+                    .erase_pass(lifetime)
+                    .unwrap(),
+                Erased::Remains
+            );
+            assert_eq!(staging.names(), std::slice::from_ref(&staged_name));
+            assert_eq!(state(), "removed", "owed, never recorded as swept");
+        }
+
+        assert_eq!(
+            open_erase(own()).erase_pass(Lifetime::First).unwrap(),
+            Erased::Remains,
+            "a delete is proved only by a later lifetime"
+        );
+        assert!(
+            staging.names().is_empty(),
+            "the staged chunk went from its stage"
+        );
+        assert_eq!(
+            open_erase(own()).erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Clean { others: 0 }
+        );
+        assert_eq!(state(), "swept");
     }
 }

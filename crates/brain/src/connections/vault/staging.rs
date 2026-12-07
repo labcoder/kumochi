@@ -8,7 +8,7 @@ use super::{Vault, generation};
 use crate::connections::anthropic::{KeyError, key::AnthropicKey};
 use crate::connections::authority::{Generation, Kind};
 use crate::connections::error::VaultError;
-use crate::platform::credential::CredentialStore;
+use crate::platform::credential::{CredentialStore, CredentialStoreError, PasteStage};
 
 pub(crate) struct PastePlan {
     pub(crate) generation: Generation,
@@ -38,6 +38,9 @@ impl<S: CredentialStore> Vault<S> {
     pub(crate) fn begin_anthropic_paste(&mut self, len: usize) -> Result<PastePlan, KeyError> {
         if !kumochi_protocol::message::ANTHROPIC_KEY_BYTES.contains(&len) {
             return Err(VaultError::Bounds.into());
+        }
+        if matches!(self.stage, PasteStage::Refused) {
+            return Err(VaultError::Store(CredentialStoreError::Unsupported).into());
         }
         let current = self
             .authority

@@ -35,7 +35,7 @@ fn profile_in_use(name: &str) -> Fixture {
     let store = FakeStore::default();
     let mut vault = Vault::with_lock(
         store.clone(),
-        None,
+        PasteStage::Shared,
         SERVICE,
         Arc::clone(&lock),
         authority::Missing::Create,
@@ -82,6 +82,7 @@ fn erase(fixture: &Fixture) -> Remaining {
         &fixture.lock,
         &fixture.profile,
         fixture.store.clone(),
+        PasteStage::Shared,
         SERVICE,
         || Ok(()),
     )
@@ -263,6 +264,7 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
             &fixture.lock,
             &fixture.profile,
             fixture.store.clone(),
+            PasteStage::Shared,
             SERVICE,
             || Ok(())
         ),
@@ -305,6 +307,7 @@ fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
             &fixture.lock,
             &fixture.profile,
             fixture.store.clone(),
+            PasteStage::Shared,
             SERVICE,
             || Ok(())
         ),
@@ -336,6 +339,7 @@ fn a_proof_keeps_its_count_when_the_erase_resumes() {
             &fixture.lock,
             &fixture.profile,
             fixture.store.clone(),
+            PasteStage::Shared,
             SERVICE,
             || Ok(()),
         )
@@ -394,6 +398,7 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
             &fixture.lock,
             &fixture.profile,
             fixture.store.clone(),
+            PasteStage::Shared,
             SERVICE,
             || Ok(())
         ),
@@ -435,6 +440,7 @@ fn a_container_that_stays_keeps_the_erase_owed() {
         &fixture.lock,
         &fixture.profile,
         fixture.store.clone(),
+        PasteStage::Shared,
         SERVICE,
         || Err(std::io::Error::other("refused")),
     );

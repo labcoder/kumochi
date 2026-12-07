@@ -110,20 +110,20 @@ fn github_can_be_written_removed_and_swept_after_every_supported_upgrade() {
             &[7; 37]
         );
         auth.remove(&[Kind::GitHub], None, None).unwrap();
-        let rows = auth.retired(20).unwrap();
+        let rows = auth.retired(20, None).unwrap();
         let row = rows.iter().find(|r| r.kind == Kind::GitHub).unwrap();
         assert_eq!(io::sweep(&setup.store, SERVICE, row), Observed::Absent);
         auth.observed(row, Observed::Absent).unwrap();
         drop(auth);
         let mut auth = setup.open();
-        let rows = auth.retired(20).unwrap();
+        let rows = auth.retired(20, None).unwrap();
         let row = rows.iter().find(|r| r.kind == Kind::GitHub).unwrap();
         auth.observed(row, io::sweep(&setup.store, SERVICE, row))
             .unwrap();
         assert_eq!(auth.current(Kind::GitHub).unwrap().active, None);
         assert!(
             !auth
-                .retired(20)
+                .retired(20, None)
                 .unwrap()
                 .iter()
                 .any(|r| r.kind == Kind::GitHub)
