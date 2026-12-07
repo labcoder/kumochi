@@ -149,13 +149,15 @@ pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving bet
 the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
 moves the dock's own window to the preview's envelope and confirms it with the saved `position`
 and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
-root out as a Place does, so a Hide or newer Place inside it supersedes it. The pointer forgets
-its hover while a preview shows, and the next move enters again. A release within the tap clicks.
-A release past it tells `BarReleased` and holds the preview, ignoring the pointer, until
-`Dock::settle` ends it for its own stamp. A release the pump can't hear settles at once. Another
-button, a press whose release went unseen, or a Hide cancels the drag. `admit_panel` refuses a
-panel while a preview shows, as on Windows. There's no Esc during the drag, since the panels
-never take the keyboard.
+root out as a Place does, so a Hide or newer Place inside it supersedes it, and a preview changed
+inside it moves again. The pointer forgets its hover while a preview shows, and the next move
+enters again. A release within the tap clicks. A release past it tells `BarReleased` and holds
+the preview, ignoring the pointer, until the pump's replay ends it: its Place, as every Place
+does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
+settles at once. Another button pressed over the panels, a press whose release went unseen, a
+presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
+panel while a preview shows. There's no Esc during the drag, since the panels never take the
+keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -1640,7 +1642,7 @@ machine stretches them.
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
   2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
-  and the dock's window following the preview. The tests drive the pointer's rules and the
+  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
   preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release

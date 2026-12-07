@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::sync::Weak;
 
+use kumochi_protocol::message::DockPosition;
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag};
@@ -34,8 +35,12 @@ enum Heard {
     Told(NativeEvent),
     /// The bar's preview moved or ended.
     Moved,
-    /// The bar was let go at a new place, under this stamp.
-    Dropped(NativeEvent, u64),
+    /// The bar was let go at a new place.
+    Dropped {
+        from: Position,
+        position: DockPosition,
+        stamp: u64,
+    },
 }
 
 /// The confirmed dock the pointer acts on, the shared rules' press and hover, the bar's drag and
@@ -201,12 +206,11 @@ impl Pointer {
                     self.drag.cancel();
                     return Some(Heard::Moved);
                 };
-                let released = NativeEvent::BarReleased {
+                Some(Heard::Dropped {
                     from: g.position,
                     position,
                     stamp,
-                };
-                Some(Heard::Dropped(released, stamp))
+                })
             }
         }
     }
@@ -249,8 +253,17 @@ fn act(heard: Heard) {
     match heard {
         Heard::Told(event) => binding::tell(event),
         Heard::Moved => dock::moved(),
-        Heard::Dropped(event, stamp) => {
-            if !binding::try_tell(event) && settle(stamp) {
+        Heard::Dropped {
+            from,
+            position,
+            stamp,
+        } => {
+            let released = NativeEvent::BarReleased {
+                from,
+                position,
+                stamp,
+            };
+            if !binding::try_tell(released) && settle(stamp) {
                 dock::moved();
             }
         }
@@ -260,6 +273,14 @@ fn act(heard: Heard) {
 /// Where the bar's drag shows the dock, until its release is replayed.
 pub(super) fn preview() -> Option<Position> {
     POINTER.with_borrow(|pointer| pointer.drag.preview())
+}
+
+/// Ends the bar's drag and any press; whether a preview ended.
+pub(super) fn cancel() -> bool {
+    POINTER.with_borrow_mut(|pointer| {
+        pointer.rules.drop_press();
+        pointer.drag.cancel()
+    })
 }
 
 /// Ends the preview of the release `stamp`; whether it did.
@@ -518,7 +539,7 @@ pub(super) mod native {
 mod tests {
     use std::sync::Arc;
 
-    use kumochi_protocol::message::{DockEdge, DockPosition};
+    use kumochi_protocol::message::DockEdge;
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Hit;
     use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -576,14 +597,15 @@ mod tests {
         match heard? {
             Heard::Told(event) => told(Some(event)),
             Heard::Moved => Some(Told::Moved),
-            Heard::Dropped(event, stamp) => {
-                let dropped = told(Some(event));
-                assert!(
-                    matches!(dropped, Some(Told::Dropped { stamp: told, .. }) if told == stamp),
-                    "a drop carries its own stamp"
-                );
-                dropped
-            }
+            Heard::Dropped {
+                from,
+                position,
+                stamp,
+            } => Some(Told::Dropped {
+                from,
+                position,
+                stamp,
+            }),
         }
     }
 
