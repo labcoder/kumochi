@@ -71,8 +71,7 @@ small line inside the reply, at the point where it happened. While a tool runs, 
 what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an
 error". Select it, or press Enter or Space on it, to see the notes Kumo wrote while fixing a
 problem and each call with how it ended. Those notes are never spoken. If an answer stops or
-breaks off while Kumo is working, the line opens by itself so you can see how far it got. Sending
-and stopping from NativeShell aren't available yet.
+breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
