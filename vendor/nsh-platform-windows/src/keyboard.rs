@@ -2109,4 +2109,17 @@ mod tests {
         );
         assert!(!activate(&surface, &key(0x0D)), "nothing is left to press");
     }
+
+    #[test]
+    fn a_modal_gives_the_focus_back_to_the_link_it_took_it_from() {
+        let surface = surface();
+        let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
+        let link = |s: &Surface| focused_link(s, ROOT_ID).map(|(v, l)| (v.id(), l.node));
+        assert!(focus_link(&surface, &text, 10));
+        let dialog = modal(&surface, 6);
+        crate::navigation::present(&surface, &dialog);
+        assert_eq!(link(&surface), None);
+        crate::navigation::dismiss(&surface, &dialog);
+        assert_eq!(link(&surface), Some((3, 10)));
+    }
 }

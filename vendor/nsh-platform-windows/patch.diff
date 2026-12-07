@@ -237,7 +237,7 @@ index 86d04d4..3c4a3ca 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/access/uia.rs b/src/access/uia.rs
-index 285629d..d02dc02 100644
+index 285629d..fad1b48 100644
 --- a/src/access/uia.rs
 +++ b/src/access/uia.rs
 @@ -16,9 +16,12 @@
@@ -255,28 +255,27 @@ index 285629d..d02dc02 100644
  use windows::{
      Win32::{
          Foundation::{HWND, LPARAM, LRESULT, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM},
-@@ -210,6 +213,42 @@ fn runtime_id(id: NodeId) -> [i32; 2] {
+@@ -210,6 +213,41 @@ fn runtime_id(id: NodeId) -> [i32; 2] {
      [UiaAppendRuntimeId as i32, id as i32]
  }
  
 +/// Node `id`'s runtime id, as the array UIA takes over.
 +fn runtime_array(id: NodeId) -> Result<*mut SAFEARRAY> {
 +    let id = runtime_id(id);
-+    // SAFETY: a new array of two VT_I4 elements, filled in place and
-+    // handed over to the caller.
-+    unsafe {
-+        let array = SafeArrayCreateVector(VT_I4, 0, id.len() as u32);
-+        if array.is_null() {
-+            return Err(Error::from_hresult(
-+                windows::Win32::Foundation::E_OUTOFMEMORY,
-+            ));
-+        }
-+        for (i, v) in id.iter().enumerate() {
-+            let index = i as i32;
-+            SafeArrayPutElement(array, &index, (v as *const i32).cast())?;
-+        }
-+        Ok(array)
++    // SAFETY: a new array of two VT_I4 elements, handed over to the caller.
++    let array = unsafe { SafeArrayCreateVector(VT_I4, 0, id.len() as u32) };
++    if array.is_null() {
++        return Err(Error::from_hresult(
++            windows::Win32::Foundation::E_OUTOFMEMORY,
++        ));
 +    }
++    for (i, v) in id.iter().enumerate() {
++        let index = i as i32;
++        // SAFETY: `array` is the live VT_I4 vector above, `index` is within
++        // its length and `v` points at an i32.
++        unsafe { SafeArrayPutElement(array, &index, (v as *const i32).cast())? };
++    }
++    Ok(array)
 +}
 +
 +/// `area` (root points of the window showing `t`'s view) in screen pixels.
@@ -298,7 +297,7 @@ index 285629d..d02dc02 100644
  // --- Geometry --------------------------------------------------------------
  
  /// Where `child` goes in `parent`'s coordinates.
-@@ -490,6 +529,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
+@@ -490,6 +528,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
      };
  }
  
@@ -317,7 +316,7 @@ index 285629d..d02dc02 100644
  /// The focus moved to `view`.
  pub(super) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
      let p = simple(surface.key(), Some(view));
-@@ -629,6 +680,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+@@ -629,6 +679,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
          let (px, py) = (p.x as f32 / scale, p.y as f32 / scale);
          let found =
              hit(&root, &Mat4::new(), px, py).and_then(|v| super::exposed(&v).ok().flatten());
@@ -329,7 +328,7 @@ index 285629d..d02dc02 100644
          Ok(match found {
              Some(v) => element(self.key, &v),
              None => self.this(),
-@@ -638,6 +694,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+@@ -638,6 +693,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
      fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
          let (surface, _, _) = self.window()?;
          // Each window keeps its own keyboard focus; a field's is shared.
@@ -341,7 +340,7 @@ index 285629d..d02dc02 100644
          let focused =
              crate::keyboard::focused_in(&surface, self.window).or_else(|| super::focused(&surface));
          match focused.filter(|v| window_of(&surface, v) == self.window) {
-@@ -829,9 +890,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
+@@ -829,9 +889,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                  control.focusable() || view.state().events.contains(nsh_core::EventKind::Press),
              ),
              UIA_HasKeyboardFocusPropertyId => {
@@ -358,7 +357,7 @@ index 285629d..d02dc02 100644
              }
              UIA_IsOffscreenPropertyId => {
                  Var::bool(!placement(view).is_some_and(|(_, shown)| shown))
-@@ -903,67 +969,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
+@@ -903,67 +968,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
                      .into(),
                  });
              }
@@ -436,7 +435,7 @@ index 285629d..d02dc02 100644
          })
      }
  
-@@ -1292,6 +1326,227 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
+@@ -1292,6 +1325,235 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
      }
  }
  
@@ -572,7 +571,9 @@ index 285629d..d02dc02 100644
 +        let var = match property {
 +            UIA_ControlTypePropertyId => Var::i32(UIA_HyperlinkControlTypeId.0),
 +            UIA_NamePropertyId => Var::opt_str(super::link_name(&text, &link).as_deref()),
-+            UIA_IsEnabledPropertyId => Var::bool(true),
++            UIA_IsEnabledPropertyId => {
++                Var::bool(!t.view.state().props.accessibility.state.disabled)
++            }
 +            UIA_IsKeyboardFocusablePropertyId => Var::bool(link.focus_stop),
 +            UIA_HasKeyboardFocusPropertyId => Var::bool(
 +                crate::keyboard::focused_link(&t.surface, window)
@@ -633,8 +634,11 @@ index 285629d..d02dc02 100644
 +
 +    fn SetFocus(&self) -> Result<()> {
 +        let (t, _, _) = self.target()?;
-+        crate::keyboard::focus_link(&t.surface, &t.view, self.node);
-+        Ok(())
++        if crate::keyboard::focus_link(&t.surface, &t.view, self.node) {
++            Ok(())
++        } else {
++            Err(not_supported())
++        }
 +    }
 +
 +    fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
@@ -650,6 +654,9 @@ index 285629d..d02dc02 100644
 +impl IInvokeProvider_Impl for Link_Impl {
 +    fn Invoke(&self) -> Result<()> {
 +        let (t, _, _) = self.target()?;
++        if t.view.state().props.accessibility.state.disabled {
++            return Err(not_enabled());
++        }
 +        t.surface.event(
 +            self.node,
 +            nsh_core::EventKind::Press,
@@ -1068,7 +1075,7 @@ index dfc1101..abbf469 100644
          return false;
      }
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index c61205e..96e4775 100644
+index c61205e..dda95de 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -46,7 +46,7 @@
@@ -1350,7 +1357,7 @@ index c61205e..96e4775 100644
      }
      true
  }
-@@ -1838,4 +1970,143 @@ mod tests {
+@@ -1838,4 +1970,156 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -1493,6 +1500,19 @@ index c61205e..96e4775 100644
 +        );
 +        assert!(!activate(&surface, &key(0x0D)), "nothing is left to press");
 +    }
++
++    #[test]
++    fn a_modal_gives_the_focus_back_to_the_link_it_took_it_from() {
++        let surface = surface();
++        let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
++        let link = |s: &Surface| focused_link(s, ROOT_ID).map(|(v, l)| (v.id(), l.node));
++        assert!(focus_link(&surface, &text, 10));
++        let dialog = modal(&surface, 6);
++        crate::navigation::present(&surface, &dialog);
++        assert_eq!(link(&surface), None);
++        crate::navigation::dismiss(&surface, &dialog);
++        assert_eq!(link(&surface), Some((3, 10)));
++    }
  }
 diff --git a/src/mount.rs b/src/mount.rs
 index 3760ef4a43aa..eca99126fe0b 100644
@@ -1528,7 +1548,7 @@ index 3760ef4a43aa..eca99126fe0b 100644
                  if old.cursor != style.cursor {
                      crate::input::cursor_changed(surface);
 diff --git a/src/navigation.rs b/src/navigation.rs
-index 83894a84dbec..c8185bd803ad 100644
+index 83894a8..366a2b8 100644
 --- a/src/navigation.rs
 +++ b/src/navigation.rs
 @@ -1,3 +1,4 @@
@@ -1536,7 +1556,7 @@ index 83894a84dbec..c8185bd803ad 100644
  //! Navigation stacks, screens, modals.
  //!
  //! A stack's screens are its child views; only the top one shows (and the
-@@ -168,6 +169,7 @@
+@@ -168,6 +169,7 @@ fn set_concealed(surface: &Surface, view: &NshView, concealed: bool) {
          return;
      }
      if concealed {
@@ -1544,7 +1564,38 @@ index 83894a84dbec..c8185bd803ad 100644
          drop_focus(surface, view);
      }
      view.state_mut().concealed = concealed;
-@@ -1581,6 +1583,9 @@
+@@ -456,6 +458,9 @@ struct ModalNav {
+     /// presented: it gets it back when the modal closes, if it is still a
+     /// shown, enabled stop of that window.
+     restore_focus: Option<NshView>,
++    /// The link of `restore_focus`'s text that had the focus: it gets it
++    /// back instead, while it is still one of the view's link stops.
++    restore_link: Option<NodeId>,
+     /// The root view of the window of the app's own it is presented in
+     /// (`ModalConfig::window`); `None`: the main window's.
+     host: Option<NshView>,
+@@ -1172,6 +1177,7 @@ impl Nav {
+         let Some(view) = m.view.take() else { return };
+         let restore = m.restore.take();
+         let restore_focus = m.restore_focus.take();
++        let restore_link = m.restore_link.take();
+         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
+         let own = modal_motion(m.config.animation, reduce_motion(surface));
+         let shader = self.shader(surface, id);
+@@ -1207,11 +1213,10 @@ impl Nav {
+         if !restored
+             && let Some(focus) = restore_focus
+             && focus.attached()
+-            && crate::keyboard::is_stop(&focus)
+             && crate::text_input::focused(surface).is_none()
+             && is_ancestor(&self.focus_scope(surface), &focus)
+         {
+-            crate::keyboard::focus_control(surface, &focus);
++            restore_custom_focus(surface, &focus, restore_link);
+         }
+         match image {
+             Some(picture) => {
+@@ -1581,6 +1586,9 @@ pub(crate) fn device_lost(surface: &Rc<Surface>) {
  
  /// `NavShader`: how page or dialog `id` comes and goes through a shader.
  pub(crate) fn nav_shader(surface: &Rc<Surface>, id: NodeId, shader: Option<nsh_core::NavShader>) {
@@ -1554,6 +1605,59 @@ index 83894a84dbec..c8185bd803ad 100644
      let mut nav = surface.nav.borrow_mut();
      // A new page or dialog may take a deleted one's id: its shader stays.
      nav.deleted.retain(|&d| d != id);
+@@ -1624,9 +1632,11 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
+     // window keeps its own focus throughout.
+     let window = m.config.window;
+     let focus = crate::keyboard::focused_in(surface, window);
++    let link = crate::keyboard::focused_link(surface, window).map(|(_, link)| link.node);
+     crate::keyboard::blur_window(surface, window);
+     m.restore = field;
+     m.restore_focus = focus;
++    m.restore_link = link;
+     m.view = Some(view.clone());
+     m.closed = false;
+     m.reported = Reported::default();
+@@ -1692,10 +1702,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+     let id = view.id();
+     nav.order.retain(|&m| m != id);
+     nav.presenting.retain(|&m| m != id);
+-    let (restore, restore_focus) = nav
+-        .modals
+-        .remove(&id)
+-        .map_or((None, None), |m| (m.restore, m.restore_focus));
++    let (restore, restore_focus, restore_link) =
++        nav.modals.remove(&id).map_or((None, None, None), |m| {
++            (m.restore, m.restore_focus, m.restore_link)
++        });
+     drop(nav);
+     view.unparent();
+     set_fade(view, 1.0);
+@@ -1710,10 +1720,23 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
+     // back when the modal leaves for its own window.
+     if let Some(focus) = restore_focus
+         && focus.attached()
+-        && crate::keyboard::is_stop(&focus)
+         && crate::text_input::focused(surface).is_none()
+     {
+-        crate::keyboard::focus_control(surface, &focus);
++        restore_custom_focus(surface, &focus, restore_link);
++    }
++}
++
++/// A closing modal gives the keyboard focus back to custom view `focus`,
++/// or to its text's link `link`, while it is still a stop.
++fn restore_custom_focus(surface: &Rc<Surface>, focus: &NshView, link: Option<NodeId>) {
++    match link {
++        Some(node) => {
++            crate::keyboard::focus_link(surface, focus, node);
++        }
++        None if crate::keyboard::is_stop(focus) => {
++            crate::keyboard::focus_control(surface, focus);
++        }
++        None => {}
+     }
+ }
+ 
 diff --git a/src/render.rs b/src/render.rs
 index a38f04b..39051f6 100644
 --- a/src/render.rs

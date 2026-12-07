@@ -216,21 +216,20 @@ fn runtime_id(id: NodeId) -> [i32; 2] {
 /// Node `id`'s runtime id, as the array UIA takes over.
 fn runtime_array(id: NodeId) -> Result<*mut SAFEARRAY> {
     let id = runtime_id(id);
-    // SAFETY: a new array of two VT_I4 elements, filled in place and
-    // handed over to the caller.
-    unsafe {
-        let array = SafeArrayCreateVector(VT_I4, 0, id.len() as u32);
-        if array.is_null() {
-            return Err(Error::from_hresult(
-                windows::Win32::Foundation::E_OUTOFMEMORY,
-            ));
-        }
-        for (i, v) in id.iter().enumerate() {
-            let index = i as i32;
-            SafeArrayPutElement(array, &index, (v as *const i32).cast())?;
-        }
-        Ok(array)
+    // SAFETY: a new array of two VT_I4 elements, handed over to the caller.
+    let array = unsafe { SafeArrayCreateVector(VT_I4, 0, id.len() as u32) };
+    if array.is_null() {
+        return Err(Error::from_hresult(
+            windows::Win32::Foundation::E_OUTOFMEMORY,
+        ));
     }
+    for (i, v) in id.iter().enumerate() {
+        let index = i as i32;
+        // SAFETY: `array` is the live VT_I4 vector above, `index` is within
+        // its length and `v` points at an i32.
+        unsafe { SafeArrayPutElement(array, &index, (v as *const i32).cast())? };
+    }
+    Ok(array)
 }
 
 /// `area` (root points of the window showing `t`'s view) in screen pixels.
@@ -1458,7 +1457,9 @@ impl IRawElementProviderSimple_Impl for Link_Impl {
         let var = match property {
             UIA_ControlTypePropertyId => Var::i32(UIA_HyperlinkControlTypeId.0),
             UIA_NamePropertyId => Var::opt_str(super::link_name(&text, &link).as_deref()),
-            UIA_IsEnabledPropertyId => Var::bool(true),
+            UIA_IsEnabledPropertyId => {
+                Var::bool(!t.view.state().props.accessibility.state.disabled)
+            }
             UIA_IsKeyboardFocusablePropertyId => Var::bool(link.focus_stop),
             UIA_HasKeyboardFocusPropertyId => Var::bool(
                 crate::keyboard::focused_link(&t.surface, window)
@@ -1519,8 +1520,11 @@ impl IRawElementProviderFragment_Impl for Link_Impl {
 
     fn SetFocus(&self) -> Result<()> {
         let (t, _, _) = self.target()?;
-        crate::keyboard::focus_link(&t.surface, &t.view, self.node);
-        Ok(())
+        if crate::keyboard::focus_link(&t.surface, &t.view, self.node) {
+            Ok(())
+        } else {
+            Err(not_supported())
+        }
     }
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
@@ -1536,6 +1540,9 @@ impl IRawElementProviderFragment_Impl for Link_Impl {
 impl IInvokeProvider_Impl for Link_Impl {
     fn Invoke(&self) -> Result<()> {
         let (t, _, _) = self.target()?;
+        if t.view.state().props.accessibility.state.disabled {
+            return Err(not_enabled());
+        }
         t.surface.event(
             self.node,
             nsh_core::EventKind::Press,

@@ -355,7 +355,7 @@ fn untrusted_markdown_reaches_nothing_until_an_allowed_link_is_pressed() {
 }
 
 #[test]
-fn each_link_is_a_tab_stop_in_reading_order_that_shows_its_focus_and_opens_on_return() {
+fn each_link_is_a_tab_stop_that_shows_its_focus_and_opens_on_return() {
     let mut m = Mounted::new(
         "See [one](https://example.com/one), then [two](mailto:kumo@example.com) and [three](file:///C:/x.txt).",
     );

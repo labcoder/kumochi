@@ -995,8 +995,8 @@ presses a stop for Tab, after its text and in text order. The span gets the focu
 state, `Focus` and `Blur`), Return presses it through the same opener and scheme check as a click,
 and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
 element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
-into a primary chip, because a part's typed style has no focus state. When a modal closes, it
-gives the focus back to a view but not to a link.
+into a primary chip, because a part's typed style has no focus state. A modal that closes gives
+the focus back to the link it took it from.
 
 ### The message box
 
