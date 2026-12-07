@@ -55,7 +55,7 @@ fn other_process() -> HWND {
 
 #[test]
 fn kumochis_own_dialog_over_the_panel_is_not_a_departure() {
-    let (window, dialog) = (shown(), shown());
+    let (window, dialog, other) = (shown(), shown(), other_process());
     let _marker = panel_under(window.0);
     assert_eq!(
         location(window.0, dialog.0, None, Menu::Closed),
@@ -63,8 +63,8 @@ fn kumochis_own_dialog_over_the_panel_is_not_a_departure() {
         "the quit question or the pop-out in front keeps the panel"
     );
     assert_eq!(
-        location(window.0, other_process(), None, Menu::Closed),
-        Location::Elsewhere(other_process().0.addr()),
+        location(window.0, other, None, Menu::Closed),
+        Location::Elsewhere(other.0.addr()),
         "another app in front is a departure"
     );
 }
