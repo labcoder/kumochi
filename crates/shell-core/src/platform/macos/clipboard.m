@@ -1,13 +1,14 @@
 // The Accounts key row's pasteboard calls, one per function, each inside its own @try. An
-// Objective-C exception is caught here and never unwinds into Rust: the release profile's
+// Objective-C exception the guarded call raises is caught here and never unwinds into Rust: the
+// release profile's
 // panic = "abort" ends the process at the first Rust frame an unwind reaches, so objc2's catch,
 // whose closure is a Rust frame, can't contain it. This is the tree's one native shim.
 //
 // Memory: built with -fobjc-arc and -fobjc-arc-exceptions, so ARC also releases what a call held
 // when it threw. A pointer Rust passes in is borrowed for the call and never kept. An object
 // handed to Rust leaves at +1 through CFBridgingRetain, and only kumochi_kp_release gives that +1
-// back. Every out-parameter is set before the guarded call, so a throw leaves it empty. Each call
-// drains its own autorelease pool, because the caller is a worker thread.
+// back. Every out-parameter is cleared before the guarded call, and the caller reads none of them
+// after a throw. Each call drains its own autorelease pool, because the caller is a worker thread.
 
 #import <AppKit/AppKit.h>
 #include <stddef.h>
@@ -62,8 +63,9 @@ int kumochi_kp_items(void *board, size_t *count, void **item) {
             if (items == nil) {
                 return KP_NIL;
             }
-            *count = items.count;
-            if (items.count == 1) {
+            NSUInteger n = items.count;
+            *count = n;
+            if (n == 1) {
                 *item = (void *)CFBridgingRetain(items.firstObject);
             }
             return KP_OK;
@@ -83,9 +85,10 @@ int kumochi_kp_utf8(void *item, uint8_t *buf, size_t cap, size_t *len) {
             if (data == nil) {
                 return KP_NIL;
             }
-            *len = data.length;
-            if (data.length <= cap) {
-                [data getBytes:buf length:data.length];
+            NSUInteger length = data.length;
+            *len = length;
+            if (length <= cap) {
+                [data getBytes:buf length:length];
             }
             return KP_OK;
         } @catch (...) {

@@ -185,6 +185,10 @@ fn a_second_read_while_one_is_in_flight_is_unavailable_and_the_slot_frees_after(
         Err(ClipboardRefusal::Unavailable)
     );
     assert_eq!(fake.asked(), Vec::<&str>::new(), "nothing asked");
+    assert!(
+        slot.load(Ordering::Acquire),
+        "the holder's slot stays taken"
+    );
     slot.store(false, Ordering::Release);
     let (calls, held) = (Cell::new(0), Cell::new(true));
     let current = || {
@@ -266,7 +270,7 @@ fn text_type() -> &'static NSString {
 }
 
 #[test]
-fn an_objective_c_exception_in_each_call_is_caught_in_the_shim() {
+fn an_objective_c_exception_in_each_board_and_item_call_is_caught_in_the_shim() {
     let board = raising();
     assert_eq!(board.change_count(), Err(ClipboardRefusal::Unavailable));
     assert_eq!(board.sole_item().err(), Some(ClipboardRefusal::Unavailable));
@@ -284,7 +288,7 @@ fn the_shim_copies_text_only_into_a_buffer_it_fits() {
     let native = raising();
     let twelve = item(b"twelve bytes", text_type());
     let mut copy = [0; 16];
-    assert_eq!(native.utf8(&twelve, &mut copy[..4]), Ok(Some(12)));
+    assert_eq!(native.utf8(&twelve, &mut copy[..11]), Ok(Some(12)));
     assert_eq!(
         copy, [0; 16],
         "nothing copied past or into the short buffer"
