@@ -129,6 +129,10 @@ pub struct Row {
     pub status: Status,
     pub needs_you: bool,
     pub actions: Vec<Action>,
+    /// Lines under the title, in order.
+    pub notes: Vec<Text>,
+    /// Why a failed row failed, announced with its status.
+    pub notice: Option<Text>,
 }
 
 enum Intent {
@@ -306,12 +310,27 @@ impl Connections {
                 kind,
                 origin: Arc::clone(&self.origins[provider.index()]),
             })
-            .collect();
+            .collect::<Vec<_>>();
+            let mut notes = Vec::new();
+            let mut notice = None;
+            if provider == Provider::ClaudeKey {
+                notes.extend(KeyPaste::NOTES);
+                if actions
+                    .iter()
+                    .any(|action| action.kind == ActionKind::PasteKey)
+                {
+                    notes.push(Text::AnthropicReplaceNote);
+                }
+                notice = (status == Status::Failed)
+                    .then(|| self.key.notice().unwrap_or(self.key.status_text()));
+            }
             Row {
                 provider,
                 status,
                 needs_you,
                 actions,
+                notes,
+                notice,
             }
         })
     }

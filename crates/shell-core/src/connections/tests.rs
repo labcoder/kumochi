@@ -5,12 +5,14 @@ use kumochi_protocol::message::{
     KeyRejection, KeyRemovalFailure, KeyStageId, KeyStagePlan, SavedSignInFailure,
 };
 use kumochi_scene::text::Bounded;
+use zeroize::Zeroizing;
 
 use super::{
     AccountOp, AccountView, Action, ActionKind, ClaudeCodeView, Cleanup, ConnectionOp, Connections,
     ControlToBrain, ControlToShell, GitHubOp, GitHubView, Instant, KeyView, LinkEvent, PlanState,
-    Provider, RepoName, Status, UserCode,
+    Provider, RepoName, Status, Text, UserCode,
 };
+use crate::platform::clipboard::ClipboardRefusal;
 
 const CURRENT: u64 = 4;
 const VERSION: ClaudeVersion = ClaudeVersion {
@@ -1048,4 +1050,76 @@ fn a_paste_expires_at_its_deadline_and_its_late_write_sends_nothing() {
         "a replaced session's reply settles nothing"
     );
     assert_row(&model, late, provider, Status::Failed, &[ActionKind::Check]);
+}
+
+fn key_lines(model: &Connections, now: Instant) -> (Vec<Text>, Option<Text>) {
+    let row = &model.rows(now)[Provider::ClaudeKey.index()];
+    (row.notes.clone(), row.notice)
+}
+
+#[test]
+fn the_key_row_warns_before_a_paste_replaces_a_saved_key_and_names_each_failure() {
+    let now = Instant::now();
+    let notes = [
+        Text::AnthropicIntro,
+        Text::AnthropicDisclosure,
+        Text::AnthropicBilling,
+    ];
+    let mut warned = notes.to_vec();
+    warned.push(Text::AnthropicReplaceNote);
+
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_eq!(key_lines(&model, now), (notes.to_vec(), None), "no Paste");
+    let model = pasting(now, KeyView::Ready);
+    assert_eq!(key_lines(&model, now), (warned.clone(), None), "saved key");
+
+    let failures = [
+        (
+            Err(ClipboardRefusal::Invalid),
+            Text::AnthropicClipboardInvalid,
+        ),
+        (
+            Err(ClipboardRefusal::TooLong),
+            Text::AnthropicClipboardTooLong,
+        ),
+        (
+            Ok(Zeroizing::new(String::new())),
+            Text::AnthropicClipboardInvalid,
+        ),
+        (
+            Ok(Zeroizing::new("not a key".to_owned())),
+            Text::AnthropicFormat,
+        ),
+    ];
+    for (result, notice) in failures {
+        let mut model = pasting(now, KeyView::Ready);
+        let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
+        let read = model.paste(&paste, now).expect("the current Paste");
+        model.key_clipboard_read(read.attempt(), result, now, unexpected);
+        assert_eq!(key_lines(&model, now), (warned.clone(), Some(notice)));
+    }
+    let mut model = pasting(now, KeyView::Missing);
+    let paste = action(&model, now, Provider::ClaudeKey, ActionKind::PasteKey);
+    let read = model.paste(&paste, now).expect("the current Paste");
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), now, |_| false);
+    assert_eq!(
+        key_lines(&model, now),
+        (warned.clone(), Some(Text::AccountSendFailed))
+    );
+
+    for (view, notice) in [
+        (
+            KeyView::Rejected(KeyRejection::Refused),
+            Text::AnthropicRefused,
+        ),
+        (KeyView::Unconfirmed, Text::AnthropicUnconfirmed),
+    ] {
+        let model = pasting(now, view);
+        assert_eq!(key_lines(&model, now).1, Some(notice), "{view:?}");
+    }
 }
