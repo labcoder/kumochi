@@ -2,6 +2,8 @@
 //!
 //! The native store, reached only through `platform::credential::admitted_store`; only a
 //! `first-light` Dev brain opens it, after checking every name earlier builds wrote is absent.
+//! `MacCredentialStore::staging` is its dormant paste stage instead: the instance group through
+//! storage's selector, read and delete only.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -235,9 +237,6 @@ impl CredentialStore for MacCredentialStore {
     }
 
     fn set(&self, target: &str, secret: &SecretBytes) -> Result<(), CredentialStoreError> {
-        if let Items::Stage(_) = self.items {
-            return Err(CredentialStoreError::Unsupported);
-        }
         validate(target)?;
         let bytes = secret.expose();
         if bytes.len() > MAX_BLOB {

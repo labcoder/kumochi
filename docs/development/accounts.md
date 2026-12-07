@@ -928,7 +928,9 @@ On macOS, `platform::macos::credential::MacCredentialStore` is the native store,
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
 not-found reads can never pass for an empty store. macOS still refuses every brain mode, so no product
-path opens it yet. It uses the data protection keychain, never the
+path opens it yet. The rest of this paragraph describes that private store; its dormant paste stage,
+`MacCredentialStore::staging`, reaches the instance group through storage's selector with UI set to
+Fail, and only reads and deletes (see the paste stage above). It uses the data protection keychain, never the
 file-based login keychain: one generic password per exact target, as the account under
 `CREDENTIAL_SERVICE`, not synchronizable, readable only while unlocked on this device. Every query
 pins one access group, the `com.apple.application-identifier` the process claims;

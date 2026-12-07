@@ -142,8 +142,8 @@ fn deleting_a_staged_chunk_succeeds_once_it_is_gone() {
         Err(CredentialStoreError::Delete(-25_300))
     ));
     assert!(matches!(
-        delete_refusal(ItemError::Failed(-34_018)),
-        Err(CredentialStoreError::Delete(-34_018))
+        delete_refusal(ItemError::Failed(-25_299)),
+        Err(CredentialStoreError::Delete(-25_299))
     ));
 }
 
@@ -157,6 +157,10 @@ fn the_stage_writes_nothing() {
     ));
     assert!(matches!(
         store.set_owned(&name(), &secret, None),
+        Err(CredentialStoreError::Unsupported)
+    ));
+    assert!(matches!(
+        store.query(&name(), &[]),
         Err(CredentialStoreError::Unsupported)
     ));
     assert!(asked(&script).is_empty(), "no stage call");
