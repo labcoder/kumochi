@@ -78,6 +78,14 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
         text: "after the erase".into(),
     };
     assert!(!link.handle.send_data(&session, turn));
+    let (_, mut history) = crate::threads::Threads::bounded_pair();
+    history.connected();
+    history.show_for(Some(ThreadId(1)));
+    assert_eq!(
+        link.handle.try_send_pages(&session, &mut history),
+        super::PageSend::Refused
+    );
+    assert!(!history.owns_request(1));
     assert!(!link.handle.send_control(&session, ControlToBrain::Pong));
     assert!(!link.handle.send_deletes(&session));
 

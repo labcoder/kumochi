@@ -40,7 +40,7 @@ fn drawing_group(event: &PageEvent) -> Option<(RunId, SceneId)> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HistoryEdge {
     Older,
     Inside,
@@ -1005,6 +1005,15 @@ impl Threads {
             requests.push(request);
         }
         requests
+    }
+
+    /// Admits only the conversation page; the main chat displays no task list or issue cards.
+    pub(crate) fn main_history_request(&mut self) -> Option<DataToBrain> {
+        if self.connected && self.shown {
+            self.request_event_page()
+        } else {
+            None
+        }
     }
 
     fn request_event_page(&mut self) -> Option<DataToBrain> {

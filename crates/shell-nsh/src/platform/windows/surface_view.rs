@@ -1,24 +1,27 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
+use async_channel::Sender;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, SettingsTarget};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, ParentElement, Signal, Styled, View,
-    element_ref, on_key, px, signal, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, ParentElement, Signal, Styled, View, cleanup,
+    computed, effect, element_ref, on_key, px, signal, view, when,
 };
 
 use super::typing_view;
+use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
-use crate::platform::shell::{SettingsPress, connections};
+use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
     navigation: Signal<Navigation>,
     pub(super) draft: Signal<String>,
     writer: Signal<Writer>,
+    pub(super) chat: Option<Conversation>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -28,11 +31,21 @@ struct Writer {
 }
 
 impl ViewState {
+    #[cfg(test)]
     pub(super) fn new() -> Self {
+        Self::make(None)
+    }
+
+    pub(super) fn with_chat(chat: Conversation) -> Self {
+        Self::make(Some(chat))
+    }
+
+    fn make(chat: Option<Conversation>) -> Self {
         Self {
             navigation: signal(Navigation::default()),
             draft: signal(String::new()),
             writer: signal(Writer::default()),
+            chat,
         }
     }
 
@@ -49,6 +62,10 @@ impl ViewState {
             edited: false,
         });
         stamp
+    }
+
+    pub(super) fn owns(self, stamp: u64) -> bool {
+        self.writer.with(|writer| writer.stamp == stamp)
     }
 
     pub(super) fn edit(self, stamp: u64, text: &str) {
@@ -135,6 +152,75 @@ pub(super) struct Mount {
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
     pub(super) window: Option<WindowRef>,
+    pub(super) chat: Option<ChatMount>,
+}
+
+pub(super) struct ChatMount {
+    conversation: Conversation,
+    visit: Signal<Option<chat::Visit>>,
+    natives: Sender<NativeEvent>,
+}
+
+impl ChatMount {
+    fn content(self, header: Header) -> impl IntoElement {
+        let Self {
+            conversation,
+            visit,
+            natives,
+        } = self;
+        let active = move || {
+            header.admitted.get()
+                && header.navigation.get().tab() == Tab::Chat
+                && visit.with(Option::is_some)
+        };
+        view()
+            .size_full()
+            .style_with(move |s| if active() { s } else { s.hidden() })
+            .accessibility_elements_hidden(move || !active())
+            .child(chat_view::content(
+                conversation,
+                active,
+                visit,
+                move |visit, input| {
+                    drop(natives.try_send(NativeEvent::Chat(visit, input)));
+                },
+            ))
+    }
+}
+
+impl Header {
+    pub(super) fn chat_mount(
+        self,
+        conversation: Conversation,
+        host: impl Fn() -> Option<chat::Host> + 'static,
+        natives: Sender<NativeEvent>,
+    ) -> ChatMount {
+        let visit = signal(None::<chat::Visit>);
+        let send = natives.clone();
+        let host = computed(move || {
+            if self.admitted.get() && self.navigation.get().tab() == Tab::Chat {
+                host()
+            } else {
+                None
+            }
+        });
+        effect(move || {
+            let next = host.get().map(chat::Visit::new);
+            if let Some(entered) = &next {
+                drop(send.try_send(NativeEvent::Chat(entered.clone(), chat::Input::Enter)));
+                let (visit, natives) = (entered.clone(), send.clone());
+                cleanup(move || {
+                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Leave)));
+                });
+            }
+            visit.set(next);
+        });
+        ChatMount {
+            conversation,
+            visit,
+            natives,
+        }
+    }
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -209,6 +295,7 @@ impl Mount {
             mood,
             settings,
             window,
+            chat,
         } = self;
         let Header {
             navigation,
@@ -232,7 +319,7 @@ impl Mount {
         } else {
             HostKind::Panel
         };
-        let wide = nsh_core::element::computed(move || {
+        let wide = computed(move || {
             window
                 .as_ref()
                 .and_then(WindowRef::state)
@@ -290,6 +377,7 @@ impl Mount {
                         field,
                         (state.draft, admitted),
                         move || wide.get(),
+                        chat.map(|mount| mount.content(header)),
                         edited,
                         focused,
                         dismiss,
@@ -312,9 +400,11 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
 #[cfg(test)]
 mod tests {
     use kumochi_shell_core::presence::navigation::Section;
-    use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, size};
+    use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
+    use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, create_root, size};
     use nsh_core::{Core, EventKind, EventPayload, MountItem};
     use nsh_platform_windows::DWriteTextEngine;
+    use std::time::Instant;
 
     use super::*;
 
@@ -342,6 +432,81 @@ mod tests {
         assert_eq!(panel.section(), Section::Connections);
     }
 
+    #[test]
+    fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (natives, reports) = async_channel::unbounded();
+        let [Some(Effect::ShowWindow { generation, .. }), ..] =
+            Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Chat))
+        else {
+            panic!("the window was asked");
+        };
+        let conversation = Conversation::new(chat::Chat::default());
+        let state = ViewState::with_chat(conversation);
+        let [panel, window] = [(); 2].map(|()| Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(false),
+            targets: None,
+        });
+        let panel_stamp = state.claim();
+        let window_stamp = signal(None::<u64>);
+        let a = panel.chat_mount(
+            conversation,
+            move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
+            natives.clone(),
+        );
+        let (root, b) = create_root(|| {
+            window.chat_mount(
+                conversation,
+                move || {
+                    window_stamp
+                        .with(|stamp| stamp.is_some_and(|stamp| state.owns(stamp)))
+                        .then_some(chat::Host::Window(generation))
+                },
+                natives,
+            )
+        });
+        assert!(reports.is_empty());
+        panel.admitted.set(true);
+        let Ok(NativeEvent::Chat(old, chat::Input::Enter)) = reports.try_recv() else {
+            panic!("the admitted panel entered Chat");
+        };
+        assert_eq!(old.host(), chat::Host::Panel(1));
+        assert!(a.visit.with(|visit| visit.as_ref() == Some(&old)));
+
+        window_stamp.set(Some(state.claim()));
+        window.admitted.set(true);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == old
+        ));
+        let Ok(NativeEvent::Chat(current, chat::Input::Enter)) = reports.try_recv() else {
+            panic!("the admitted window entered Chat");
+        };
+        assert_eq!(current.host(), chat::Host::Window(generation));
+        assert!(a.visit.with(Option::is_none));
+        assert!(b.visit.with(|visit| visit.as_ref() == Some(&current)));
+
+        window.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
+        ));
+        window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
+        let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
+            panic!("returning to Chat created a new visit");
+        };
+        assert_eq!(reopened.host(), current.host());
+        assert!(reopened != current);
+        root.dispose();
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == reopened
+        ));
+        assert!(reports.is_empty());
+    }
+
     struct TwoMounts;
 
     impl Component for TwoMounts {
@@ -355,6 +520,7 @@ mod tests {
                     element_ref(),
                     (state.draft, signal(true)),
                     || false,
+                    (),
                     move |text| state.edit(0, text),
                     || {},
                     || {},

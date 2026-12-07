@@ -9,12 +9,12 @@ If a different task is still working, typing or holding to talk here won't stop 
 automatically. The typing panel tells you another task is working and keeps your draft.
 Wait for the task to finish, or stop it explicitly and send again.
 
-The panel shows the focused conversation below the input, including live answers. **Tasks…**
-opens the separate browser without changing where your next message goes. A task header
-offers **Back to Kumo**. Tab or click into the message region to use Page Up and Page Down;
-scrolling to its top or choosing **Older messages** loads earlier messages. A read failure keeps
-the messages and offers Retry.
-Long streamed answers show a trailing preview with a cut notice. After a successful turn,
+In the default shell, the panel shows the focused conversation below the input, including live
+answers. **Tasks…** opens the separate browser without changing where your next message goes.
+A task header offers **Back to Kumo**. Tab or click into the message region to use Page Up and
+Page Down; scrolling to its top or choosing **Older messages** loads earlier messages. A read
+failure keeps the messages and offers Retry.
+There, long streamed answers show a trailing preview with a cut notice. After a successful turn,
 a fresh history read replaces it with the separate stored answer sections. A failed or
 stopped turn keeps its preview until another answer replaces it or the connection changes.
 
@@ -46,3 +46,14 @@ Account and settings errors use their own recovery instead of resending a messag
 **Manage usage** opens ChatGPT's public usage page. **Dismiss** hides the notice. A matching
 renewal warning appears once per incident, even if its account and failed-message reports
 arrive separately.
+
+## NativeShell
+
+In the NativeShell preview, the conversation sits above the message box, in the typing panel
+and in the window that **Open as window** opens. Both show the same history, and a reply appears
+as it streams. Shift+Tab from the message box moves into the conversation. Up and Down move
+between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
+the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
+text. Moving between the panel and the window, or closing and reopening them, keeps your place.
+If messages can't load, **Try again** reads them again; it never resends a message. Sending
+and stopping from NativeShell aren't available yet.

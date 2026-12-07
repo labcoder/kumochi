@@ -112,6 +112,25 @@ texts! {
     ChatFixtureEngine => "chat-fixture-engine",
     ChatLoading => "chat-loading",
     ChatHistoryFailed => "chat-history-failed",
+    ChatLoadingOlder => "chat-loading-older",
+    ChatLoadingNewer => "chat-loading-newer",
+    ChatPageFailed => "chat-page-failed",
+    ChatOlderFailed => "chat-older-failed",
+    ChatNewerFailed => "chat-newer-failed",
+    ChatTryAgain => "chat-try-again",
+    ChatUnavailable => "chat-unavailable",
+    ChatLatest => "chat-latest",
+    ChatAnsweringLatest => "chat-answering-latest",
+    ChatConversation => "chat-conversation",
+    ChatToday => "chat-today",
+    ChatYesterday => "chat-yesterday",
+    ChatNotSent => "chat-not-sent",
+    ChatNotDelivered => "chat-not-delivered",
+    ChatUnknownDelivery => "chat-unknown-delivery",
+    ChatBrokeOff => "chat-broke-off",
+    ChatStopped => "chat-stopped",
+    ChatIssue => "chat-issue",
+    ChatScreen => "chat-screen",
     TurnBusy => "turn-busy",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
@@ -780,6 +799,13 @@ impl Strings {
         self.format(Text::ThreadAssistant.id(), Some(&args))
     }
 
+    pub fn chat_message(&self, speaker: &str, body: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("speaker", speaker);
+        args.set("body", body);
+        self.format("chat-message", Some(&args))
+    }
+
     /// A model row whose name another connection's model shares, with its connection's name.
     pub fn model_on(&self, model: &str, connection: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1393,6 +1419,14 @@ mod tests {
         let title = "Fix {layout} — 窓";
         let shown = Strings::english().issue_title(title);
         assert_eq!(shown.matches(title).count(), 1, "{shown:?}");
+    }
+
+    #[test]
+    fn chat_accessible_name_keeps_the_message_literal() {
+        assert_eq!(
+            Strings::english().chat_message("Mochi", "Hello, { $speaker }.\n**窓**"),
+            "Mochi: Hello, { $speaker }.\n**窓**"
+        );
     }
 
     #[test]
