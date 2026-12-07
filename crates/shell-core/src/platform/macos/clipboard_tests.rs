@@ -82,7 +82,7 @@ fn later() -> Instant {
 }
 
 #[test]
-fn the_one_items_text_is_read_after_three_unchanged_counts() {
+fn the_one_items_text_is_read_while_the_owner_is_unchanged() {
     let fake = Fake::holding(KEY.as_bytes());
     assert_eq!(read_fake(&fake).expect("the key").as_str(), KEY);
 }
@@ -360,9 +360,6 @@ impl<B: Board> Board for &B {
         (**self).utf8(item, into)
     }
 }
-
-const NATIVE: &str = "needs a logged-in macOS session's pasteboard server; private boards only: \
-    cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1";
 
 #[test]
 #[ignore = "needs a logged-in macOS session's pasteboard server; private boards only: cargo test -p kumochi-shell-core --lib platform::macos::clipboard::tests::native_ -- --ignored --test-threads=1"]
