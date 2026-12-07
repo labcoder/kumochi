@@ -18,6 +18,7 @@ use nsh_core::element::{
     AnyElement, IntoElement, Owner, element_ref, global, px, run_on_main_thread, spawn, timer_until,
 };
 
+use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::shell::before;
 use crate::platform::shortcut::{self, Section};
 use crate::platform::{Keys as _, Os};
@@ -104,7 +105,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     capabilities.clipboard = true;
     // Answers' links: the schemes Chat's opener checks first.
     let mut links = OpenUrlGrant::default();
-    links.schemes = crate::platform::chat_view::LINK_SCHEMES.map(String::from).to_vec();
+    links.schemes = LINK_SCHEMES.map(String::from).to_vec();
     capabilities.open_url = Some(links);
     capabilities.windows = Some(windows);
     capabilities
