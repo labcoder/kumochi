@@ -41,7 +41,7 @@ impl Drop for Watch {
 
 /// Why a system that has the brush isn't watched; the dock stays Solid.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Unwatched {
+pub(crate) enum Unwatched {
     #[error("can't read the transparency setting; the dock stays Solid")]
     Read,
     #[error("can't follow the transparency setting; the dock stays Solid")]

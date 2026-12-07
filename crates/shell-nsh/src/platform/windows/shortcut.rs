@@ -16,6 +16,7 @@ use kumochi_shell_core::{
         binding::{Action, Listener, Route, Target},
         capture::Capture,
     },
+    link::LinkHandle,
     platform::{keys::dispatch::Keys, presence::focus},
 };
 use nsh_core::{NodeId, element::run_on_main_thread};
@@ -71,6 +72,18 @@ pub(super) fn wire(tell: Sender<NativeEvent>) {
 }
 
 impl crate::platform::Keys for super::Windows {
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
+        super::keys::watch(link, route);
+    }
+
+    fn wire(route: Sender<NativeEvent>) {
+        wire(route);
+    }
+
+    fn route(to: Route) {
+        request(to);
+    }
+
     fn press(
         opening: u64,
         node: Option<NodeId>,

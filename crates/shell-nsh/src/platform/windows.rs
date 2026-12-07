@@ -74,9 +74,10 @@ use kumochi_shell_core::logging;
 use kumochi_shell_core::platform::presence::CleanupFailure;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::{Report, Role};
-use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
+use nsh_core::NodeId;
 use nsh_core::desktop::{QuitMode, WindowKind};
 use nsh_core::element::desktop::{
     WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
@@ -93,10 +94,14 @@ use super::app::{
 };
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
+use super::shell::tray::Ticket;
+use super::shell::voice_settings::Work;
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
+use super::shell::{Announcement, Presentation, WatchAsk};
 use super::shortcut::Section as ShortcutSection;
+use super::{Aids as _, Dock, Keys, Log as _, Os, Surfaces, Watch as _};
 use super::{clipboard, panel, popout, surface_view};
 use crate::launch::{Launch, LaunchError};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
@@ -203,7 +208,7 @@ impl Component for EmptyApp {
         let poster = natives.clone();
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
-        let speech = announce::start(link.clone(), root);
+        let speech = Os::announce_start(link.clone(), root);
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -254,34 +259,32 @@ impl Component for EmptyApp {
                     settings.connections.set(next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
-                Next::Microphone(work) => voice_devices::work(&poster, work),
+                Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {
-                    shortcut::request(next.route);
+                    Os::route(next.route);
                     shortcut.set(next);
                 }
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
-                Next::Announce(said) => announce::post(&speech, said),
+                Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),
                 Next::PeekCopy(lines) => copy.set(lines),
-                Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
+                Next::Present(want) => drop(run_on_main_thread(move || Os::present(want))),
                 Next::SettleBar(id) => {
-                    drop(run_on_main_thread(move || {
-                        dock::preview(dock::Preview::Settle(id));
-                    }));
+                    drop(run_on_main_thread(move || Os::settle(id)));
                 }
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
                 Next::Tray(shell::tray::Ask::Menu(ticket, at)) => {
-                    tray::ask_menu(ticket, at, root, &poster);
+                    Os::tray_menu(ticket, at, root, &poster);
                 }
                 Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();
-                    drop(run_on_main_thread(move || watch::run(ask, &route)));
+                    drop(run_on_main_thread(move || Os::screen_run(ask, &route)));
                 }
                 Next::Wake(at) => wake(at, &poster, root),
                 Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
@@ -467,7 +470,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
-    let (reports, cleanups) = async_channel::unbounded();
+    let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);
     // The link pump can have exited by the time its final retire drops the proxy.
     spawn(record_cleanups(cleanups, done, |failure| async move {
@@ -475,28 +478,28 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
     }));
     // Queued before the pump's first bind or placement makes the dock and its keys.
     let started = run_on_main_thread(move || {
-        binding::watch(route.clone());
-        shortcut::wire(route.clone());
-        dock::watch_cleanup(reports);
-        let backdrop = backdrop::start(route.clone());
-        fullscreen::start();
+        <Os as Surfaces>::watch(route.clone());
+        Os::wire(route.clone());
+        Os::watch_cleanup(reports);
+        let backdrop = Os::backdrop_start(route.clone());
+        Os::fullscreen_start();
         if let Some(link) = link {
-            keys::watch(link, route);
+            <Os as Keys>::watch(link, route);
         }
         backdrop
     });
     spawn(async move {
         if let Ok(Err(unwatched)) = started.await {
-            drop(blocking(move || tracing::warn!("{unwatched}")));
+            drop(blocking(move || unwatched.log()));
         }
     });
     logged
 }
 
-async fn record_cleanups<F: Future<Output = ()>>(
-    reports: Receiver<CleanupFailure>,
+async fn record_cleanups<T, F: Future<Output = ()>>(
+    reports: Receiver<T>,
     done: Sender<()>,
-    mut record: impl FnMut(CleanupFailure) -> F,
+    mut record: impl FnMut(T) -> F,
 ) {
     while let Ok(failure) = reports.recv().await {
         record(failure).await;
@@ -511,7 +514,7 @@ fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: Element
     let node = marker.node();
     let natives = natives.clone();
     ask(
-        move || binding::run(request, node),
+        move || Os::answer(request, node),
         next.due,
         root,
         move |answered| {
@@ -534,9 +537,9 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
     ask(
         move || {
             if asked.slot == Slot::Dock && asked.op == Op::Snapshot {
-                watch::prepare(&route);
+                Os::screen_prepare(&route);
             }
-            Some(capture::answer(asked.slot, asked.op, held))
+            Some(Os::exclude(asked.slot, asked.op, held))
         },
         None,
         root,
@@ -574,7 +577,7 @@ fn bar_status(
     let strings = kumochi_shell_core::strings::Strings::english();
     effect(move || {
         let tip = strings.dock_tooltip(mood.get().word());
-        drop(run_on_main_thread(move || tray::tooltip(&tip)));
+        drop(run_on_main_thread(move || Os::tooltip(&tip)));
     });
     mood
 }
@@ -605,7 +608,7 @@ fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
     let due = id.map(|_| Instant::now() + ANSWER);
     ask(
-        move || dock::offer(id),
+        move || Os::offer(id),
         due,
         root,
         move |shown| {
@@ -644,7 +647,7 @@ fn leave(
     };
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
-    drop(run_on_main_thread(backdrop::stop));
+    drop(run_on_main_thread(Os::backdrop_stop));
     let asked = Instant::now();
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
@@ -691,9 +694,9 @@ async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
         asked.then_some(async move { settled.recv().await }),
         || async move {
             let stopped = run_on_main_thread(|| {
-                let fullscreen = fullscreen::stop();
-                watch::shutdown();
-                dock::finish_cleanup();
+                let fullscreen = Os::fullscreen_stop();
+                Os::screen_shutdown();
+                Os::finish_cleanup();
                 fullscreen
             })
             .await
@@ -719,6 +722,113 @@ impl super::Host for Windows {
 
     fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
         run(deadline, backstop)
+    }
+}
+
+impl super::Surfaces for Windows {
+    fn watch(route: Sender<NativeEvent>) {
+        binding::watch(route);
+    }
+
+    fn answer(request: Request, node: Option<NodeId>) -> Option<Receipt> {
+        binding::run(request, node)
+    }
+
+    fn exclude(slot: Slot, op: Op, held: Option<Held>) -> Reply {
+        capture::answer(slot, op, held)
+    }
+}
+
+impl super::Dock for Windows {
+    type CleanupFailure = CleanupFailure;
+
+    fn present(want: Presentation) {
+        dock::present(want);
+    }
+
+    fn settle(id: u64) {
+        dock::preview(dock::Preview::Settle(id));
+    }
+
+    fn offer(id: Option<u64>) -> Option<bool> {
+        dock::offer(id)
+    }
+
+    fn tooltip(text: &str) {
+        tray::tooltip(text);
+    }
+
+    fn tray_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
+        tray::ask_menu(ticket, at, root, natives);
+    }
+
+    fn watch_cleanup(reports: Sender<CleanupFailure>) {
+        dock::watch_cleanup(reports);
+    }
+
+    fn finish_cleanup() {
+        dock::finish_cleanup();
+    }
+}
+
+impl super::Watch for Windows {
+    type Summary = fullscreen::Summary;
+    type Unwatched = backdrop::Unwatched;
+
+    fn screen_prepare(route: &Sender<NativeEvent>) {
+        watch::prepare(route);
+    }
+
+    fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
+        watch::run(ask, route);
+    }
+
+    fn screen_shutdown() {
+        watch::shutdown();
+    }
+
+    fn fullscreen_start() {
+        fullscreen::start();
+    }
+
+    fn fullscreen_stop() -> Option<fullscreen::Summary> {
+        fullscreen::stop()
+    }
+
+    fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), backdrop::Unwatched> {
+        backdrop::start(route)
+    }
+
+    fn backdrop_stop() {
+        backdrop::stop();
+    }
+}
+
+impl super::Aids for Windows {
+    fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
+        announce::start(link, root)
+    }
+
+    fn microphones(natives: &Sender<NativeEvent>, work: Work) {
+        voice_devices::work(natives, work);
+    }
+}
+
+impl super::Log for CleanupFailure {
+    fn log(self) {
+        CleanupFailure::log(self);
+    }
+}
+
+impl super::Log for fullscreen::Summary {
+    fn log(self) {
+        fullscreen::Summary::log(self);
+    }
+}
+
+impl super::Log for backdrop::Unwatched {
+    fn log(self) {
+        tracing::warn!("{self}");
     }
 }
 

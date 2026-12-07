@@ -374,7 +374,7 @@ impl GateStats {
     }
 }
 
-pub(super) struct Summary {
+pub(crate) struct Summary {
     cleanup_refused: bool,
     gate: Option<GateStats>,
 }
