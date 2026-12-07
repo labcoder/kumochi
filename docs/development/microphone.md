@@ -274,15 +274,15 @@ on, then is read back. Only device ids, rates, formats and flags are read: no
 device names or UIDs.
 
 Nothing builds a `Source` in product builds yet: `MicOwner::start_reserved`
-still refuses on macOS. The `test-support` feature adds
-`start_reserved_native_for_tests`, which runs the real adapter for native
-checks.
+still refuses on macOS.
 
 ### Native checks
 
 These open the microphone, so they run only with the owner at the Mac and
-Kumo's word. Microphone access must be granted to the process that runs them.
-`cargo xtask mac-bundle` gives the bundled shell its usage text and audio-input
+Kumo's word. N1 is a plain test binary, so its access comes from the terminal
+app that launches it, and an undetermined permission refuses as `Permission`
+without a prompt. Checks through the shell need the bundle from
+`cargo xtask mac-bundle`, which carries the usage text and audio-input
 entitlement. Only N1 is a test today:
 
 ```

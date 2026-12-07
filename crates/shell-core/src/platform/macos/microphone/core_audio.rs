@@ -34,11 +34,19 @@ const ON: u32 = 1;
 pub(super) struct CoreAudio;
 
 /// A property value any bit pattern of its size makes valid, so a full read initializes it.
-trait Plain: Copy {}
-impl Plain for u32 {}
-impl Plain for i32 {}
-impl Plain for f64 {}
-impl Plain for AudioStreamBasicDescription {}
+///
+/// # Safety
+///
+/// Every bit pattern of `size_of::<Self>()` bytes must be a valid value.
+unsafe trait Plain: Copy {}
+// SAFETY: integers and floats accept every bit pattern.
+unsafe impl Plain for u32 {}
+// SAFETY: as above.
+unsafe impl Plain for i32 {}
+// SAFETY: as above; NaNs are values.
+unsafe impl Plain for f64 {}
+// SAFETY: a struct of integers and a float with no padding.
+unsafe impl Plain for AudioStreamBasicDescription {}
 
 fn address(selector: u32, scope: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
@@ -153,6 +161,13 @@ struct Usage {
     on: [u32; MAX_STREAMS],
 }
 
+/// Where the flags start, as in Apple's `{ void *; UInt32; UInt32[] }`.
+const FLAGS_AT: usize = std::mem::offset_of!(Usage, on);
+const _: () = assert!(
+    FLAGS_AT == 12,
+    "the flags follow an 8-byte pointer and a u32"
+);
+
 impl Usage {
     /// Every one of `streams` streams set to `flag` for `proc`, and the byte size Core Audio takes.
     fn new(proc: *mut c_void, streams: usize, flag: u32) -> Result<(Self, u32), MicError> {
@@ -165,16 +180,21 @@ impl Usage {
             on: [0; MAX_STREAMS],
         };
         usage.on[..streams].fill(flag);
-        let size = size_of::<*mut c_void>() + size_of::<u32>() * (1 + streams);
+        let size = FLAGS_AT + size_of::<u32>() * streams;
         Ok((usage, u32::try_from(size).map_err(|_| MicError::Format)?))
     }
 
     /// Whether a read back holds the same proc, count and flags.
     fn matches(&self, back: &Self) -> bool {
-        let streams = usize::try_from(self.streams).unwrap_or(usize::MAX);
+        let Some(flags) = usize::try_from(self.streams)
+            .ok()
+            .and_then(|streams| self.on.get(..streams))
+        else {
+            return false;
+        };
         back.proc == self.proc
             && back.streams == self.streams
-            && back.on.get(..streams) == self.on.get(..streams)
+            && back.on.get(..flags.len()) == Some(flags)
     }
 }
 
@@ -371,6 +391,9 @@ mod tests {
         assert!(!set.matches(&back));
         let (fewer, _) = Usage::new(proc, 1, ON).unwrap();
         assert!(!set.matches(&fewer));
+        let mut recounted = set;
+        recounted.streams = 3;
+        assert!(!set.matches(&recounted));
         let (other, _) = Usage::new(std::ptr::null_mut(), 2, ON).unwrap();
         assert!(!set.matches(&other));
     }

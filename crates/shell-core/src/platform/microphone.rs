@@ -109,11 +109,7 @@ pub enum MicError {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    all(
-        not(windows),
-        not(test),
-        not(all(target_os = "macos", feature = "test-support"))
-    ),
+    all(not(windows), not(test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests inspect device status"
@@ -142,11 +138,7 @@ pub(super) const CAPTURE_BUFFER: Duration = Duration::from_millis(100);
 /// A hold fails when more than one frame in this many of its span, from the first kept frame
 /// to the last, never reached it: sparse losses pass and a mostly lost hold doesn't.
 #[cfg_attr(
-    all(
-        not(windows),
-        not(test),
-        not(all(target_os = "macos", feature = "test-support"))
-    ),
+    all(not(windows), not(test)),
     expect(
         dead_code,
         reason = "native capture and packet tests enforce this loss bound"
@@ -156,11 +148,7 @@ const MISSING_SHARE_DIVISOR: u64 = 4;
 
 #[derive(Default)]
 #[cfg_attr(
-    all(
-        not(windows),
-        not(test),
-        not(all(target_os = "macos", feature = "test-support"))
-    ),
+    all(not(windows), not(test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests track packet boundaries"
@@ -182,11 +170,7 @@ pub(super) struct PacketBoundary {
 }
 
 #[cfg_attr(
-    all(
-        not(windows),
-        not(test),
-        not(all(target_os = "macos", feature = "test-support"))
-    ),
+    all(not(windows), not(test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests track packet boundaries"
@@ -287,11 +271,7 @@ impl PacketBoundary {
 /// Copies one borrowed native batch (or fills silence) only if collection is authorized both
 /// before and after the copy; a batch revoked in between is scrubbed and admits nothing.
 #[cfg_attr(
-    all(
-        not(windows),
-        not(test),
-        not(all(target_os = "macos", feature = "test-support"))
-    ),
+    all(not(windows), not(test)),
     expect(dead_code, reason = "native capture and its tests copy batches")
 )]
 pub(in crate::platform) fn copy_batch(
@@ -484,11 +464,7 @@ impl Generation {
     }
 
     #[cfg_attr(
-        all(
-            not(windows),
-            not(test),
-            not(all(target_os = "macos", feature = "test-support"))
-        ),
+        all(not(windows), not(test)),
         expect(
             dead_code,
             reason = "native capture and its tests poll collection authority"
@@ -512,10 +488,7 @@ impl Generation {
     /// [`Self::capture_cutoff`] it survives key-up, which bars new copies but keeps those; a
     /// cancel, session loss or deadline ends it.
     #[cfg_attr(
-        all(
-            any(not(test), not(target_os = "macos")),
-            not(all(target_os = "macos", feature = "test-support"))
-        ),
+        any(not(test), not(target_os = "macos")),
         expect(dead_code, reason = "only the Mac drain keeps committed cycles")
     )]
     pub(super) fn committed_cutoff(&self, session: &AtomicBool) -> Option<u64> {
@@ -711,17 +684,6 @@ impl MicOwner {
     #[cfg(not(windows))]
     pub fn start_reserved(_: Reserved, _: Arc<AtomicBool>) -> Result<Self, MicError> {
         Err(MicError::Unsupported)
-    }
-
-    /// Starts Mac capture on the real default input, for the native checks the owner runs at
-    /// the Mac; product builds keep refusing through [`Self::start_reserved`].
-    #[cfg(all(target_os = "macos", feature = "test-support"))]
-    pub fn start_reserved_native_for_tests(
-        mut reserved: Reserved,
-        session: Arc<AtomicBool>,
-    ) -> Result<Self, MicError> {
-        let generation = reserved.0.take().ok_or(MicError::Stale)?;
-        Self::spawn(generation, session, super::macos::microphone::capture)
     }
 
     #[cfg(any(test, feature = "test-support"))]
