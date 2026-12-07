@@ -477,7 +477,7 @@ pub fn hold_dropper() -> mpsc::Sender<()> {
 }
 
 /// Whether the dropper brings `probe` down to `owners` references within a few seconds.
-pub fn drained<T>(probe: &Arc<T>, owners: usize) -> bool {
+pub fn drained<T: ?Sized>(probe: &Arc<T>, owners: usize) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Arc::strong_count(probe) > owners {
         if Instant::now() >= deadline {

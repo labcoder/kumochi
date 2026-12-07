@@ -47,7 +47,10 @@ use kumochi_scene::{
     limits::{MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_OUTLINE_POINTS},
     record::{Align, Rgb},
 };
-use kumochi_shell_core::presenter::{SceneCache, Stage};
+use kumochi_shell_core::presenter::{
+    SceneCache, Stage,
+    fixture::{drained, hold_dropper},
+};
 
 use crate::{
     BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
@@ -659,11 +662,9 @@ fn no_debug_output_carries_a_label() {
 
 #[test]
 fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
-    // The view's own parts drop on the scene dropper, which another test may have started; a
-    // stalled one makes that order the same on every run.
-    kumochi_scene::deferred::start().expect("the dropper starts");
-    let (release, stalled) = std::sync::mpsc::channel::<()>();
-    drop(kumochi_scene::deferred::Deferred::new(Stall(stalled), 0));
+    // The fixture's activation queues its prepared step, which shares the list, on the scene
+    // dropper another test may have started; holding the dropper fixes the counts until it drains.
+    let release = hold_dropper();
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
     let (_, _, prims) = view.shared_sources().next().expect("an object");
     let held = Arc::clone(prims);
@@ -690,12 +691,7 @@ fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
     drop(boxed);
     drop(view);
     drop(release);
-    drained();
-    assert_eq!(
-        Arc::strong_count(&held),
-        1,
-        "nothing but this test holds the list"
-    );
+    assert!(drained(&held, 1), "nothing but this test holds the list");
     let mut after = Mesh::new();
     after.begin(id);
     after
@@ -1462,32 +1458,4 @@ fn of_piece(mesh: &Mesh, piece: u32) -> impl Iterator<Item = &crate::Vertex> {
     mesh.vertices()
         .iter()
         .filter(move |vertex| vertex.piece == piece)
-}
-
-/// Holds the scene dropper in its destructor until the test drops the other end.
-struct Stall(std::sync::mpsc::Receiver<()>);
-
-impl Drop for Stall {
-    fn drop(&mut self) {
-        self.0.recv().unwrap_or(());
-    }
-}
-
-/// Waits until the scene dropper has destroyed everything queued before this call. Without a
-/// dropper, values drop in place and this returns at once.
-fn drained() {
-    let (done, flushed) = std::sync::mpsc::channel();
-    drop(kumochi_scene::deferred::Deferred::new(Flush(done), 0));
-    flushed
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the dropper reached this value");
-}
-
-/// Reports from the thread that destroys it, after every value queued ahead of it.
-struct Flush(std::sync::mpsc::Sender<()>);
-
-impl Drop for Flush {
-    fn drop(&mut self) {
-        self.0.send(()).unwrap_or(());
-    }
 }
