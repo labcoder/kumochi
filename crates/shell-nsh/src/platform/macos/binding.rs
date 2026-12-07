@@ -2,7 +2,8 @@
 //! root's dock window is a window of its own that `NativeShell` moves the root's views into, so the
 //! dock mounts an empty marker view and the bind takes the window that view sits in, once, unless
 //! it's the host's. That window stays the surface's until its retire or the marker's end, and only
-//! while the marker still sits in it; nothing else finds it.
+//! while the marker still sits in it; nothing else finds it. The typing panel's marker names the
+//! panel's window the same way, never the host's or the dock's.
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -16,8 +17,8 @@ use nsh_platform_macos::objc2_app_kit::{NSView, NSWindow};
 use nsh_platform_macos::{Components, NativeComponent, native_view};
 
 use super::dock;
-use crate::platform::DOCK_MARKER;
 use crate::platform::shell::NativeEvent;
+use crate::platform::{DOCK_MARKER, PANEL_MARKER};
 
 /// One marker's binding: asked once, then holding the window it bound until that surface retires.
 #[derive(Debug)]
@@ -82,13 +83,32 @@ struct Life {
 
 thread_local! {
     static DOCK: RefCell<Option<Life>> = const { RefCell::new(None) };
+    /// The typing panel's marker view, while its first owner lives.
+    static PANEL: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
-/// Registers the dock's marker with the app's native components.
+/// Registers the dock's and the typing panel's markers with the app's native components.
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(DOCK_MARKER, Rc::new(move |_| Box::new(Marker::new(mtm))));
+    components.register(
+        PANEL_MARKER,
+        Rc::new(move |_| Box::new(PanelMarker::new(mtm))),
+    );
+}
+
+/// The typing panel's window: the one its marker sits in, unless that's the host's or the dock's.
+pub(super) fn panel(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    let window = PANEL.with_borrow(|view| view.as_ref()?.window());
+    let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+    let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
+    apart(window, [host.as_ref(), dock.as_ref()])
+}
+
+/// `window`, unless it's one of `others`.
+fn apart<W: PartialEq>(window: Option<W>, others: [Option<&W>; 2]) -> Option<W> {
+    window.filter(|window| !others.contains(&Some(window)))
 }
 
 /// Applies `request` on the UI thread and answers it, once.
@@ -202,6 +222,42 @@ impl Drop for Marker {
     }
 }
 
+/// The typing panel's marker: an empty view that names the window it sits in. Only the first
+/// marker while one's owner lives counts.
+struct PanelMarker {
+    view: Retained<NSView>,
+    owner: bool,
+}
+
+impl PanelMarker {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let view = NSView::new(mtm);
+        let owner =
+            PANEL.with_borrow_mut(|panel| panel.is_none().then(|| *panel = Some(view.clone())));
+        Self {
+            view,
+            owner: owner.is_some(),
+        }
+    }
+}
+
+impl NativeComponent for PanelMarker {
+    fn view(&self) -> Retained<NSView> {
+        self.view.clone()
+    }
+
+    /// Windows' `ADOPTED` pin has no Mac step: the panel's window holds its marker from the start.
+    fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {}
+}
+
+impl Drop for PanelMarker {
+    fn drop(&mut self) {
+        if self.owner {
+            PANEL.try_with(RefCell::take).ok();
+        }
+    }
+}
+
 impl crate::platform::Surfaces for super::Mac {
     fn watch(route: Sender<NativeEvent>) {
         watch(route);
@@ -239,6 +295,15 @@ mod tests {
         slot: Slot::Dock,
         life: 2,
     };
+
+    #[test]
+    fn the_panel_is_the_markers_window_unless_its_the_hosts_or_the_docks() {
+        assert_eq!(apart(Some(3), [Some(&1), Some(&2)]), Some(3));
+        assert_eq!(apart(Some(3), [None, None]), Some(3));
+        assert_eq!(apart(Some(1), [Some(&1), Some(&2)]), None);
+        assert_eq!(apart(Some(2), [Some(&1), Some(&2)]), None);
+        assert_eq!(apart(None, [Some(&1), Some(&2)]), None);
+    }
 
     fn bound() -> Witness<u32> {
         let mut witness = Witness::new();

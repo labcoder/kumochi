@@ -7,9 +7,10 @@ use std::time::Instant;
 use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
+use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 
 use super::{binding, dock};
-use crate::platform::panel::{Location, Placement, Shaped};
+use crate::platform::panel::{self, Location, Placement, Shaped};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
 mod menu;
@@ -50,6 +51,10 @@ impl crate::platform::Panels for super::Windows {
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
         serving::ensure_shape(opening, due)
+    }
+
+    fn panel_input(pointer: WindowPointerEvents) -> WindowAttributes {
+        panel::input_attributes(pointer)
     }
 
     fn lays_out_in_panel(node: NodeId) -> bool {
