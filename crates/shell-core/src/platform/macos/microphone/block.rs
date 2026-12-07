@@ -201,7 +201,7 @@ mod tests {
     /// 50 Hz mono, four-frame cycles: two 16-byte slots.
     fn context() -> (CollectionGate, Arc<Context>) {
         let gate = CollectionGate::default();
-        let token = Generation::collecting_for_tests(&gate, GestureId(1)).unwrap();
+        let token = Generation::collecting_for_tests(&gate, GestureId(1), 1).unwrap();
         let context = Context::new(token, Arc::new(AtomicBool::new(true)), 50, 1, 4).unwrap();
         (gate, Arc::new(context))
     }
