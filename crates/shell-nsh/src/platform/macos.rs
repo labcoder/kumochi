@@ -1,7 +1,8 @@
 //! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
-//! them in its slot until the one quit's last step. It binds and places the dock's window; every
-//! other role answers dormant until its own step.
+//! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
+//! shows the menu bar item and serves the typing panel; every other role answers dormant until its
+//! own step.
 
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -26,6 +27,7 @@ use crate::launch::{Launch, LaunchError};
 mod binding;
 mod dock;
 mod tray;
+mod typing;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);

@@ -173,7 +173,9 @@ fn item(row: Row<'_>, chosen: &Rc<Cell<Option<TrayPick>>>) -> MenuItem {
 impl crate::platform::Dock for super::Mac {
     type CleanupFailure = ();
 
-    fn present(_want: crate::platform::shell::Presentation) {}
+    fn present(want: crate::platform::shell::Presentation) {
+        super::dock::present(want);
+    }
 
     fn settle(_id: u64) {}
 
