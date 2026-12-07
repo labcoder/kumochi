@@ -47,7 +47,6 @@ pub(super) fn place(
     window.setFrame_display(frame, true);
     PLACING.set(outer);
     if binding::window(surface).as_deref() != Some(window) {
-        redraw();
         return Outcome::Failed(Failure::Gone);
     }
     if !current(turn) {
@@ -76,11 +75,7 @@ pub(super) fn present(want: Presentation) {
     let mut picture = PICTURE.get();
     picture.request(want);
     PICTURE.set(picture);
-    if !busy()
-        && let Some(placed) = PLACED.get()
-    {
-        draw(placed);
-    }
+    redraw();
 }
 
 /// Confirms the dock shows at `g` as the pump wants it drawn.
@@ -88,8 +83,8 @@ fn draw(g: DockGeometry) {
     confirm(PICTURE.get().current().place(g));
 }
 
-/// A Place that didn't show the dock still draws what was presented during it on the dock a nested
-/// Place showed, once no other Place is running.
+/// Draws the placed dock with what was presented, once no Place is running: also after a Place a
+/// nested one superseded.
 fn redraw() {
     if !busy()
         && let Some(placed) = PLACED.get()
