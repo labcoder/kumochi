@@ -28,6 +28,9 @@ thiserror.workspace = true
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 tracing.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows.workspace = true
 # Window integration and microphone metadata; the version NativeShell's backend uses.
@@ -63,9 +66,10 @@ kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # The fake stage the pump's drawing tests answer a painter with.
 kumochi-render = { path = "../render", features = ["test-support"] }
 
-# The headless text engine of the Mac's tests; the Mac app links no backend yet.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-nsh-platform-macos.workspace = true
+[features]
+# First light's Mac shell: its link takes the lock and log at the brain's READY. Debug builds only;
+# without it the Mac shell exits 69.
+first-light = ["kumochi-shell-core/first-light"]
 
 [lints]
 workspace = true

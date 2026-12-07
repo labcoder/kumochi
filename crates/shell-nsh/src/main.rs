@@ -55,17 +55,18 @@ fn main() -> ExitCode {
         return ExitCode::from(refused);
     }
     let launch = Launch::parse(std::env::args_os().skip(1));
-    let (launch, lock) = match Os::start(launch) {
+    // Windows' start takes the session lock; the Mac's takes it later, in the link's first touch.
+    let (launch, held) = match Os::start(launch) {
         Ok(started) => started,
         Err(code) => return code,
     };
-    // The deadline, from taking the lock: the backstop fires at a fixed time past it, and the app
-    // waits what's left of it when it mounts.
+    // The deadline, from the start: the backstop fires at a fixed time past it, and the app waits
+    // what's left of it when it mounts.
     let now = Instant::now();
     let deadline = launch.quit_after.map(|after| now + after);
     // NativeShell can keep running without the engine that runs the link, or wait on a message
     // box, and a log write can block: a hidden shell must never keep the session's lock forever,
-    // so nothing comes between taking the lock and arming.
+    // so nothing comes between the start and arming.
     let limit = Limit::at_start(now, launch.quit_after);
     let armed = Backstop::arm(limit, GRACE, START_LIMIT, |ending| {
         // `run_app` ends a run that got its UI thread this way too: `std::process::exit` off it.
@@ -75,7 +76,7 @@ fn main() -> ExitCode {
         }))
     });
     let Ok(backstop) = armed else {
-        drop(lock);
+        drop(held);
         tracing::error!("can't start the deadline backstop");
         return ExitCode::FAILURE;
     };
@@ -85,8 +86,8 @@ fn main() -> ExitCode {
         edition = constants::EDITION,
         "shell started"
     );
-    // NativeShell usually ends the process itself, so the lock is held until it does.
-    let _lock = lock;
+    // NativeShell usually ends the process itself, so what the start took is held until it does.
+    let _held = held;
     platform::app::run(&launch, deadline, backstop)
 }
 

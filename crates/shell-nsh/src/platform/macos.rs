@@ -1,0 +1,353 @@
+//! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
+//! lock and log come after the brain's READY, in the link's first touch, and this backend holds
+//! them in its slot until the one quit's last step. Every role answers dormant until its own step.
+
+use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use async_channel::Sender;
+use kumochi_protocol::constants::{self, ProductIdentity};
+use kumochi_shell_core::instance::FirstTouchError;
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
+use kumochi_shell_core::platform::macos::Admitted;
+use kumochi_shell_core::presence::role::Report;
+use nsh_core::desktop::QuitRequestOptions;
+use nsh_core::element::Root;
+use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
+
+use super::Host;
+use super::dormant::Dormant;
+use crate::launch::{Launch, LaunchError};
+
+/// The lock and log first touch admitted.
+static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
+
+pub(crate) struct Mac;
+
+impl Dormant for Mac {}
+
+impl Host for Mac {
+    /// No role yet: the pump asks no bind, and fails the keys and the screen watch.
+    const REPORT: Report = Report::wired(&[]);
+
+    /// The slot, which first touch fills later.
+    type Held = Hold;
+
+    fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Hold), ExitCode> {
+        admit(
+            cfg!(feature = "first-light"),
+            ProductIdentity::ACTIVE,
+            launch,
+        )
+        .map(|launch| (launch, Hold))
+    }
+
+    /// First light's link, whose first touch takes the lock and starts the log.
+    // shortcut: it never relaunches and nothing restarts the shell, so an erase ends the app and
+    // the owner opens it again; choose a relaunch owner (NativeShell's restart) after first light.
+    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+        first_light(events)
+    }
+
+    /// Logout, restart and shutdown too, so each runs the one quit before `AppKit` ends the process.
+    fn quit_requests() -> QuitRequestOptions {
+        QuitRequestOptions::default().system(true)
+    }
+
+    /// Empties the slot: the log closes, then the lock is released.
+    fn release() {
+        slot().end();
+    }
+
+    /// Runs the app on the main thread, with no Dock icon or app menu, until it quits; a logout's
+    /// quit ends the process in `AppKit` instead.
+    fn run(root: Root) -> ExitCode {
+        // Always `SUCCESS` on the Mac: the ending is read from the slot.
+        let _ran = run_app(
+            AppSource::Rust(root),
+            AppOptions {
+                app_id: constants::SHELL_APP_ID.to_owned(),
+                title: constants::DISPLAY_NAME.to_owned(),
+                activation_policy: ActivationPolicy::Accessory,
+                cache: CacheOptions::off(),
+                ..AppOptions::default()
+            },
+        );
+        slot().ending()
+    }
+}
+
+/// `main`'s hold on the slot for the process's life, as Windows' `main` holds its lock: letting
+/// go empties it, if the quit hasn't.
+pub(crate) struct Hold;
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        slot().end();
+    }
+}
+
+/// Reads the flags, only in first light's Dev build: only its link runs first touch, and only the
+/// Dev names keep it away from another edition's data. Anything else is the brain's 69 for
+/// unsupported; with no log before first touch, a bad flag ends 1 unlogged.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the build's feature, passed in so a test can name both"
+)]
+fn admit(
+    first_light: bool,
+    identity: ProductIdentity,
+    launch: Result<Launch, LaunchError>,
+) -> Result<Launch, ExitCode> {
+    if !first_light || identity != ProductIdentity::DEV {
+        return Err(ExitCode::from(crate::UNSUPPORTED));
+    }
+    launch.map_err(|_| ExitCode::FAILURE)
+}
+
+#[cfg(feature = "first-light")]
+fn first_light(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    use kumochi_protocol::message::AudioSession;
+    use kumochi_shell_core::link::{self, AtReady};
+
+    link::prepare_first_light(
+        events,
+        AudioSession::QueuedRequired,
+        AtReady::new(first_touch),
+    )
+}
+
+/// Never reached: `start` refuses a build without first light.
+#[cfg(not(feature = "first-light"))]
+fn first_light(_events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// First touch at the brain's READY, on the link's worker: takes the lock in the product folder
+/// the brain made and starts the log in its storage, both kept in the slot. A refusal leaves the
+/// slot empty and releases the lock.
+#[cfg(feature = "first-light")]
+fn first_touch() -> Result<(), FirstTouchError> {
+    use kumochi_shell_core::instance::InstanceLock;
+    use kumochi_shell_core::platform::macos::support_dir;
+
+    slot().fill(|| {
+        let support = support_dir().map_err(|_| FirstTouchError::Refused)?;
+        let lock = InstanceLock::try_acquire_existing(&support)?;
+        Admitted::start(lock).map_err(|_| FirstTouchError::Log)
+    })?;
+    // `main`'s line came before there was a log to write it to.
+    tracing::info!(
+        build = kumochi_protocol::BUILD_ID,
+        identity = constants::DATA_DIR,
+        edition = constants::EDITION,
+        "shell started"
+    );
+    Ok(())
+}
+
+fn slot() -> MutexGuard<'static, Slot<Admitted>> {
+    ADMITTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What first touch admitted, from the link's worker until the one quit's last step.
+enum Slot<T> {
+    Empty,
+    Held(T),
+    /// Emptied for good, saying whether it ever held anything.
+    Ended {
+        admitted: bool,
+    },
+}
+
+impl<T> Slot<T> {
+    /// Fills an empty slot with what `touch` makes; a refusal leaves it empty. A filled or ended
+    /// slot refuses as `Busy` without touching, so nothing is admitted twice or after the quit.
+    #[cfg_attr(
+        all(not(feature = "first-light"), not(test)),
+        expect(dead_code, reason = "only first light's first touch fills it")
+    )]
+    fn fill(
+        &mut self,
+        touch: impl FnOnce() -> Result<T, FirstTouchError>,
+    ) -> Result<(), FirstTouchError> {
+        if !matches!(self, Self::Empty) {
+            return Err(FirstTouchError::Busy);
+        }
+        *self = Self::Held(touch()?);
+        Ok(())
+    }
+
+    /// Empties the slot for good, dropping what it held.
+    fn end(&mut self) {
+        if !matches!(self, Self::Ended { .. }) {
+            *self = Self::Ended {
+                admitted: matches!(self, Self::Held(_)),
+            };
+        }
+    }
+
+    /// The process's exit code once the app has quit: 0 when first touch admitted the lock and
+    /// log, whose log then tells the run, else 1, the one sign of a run that ended with no log.
+    fn ending(&self) -> ExitCode {
+        match self {
+            Self::Held(_) | Self::Ended { admitted: true } => ExitCode::SUCCESS,
+            Self::Empty | Self::Ended { admitted: false } => ExitCode::FAILURE,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use nsh_core::desktop::{DesktopCommand, WindowEvent};
+    use nsh_core::element::{Component, IntoElement, NoEvent, Scope, view};
+    use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
+
+    use super::*;
+
+    #[test]
+    fn only_first_lights_dev_build_starts_and_a_bad_flag_ends_it_unlogged() {
+        let good = || Launch::parse(std::iter::empty());
+        let table = [
+            (true, ProductIdentity::DEV),
+            (false, ProductIdentity::DEV),
+            (true, ProductIdentity::GATE),
+            (true, ProductIdentity::RELEASE),
+            (false, ProductIdentity::GATE),
+        ]
+        .map(|(first_light, identity)| admit(first_light, identity, good()).err());
+        let refused = Some(ExitCode::from(69));
+        assert_eq!(table, [None, refused, refused, refused, refused]);
+        assert_eq!(
+            admit(true, ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
+            Some(ExitCode::from(1))
+        );
+        assert_eq!(
+            admit(false, ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
+            refused,
+            "admission comes before the flags"
+        );
+    }
+
+    #[test]
+    fn the_slot_is_filled_once_and_a_refusal_leaves_it_empty() {
+        let touched = Cell::new(0);
+        let touch = |made: Result<u8, FirstTouchError>| {
+            touched.set(touched.get() + 1);
+            made
+        };
+        let mut slot = Slot::Empty;
+        assert_eq!(
+            slot.fill(|| touch(Err(FirstTouchError::Busy))),
+            Err(FirstTouchError::Busy)
+        );
+        assert_eq!(
+            slot.fill(|| touch(Ok(1))),
+            Ok(()),
+            "the refusal left it empty"
+        );
+        assert_eq!(
+            slot.fill(|| touch(Ok(2))),
+            Err(FirstTouchError::Busy),
+            "filled once"
+        );
+        assert_eq!(touched.get(), 2, "a filled slot never touches");
+        assert!(matches!(slot, Slot::Held(1)));
+    }
+
+    #[test]
+    fn the_quits_last_step_drops_what_it_held_and_nothing_fills_it_after() {
+        let held = Arc::new(());
+        let mut slot = Slot::Empty;
+        assert_eq!(slot.fill(|| Ok(Arc::clone(&held))), Ok(()));
+        assert_eq!(Arc::strong_count(&held), 2);
+        assert_eq!(
+            slot.ending(),
+            ExitCode::from(0),
+            "a run that admitted its log"
+        );
+        slot.end();
+        assert_eq!(Arc::strong_count(&held), 1, "dropped at the quit");
+        slot.end();
+        assert_eq!(
+            slot.ending(),
+            ExitCode::from(0),
+            "a second end keeps the answer"
+        );
+        let mut touched = false;
+        let late = slot.fill(|| {
+            touched = true;
+            Ok(Arc::clone(&held))
+        });
+        assert_eq!((late, touched), (Err(FirstTouchError::Busy), false));
+        assert_eq!(Arc::strong_count(&held), 1);
+
+        let mut never: Slot<()> = Slot::Empty;
+        assert_eq!(never.ending(), ExitCode::from(1), "nothing was admitted");
+        never.end();
+        assert_eq!(never.fill(|| Ok(())), Err(FirstTouchError::Busy));
+        assert_eq!(
+            never.ending(),
+            ExitCode::from(1),
+            "a quit before first touch"
+        );
+    }
+
+    /// A root that hears quits as the app's does, counting each ask of the one quit.
+    struct Listening;
+
+    impl Component for Listening {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let asked = LISTENING.with(Rc::clone);
+            super::super::app::hear_quits(move || asked.set(asked.get() + 1));
+            view()
+        }
+    }
+
+    thread_local! {
+        static LISTENING: Rc<Cell<u32>> = Rc::default();
+    }
+
+    #[test]
+    fn a_logout_reaches_the_roots_one_quit() {
+        let mut core = Core::new(
+            super::super::TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
+        );
+        core.mount_root(&nsh_core::element::Root::of::<Listening>());
+        let asked_system = core
+            .commit()
+            .expect("mounted")
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    command: Command::Desktop(command),
+                    ..
+                } => match **command {
+                    DesktopCommand::SetQuitRequestOptions(options) => Some(options.system),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(asked_system, [true], "the system's requests are asked");
+        core.component_event(
+            nsh_core::ROOT_ID,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::QuitRequest)),
+        );
+        assert_eq!(
+            LISTENING.with(|asked| asked.get()),
+            1,
+            "the one quit was asked"
+        );
+    }
+}

@@ -1210,6 +1210,20 @@ fn a_terminal_failure_without_a_usable_tray_still_quits() {
 }
 
 #[test]
+fn a_link_that_cannot_retry_quits_on_failure_with_nothing_offered() {
+    let now = Instant::now();
+    for state in [LinkState::Failed, LinkState::StoreFull] {
+        let (mut shell, _) = placed(LinkHandle::detached_without_retry(), now);
+        assert_eq!(
+            name(shell.apply(LinkEvent::State(state)).as_ref()),
+            "quit",
+            "{state:?}"
+        );
+        assert!(owed(&mut shell).is_empty(), "no Retry is offered");
+    }
+}
+
+#[test]
 fn a_confirmed_retry_waits_and_suspends_only_the_attempt_watch() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);

@@ -191,12 +191,17 @@ impl Rig {
         }
     }
 
-    /// A shown host with A's first step committed, prepared and painted, its frame answered.
+    /// A shown host with A's first step, an entering rectangle, committed, prepared and painted.
     fn drawn() -> Self {
+        Self::drawing(rect("a"))
+    }
+
+    /// A shown host with `step` committed as A's first, prepared and painted.
+    fn drawing(step: Step) -> Self {
         let mut rig = Self::new();
         rig.show();
         rig.frame(1, begin(A), 10);
-        rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+        rig.frame(1, commit_frame(A, 0, step), 20);
         rig.work();
         rig.driver().settle();
         rig
@@ -451,12 +456,14 @@ fn a_connection_the_link_left_is_forgotten_disarmed_with_a_cut_and_not_ended() {
 
 #[test]
 fn a_committed_step_is_painted_and_shown_once_through_the_stage() {
-    let mut rig = Rig::drawn();
+    let mut rig = Rig::drawing(still("a"));
     rig.heard();
     let answered = rig.answer(Outcome::Presented);
-    let heard = rig.heard();
-    assert!(answered >= 1, "the step's frame went to the stage");
-    assert_eq!(heard, [shown(A, 0)]);
+    assert_eq!(
+        (rig.heard(), answered),
+        (vec![shown(A, 0)], 1),
+        "the step's one frame went to the stage"
+    );
 }
 
 #[test]
