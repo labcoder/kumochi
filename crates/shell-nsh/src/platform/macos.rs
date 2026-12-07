@@ -1,8 +1,8 @@
 //! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
-//! shows the menu bar item and serves the typing panel; every other role answers dormant until its
-//! own step.
+//! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel; every
+//! other role answers dormant until its own step.
 
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -26,6 +26,7 @@ use crate::launch::{Launch, LaunchError};
 
 mod binding;
 mod dock;
+mod pointer;
 mod tray;
 mod typing;
 

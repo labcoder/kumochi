@@ -480,7 +480,8 @@ the corridor from the band to the card and the card's rounded shape. Rows are th
 those shapes, never their bounding interval: they sample the card at pixel centres, so a side-edge
 row at the card's rounded corner holds two spans, the corridor and the card, with the app's pixels
 between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
-does nothing, and a click on the open corridor or card opens the panel.
+does nothing, and a click on the open corridor or card opens the panel. `Shapes::owned_bounds` is
+the one rectangle around a pose's rows, for a system whose input surface is a rectangle (the Mac).
 
 ```mermaid
 flowchart LR

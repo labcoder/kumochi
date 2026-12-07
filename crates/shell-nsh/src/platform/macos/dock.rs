@@ -11,7 +11,7 @@ use nsh_platform_macos::objc2::MainThreadMarker;
 use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use super::binding;
+use super::{binding, pointer};
 use crate::platform::shell::peek::DockPicture;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -27,7 +27,7 @@ thread_local! {
 }
 
 // shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
-// area and scale until the next Place; watch the screen-parameters notification with the pointer (B8).
+// area and scale until the next Place; watch the screen-parameters notification (OSC-1432).
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on
 /// hides it. A resize lays the root out at once, which runs other UI-thread asks inside it, so the
 /// dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
@@ -137,6 +137,7 @@ fn confirm(g: DockGeometry) {
     let before = PLACED.get();
     let g = g.confirmed_after(before);
     PLACED.set(Some(g));
+    pointer::set(Some(g));
     told(before, Some(g));
 }
 
@@ -144,7 +145,9 @@ fn confirm(g: DockGeometry) {
 /// placed.
 fn hidden() {
     begin();
-    told(PLACED.take(), None);
+    let before = PLACED.take();
+    pointer::set(None);
+    told(before, None);
 }
 
 /// Begins a Place or Hide, superseding any still running, and returns its turn.
@@ -181,14 +184,14 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     let (area, scale) = desktop::primary_work_area(mtm).ok()?;
     let geometry = DockGeometry::new(position, area, f32::from(u16::try_from(scale).ok()?), None)?;
     let primary = NSScreen::screens(mtm).firstObject()?.frame().size.height;
-    Some((geometry, frame(geometry.envelope, scale, primary)?))
+    Some((geometry, frame(geometry.envelope, geometry.scale, primary)?))
 }
 
 /// `envelope` (`[x, y, width, height]`, top-left physical pixels) as a bottom-left frame in points
 /// on a primary display `primary` points high; none for an empty rectangle or no scale.
-fn frame(envelope: [i32; 4], scale: u32, primary: f64) -> Option<NSRect> {
+pub(super) fn frame(envelope: [i32; 4], scale: f32, primary: f64) -> Option<NSRect> {
     let [x, y, width, height] = envelope;
-    if width <= 0 || height <= 0 || scale == 0 {
+    if width <= 0 || height <= 0 || !(scale.is_finite() && scale > 0.0) {
         return None;
     }
     let scale = f64::from(scale);
@@ -308,6 +311,15 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_acts_on_each_confirmed_dock_and_on_nothing_once_hidden() {
+        let (placed, _heard) = a_placed_dock();
+        present(OPEN);
+        assert_eq!(pointer::acts_on(), Some(opened(placed, 1)));
+        hidden();
+        assert_eq!(pointer::acts_on(), None);
+    }
+
+    #[test]
     fn a_pump_hide_forgets_the_picture_and_a_failed_place_keeps_it() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
@@ -328,12 +340,12 @@ mod tests {
 
     #[test]
     fn an_envelope_flips_to_a_bottom_left_frame_in_points() {
-        let placed = frame([100, 40, 600, 200], 2, 982.0).expect("a frame");
+        let placed = frame([100, 40, 600, 200], 2.0, 982.0).expect("a frame");
         assert_eq!(
             placed,
             NSRect::new(NSPoint::new(50.0, 862.0), NSSize::new(300.0, 100.0))
         );
-        let placed = frame([-1440, 0, 1440, 900], 1, 900.0).expect("a frame");
+        let placed = frame([-1440, 0, 1440, 900], 1.0, 900.0).expect("a frame");
         assert_eq!(
             placed,
             NSRect::new(NSPoint::new(-1440.0, 0.0), NSSize::new(1440.0, 900.0))
@@ -370,8 +382,8 @@ mod tests {
 
     #[test]
     fn an_empty_envelope_or_no_scale_has_no_frame() {
-        assert_eq!(frame([0, 0, 0, 10], 1, 900.0), None);
-        assert_eq!(frame([0, 0, 10, -1], 1, 900.0), None);
-        assert_eq!(frame([0, 0, 10, 10], 0, 900.0), None);
+        assert_eq!(frame([0, 0, 0, 10], 1.0, 900.0), None);
+        assert_eq!(frame([0, 0, 10, -1], 1.0, 900.0), None);
+        assert_eq!(frame([0, 0, 10, 10], 0.0, 900.0), None);
     }
 }

@@ -213,6 +213,15 @@ impl Shapes {
         ]
     }
 
+    /// The rectangle around every row owned at `visibility`: the band at rest, the corridor and
+    /// card when open.
+    pub fn owned_bounds(&self, visibility: Visibility) -> [i32; 4] {
+        match visibility {
+            Visibility::Rest => self.band,
+            Visibility::Open => self.bounds(),
+        }
+    }
+
     /// Pad the bounds by 32 logical pixels, and the card by 78 above it, where Kumo sits with its
     /// light, clipped to the work area used for placement.
     pub fn envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
@@ -350,6 +359,28 @@ mod tests {
     };
 
     const NONE: RowSpans = [None; 4];
+
+    #[test]
+    fn the_owned_bounds_are_the_band_at_rest_and_hold_every_owned_row_open() {
+        let shapes = Position::TopCenter
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("fits");
+        assert_eq!(shapes.owned_bounds(Visibility::Rest), [672, 0, 96, 24]);
+        assert_eq!(shapes.owned_bounds(Visibility::Open), [550, 0, 340, 156]);
+        for visibility in [Visibility::Rest, Visibility::Open] {
+            let [x, y, width, height] = shapes.owned_bounds(visibility);
+            for row in -1..=900 {
+                let spans = shapes.row_spans(row, visibility);
+                let inside = (y..y + height).contains(&row);
+                for [left, right] in spans.into_iter().flatten() {
+                    assert!(
+                        inside && x <= left && right <= x + width,
+                        "row {row} at {visibility:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn retry_requires_the_same_visible_offer_at_both_ends_of_a_card_press() {

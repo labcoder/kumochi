@@ -125,8 +125,22 @@ window:
   The envelope already holds the peek and the panel, so the window doesn't move. A Present during a
   Place's resize waits for it: that Place draws it as it ends, or, superseded, draws it on the dock
   a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
-  (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems. The
-  whole window still passes clicks through, so nothing on the dock takes the pointer yet.
+  (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
+
+**The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
+a second window, a clear non-activating `NSPanel` of its own above the dock on every workspace,
+framed over one rectangle: the band at rest, the open card with its corridor
+(`Shapes::owned_bounds`), and the band alone once a panel grew from the peek, so it never covers
+the typing panel. Each confirmed placement and Hide moves it with the dock before the pump is told,
+so a refused or hidden dock leaves nothing taking clicks. Its view takes the first click without
+activating the app and tracks the pointer while another app is active. Each move, press, drag and
+release goes through shell-core's peek rules (`hit_with_retry`, `Press::released_on`,
+`within_tap`) as on Windows: entering and leaving the band or card tell `HoverEntered` and
+`HoverLeft`, a click on the card or corridor `PeekClicked`, and one on a live Retry offer
+`Pick::Retry`. A new placement reads where the pointer is, so a peek that closes under it tells
+the leave. The panel is a rectangle, where Windows' proxy has a per-pixel mask: the card's rounded
+corners take the pointer and do nothing, and Kumo's body and the rest of the envelope pass it
+through. The bar's drag and its preview aren't on the Mac yet.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -1600,6 +1614,10 @@ machine stretches them.
 - The Mac typing panel is unproved in the app: whether it reads back key while another app stays
   in front, the keyboard's return as it orders out after its fade, the front app's identity across
   two polls, and its fit at 1x and 2x are native rows.
+- The Mac dock's pointer is unproved in the app: the pointer panel's first click without
+  activation, its clear pixels taking the pointer, its tracking while another app is active, and
+  the rows' edges at 1x and 2x are native rows. The tests drive the pointer's rules over
+  confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
   on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
