@@ -76,6 +76,14 @@ impl crate::platform::Panels for super::Windows {
     fn panel_shown() -> Option<bool> {
         binding::panel().map(presence::shown)
     }
+
+    fn quit_hidden(ticket: u64) -> bool {
+        binding::quit_hidden(ticket)
+    }
+
+    fn quit_activate(ticket: u64) -> bool {
+        binding::activate_quit(ticket)
+    }
 }
 
 #[cfg(test)]

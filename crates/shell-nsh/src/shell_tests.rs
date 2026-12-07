@@ -2324,6 +2324,21 @@ fn keys_that_failed_or_arent_wired_open_nothing_for_good() {
     assert!(owed(&mut unwired).is_empty(), "no backend");
 }
 
+#[test]
+fn a_backend_with_no_role_is_asked_nothing_and_its_keys_and_watch_are_failed() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    assert!(shell.start(Report::wired(&[]), now).is_none(), "no bind");
+    assert!(
+        shell.settings(Position::Center, now).is_none(),
+        "no placement"
+    );
+    assert!(shell.native(NativeEvent::Tick, now).is_none());
+    assert_eq!((shell.keys.failed, shell.watch_failed), (true, true));
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    assert!(owed(&mut shell).is_empty(), "no backend");
+}
+
 // 6.7's reopen, owed to the first repeatable opener.
 #[test]
 fn a_double_tap_opens_the_panel_again_once_it_was_dismissed() {
