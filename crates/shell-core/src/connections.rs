@@ -471,7 +471,7 @@ impl Connections {
     }
 
     /// Refuse Paste in a test whatever the build's gate says.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn refuse_key_paste(&mut self) {
         self.paste.0 = false;
     }
