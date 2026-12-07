@@ -210,10 +210,8 @@ mod publication {
         use crate::connections::authority::Authority;
         let path = session.authority_path();
         drop(
-            Authority::open_with_native_fixture(session, || {
-                native::in_root(path, root, Access::Ordinary)
-            })
-            .expect("open actual SQLite authority under native custody"),
+            Authority::open_with_native_fixture(session, || in_root(path, root, Access::Ordinary))
+                .expect("open actual SQLite authority under native custody"),
         );
         let db = rusqlite::Connection::open(path).expect("read the initialized authority");
         assert_eq!(
@@ -242,14 +240,13 @@ mod publication {
         fs::copy(authority, copy).expect("copy the contents to a new file");
         assert_ne!(open_inline_profile(&copy_session, root), original_id);
         assert_eq!(open_inline_profile(&session, root), original_id);
-        let first =
-            native::in_root(authority, root, Access::Ordinary).expect("admit scratch authority");
+        let first = in_root(authority, root, Access::Ordinary).expect("admit scratch authority");
         let anchor = root
             .join(kumochi_protocol::constants::HOST_ANCHOR_DIR)
             .join(ANCHOR);
         fs::remove_file(&anchor).expect("lose the anchor file only");
         let read_only =
-            native::in_root(authority, root, Access::Maintenance).expect("custody without anchor");
+            in_root(authority, root, Access::Maintenance).expect("custody without anchor");
         assert_eq!(read_only.binding("host"), None, "no absent-anchor sentinel");
         assert_eq!(
             read_only.cleanup_custody(),
@@ -266,8 +263,8 @@ mod publication {
         #[cfg(target_os = "macos")]
         fs::set_permissions(&anchor, std::os::unix::fs::PermissionsExt::from_mode(0o400))
             .expect("damaged only in its bytes");
-        let damaged = native::in_root(authority, root, Access::Maintenance)
-            .expect("custody with invalid anchor");
+        let damaged =
+            in_root(authority, root, Access::Maintenance).expect("custody with invalid anchor");
         assert_eq!(
             damaged.binding("host"),
             None,
@@ -279,7 +276,7 @@ mod publication {
             "custody ignores anchor damage"
         );
         assert!(
-            native::in_root(authority, root, Access::Ordinary).is_none(),
+            in_root(authority, root, Access::Ordinary).is_none(),
             "ordinary open refuses malformed anchor"
         );
         assert_eq!(
@@ -292,10 +289,8 @@ mod publication {
             Some(first.custody()),
             "custody never uses anchor bytes"
         );
-        let restarted =
-            native::in_root(authority, root, Access::Ordinary).expect("ordinary reopen");
-        let copied =
-            native::in_root(copy, root, Access::Maintenance).expect("admit the copied authority");
+        let restarted = in_root(authority, root, Access::Ordinary).expect("ordinary reopen");
+        let copied = in_root(copy, root, Access::Maintenance).expect("admit the copied authority");
         assert_ne!(open_inline_profile(&session, root), original_id);
         assert_ne!(
             first.binding("host"),

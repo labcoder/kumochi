@@ -88,7 +88,7 @@ impl Machine {
     not(any(test, all(debug_assertions, feature = "test-support")))
 ))]
 pub(crate) fn current(authority_path: &Path, access: Access) -> Option<Machine> {
-    native::in_root(authority_path, &native::local_root()?, access)
+    anchor::in_root(authority_path, &native::local_root()?, access)
 }
 
 /// Test builds, including dependents' fixtures, never touch an installed anchor or depend on
