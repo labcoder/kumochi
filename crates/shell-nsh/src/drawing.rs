@@ -17,11 +17,10 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, LeaseGeneration, MAX_VISIBLE_SCENES, MaxFrameRate,
-    SceneDescriptorV1,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Open, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
@@ -32,7 +31,7 @@ use kumochi_scene::theme::Theme;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::drawing_host::machine::{
-    DrawingHost, HostError, HostPort, Lease, Opened, Terms,
+    DrawingHost, HostError, Lease, Opened, Terms,
 };
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presence::geometry::Layout;
@@ -42,10 +41,14 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::settings::Settings;
 
-use crate::platform::capture::{Ask, Op, Reply};
+use crate::platform::capture::Reply;
 use crate::platform::shell::{Act, DockGeometry, NativeEvent};
 
+mod cover;
 mod prepare;
+
+pub(crate) use cover::Bound;
+use cover::{Covers, HostDriver, answer};
 
 pub(crate) use prepare::text_profiles;
 
@@ -228,27 +231,6 @@ pub(crate) struct Drawings {
     bound: Vec<Bound>,
 }
 
-/// The one exclude and the one restore the renderer may have out, with the ask each answers, so a
-/// stale receipt never answers its replacement.
-#[derive(Default)]
-struct Covers {
-    exclude: Option<(RequestId, Ask)>,
-    restore: Option<(RequestId, Ask)>,
-}
-
-/// What the host did that its drawing slot under the capture lease must hear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Bound {
-    /// The host was opened under the lease.
-    Bind(LeaseGeneration),
-    /// The host's open under the lease failed.
-    Revoke(LeaseGeneration),
-    /// The host is proved gone.
-    Gone(HostId),
-    /// A cover's receipt.
-    Answered(Ask, Reply<HostId>),
-}
-
 impl Drawings {
     /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too.
     pub(crate) fn new(presenter: Presenter, painter: Painter, spawn: Spawn) -> Self {
@@ -386,52 +368,6 @@ impl Drawings {
             lease: self.lease,
         }
     }
-
-    /// What the drawing slot owes the capture owner since it last took it.
-    pub(crate) fn take_bound(&mut self) -> std::vec::Drain<'_, Bound> {
-        self.bound.drain(..)
-    }
-
-    /// The capture lease changed: whether the host's paints count is decided again.
-    pub(crate) fn set_lease(&mut self, lease: Option<Lease>, now: Instant) {
-        if std::mem::replace(&mut self.lease, lease) == lease {
-            return;
-        }
-        let terms = self.terms(now);
-        let frames = self.presenter.frames();
-        let port = &mut HostDriver(&mut self.painter, &mut self.bound);
-        self.host.lease(port, &frames, terms);
-    }
-
-    /// The host a snapshot of the drawing slot answers for: the one not yet proved gone.
-    pub(crate) fn unproved(&self) -> Option<HostId> {
-        self.painter.unproved()
-    }
-
-    /// Sends `ask`'s exclude or restore of `host` under `lease`; false when the renderer refuses
-    /// it, with one of its kind still out or for a host not unproved.
-    // shortcut: an earlier lease's exclude still out fails this one's at once, closed but transient;
-    // queue the ask behind it if holds start failing on it.
-    pub(crate) fn cover(&mut self, ask: Ask, host: HostId, lease: LeaseGeneration) -> bool {
-        let (sent, out) = match ask.op {
-            Op::Exclude => (self.painter.exclude(host, lease), &mut self.covers.exclude),
-            Op::Restore => (self.painter.restore(host, lease), &mut self.covers.restore),
-            Op::Snapshot => return false,
-        };
-        sent.map(|request| *out = Some((request, ask))).is_some()
-    }
-}
-
-/// The cover `out` is answered by `request`'s receipt, and only by it.
-fn answer(
-    out: &mut Option<(RequestId, Ask)>,
-    request: RequestId,
-    reply: Reply<HostId>,
-    bound: &mut Vec<Bound>,
-) {
-    if let Some((_, ask)) = out.take_if(|(sent, _)| *sent == request) {
-        bound.push(Bound::Answered(ask, reply));
-    }
 }
 
 /// The dock as the shared placement keeps drawings clear of it: the pill's corridor with the
@@ -441,48 +377,6 @@ fn footprint(g: &DockGeometry) -> Layout {
         dock: g.shapes.bounds(),
         panel: g.shapes.kumo(),
         overlay: g.envelope,
-    }
-}
-
-/// The host machine's port onto the renderer's painter.
-struct HostDriver<'a>(&'a mut Painter, &'a mut Vec<Bound>);
-
-impl HostPort for HostDriver<'_> {
-    type Host = HostId;
-
-    fn open(
-        &mut self,
-        now: Instant,
-        behind: Option<WindowRef>,
-        lease: Option<LeaseGeneration>,
-    ) -> Option<HostId> {
-        self.0
-            .open_with(now, Open { behind, lease })
-            .map(|(host, _)| host)
-    }
-
-    fn retire(&mut self, now: Instant, host: HostId) -> bool {
-        self.0.retire(host, now).is_some()
-    }
-
-    fn shown(&mut self, host: HostId) {
-        self.0.shown(host);
-    }
-
-    fn hidden(&mut self, host: HostId) {
-        self.0.hidden(host);
-    }
-
-    fn bind(&mut self, _host: HostId, lease: LeaseGeneration) {
-        self.1.push(Bound::Bind(lease));
-    }
-
-    fn revoke(&mut self, lease: LeaseGeneration) {
-        self.1.push(Bound::Revoke(lease));
-    }
-
-    fn gone(&mut self, _now: Instant, host: HostId) {
-        self.1.push(Bound::Gone(host));
     }
 }
 

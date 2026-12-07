@@ -1412,15 +1412,15 @@ impl Shell {
     /// slot's in place, and tells the brain, once, of a published lease that stopped protecting
     /// capture before its capture ended.
     fn excluding(&mut self, now: Instant) {
-        self.advance_watch(now);
         let lapse = self.exclusion_turn(now);
         self.advance_tray(now);
         self.tell_lapse(lapse);
     }
 
     /// The exclusion's end of every pump turn, after the drawing's settle: what the host owes the
-    /// drawing slot, then the asks, the drawing slot's answered in place, then the lease the host
-    /// is counted under and the wake. Says which published lease lapsed, once.
+    /// drawing slot, the watch a grant or revoke moves, then the asks, the drawing slot's answered
+    /// in place, then the lease the host is counted under and the wake. Says which published lease
+    /// lapsed, once.
     fn exclusion_turn(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
             for bound in drawings.take_bound() {
@@ -1432,6 +1432,7 @@ impl Shell {
                 }
             }
         }
+        self.advance_watch(now);
         self.route_asks(now);
         if let Scenes::Drawn(drawings) = &mut self.scenes {
             drawings.set_lease(self.capture.lease(), now);

@@ -1085,11 +1085,18 @@ fn a_host_opened_under_an_acquiring_lease_holds_the_grant_until_its_own_cover_la
         Asked::Exclude { host: covered, lease: LeaseGeneration(1), .. } if covered == host
     ));
     shell.stage(excluded(&stage, exclude, true));
-    settle(&mut shell, &mut |_| {}, &mut |_| {});
+    let mut posted = Vec::new();
+    settle(&mut shell, &mut |_| {}, &mut |next| posted.push(next));
     assert_eq!(
         shell.capture.stand(),
         Stand::Granted,
         "the pump's end of turn takes the stage's receipt"
+    );
+    assert!(
+        posted
+            .iter()
+            .any(|next| matches!(next, Next::Watch(WatchAsk::Start { .. }))),
+        "the last cover's grant starts the watch in the same turn"
     );
     assert_eq!(sent(&heard).len(), 0);
 }
