@@ -134,38 +134,52 @@ pub(crate) enum Press {
     },
 }
 
-/// The Delete everything row's control and the lines under it.
+/// The Delete everything row's control, the line under its title and the lines under it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     /// Delete…, enabled or not; `None` once a status replaces it.
     pub(crate) open: Option<bool>,
+    /// Said under the title in place of its help, as the maintenance window says it after the
+    /// restart.
+    pub(crate) status: Option<Text>,
     pub(crate) lines: Vec<Text>,
 }
 
 pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
+    if link == LinkState::Restarting || status == EraseStatus::Requesting {
+        return Row {
+            open: Some(false),
+            status: Some(Text::EraseErasing),
+            lines: vec![],
+        };
+    }
     let (open, lines) = match status {
-        _ if link == LinkState::Restarting => (None, vec![Text::EraseRestarting]),
         EraseStatus::Available => (Some(true), vec![]),
         EraseStatus::NotSent(NotSent::Busy) => (Some(true), vec![Text::EraseLocalBusy]),
         EraseStatus::NotSent(NotSent::Unsent) => (Some(true), vec![Text::EraseUnsent]),
         EraseStatus::Offline => (Some(false), vec![Text::EraseOffline]),
         EraseStatus::InUse => (Some(false), vec![Text::EraseInUse]),
-        EraseStatus::Requesting => (None, vec![Text::EraseRequesting]),
         EraseStatus::Refused(Refusal::Busy) => (None, vec![Text::EraseBusy]),
         EraseStatus::Refused(Refusal::Failed) => (None, vec![Text::EraseFailed]),
         EraseStatus::Refused(Refusal::TooOld) => {
             (None, vec![Text::EraseTooOld, Text::EraseOldHelp])
         }
-        EraseStatus::Maintenance(_) => (None, vec![]),
+        EraseStatus::Maintenance(_) | EraseStatus::Requesting => (None, vec![]),
     };
-    Row { open, lines }
+    Row {
+        open,
+        status: None,
+        lines,
+    }
 }
 
-/// One line of the maintenance page, in reading order.
+/// One line of the maintenance window, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Line {
-    /// The status, under the page's heading.
+    /// The status, under the row's title.
     Status(Text),
+    /// A status that says something went wrong, under the row's title.
+    Problem(Text),
     Body(Text),
     /// One reported category.
     Item(Text),
@@ -197,7 +211,16 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
         Maintenance::Starting | Maintenance::Opening => {
             return Status {
-                lines: vec![Line::Status(link_text(link))],
+                lines: vec![match link {
+                    // The fresh shell's first connection carries on the row the old one left.
+                    LinkState::Connecting
+                    | LinkState::Connected
+                    | LinkState::Reconnecting
+                    | LinkState::Restarting => Line::Status(Text::EraseErasing),
+                    LinkState::Failed => Line::Problem(Text::Failed),
+                    LinkState::StoreFull => Line::Problem(Text::StoreFull),
+                    LinkState::OutputUnavailable => Line::Problem(Text::OutputUnavailable),
+                }],
                 try_again: None,
                 retry: retry.filter(|_| failed),
                 quit: true,
@@ -205,9 +228,9 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
         Maintenance::Erasing => (vec![Line::Status(Text::EraseErasing), owed], None),
         Maintenance::Retrying => (vec![Line::Status(Text::EraseRetryPending), owed], None),
-        Maintenance::Busy => (vec![Line::Status(Text::EraseMaintBusy), owed], None),
+        Maintenance::Busy => (vec![Line::Problem(Text::EraseMaintBusy), owed], None),
         Maintenance::Incomplete { remaining, retry } => {
-            let mut lines = vec![Line::Status(Text::EraseIncomplete)];
+            let mut lines = vec![Line::Problem(Text::EraseIncomplete)];
             let items: Vec<Line> = Category::ALL
                 .into_iter()
                 .filter(|&category| remaining.contains(category))
@@ -229,17 +252,6 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         try_again,
         retry: None,
         quit: true,
-    }
-}
-
-/// What the page says of the link while it has no erase state to show.
-fn link_text(link: LinkState) -> Text {
-    match link {
-        LinkState::Failed => Text::Failed,
-        LinkState::StoreFull => Text::StoreFull,
-        LinkState::OutputUnavailable => Text::OutputUnavailable,
-        LinkState::Connecting | LinkState::Connected => Text::Connecting,
-        LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
     }
 }
 
@@ -518,6 +530,55 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
         .into_element()
 }
 
+/// The Delete everything row as both sides of the restart draw it: Settings until the asking
+/// shell exits, then the fresh shell's maintenance window, so the hand-off reads as one row.
+pub(super) fn erase_row(under: AnyElement, control: Option<AnyElement>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            view()
+                .flex_1()
+                .child(body(Strings::english().get(Text::EraseTitle)))
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(under),
+                ),
+        )
+        .children(control)
+}
+
+/// The row's line under its title.
+pub(super) fn status_line(line: Line) -> AnyElement {
+    let strings = Strings::english();
+    match line {
+        Line::Problem(problem) => text(strings.with_app(problem))
+            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .line_height(|| px(length(Size::LeadingBody, 20.0)))
+            .text_color(|| theme().destructive)
+            .into_element(),
+        Line::Status(status) => muted(strings.with_app(status)).into_element(),
+        Line::Body(text) | Line::Item(text) => body(strings.with_app(text)).into_element(),
+    }
+}
+
+/// Delete…, which stays in the row, disabled, while the profile is deleting.
+pub(super) fn delete_button(
+    disabled: impl Fn() -> bool + Clone + 'static,
+    open: impl Fn() + 'static,
+) -> AnyElement {
+    let strings = Strings::english();
+    action(strings.get(Text::EraseOpen), Kind::Danger, disabled, open)
+        .accessibility_label(format!(
+            "{}, {}",
+            strings.get(Text::EraseTitle),
+            strings.get(Text::EraseOpen)
+        ))
+        .into_element()
+}
+
 fn maintenance_page(
     screen: Signal<Screen>,
     tell: impl Fn(Press) + 'static,
@@ -531,43 +592,52 @@ fn maintenance_page(
     };
     let page = maintenance(state, link, offer);
     let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let mut lines = view()
+    let mut lines = page.lines.into_iter();
+    let under = lines
+        .next()
+        .map_or_else(|| view().into_element(), status_line);
+    let control = match page.try_again {
+        Some(offer) => action(
+            strings.get(Text::EraseTryAgain),
+            Kind::Plain,
+            || false,
+            move || tell(Press::TryAgain { offer }),
+        )
+        .into_element(),
+        None => delete_button(|| true, || {}),
+    };
+    let mut below = view()
         .accessibility_live_region(|| LiveRegion::Polite)
         .gap(gap);
     // The reported categories read as one list, in the page's order.
     let mut items = Vec::new();
-    for line in page.lines.into_iter().map(Some).chain([None]) {
+    for line in lines.map(Some).chain([None]) {
         if let Some(Line::Item(text)) = line {
             items.push(body(format!("• {}", strings.with_app(text))).into_element());
             continue;
         }
         if !items.is_empty() {
             let list = view().role(AccessibilityRole::List).gap(gap);
-            lines = lines.child(list.children(std::mem::take(&mut items)));
+            below = below.child(list.children(std::mem::take(&mut items)));
         }
-        lines = match line {
-            Some(Line::Status(status)) => lines.child(
-                heading(
-                    strings.with_app(status),
-                    Size::TextTitle,
-                    Size::LeadingTitle,
-                )
-                .into_element(),
-            ),
-            Some(Line::Body(text) | Line::Item(text)) => {
-                lines.child(body(strings.with_app(text)).into_element())
-            }
-            None => lines,
-        };
+        if let Some(line) = line {
+            below = below.child(status_line(line));
+        }
     }
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
         .child(heading(
-            strings.get(Text::EraseTitle),
-            Size::TextHeading,
-            Size::LeadingHeading,
+            strings.get(Text::Privacy),
+            Size::TextTitle,
+            Size::LeadingTitle,
         ))
-        .child(lines)
+        .child(
+            view()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(muted(strings.get(Text::EraseGroup)))
+                .child(erase_row(under, Some(control))),
+        )
+        .child(below)
         .child(
             view()
                 .flex_row()
@@ -582,14 +652,6 @@ fn maintenance_page(
                         Kind::Plain,
                         || false,
                         move || retry(id),
-                    )
-                }))
-                .children(page.try_again.map(|offer| {
-                    action(
-                        strings.get(Text::EraseTryAgain),
-                        Kind::Plain,
-                        || false,
-                        move || tell(Press::TryAgain { offer }),
                     )
                 })),
         )
@@ -627,7 +689,6 @@ mod tests {
                 Some(true),
                 vec![Text::EraseLocalBusy],
             ),
-            (EraseStatus::Requesting, None, vec![Text::EraseRequesting]),
             (
                 EraseStatus::Refused(Refusal::Busy),
                 None,
@@ -644,15 +705,32 @@ mod tests {
                 vec![Text::EraseTooOld, Text::EraseOldHelp],
             ),
         ] {
-            assert_eq!(row(status, link), Row { open, lines }, "{status:?}");
+            assert_eq!(
+                row(status, link),
+                Row {
+                    open,
+                    status: None,
+                    lines
+                },
+                "{status:?}"
+            );
         }
-        assert_eq!(
-            row(EraseStatus::Requesting, LinkState::Restarting),
-            Row {
-                open: None,
-                lines: vec![Text::EraseRestarting]
-            }
-        );
+        // Paper's "Deleting…" until the asking shell exits, with Delete… still there, disabled.
+        for (status, link) in [
+            (EraseStatus::Requesting, LinkState::Connected),
+            (EraseStatus::Requesting, LinkState::Restarting),
+            (EraseStatus::Available, LinkState::Restarting),
+        ] {
+            assert_eq!(
+                row(status, link),
+                Row {
+                    open: Some(false),
+                    status: Some(Text::EraseErasing),
+                    lines: vec![]
+                },
+                "{status:?} {link:?}"
+            );
+        }
     }
 
     /// The reported categories in the order the user reads them, Other last, and the Connections help only while Connections is reported.
@@ -676,7 +754,7 @@ mod tests {
             page,
             Status {
                 lines: vec![
-                    Line::Status(Text::EraseIncomplete),
+                    Line::Problem(Text::EraseIncomplete),
                     Line::Body(Text::EraseRemaining),
                     Line::Item(Text::EraseRemHistory),
                     Line::Item(Text::EraseRemConnections),
@@ -701,7 +779,7 @@ mod tests {
         assert_eq!(
             logs.lines,
             [
-                Line::Status(Text::EraseIncomplete),
+                Line::Problem(Text::EraseIncomplete),
                 Line::Body(Text::EraseRemaining),
                 Line::Item(Text::EraseRemLogs),
                 Line::Body(Text::EraseOwed),
@@ -722,10 +800,46 @@ mod tests {
         assert_eq!(
             none.lines,
             [
-                Line::Status(Text::EraseIncomplete),
+                Line::Problem(Text::EraseIncomplete),
                 Line::Body(Text::EraseOwed)
             ],
             "no empty list or its label"
+        );
+    }
+
+    /// The fresh shell's window opens on the line the asking shell's row left, whatever its first
+    /// connection is doing; only a link that won't come back says so, as the row's problem.
+    #[test]
+    fn the_window_carries_on_the_row_across_the_restart() {
+        for link in [
+            LinkState::Connecting,
+            LinkState::Connected,
+            LinkState::Reconnecting,
+            LinkState::Restarting,
+        ] {
+            assert_eq!(
+                maintenance(Maintenance::Starting, link, None).lines,
+                [Line::Status(Text::EraseErasing)],
+                "{link:?}"
+            );
+        }
+        for (link, problem) in [
+            (LinkState::Failed, Text::Failed),
+            (LinkState::StoreFull, Text::StoreFull),
+            (LinkState::OutputUnavailable, Text::OutputUnavailable),
+        ] {
+            assert_eq!(
+                maintenance(Maintenance::Starting, link, None).lines,
+                [Line::Problem(problem)],
+                "{link:?}"
+            );
+        }
+        assert_eq!(
+            maintenance(Maintenance::Busy, LinkState::Connected, None).lines,
+            [
+                Line::Problem(Text::EraseMaintBusy),
+                Line::Body(Text::EraseOwed)
+            ]
         );
     }
 
@@ -747,7 +861,7 @@ mod tests {
             assert_eq!(
                 maintenance(state, LinkState::Failed, Some(3)),
                 Status {
-                    lines: vec![Line::Status(Text::Failed)],
+                    lines: vec![Line::Problem(Text::Failed)],
                     try_again: None,
                     retry: Some(3),
                     quit: true,
@@ -757,7 +871,7 @@ mod tests {
         assert_eq!(
             maintenance(Maintenance::Starting, LinkState::Reconnecting, Some(3)),
             Status {
-                lines: vec![Line::Status(Text::Reconnecting)],
+                lines: vec![Line::Status(Text::EraseErasing)],
                 try_again: None,
                 retry: None,
                 quit: true,

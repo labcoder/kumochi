@@ -1594,9 +1594,9 @@ isn't built here), and the Delete everything row.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
-- After it the profile is inert, and the host that asked stays up: its row reads Requesting, its controls are disabled and Delete… is gone. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
+- After it the profile is inert, and the host that asked stays up: its row reads "Deleting…" under its title, its controls are disabled and Delete… stays, disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
-- The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
+- The row then reads the status: deleting, the brain's refusal, a local refusal, offline or in use. It never reads "deleted". Deleting covers both the request and the brain's `Restarting`, since the asking shell exits on that answer.
 
 **Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
 confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
@@ -1605,7 +1605,22 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never showed Settings. The close press and Escape do nothing there.
+launch that never showed Settings. The close press and Escape do nothing there. The erase itself
+runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
+the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`), reading
+"Deleting…" with Delete… disabled from the first connection on. A failure reads as the row's
+problem line, in the destructive color, with Try again in Delete…'s place and what's left listed
+under it. A finished erase opens on Welcome's first step.
+
+```mermaid
+flowchart LR
+    A[Settings row: Delete…] --> B[Settings row: Deleting…]
+    B -- Restarting: shell exits --> C[Fresh shell's window: Deleting…]
+    C --> D[Incomplete: problem line + Try again]
+    D --> C
+    C --> E[Opening the new profile…]
+    E --> F[Welcome, first step]
+```
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.

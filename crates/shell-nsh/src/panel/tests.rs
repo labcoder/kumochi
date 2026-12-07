@@ -1295,3 +1295,86 @@ fn an_opening_without_a_frame_is_refused_once() {
     panel.finish(1, TypingEvent::Activated(1), Instant::now());
     assert!(reports.is_empty(), "a refused opening reports nothing more");
 }
+
+/// Settings while the request is out, before the asking shell exits.
+struct DeletingSettings;
+
+impl Component for DeletingSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view;
+        use kumochi_shell_core::runs::EraseStatus;
+        let settings = Settings {
+            screen: signal(Screen {
+                status: EraseStatus::Requesting,
+                link: kumochi_shell_core::link::LinkState::Restarting,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::Privacy,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// The fresh shell's window on its first maintenance connection.
+struct MaintenanceWindow;
+
+impl Component for MaintenanceWindow {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{Page, Screen};
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance};
+        let settings = Settings {
+            screen: signal(Screen {
+                window: 1,
+                page: Page::Maintenance,
+                status: EraseStatus::Maintenance(Maintenance::Starting),
+                link: kumochi_shell_core::link::LinkState::Connecting,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, || {}, |_| {})
+    }
+}
+
+#[test]
+fn the_deleting_row_reads_the_same_on_both_sides_of_the_restart() {
+    let row = |items: &[MountItem]| {
+        let texts: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(&*text.text),
+                _ => None,
+            })
+            .collect();
+        let delete = labelled(items, "Delete everything, Delete…");
+        let disabled = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == delete => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        });
+        (
+            ["Your data", "Delete everything", "Deleting…"].map(|line| texts.contains(&line)),
+            disabled,
+        )
+    };
+    let (_settings, settings) = mount::<DeletingSettings>();
+    let (_window, window) = mount::<MaintenanceWindow>();
+    assert_eq!(row(&settings), ([true; 3], Some(true)), "the asking shell");
+    assert_eq!(row(&window), ([true; 3], Some(true)), "the fresh shell");
+}
