@@ -602,17 +602,17 @@ fn shortcut_editor_dims_the_disabled_save_action() {
         })
         .expect("save control label");
     let path = path_from_root(&items, label);
-    let edge = items.iter().rev().find_map(|item| match item {
+    let fill = items.iter().rev().find_map(|item| match item {
         MountItem::ViewStyle { id, style }
-            if path.contains(id) && style.borders.widths.top.0 > 0.0 =>
+            if path.contains(id) && style.background_color.0 & 0xff != 0 =>
         {
-            Some(style.borders.colors[0].0)
+            Some(style.background_color.0)
         }
         _ => None,
     });
     assert_eq!(
-        (text.spans[0].style.color.0, edge),
-        (0xB4B1_C9FF, Some(0xF5F3_FF1A))
+        (text.spans[0].style.color.0, fill),
+        (0xB4B1_C9FF, Some(0xF5F3_FF0F))
     );
 }
 

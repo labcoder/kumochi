@@ -416,20 +416,18 @@ fn model(
     let buttons = dynamic(move || {
         let press = press.clone();
         let [setup, remove] = intents.get();
-        view().flex_row().gap(px(8.0)).children(
-            [(setup, Kind::Plain), (remove, Kind::Danger)]
-                .into_iter()
-                .filter_map(|(intent, kind)| Some((intent?, kind)))
-                .map(move |(intent, kind)| {
-                    let press = press.clone();
-                    action(
-                        local(intent.label()),
-                        kind,
-                        || false,
-                        move || press(VoicePress::Model(intent)),
-                    )
-                }),
-        )
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .children([setup, remove].into_iter().flatten().map(move |intent| {
+                let press = press.clone();
+                action(
+                    local(intent.label()),
+                    Kind::Plain,
+                    || false,
+                    move || press(VoicePress::Model(intent)),
+                )
+            }))
     });
     row(local(label), notes, buttons)
 }

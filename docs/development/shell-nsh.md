@@ -350,9 +350,6 @@ Settings is drawn as Paper lays it out, from five more:
 - `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
   fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 
-A plain button is outlined: no fill and one point of `input`. `Kind::Danger`, an opener of a
-destructive commit or a removal such as Remove model, is only `destructive` text.
-
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
   colour, so a primary button tints toward its own text in both looks.
