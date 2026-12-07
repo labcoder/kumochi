@@ -23,7 +23,7 @@ use nsh_core::{
 use nsh_platform_windows::DWriteTextEngine;
 
 use super::answer::rich;
-use crate::platform::windows::app_capabilities;
+use crate::platform::app::app_capabilities;
 
 thread_local! {
     static BODY: RefCell<Option<(String, Receiver<String>)>> = const { RefCell::new(None) };

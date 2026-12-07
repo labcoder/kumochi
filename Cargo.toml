@@ -26,6 +26,9 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61" }
 nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false, features = ["dx12-shader-recovery"] }
+# The macOS backend, for shell-nsh's tests only until the Mac app is wired; its remote-loading code
+# has no features to turn off, so nothing may grant the UI a network host (shell-nsh.md).
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false, features = ["shader"] }
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false }
 serde = { version = "1", features = ["derive"] }

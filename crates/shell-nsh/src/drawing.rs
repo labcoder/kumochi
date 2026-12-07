@@ -243,10 +243,10 @@ impl Drawings {
     /// # Errors
     /// The OS refused a preparation thread.
     #[cfg_attr(
-        not(test),
+        not(all(test, windows)),
         expect(
             dead_code,
-            reason = "nothing builds the drawing owner until the switch"
+            reason = "nothing builds the drawing owner until the switch; its test needs Windows' UI font until the macOS root (OSC-1400)"
         )
     )]
     pub(crate) fn start(

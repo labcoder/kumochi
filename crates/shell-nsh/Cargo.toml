@@ -63,5 +63,9 @@ kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # The fake stage the pump's drawing tests answer a painter with.
 kumochi-render = { path = "../render", features = ["test-support"] }
 
+# The headless text engine of the Mac's tests; the Mac app links no backend yet.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+nsh-platform-macos.workspace = true
+
 [lints]
 workspace = true

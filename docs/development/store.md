@@ -28,7 +28,9 @@ On Linux, direct file-logging startup returns `NativeRuntime` before resolving a
 ## macOS shell-file admission
 
 On macOS the shell's instance lock and file logger use these primitives: startup takes the lock
-in the admitted product folder, then starts the logger in the same storage.
+in the admitted product folder, then starts the logger in the same storage. The logger and its
+owner live in shell-core (`platform::macos::Admitted`, over `platform::logging`), so either shell
+can start it.
 
 The macOS shell-file primitives admit an OS-discovered Support candidate without
 creating its ancestors. The read-only anchor walk independently requires local, ownership-enforced

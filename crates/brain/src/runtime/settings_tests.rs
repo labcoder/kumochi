@@ -361,14 +361,20 @@ async fn a_refused_change_is_answered_with_its_error_then_the_unchanged_view() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        shell.settled().await;
+        let before = shell.settled().await;
+        assert!(before.warn_on_working_quit);
         shell.scenes().await;
         shell.send(&rename("Nimbus")).await;
+        shell
+            .send(&op(SettingsOp::SetWarnOnWorkingQuit(false)))
+            .await;
         assert_eq!(shell.error().await, ErrorKey::ConfigUnreadable);
         assert_eq!(
             shell.answer().await.assistant_name.as_str(),
             DEFAULT_ASSISTANT_NAME
         );
+        assert_eq!(shell.error().await, ErrorKey::ConfigUnreadable);
+        assert_eq!(shell.answer().await, before);
         drop(shell);
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
@@ -451,7 +457,9 @@ async fn quit_writes_a_held_change_and_the_one_queued_behind_it() {
         shell.settled().await;
         shell.scenes().await;
         shell.send(&rename("Nimbus")).await;
-        shell.send(&rename("Cirrus")).await;
+        shell
+            .send(&op(SettingsOp::SetWarnOnWorkingQuit(false)))
+            .await;
         shell.send(&ControlToBrain::Quitting).await;
         drop(shell);
     };
@@ -463,7 +471,8 @@ async fn quit_writes_a_held_change_and_the_one_queued_behind_it() {
         .send(Gate::Write)
         .expect("the write waits on the gate");
     brain.quit(deadline).await;
-    assert_eq!(saved_name(&scratch), "Cirrus");
+    assert_eq!(saved_name(&scratch), "Nimbus");
+    assert!(!scratch.config().view().warn_on_working_quit);
 }
 
 #[tokio::test]

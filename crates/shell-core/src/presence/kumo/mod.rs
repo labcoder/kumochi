@@ -59,8 +59,8 @@ pub struct Facts {
     pub reply_expression: Option<ReplyMood>,
 }
 
-/// Kumo's facts as a shell is told them: what holds now, and what takes a completion's hop's
-/// place at its end, which no event marks.
+/// Kumo's facts as a shell is told them: what holds now, and what takes their place at an end
+/// no event marks, such as a completion's hop or a reply's Done window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Told {
     pub facts: Facts,
@@ -561,6 +561,14 @@ impl Presenter {
         }
         if state == Mood::Done && !full {
             next_wake = Wake::At(since + DONE);
+        }
+        // What was told to follow changes the pose at its end, which no other wake may cover.
+        if let Some((end, _)) = told.then.filter(|(end, _)| now < *end) {
+            next_wake = match next_wake {
+                Wake::None => Wake::At(end),
+                Wake::At(at) => Wake::At(at.min(end)),
+                Wake::Frame => Wake::Frame,
+            };
         }
         accent.apply(&mut pose, if full { level } else { 0.0 });
         pose.time = expression::drift(self.moved.as_secs_f64());

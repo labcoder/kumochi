@@ -99,6 +99,7 @@ pub(super) fn ready(
                     shortcut: kumochi_protocol::message::ShortcutView::Default,
                     appearance: kumochi_protocol::message::AppearanceSettings::default(),
                     microphone: None,
+                    warn_on_working_quit: true,
                 },
                 crate::settings::Update::Unsolicited,
             );

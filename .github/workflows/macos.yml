@@ -43,6 +43,8 @@ jobs:
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
       - name: Build the workspace
         run: cargo build --locked --offline --workspace --exclude kumochi-shell-nsh
+      - name: NativeShell shell tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-shell-nsh
       - name: Storage and session tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-storage -p kumochi-session
       - name: macOS platform tests (no TCP)
@@ -64,7 +66,7 @@ jobs:
           -p kumochi-brain -p kumochi-shell-core --lib platform::trust_roots::mac_tls::
       - name: Shell logging tests
         run: >-
-          cargo test --locked --offline -p kumochi-shell --bin kumochi platform::logging::tests::
+          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib platform::logging::
       - name: Unix product-folder tests
         run: >-
           cargo test --locked --offline -p kumochi-brain --lib platform::unix::
