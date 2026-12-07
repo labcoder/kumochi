@@ -444,6 +444,13 @@ impl Runs {
         self.target
     }
 
+    /// A turn typed to the current New selection is unanswered, so its task may still be named.
+    pub fn new_task_owed(&self) -> bool {
+        self.submitted
+            .iter()
+            .any(|submitted| submitted.thread.is_none() && submitted.revision == self.revision)
+    }
+
     /// What the brain last answered about the target's model choice, Kumo's main chat included.
     pub fn model_choice(&self) -> Choice {
         if matches!(self.target, Target::Kumo) && self.main.is_none() {
@@ -587,6 +594,12 @@ impl Runs {
             return Err(Refused::Busy);
         }
         self.turns_sent.checked_add(1).ok_or(Refused::Busy)
+    }
+
+    /// The notice for a hold or message that would replace a working task.
+    pub fn task_replacement_notice(&self) -> Option<crate::strings::Text> {
+        self.hold_warning()
+            .map(|_| crate::strings::Text::AnotherTaskWorking)
     }
 
     /// The working task a hold at the current target would stop. A host must warn about this

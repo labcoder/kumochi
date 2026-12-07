@@ -395,6 +395,7 @@ mod tests {
                     last_activity_ms: activity,
                     state: TaskState::Done,
                 }),
+                last_line: String::new(),
             };
             owner.threads.update(cx, |model, _| {
                 model.connected();

@@ -66,7 +66,7 @@ impl Presence {
                 if !self.runs.retry_ready(run) {
                     return Ok(());
                 }
-                if let Some(notice) = self.task_replacement_notice() {
+                if let Some(notice) = self.runs.task_replacement_notice() {
                     self.refuse_submit(notice, cx);
                     return Ok(());
                 }

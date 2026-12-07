@@ -13,6 +13,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
 use nsh_core::NodeId;
+use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 use nsh_core::element::Owner;
 
 use super::capture::{Held, Op, Reply};
@@ -33,6 +34,9 @@ pub(crate) trait DormantSurfaces {}
 
 /// A backend that presents no dock and shows no tray yet.
 pub(crate) trait DormantDock {}
+
+/// A backend that shows none of the shared windows yet.
+pub(crate) trait DormantPanels {}
 
 /// The system's transparency setting isn't followed here: the dock stays Solid.
 pub(crate) struct Unwatched;
@@ -157,7 +161,7 @@ impl<T: Dormant> Keys for T {
 
 /// No window of this app exists here to hide or restore, so neither is ever confirmed, and no
 /// dock is placed for the typing panel, so every opening is refused.
-impl<T: Dormant> Panels for T {
+impl<T: DormantPanels> Panels for T {
     fn popout_hidden() -> bool {
         false
     }
@@ -180,6 +184,10 @@ impl<T: Dormant> Panels for T {
 
     fn ensure_shape(_opening: u64, _due: Instant) -> Option<Shaped> {
         Some(Shaped::Gone)
+    }
+
+    fn panel_input(pointer: WindowPointerEvents) -> WindowAttributes {
+        super::panel::input_attributes(pointer)
     }
 
     fn lays_out_in_panel(_node: NodeId) -> bool {
@@ -229,10 +237,10 @@ mod tests {
     #[test]
     fn the_popout_is_never_confirmed_hidden_or_restored() {
         assert!(
-            !Os::popout_hidden(),
+            !Idle::popout_hidden(),
             "an unconfirmed hide takes the pop-out's close path"
         );
-        assert!(!Os::popout_restore(|| true));
+        assert!(!Idle::popout_restore(|| true));
     }
 
     #[test]
@@ -243,15 +251,15 @@ mod tests {
         };
         assert_eq!(
             (
-                Os::dock_geometry(4),
-                Os::dock_busy(),
-                Os::frame(4, Position::BottomCenter).map(|frame| frame.is_none()),
-                Os::show(4),
-                Os::lays_out_in_panel(nsh_core::ROOT_ID),
-                Os::confirm_field(4),
-                Os::depart(4),
-                Os::hide(&ask),
-                Os::panel_shown(),
+                Idle::dock_geometry(4),
+                Idle::dock_busy(),
+                Idle::frame(4, Position::BottomCenter).map(|frame| frame.is_none()),
+                Idle::show(4),
+                Idle::lays_out_in_panel(nsh_core::ROOT_ID),
+                Idle::confirm_field(4),
+                Idle::depart(4),
+                Idle::hide(&ask),
+                Idle::panel_shown(),
             ),
             (
                 None,
@@ -266,11 +274,11 @@ mod tests {
             )
         );
         assert!(matches!(
-            Os::ensure_shape(4, Instant::now()),
+            Idle::ensure_shape(4, Instant::now()),
             Some(Shaped::Gone)
         ));
         assert_eq!(
-            (Os::quit_hidden(4), Os::quit_activate(4)),
+            (Idle::quit_hidden(4), Idle::quit_activate(4)),
             (false, false),
             "the quit question is never proved hidden or brought forward"
         );
@@ -282,6 +290,8 @@ mod tests {
     impl DormantSurfaces for Idle {}
 
     impl DormantDock for Idle {}
+
+    impl DormantPanels for Idle {}
 
     #[test]
     fn no_role_but_the_docks_window_is_wired() {

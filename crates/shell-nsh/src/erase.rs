@@ -20,11 +20,11 @@ use nsh_core::element::{
 };
 
 use super::settings_view::{
-    self, Kind, Settings, VoiceDisplay, VoicePress, action, body, focus_ring, heading, length,
-    muted,
+    self, Kind, Settings, VoiceDisplay, VoicePress, action, body, heading, length, muted,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
+use crate::ui::control::focus_ring;
 use crate::ui::theme::Size;
 
 /// The app window's page; `Hidden` closes the window.

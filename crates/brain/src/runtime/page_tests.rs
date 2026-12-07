@@ -26,7 +26,11 @@ async fn next_page_test_control(
         loop {
             let bytes = control.recv().await.expect("open");
             let message = frame::decode(&bytes[frame::HEADER_LEN..]).expect("decode");
-            if !matches!(message, ControlToShell::TaskAttention { .. }) && !skip(&message) {
+            if !matches!(
+                message,
+                ControlToShell::TaskAttention { .. } | ControlToShell::TaskCounts(_)
+            ) && !skip(&message)
+            {
                 return message;
             }
         }

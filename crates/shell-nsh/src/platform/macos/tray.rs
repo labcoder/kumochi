@@ -173,9 +173,13 @@ fn item(row: Row<'_>, chosen: &Rc<Cell<Option<TrayPick>>>) -> MenuItem {
 impl crate::platform::Dock for super::Mac {
     type CleanupFailure = ();
 
-    fn present(_want: crate::platform::shell::Presentation) {}
+    fn present(want: crate::platform::shell::Presentation) {
+        super::dock::present(want);
+    }
 
-    fn settle(_id: u64) {}
+    fn settle(id: u64) {
+        super::dock::settle(id);
+    }
 
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))
@@ -195,7 +199,9 @@ impl crate::platform::Dock for super::Mac {
 
     fn finish_cleanup() {}
 
-    fn peek_retry(_offer: std::sync::Weak<u64>) {}
+    fn peek_retry(offer: std::sync::Weak<u64>) {
+        super::pointer::retry(offer);
+    }
 }
 
 #[cfg(test)]

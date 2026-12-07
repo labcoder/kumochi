@@ -953,49 +953,7 @@ impl Threads {
         {
             self.event_needed = Some(Read::Repair);
         }
-        let mut requests = Vec::new();
-        if self.list_pending.is_none()
-            && self.deferred_search.is_none()
-            && let Some(read) = self
-                .reread
-                .front()
-                .copied()
-                .map(Read::Renamed)
-                .or(self.list_needed)
-            && let Some(request) = self.reads.borrow_mut().admit(self.view)
-        {
-            if matches!(read, Read::Renamed(_)) {
-                self.reread.pop_front();
-            } else {
-                self.list_needed = None;
-            }
-            let after = match read {
-                Read::More => self.next,
-                Read::Renamed(after) => after,
-                Read::First
-                | Read::Repair
-                | Read::Refresh
-                | Read::Newer
-                | Read::NoteAnchor
-                | Read::WindowRefresh(_) => None,
-            };
-            self.list_pending = Some(Pending {
-                request,
-                thread: None,
-                revision: self.list_revision,
-                read,
-                stale: false,
-                after,
-                proves: None,
-            });
-            requests.push(DataToBrain::PageRequest {
-                request,
-                page: PageOf::Threads {
-                    search: self.search.clone(),
-                    after,
-                },
-            });
-        }
+        let mut requests: Vec<_> = self.list_request().into_iter().collect();
         requests.extend(self.request_event_page());
         loop {
             let ids = self.reads.borrow().cards.wanted(self.view);
@@ -1018,6 +976,60 @@ impl Threads {
         } else {
             None
         }
+    }
+
+    /// A pump's reads: Browse's list, then the open thread's page. It sends no issue cards.
+    pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
+        let list = (self.view == View::Browse && self.connected && self.shown)
+            .then(|| self.list_request())
+            .flatten();
+        list.into_iter()
+            .chain(self.main_history_request())
+            .collect()
+    }
+
+    fn list_request(&mut self) -> Option<DataToBrain> {
+        if self.list_pending.is_some() || self.deferred_search.is_some() {
+            return None;
+        }
+        let read = self
+            .reread
+            .front()
+            .copied()
+            .map(Read::Renamed)
+            .or(self.list_needed)?;
+        let request = self.reads.borrow_mut().admit(self.view)?;
+        if matches!(read, Read::Renamed(_)) {
+            self.reread.pop_front();
+        } else {
+            self.list_needed = None;
+        }
+        let after = match read {
+            Read::More => self.next,
+            Read::Renamed(after) => after,
+            Read::First
+            | Read::Repair
+            | Read::Refresh
+            | Read::Newer
+            | Read::NoteAnchor
+            | Read::WindowRefresh(_) => None,
+        };
+        self.list_pending = Some(Pending {
+            request,
+            thread: None,
+            revision: self.list_revision,
+            read,
+            stale: false,
+            after,
+            proves: None,
+        });
+        Some(DataToBrain::PageRequest {
+            request,
+            page: PageOf::Threads {
+                search: self.search.clone(),
+                after,
+            },
+        })
     }
 
     fn request_event_page(&mut self) -> Option<DataToBrain> {
