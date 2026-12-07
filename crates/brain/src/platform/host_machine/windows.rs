@@ -15,7 +15,7 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use super::{ANCHOR, Access, Machine, load_anchor, stage_name};
 use crate::platform::windows::{check_marker, file_id, hold_plain, private_dir, publish_file};
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub(super) fn local_root() -> Option<PathBuf> {
     kumochi_storage::known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).ok()
 }

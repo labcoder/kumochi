@@ -298,27 +298,30 @@ mod publication {
             Some(i32::try_from(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION).unwrap()),
         );
         #[cfg(target_os = "macos")]
-        {
-            let directory = root.join(kumochi_protocol::constants::HOST_ANCHOR_DIR);
-            fs::rename(&directory, root.join("aside")).expect("move the anchor folder");
-            assert_eq!(
-                first.cleanup_custody(),
-                None,
-                "a moved folder proves nothing"
-            );
-            kumochi_storage::create_private_dir(root, &directory).expect("a new folder");
-            assert_eq!(first.cleanup_custody(), None, "a new folder proves nothing");
-            fs::remove_dir(&directory).expect("remove the new folder");
-            fs::rename(root.join("aside"), &directory).expect("put the folder back");
-            assert_eq!(first.cleanup_custody(), Some(first.custody()));
-            fs::rename(authority, authority.with_file_name("moved"))
-                .expect("move the original object");
-            fs::rename(copy, authority).expect("give the old name to a different object");
-            assert_eq!(
-                first.cleanup_custody(),
-                None,
-                "substitution invalidates cleanup"
-            );
-        }
+        moved_objects_lose_custody(&first, root, authority, copy);
+    }
+
+    /// A moved or replaced anchor folder, and another file at the authority's name, prove nothing.
+    #[cfg(target_os = "macos")]
+    fn moved_objects_lose_custody(first: &Machine, root: &Path, authority: &Path, copy: &Path) {
+        let directory = root.join(kumochi_protocol::constants::HOST_ANCHOR_DIR);
+        fs::rename(&directory, root.join("aside")).expect("move the anchor folder");
+        assert_eq!(
+            first.cleanup_custody(),
+            None,
+            "a moved folder proves nothing"
+        );
+        kumochi_storage::create_private_dir(root, &directory).expect("a new folder");
+        assert_eq!(first.cleanup_custody(), None, "a new folder proves nothing");
+        fs::remove_dir(&directory).expect("remove the new folder");
+        fs::rename(root.join("aside"), &directory).expect("put the folder back");
+        assert_eq!(first.cleanup_custody(), Some(first.custody()));
+        fs::rename(authority, authority.with_file_name("moved")).expect("move the original object");
+        fs::rename(copy, authority).expect("give the old name to a different object");
+        assert_eq!(
+            first.cleanup_custody(),
+            None,
+            "substitution invalidates cleanup"
+        );
     }
 }

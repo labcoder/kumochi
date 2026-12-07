@@ -1230,6 +1230,9 @@ a database with a second hard link, a dataless placeholder, another owner or ano
 has none. The authority binds the UUID
 to that anchor and to the actual database file. Only the random host ID goes to ChatGPT; the
 anchor, file information and digests stay on the device.
+Test builds, including other crates' fixtures through the brain's `test-support` feature,
+never resolve the installed anchor: they get a fixed fixture custody, so they neither touch nor
+depend on the developer's own anchor. The native adapter tests use scratch folders instead.
 
 A profile copied from machine A to B gets a fresh UUID and starts disconnected. Copy it from
 B back to A as another file and it gets another UUID, even though A's anchor is familiar. The
