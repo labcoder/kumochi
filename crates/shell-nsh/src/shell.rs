@@ -115,12 +115,12 @@ pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
 #[path = "shell/peek.rs"]
-mod peek;
+pub(crate) mod peek;
 #[path = "shell/voice_settings.rs"]
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
+pub(crate) use peek::{DockGeometry, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
