@@ -54,7 +54,7 @@ fn history_only_admission_never_claims_a_list_or_issue_card() {
 
 #[test]
 fn a_pumped_browse_reads_its_list_and_open_page_but_never_an_issue_card() {
-    let (mut browse, _chat) = Threads::bounded_pair();
+    let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     assert_eq!(browse.pump_requests(), [], "a hidden list reads nothing");
     browse.show_for(Some(ThreadId(3)));
@@ -80,6 +80,19 @@ fn a_pumped_browse_reads_its_list_and_open_page_but_never_an_issue_card() {
     browse.apply(issue_page(2, 3));
     assert_eq!(browse.pump_requests(), []);
     assert_eq!(pending_requests(&browse), [(1, View::Browse)]);
+    chat.connected();
+    chat.show_for(Some(ThreadId(1)));
+    assert_eq!(
+        chat.pump_requests(),
+        [DataToBrain::PageRequest {
+            request: 3,
+            page: PageOf::Events {
+                thread: ThreadId(1),
+                before: None,
+            },
+        }],
+        "Kumo's chat reads no list"
+    );
 }
 
 fn full_issue(

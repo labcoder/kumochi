@@ -107,9 +107,8 @@ stays on Kumo's thread, so its reading position survives a tab switch. Browse li
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
   Browse and leaving hides it, so a hidden list reads nothing.
-- The pump sends each member's `pump_requests`: Browse's list page and its open thread's page,
-  then Kumo's page. Issue cards are never read from NativeShell. A task view shows the issue-notice
-  row, as Kumo's chat does.
+- The pump sends each member's `pump_requests`: Kumo's page first, then Browse's list page and,
+  once a task is open, its page. NativeShell never reads issue cards.
 - A reply goes to the member that owns its request, and its whole frame is credited back, as it
   is for Chat. A reply nobody owns is credited too.
 - `ThreadsChanged` and each `RunState` read the list again. A reconnect starts it over from the

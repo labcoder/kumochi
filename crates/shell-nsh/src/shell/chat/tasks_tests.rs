@@ -99,3 +99,55 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     shell.chat_settle(Instant::now());
     assert_eq!(reads(&sent), [], "a hidden list reads nothing");
 }
+
+#[test]
+fn a_reconnect_reads_the_shown_list_again_and_a_stale_leave_keeps_it_shown() {
+    let (link, sent) = LinkHandle::recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let tasks = |visit: &Visit, input| NativeEvent::Tasks(visit.clone(), input);
+    let shown = Visit::new(Host::Panel(1));
+    assert!(
+        shell
+            .native(tasks(&shown, TasksInput::Enter), Instant::now())
+            .is_none()
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(reads(&sent), [list(1)]);
+
+    let pair = session(2);
+    let _ = shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        reads(&sent),
+        [list(2)],
+        "the new pair reads the list from the start"
+    );
+
+    let stale = Visit::new(Host::Panel(1));
+    assert!(
+        shell
+            .native(tasks(&stale, TasksInput::Leave), Instant::now())
+            .is_none()
+    );
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 2,
+        message: DataToShell::ThreadList {
+            request: 2,
+            threads: Vec::new(),
+            next: None,
+        },
+        bytes: 25,
+    });
+    assert_eq!(pair.granted(), 25);
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        reads(&sent),
+        [list(3)],
+        "another visit's Leave kept the list shown"
+    );
+}
