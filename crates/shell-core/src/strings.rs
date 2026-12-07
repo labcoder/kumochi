@@ -2,10 +2,12 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    UserError,
+    CallOutcome, ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass,
+    ScreenHolds, Tool, UserError,
 };
 use unic_langid::LanguageIdentifier;
+
+use crate::runs::turn::Tally;
 
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
 mod claude;
@@ -131,6 +133,23 @@ texts! {
     ChatStopped => "chat-stopped",
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
+    WorkSteps => "work-steps",
+    WorkCalls => "work-calls",
+    WorkErrors => "work-errors",
+    WorkStopped => "work-stopped",
+    WorkNotes => "work-notes",
+    WorkSeparator => "work-separator",
+    WorkDraw => "work-draw",
+    WorkDraftIssue => "work-draft-issue",
+    WorkSearchHistory => "work-search-history",
+    WorkReadHistory => "work-read-history",
+    WorkListTasks => "work-list-tasks",
+    WorkOther => "work-other",
+    WorkCall => "work-call",
+    WorkRunning => "work-running",
+    WorkDone => "work-done",
+    WorkError => "work-error",
+    WorkCallStopped => "work-call-stopped",
     TurnBusy => "turn-busy",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
@@ -774,6 +793,57 @@ impl Strings {
         self.format(Text::EraseOthersLeft.id(), Some(&args))
     }
 
+    /// A count of something in the activity row: "3 drawing steps".
+    pub fn counted(&self, text: Text, count: u32) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", count);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// The activity row's counted facts, joined: "2 tool calls · 1 ended in an error".
+    pub fn work_summary(&self, tally: Tally) -> String {
+        [
+            (Text::WorkSteps, tally.steps),
+            (Text::WorkCalls, tally.calls),
+            (Text::WorkErrors, tally.errors),
+            (Text::WorkStopped, tally.stopped),
+            (Text::WorkNotes, tally.notes),
+        ]
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(text, count)| self.counted(text, count))
+        .collect::<Vec<_>>()
+        .join(&self.get(Text::WorkSeparator))
+    }
+
+    /// What a running call of `tool` is doing: "Drawing".
+    pub fn work_now(&self, tool: Tool) -> String {
+        self.get(match tool {
+            Tool::Draw => Text::WorkDraw,
+            Tool::DraftIssue => Text::WorkDraftIssue,
+            Tool::SearchHistory => Text::WorkSearchHistory,
+            Tool::ReadHistory => Text::WorkReadHistory,
+            Tool::ListTasks => Text::WorkListTasks,
+            Tool::Other => Text::WorkOther,
+        })
+    }
+
+    /// One call in the opened row: "Drawing: ended in an error".
+    pub fn work_call(&self, tool: Tool, outcome: Option<CallOutcome>) -> String {
+        let mut args = FluentArgs::new();
+        args.set("tool", self.work_now(tool));
+        args.set(
+            "outcome",
+            self.get(match outcome {
+                None => Text::WorkRunning,
+                Some(CallOutcome::Done) => Text::WorkDone,
+                Some(CallOutcome::Error) => Text::WorkError,
+                Some(CallOutcome::Stopped) => Text::WorkCallStopped,
+            }),
+        );
+        self.format(Text::WorkCall.id(), Some(&args))
+    }
+
     /// Loads the English catalog compiled into the binary.
     pub fn english() -> Self {
         let resource = FluentResource::try_new(ENGLISH.to_owned())
@@ -1095,6 +1165,24 @@ mod tests {
             "Also remove downloaded voice models",
             "no size: installed models vary"
         );
+    }
+
+    #[test]
+    fn the_activity_row_counts_only_what_happened() {
+        use crate::runs::turn::Tally;
+        let strings = Strings::english();
+        let tally = |steps, calls, errors, notes| Tally {
+            steps,
+            calls,
+            errors,
+            stopped: 0,
+            notes,
+        };
+        assert_eq!(
+            strings.work_summary(tally(3, 2, 1, 1)),
+            "3 drawing steps · 2 tool calls · 1 ended in an error · 1 note"
+        );
+        assert_eq!(strings.work_summary(tally(0, 1, 0, 0)), "1 tool call");
     }
 
     #[test]

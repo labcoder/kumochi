@@ -25,6 +25,40 @@ proof from a tail-reaching read requested after the run settled, `update` return
 `AnswerHandoff` to the newest saved assistant event for that run. The list can rekey the
 preview to that event before diffing; other segments have distinct event keys.
 
+## A turn's work
+
+A turn's work (repair notes, tool calls and drawing steps) sits in an activity row at the
+place in the turn where it happened, collapsed by default. Text the brain classified as a
+note is never in the reply and never spoken (docs/development/runs.md, "The reply gate").
+
+```mermaid
+flowchart LR
+  T[AssistantText] --> R[Runs: Shown.text, the kept prefix]
+  W[Work frames] --> U[Runs: Shown.turn]
+  T --> U
+  U --> P[ChatRows: Answer, Work n, AnswerAfter n]
+  S[stored Note, ToolCall, SceneStep] --> H[ChatRows: one Work n per run of work]
+```
+
+- **Live.** `runs::turn::Turn` counts the delivered reply bytes and keeps each group of
+  consecutive work at the byte it came before. Anchors are in delivered bytes, so the
+  presence's 4 KiB tail and the chat's 32 KiB prefix never move them; the text itself stays the
+  one copy in `Shown.text`. A note is one or more `Work::Note` frames and ends at the next
+  frame that isn't one; calls end by their run-local number. The preview projects to
+  `Answer(run)` (text before the first work), `Work(run, n)` and `AnswerAfter(run, n)` (text
+  after work `n`). Only the last text part carries the answer's state, so its status line
+  ("Stopped", "The answer broke off.") shows even when work was the last thing delivered. A
+  turn with no work is one `Answer` row, as before.
+- **Opening by itself.** A live turn that stops or breaks off with work as its last content
+  marks its last work row `opens`. Pages don't record an interruption, so a reopened turn's
+  row is always collapsed.
+- **Stored.** Consecutive `Note`, `ToolCall`, `SceneStep` and `NoVisual` events of one run
+  fold into one `Work(run, n)` row with counted facts (`Tally`) and its first and last event;
+  `stored_work` reads its entries again when it opens. Live and stored rows share the key, so a
+  row's open state survives the handoff. Stored order can differ from live order around a
+  drawing's steps, and live rows don't count steps, which the shell draws apart from the chat.
+- While the preview shows, it hides its run's saved text and work alike.
+
 Delivery and cause come from the stored event. A held-screen attachment is not a receipt.
 The caller supplies an independent receipt and current repeat decision by event ID, or
 leaves both absent. This module does not admit a retry or infer a run outcome from a saved

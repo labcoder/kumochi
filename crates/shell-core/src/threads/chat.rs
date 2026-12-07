@@ -1,12 +1,13 @@
 //! The bounded history window's chat rows. Text stays with the event or live run that owns it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HistoryFailureCause, PageEvent, PageEventKind, RunId, ThreadId,
+    DeliveryProof, EventId, HistoryFailureCause, PageEvent, PageEventKind, RunId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
+use crate::runs::turn::{Tally, Turn, WorkGroup, is_work};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,7 +16,12 @@ pub struct Day(pub i64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Event(EventId),
+    /// The live answer's text before its first work, or all of it.
     Answer(RunId),
+    /// The live answer's text after its work row `n`.
+    AnswerAfter(RunId, u32),
+    /// A run's work row `n`: the same key live and stored, so the row keeps its state.
+    Work(RunId, u32),
     Day(Day),
     Greeting,
     Loading(HistoryEdge),
@@ -35,6 +41,7 @@ impl Mapping {
 pub enum Row {
     Mine(Mine),
     Kumo(Answer),
+    Work(WorkRow),
     Day,
     Notice,
     Greeting,
@@ -72,6 +79,18 @@ pub struct MineFacts {
     pub repeat: Repeat,
 }
 
+/// The activity row: counted facts, never text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkRow {
+    pub tally: Tally,
+    /// The tool of a call running now, while the answer is being written.
+    pub now: Option<Tool>,
+    /// A live turn that failed or stopped on this work opens it by itself.
+    pub opens: bool,
+    /// A stored row's first and last event, read again for its entries.
+    pub events: Option<(EventId, EventId)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Writing,
@@ -93,9 +112,11 @@ pub struct LiveAnswer {
 
 /// Current presentation facts from the run owner, not a second copy of the run state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RunPreview {
+pub struct RunPreview<'a> {
     pub answer: Option<LiveAnswer>,
     pub clearing: Option<ThreadId>,
+    /// The live answer's turn, when it has one.
+    pub turn: Option<&'a Turn>,
 }
 
 /// Lets the list rekey the preview in place. Other segments keep their own event keys.
@@ -109,7 +130,6 @@ pub struct AnswerHandoff {
 pub enum Notice {
     ReadFailed(HistoryEdge),
     Unavailable,
-    Drawing,
     Issue,
     TaskDeleted,
     Screen,
@@ -160,7 +180,7 @@ impl ChatRows {
     pub fn update(
         &mut self,
         threads: &Threads,
-        preview: RunPreview,
+        preview: RunPreview<'_>,
         day_at: impl Fn(i64) -> Day,
         facts: impl Fn(EventId) -> MineFacts,
     ) -> Option<AnswerHandoff> {
@@ -353,9 +373,26 @@ fn answers(event: &PageEvent, run: RunId) -> bool {
     event.kind == PageEventKind::AssistantText && event.run == Some(run)
 }
 
+/// The stored events the live preview stands for until it hands over.
+fn previewed(event: &PageEvent, run: RunId) -> bool {
+    event.run == Some(run) && (event.kind == PageEventKind::AssistantText || is_work(event.kind))
+}
+
+/// A stored work row's entries, oldest first.
+#[must_use]
+pub fn stored_work(threads: &Threads, run: RunId, (first, last): (EventId, EventId)) -> WorkGroup {
+    let mut events: Vec<_> = threads
+        .events
+        .iter()
+        .filter(|e| e.run == Some(run) && (first..=last).contains(&e.id) && is_work(e.kind))
+        .collect();
+    events.sort_unstable_by_key(|e| e.id);
+    WorkGroup::from_events(events)
+}
+
 fn project(
     threads: &Threads,
-    run: RunPreview,
+    run: RunPreview<'_>,
     day_at: impl Fn(i64) -> Day,
     facts: impl Fn(EventId) -> MineFacts,
 ) -> Vec<(RowKey, Row)> {
@@ -385,14 +422,48 @@ fn project(
                 || !threads
                     .events
                     .iter()
-                    .any(|event| answers(event, answer.run)))
+                    .any(|event| previewed(event, answer.run)))
     });
     let note = threads.visible_screen_note();
     let mut days = HashSet::new();
-    for event in threads.history_rows() {
-        if preview.is_none_or(|answer| !answers(event, answer.run))
-            && let Some(row) = project_event(event, &facts)
-        {
+    let mut work_rows = HashMap::<RunId, u32>::new();
+    for group in threads.history_groups() {
+        let event = &group[0];
+        if preview.is_some_and(|answer| previewed(event, answer.run)) {
+            // The live preview stands for it until it hands over.
+        } else if is_work(event.kind) {
+            let run = event.run.unwrap_or_default();
+            let ids = group.iter().map(|e| e.id);
+            let span = (
+                ids.clone().min().unwrap_or(event.id),
+                ids.max().unwrap_or(event.id),
+            );
+            let fold = |work: &mut WorkRow| {
+                group.iter().for_each(|e| work.tally.count(e.kind));
+                if let Some(events) = &mut work.events {
+                    *events = (events.0.min(span.0), events.1.max(span.1));
+                }
+            };
+            match rows.last_mut() {
+                Some((RowKey::Work(at, _), Row::Work(work))) if *at == run => fold(work),
+                _ => {
+                    let day = day_at(event.created_ms);
+                    if days.insert(day) {
+                        rows.push((RowKey::Day(day), Row::Day));
+                    }
+                    let n = work_rows.entry(run).or_default();
+                    let mut work = WorkRow {
+                        tally: Tally::default(),
+                        now: None,
+                        opens: false,
+                        events: Some(span),
+                    };
+                    fold(&mut work);
+                    rows.push((RowKey::Work(run, *n), Row::Work(work)));
+                    *n += 1;
+                }
+            }
+        } else if let Some(row) = project_event(event, &facts) {
             let day = day_at(event.created_ms);
             if days.insert(day) {
                 rows.push((RowKey::Day(day), Row::Day));
@@ -408,7 +479,7 @@ fn project(
         if days.insert(day) {
             rows.push((RowKey::Day(day), Row::Day));
         }
-        rows.push((RowKey::Answer(answer.run), Row::Kumo(answer.answer)));
+        live_rows(&mut rows, answer, run.turn);
     }
     rows.extend(newer);
     if rows.is_empty() && threads.before.is_none() && !threads.has_newer_events() {
@@ -428,6 +499,36 @@ fn project(
     rows
 }
 
+/// The live answer's text parts and work rows, in the order they arrived. An answer with no
+/// work is one row, as before work existed.
+fn live_rows(rows: &mut Vec<(RowKey, Row)>, answer: LiveAnswer, turn: Option<&Turn>) {
+    let groups = turn.map_or(&[][..], Turn::groups);
+    let ended = matches!(answer.answer, Answer::Stopped | Answer::BrokeOff);
+    let n = |part: usize| u32::try_from(part).unwrap_or(u32::MAX);
+    for part in 0..=groups.len() {
+        let last = part == groups.len();
+        let text = turn.is_some_and(|turn| !turn.part(part).is_empty());
+        if groups.is_empty() || text || (last && ended) {
+            let key = part
+                .checked_sub(1)
+                .map_or(RowKey::Answer(answer.run), |after| {
+                    RowKey::AnswerAfter(answer.run, n(after))
+                });
+            let state = if last { answer.answer } else { Answer::Stored };
+            rows.push((key, Row::Kumo(state)));
+        }
+        if let Some((_, group)) = groups.get(part) {
+            let row = WorkRow {
+                tally: group.tally(),
+                now: group.running().filter(|_| answer.answer == Answer::Writing),
+                opens: ended && part + 1 == groups.len() && turn.is_some_and(Turn::ends_with_work),
+                events: None,
+            };
+            rows.push((RowKey::Work(answer.run, n(part)), Row::Work(row)));
+        }
+    }
+}
+
 fn project_event(
     event: &PageEvent,
     facts: &impl Fn(EventId) -> MineFacts,
@@ -444,9 +545,6 @@ fn project_event(
         PageEventKind::AssistantText => {
             return Some((RowKey::Event(event.id), Row::Kumo(Answer::Stored)));
         }
-        PageEventKind::SceneStep | PageEventKind::NoVisual { .. } => {
-            return Some((RowKey::Notice(Notice::Drawing, Some(event.id)), Row::Notice));
-        }
         PageEventKind::Issue { .. } => {
             return Some((RowKey::Notice(Notice::Issue, Some(event.id)), Row::Notice));
         }
@@ -456,7 +554,10 @@ fn project_event(
                 Row::Notice,
             ));
         }
-        PageEventKind::Note | PageEventKind::ToolCall { .. } => return None,
+        PageEventKind::Note
+        | PageEventKind::ToolCall { .. }
+        | PageEventKind::SceneStep
+        | PageEventKind::NoVisual { .. } => return None,
     };
     let MineFacts {
         screenshot_left,

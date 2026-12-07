@@ -55,5 +55,12 @@ as it streams. Shift+Tab from the message box moves into the conversation. Up an
 between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
 the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
-If messages can't load, **Try again** reads them again; it never resends a message. Sending
+If messages can't load, **Try again** reads them again; it never resends a message.
+
+When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
+small line inside the reply, at the point where it happened. While a tool runs, the line says
+what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an
+error". Select it, or press Enter or Space on it, to see the notes Kumo wrote while fixing a
+problem and each call with how it ended. Those notes are never spoken. If an answer stops or
+breaks off while Kumo is working, the line opens by itself so you can see how far it got. Sending
 and stopping from NativeShell aren't available yet.

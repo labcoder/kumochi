@@ -1,7 +1,9 @@
 use super::*;
+use crate::runs::turn::Entry;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    DataToBrain, DataToShell, HeldScreen, HistoryFailure, PageOf, ThreadKind, ThreadRow,
+    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, PageOf, ThreadKind,
+    ThreadRow, Work,
 };
 
 const MAIN: ThreadId = ThreadId(2);
@@ -529,7 +531,8 @@ fn a_hidden_chat_reopens_confirmed_empty_only_after_clear_commits() {
             &threads,
             RunPreview {
                 answer: None,
-                clearing: Some(MAIN)
+                clearing: Some(MAIN),
+                turn: None,
             },
             day,
             |_| MineFacts::default(),
@@ -574,6 +577,7 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
     let preview = |answer| RunPreview {
         answer,
         clearing: None,
+        turn: None,
     };
     assert_eq!(chat.update(&threads, preview(Some(live)), day, facts), None);
     let writing = chat.mapping();
@@ -655,7 +659,8 @@ fn the_first_answer_after_clear_looks_like_the_first_answer_on_a_new_profile() {
                 &threads,
                 RunPreview {
                     answer: Some(answer),
-                    clearing: None
+                    clearing: None,
+                    turn: None,
                 },
                 day,
                 |_| MineFacts::default(),
@@ -696,6 +701,7 @@ fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
     let preview = RunPreview {
         answer: Some(answer),
         clearing: None,
+        turn: None,
     };
     let facts = |_| MineFacts::default();
     assert_eq!(chat.update(&threads, preview, day, facts), None);
@@ -832,4 +838,202 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
     let debug = format!("{chat:?}");
     assert!(!debug.contains(marker));
     assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+}
+
+fn turn(frames: Vec<Result<&str, Work>>) -> Turn {
+    let mut turn = Turn::default();
+    for frame in frames {
+        match frame {
+            Ok(text) => turn.text(text.len()),
+            Err(work) => turn.work(work),
+        }
+    }
+    turn
+}
+
+fn draw(call: u32) -> Work {
+    Work::CallStarted {
+        call,
+        tool: Tool::Draw,
+    }
+}
+
+fn ended(call: u32, outcome: CallOutcome) -> Work {
+    Work::CallEnded { call, outcome }
+}
+
+/// The desk's background turn (renders/desk-2026-12-02, screenshot 2): an announcement, a draw
+/// that failed, a repair note, a draw that worked, then the closing text.
+fn background_turn(closing: bool) -> Turn {
+    let mut frames = vec![
+        Ok("Here's a soft background."),
+        Err(draw(0)),
+        Err(ended(0, CallOutcome::Error)),
+        Err(Work::Note(
+            "The shape was rejected; I'll add it first.".into(),
+        )),
+        Err(draw(1)),
+        Err(ended(1, CallOutcome::Done)),
+    ];
+    if closing {
+        frames.push(Ok("Done: the diagram sits on a soft background."));
+    }
+    turn(frames)
+}
+
+#[test]
+fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, vec![], None);
+    threads.run_state(MAIN);
+    let run = RunId(9);
+    let live = |answer| LiveAnswer {
+        thread: MAIN,
+        run,
+        created_ms: DAY_MS,
+        answer,
+    };
+    let rows = |answer, turn: &Turn| {
+        let mut chat = ChatRows::default();
+        let preview = RunPreview {
+            answer: Some(live(answer)),
+            clearing: None,
+            turn: Some(turn),
+        };
+        chat.update(&threads, preview, day, |_| MineFacts::default());
+        chat.rows()[1..].to_vec()
+    };
+    let work = |now, opens| {
+        Row::Work(WorkRow {
+            tally: Tally {
+                calls: 2,
+                errors: 1,
+                notes: 1,
+                ..Tally::default()
+            },
+            now,
+            opens,
+            events: None,
+        })
+    };
+
+    let mut drawing = background_turn(false);
+    drawing.work(draw(2));
+    assert_eq!(
+        rows(Answer::Writing, &drawing)[1],
+        (
+            RowKey::Work(run, 0),
+            Row::Work(WorkRow {
+                tally: Tally {
+                    calls: 3,
+                    errors: 1,
+                    notes: 1,
+                    ..Tally::default()
+                },
+                now: Some(Tool::Draw),
+                opens: false,
+                events: None,
+            })
+        )
+    );
+    assert_eq!(
+        rows(Answer::Writing, &background_turn(true)),
+        [
+            (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
+            (RowKey::Work(run, 0), work(None, false)),
+            (RowKey::AnswerAfter(run, 0), Row::Kumo(Answer::Writing)),
+        ]
+    );
+    assert_eq!(
+        rows(Answer::Done, &background_turn(false)),
+        [
+            (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
+            (RowKey::Work(run, 0), work(None, false)),
+        ]
+    );
+    for ended in [Answer::BrokeOff, Answer::Stopped] {
+        assert_eq!(
+            rows(ended, &background_turn(false)),
+            [
+                (RowKey::Answer(run), Row::Kumo(Answer::Stored)),
+                (RowKey::Work(run, 0), work(None, true)),
+                (RowKey::AnswerAfter(run, 0), Row::Kumo(ended)),
+            ]
+        );
+        assert_eq!(
+            rows(ended, &background_turn(true))[1],
+            (RowKey::Work(run, 0), work(None, false)),
+            "a turn that wrote after its work leaves the row closed"
+        );
+    }
+}
+
+#[test]
+fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let run = RunId(9);
+    let of_run = |id, kind, text: &str| PageEvent {
+        run: Some(run),
+        kind,
+        text: text.into(),
+        ..event(id, 0)
+    };
+    let note = "The shape was rejected; I'll add it first.";
+    let call = |call, outcome| PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    };
+    let stored = vec![
+        of_run(8, PageEventKind::AssistantText, "Done."),
+        of_run(7, call(1, CallOutcome::Done), ""),
+        of_run(6, PageEventKind::SceneStep, ""),
+        of_run(5, PageEventKind::SceneStep, ""),
+        of_run(4, PageEventKind::Note, note),
+        of_run(3, call(0, CallOutcome::Error), ""),
+        of_run(2, PageEventKind::AssistantText, "Here's a soft background."),
+        event(1, 4),
+    ];
+    page(&mut threads, id, stored, None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    let row = WorkRow {
+        tally: Tally {
+            steps: 2,
+            calls: 2,
+            errors: 1,
+            stopped: 0,
+            notes: 1,
+        },
+        now: None,
+        opens: false,
+        events: Some((EventId(3), EventId(7))),
+    };
+    assert_eq!(
+        chat.rows()[2..],
+        [
+            (RowKey::Event(EventId(2)), Row::Kumo(Answer::Stored)),
+            (RowKey::Work(run, 0), Row::Work(row)),
+            (RowKey::Event(EventId(8)), Row::Kumo(Answer::Stored)),
+        ]
+    );
+    assert_eq!(
+        stored_work(&threads, run, (EventId(3), EventId(7))).entries(),
+        [
+            Entry::Call {
+                call: 0,
+                tool: Tool::Draw,
+                outcome: Some(CallOutcome::Error)
+            },
+            Entry::Note(note.into()),
+            Entry::Steps(2),
+            Entry::Call {
+                call: 1,
+                tool: Tool::Draw,
+                outcome: Some(CallOutcome::Done)
+            },
+        ]
+    );
 }

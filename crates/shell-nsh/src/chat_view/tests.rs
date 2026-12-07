@@ -1820,3 +1820,101 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         "You: Row 1 with text that wraps at a narrow width."
     );
 }
+
+/// The desk's background turn (renders/desk-2026-12-02, screenshot 2): an announcement, a draw the
+/// shell refused, a repair note, a draw that worked, then the closing text.
+#[test]
+fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_and_after_reopening() {
+    use kumochi_protocol::message::{CallOutcome, Tool, Work};
+
+    const NOTE: &str = "The shape was rejected; I'll add it first.";
+    const LINE: &str = "2 tool calls · 1 ended in an error · 1 note";
+    let run = RunId(7);
+    let calls = ["Drawing: ended in an error", "Drawing: done"];
+    let row_is = |m: &Mounted, open: bool| {
+        let row = m.button(LINE).expect("one activity row");
+        assert_eq!(m.props[&row].accessibility.state.expanded, Some(open));
+        let words = m.words();
+        assert_eq!(words.contains(&NOTE), open, "{words:?}");
+        assert!(calls.iter().all(|call| words.contains(call) == open));
+    };
+
+    let mut live = Mounted::new(0);
+    live.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let text = |delta: &str| DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        };
+        let work = |work| DataToShell::Work { run, work };
+        for message in [
+            text("Here's a soft background."),
+            work(Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            }),
+            work(Work::CallEnded {
+                call: 0,
+                outcome: CallOutcome::Error,
+            }),
+            work(Work::Note(NOTE.into())),
+            work(Work::CallStarted {
+                call: 1,
+                tool: Tool::Draw,
+            }),
+            work(Work::CallEnded {
+                call: 1,
+                outcome: CallOutcome::Done,
+            }),
+            text("Done: it sits on a soft background."),
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    live.change(Change::Publish);
+    row_is(&live, false);
+    live.press(LINE);
+    row_is(&live, true);
+
+    let mut reopened = Mounted::new(0);
+    reopened.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        let event = |id, kind, text: &str| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind,
+            text: text.into(),
+            cut: false,
+        };
+        let call = |call, outcome| PageEventKind::ToolCall {
+            call,
+            tool: Tool::Draw,
+            outcome,
+        };
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![
+                    event(14, PageEventKind::AssistantText, "Done."),
+                    event(13, call(1, CallOutcome::Done), ""),
+                    event(12, PageEventKind::Note, NOTE),
+                    event(11, call(0, CallOutcome::Error), ""),
+                    event(
+                        10,
+                        PageEventKind::AssistantText,
+                        "Here's a soft background.",
+                    ),
+                ],
+                next: None,
+            },
+            1,
+        );
+    });
+    reopened.change(Change::Publish);
+    row_is(&reopened, false);
+    reopened.press(LINE);
+    row_is(&reopened, true);
+}

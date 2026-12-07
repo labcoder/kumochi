@@ -1,0 +1,132 @@
+use kumochi_protocol::message::{CallOutcome, DataToShell, Phase, RunId, ThreadId, Tool, Work};
+
+use super::{Entry, Turn};
+use crate::runs::Runs;
+
+fn text(delta: &str) -> DataToShell {
+    DataToShell::AssistantText {
+        run: RunId(1),
+        delta: delta.into(),
+    }
+}
+
+fn work(work: Work) -> DataToShell {
+    DataToShell::Work {
+        run: RunId(1),
+        work,
+    }
+}
+
+fn call(call: u32, outcome: Option<CallOutcome>) -> Entry {
+    Entry::Call {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    }
+}
+
+#[test]
+fn work_anchors_at_the_delivered_byte_whatever_the_text_retention_keeps() {
+    // 5,200 bytes of two-byte characters: past the presence's 4,096-byte tail.
+    let long = "é".repeat(2_600);
+    for mut runs in [Runs::default(), Runs::for_chat_history()] {
+        runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        for message in [
+            text(&long),
+            work(Work::Note("rejected".into())),
+            work(Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            }),
+            text("Fertig"),
+        ] {
+            runs.apply_data(message, 1);
+        }
+        let shown = runs.shown().expect("the run shows");
+        let anchors: Vec<_> = shown.turn.groups().iter().map(|(at, _)| *at).collect();
+        assert_eq!(
+            (anchors.as_slice(), shown.turn.reply()),
+            (&[5_200][..], 5_206)
+        );
+    }
+    let mut runs = Runs::for_chat_history();
+    runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+    for message in [
+        text(&long),
+        work(Work::Note("rejected".into())),
+        text("Fertig"),
+    ] {
+        runs.apply_data(message, 1);
+    }
+    let shown = runs.shown().expect("the run shows");
+    assert_eq!(
+        [shown.part(0), shown.part(1)],
+        [(long.as_str(), false), ("Fertig", false)]
+    );
+}
+
+#[test]
+fn a_note_runs_until_another_frame_and_calls_end_by_their_number() {
+    let mut turn = Turn::default();
+    for frame in [
+        Work::CallStarted {
+            call: 0,
+            tool: Tool::Draw,
+        },
+        Work::Note("first ".into()),
+        Work::Note("half".into()),
+        Work::CallStarted {
+            call: 1,
+            tool: Tool::Draw,
+        },
+        Work::CallEnded {
+            call: 0,
+            outcome: CallOutcome::Error,
+        },
+        Work::Note("second".into()),
+        Work::CallEnded {
+            call: 1,
+            outcome: CallOutcome::Done,
+        },
+        Work::CallEnded {
+            call: 7,
+            outcome: CallOutcome::Done,
+        },
+        Work::Note("third".into()),
+    ] {
+        turn.work(frame);
+    }
+    turn.text(3);
+    turn.work(Work::Note("after".into()));
+
+    let groups = turn.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+        groups[0].1.entries(),
+        [
+            call(0, Some(CallOutcome::Error)),
+            Entry::Note("first half".into()),
+            call(1, Some(CallOutcome::Done)),
+            Entry::Note("second".into()),
+            Entry::Note("third".into()),
+        ]
+    );
+    assert_eq!(
+        (groups[1].0, groups[1].1.entries()),
+        (3, &[Entry::Note("after".into())][..])
+    );
+    assert!(turn.ends_with_work());
+}
+
+#[test]
+fn a_turn_never_formats_its_notes() {
+    const SECRET: &str = "note-sentinel-7c1e";
+    let mut runs = Runs::for_chat_history();
+    runs.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+    runs.apply_data(work(Work::Note(SECRET.into())), 1);
+    let formatted = format!("{runs:?} {:?}", runs.shown());
+    assert!(!formatted.contains(SECRET));
+    let bytes = format!("{:?}", SECRET.as_bytes());
+    assert!(!formatted.contains(bytes.trim_matches(['[', ']'])));
+    assert!(formatted.contains("Note(18)"), "{formatted}");
+}

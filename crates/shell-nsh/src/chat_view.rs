@@ -31,6 +31,8 @@ use super::shell::chat::{Chat, Input, Visit};
 mod reading;
 #[path = "chat_view/row.rs"]
 mod row;
+#[path = "chat_view/work.rs"]
+mod work;
 
 #[cfg(test)]
 #[path = "chat_view/publication_tests.rs"]
@@ -119,6 +121,8 @@ pub(crate) struct Conversation {
     live: Signal<u64>,
     spoken: Signal<u64>,
     speaking: Stored<Option<(u64, ThreadId)>>,
+    /// Activity rows the reader opened or closed, by key, until the reading life ends.
+    opened: Stored<HashMap<RowKey, bool>>,
     scheduled: Stored<bool>,
     visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
@@ -138,6 +142,7 @@ impl Conversation {
             live: signal(0),
             spoken: signal(0),
             speaking: stored(None),
+            opened: stored(HashMap::new()),
             scheduled: stored(false),
             visits: stored(0),
             strings: stored(Rc::new(Strings::english())),
@@ -213,6 +218,7 @@ impl Conversation {
         });
         if let Some(page) = page {
             if self.page.with_untracked(|old| old.life != page.life) {
+                self.opened.with(HashMap::clear);
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
@@ -251,9 +257,12 @@ impl Conversation {
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
                 RowKey::Day(day) => (self.strings.with(|s| date_label(day, s)).into(), false),
-                RowKey::Answer(run) => shown
-                    .filter(|s| s.run == run)
-                    .map_or_default(|s| (Arc::<str>::from(s.text.as_str()).into(), s.cut)),
+                RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => {
+                    shown.filter(|s| s.run == run).map_or_default(|s| {
+                        let (text, cut) = s.part(row::part(key));
+                        (Arc::<str>::from(text).into(), cut)
+                    })
+                }
                 RowKey::Notice(Notice::Screen, _) => (
                     threads
                         .visible_screen_note()

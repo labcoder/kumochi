@@ -6,9 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
+use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId, Tool};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
+use kumochi_shell_core::runs::turn::Tally;
 use kumochi_shell_core::runs::{Runs, Shown};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RowKey,
@@ -96,7 +97,7 @@ impl Model {
     fn answer(&self) -> Option<LiveAnswer> {
         let shown = self.runs.shown()?;
         self.phase.filter(|answer| {
-            answer.run == shown.run && shown.thread == Some(answer.thread) && !shown.text.is_empty()
+            answer.run == shown.run && shown.thread == Some(answer.thread) && !shown.is_empty()
         })
     }
 
@@ -104,9 +105,11 @@ impl Model {
         if !std::mem::take(&mut self.project) {
             return;
         }
+        let answer = self.answer();
         let preview = RunPreview {
-            answer: self.answer(),
+            answer,
             clearing: self.runs.unconfirmed_main_chat_clear(),
+            turn: answer.and(self.runs.shown()).map(|shown| &shown.turn),
         };
         let handoff = self.rows.update(&self.threads, preview, self.day_at, |_| {
             MineFacts::default()
@@ -319,6 +322,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
     matches!(
         message,
         DataToShell::AssistantText { .. }
+            | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::ThreadList { .. }
@@ -469,16 +473,19 @@ impl Shell {
         }
         let credit = match message {
             DataToShell::AssistantText { .. }
+            | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len(), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
+                let old_rows = m.runs.shown().map(turn_rows);
+                let note = matches!(message, DataToShell::Work { .. });
                 let credit = m.runs.apply_data(message, bytes);
-                if before == m.answer() {
+                if before == m.answer() && old_rows == m.runs.shown().map(turn_rows) {
                     m.changed |= m.visit.is_some()
                         && before.is_some_and(|a| Some(a.thread) == m.threads.open)
-                        && old_prefix != m.runs.shown().map(prefix);
+                        && (note || old_prefix != m.runs.shown().map(prefix));
                 } else {
                     m.refresh();
                 }
@@ -506,6 +513,16 @@ impl Shell {
             session.grant(credit);
         }
     }
+}
+
+/// What the turn's rows show: a new group, its counted facts or running call, or the first
+/// text after work changes a row; text that only grows the last part, or a note, doesn't.
+fn turn_rows(shown: &Shown) -> (usize, Option<(Tally, Option<Tool>)>, bool) {
+    let groups = shown.turn.groups();
+    let last = groups
+        .last()
+        .map(|(_, group)| (group.tally(), group.running()));
+    (groups.len(), last, shown.turn.ends_with_work())
 }
 
 fn now_ms() -> i64 {

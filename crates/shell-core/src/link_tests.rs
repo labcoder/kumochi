@@ -2212,6 +2212,7 @@ fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answer
             text: "a".to_owned(),
             cut: false,
             done: true,
+            turn: crate::runs::turn::Turn::replied(1),
         })
     );
     session.grant(bytes);
@@ -2343,6 +2344,7 @@ fn a_delete_answered_before_a_new_brain_never_fences_the_new_brain_s_runs() {
             text: "b".to_owned(),
             cut: false,
             done: false,
+            turn: crate::runs::turn::Turn::replied(1),
         })
     );
     drop(b_control);
