@@ -38,6 +38,7 @@ use nsh_core::element::{
     spawn, timer, timer_until,
 };
 
+use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
@@ -216,8 +217,25 @@ impl Component for EmptyApp {
         // The quit task belongs to the root, not to the handler that asked: a close press runs in
         // an effect whose next run would cancel what it spawned.
         let root = Owner::current();
-        let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
+        let started = Drawings::started(Os::REPORT, &natives).and_then(|started| {
+            // The engine thread writes no log; a refused thread is noted from the blocking pool.
+            started
+                .inspect_err(|_| {
+                    drop(blocking(|| {
+                        tracing::warn!("a preparation thread didn't start; drawings are refused");
+                    }));
+                })
+                .ok()
+        });
+        let drawing = started.map(|(drawings, events)| {
+            let stage = shell::Stage {
+                events,
+                timer: timer_until,
+            };
+            (drawings, stage)
+        });
+        let (link, events) = shell::started(drawing.is_some().then(text_profiles));
         let cleanups = watch_platform(link.clone(), natives.clone());
         let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
@@ -301,6 +319,7 @@ impl Component for EmptyApp {
             chat,
             events,
             heard,
+            drawing,
             Os::REPORT,
             acts,
             move |next| match next {

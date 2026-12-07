@@ -454,8 +454,7 @@ link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell r
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
 speech to drawing steps. The drawing owner's
-profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
-on. The event channel is unbounded and always drained. The link
+profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 
@@ -501,9 +500,9 @@ order. A poll that finds nothing waiting starts the count again. Only the link's
 the native senders the root keeps never hold a dead link open, and the native route's end only
 stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
 
-**The drawing's route.** `serve` is `run` with no stage route, which is what production runs, so
-the two routes and `TURNS` above are unchanged. Given a `Stage` (the drawing owner's tests do),
-`run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
+**The drawing's route.** `serve` is `run` with no stage route when the shell doesn't draw, so
+the two routes and `TURNS` above are unchanged. Given the drawing owner and its `Stage` (a Gate
+build, below, and the drawing owner's tests), `run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
 with a third turn per poll. After every event of any route, including each event within a link
 batch, the pump settles the drawing (`Driver::settle`, below) and keeps one timer, made by
 the stage's `timer` for the next deadline. A new deadline replaces it and the old one drops,
@@ -522,9 +521,12 @@ attempt limit again until the next open `Connected`.
 
 ### The drawing owner's port
 
-`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell, built ahead of the
-switch. `Shell` holds `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner, but only tests
-build the second (`Shell::drawing`), so production still refuses every drawing. `Drawings` holds the
+`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell. `Shell` holds
+`Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
+`Drawings::started` for the owner and its stage route, which it gives only when the backend's
+`Host::REPORT` wires `Role::Drawing` (Windows; the Mac has no render stage) and the build has the
+Gate identity, and `serve` puts it in place of the refuser. Every other build still refuses every
+drawing; the switch drops the Gate condition. `Drawings` holds the
 presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
 renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
@@ -623,7 +625,7 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
-- **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
+- **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
@@ -632,26 +634,26 @@ flowchart LR
   makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
   it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
   Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
-  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot for the
-  switch: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
+  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
   the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
   once it has one, and always the family. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Production calls
-  neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
-  so it measures nothing, opens no host and still refuses every drawing. What the next parts
-  inherit:
+  nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
+  build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
+  opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - The switch puts `Drawings::start` and its route in `serve`, and `text_profiles` on the link.
+  - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
+    admits no screen hold.
 
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+as their backends, and `Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
 components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
 question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.

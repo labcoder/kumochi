@@ -94,8 +94,9 @@ fn read_from<B: Board>(
     checked()?;
     let item = board.sole_item()?.ok_or(ClipboardRefusal::Invalid)?;
     checked()?;
-    // shortcut: only Kumochi's copy is bounded; AppKit holds the provider's whole data first, and
-    // no API caps that. Upgrade if a hard process-memory bound is ever required.
+    // shortcut: only Kumochi's copy is bounded and wiped; AppKit holds the provider's whole data
+    // first and frees it unwiped, and no API caps or wipes it. Upgrade if a hard process-memory
+    // bound is ever required.
     let mut copy = Zeroizing::new(vec![0; MAX_KEY_CLIPBOARD_BYTES]);
     let read = board.utf8(&item, &mut copy);
     checked()?;
