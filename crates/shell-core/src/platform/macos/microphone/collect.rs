@@ -17,8 +17,7 @@ use crate::platform::microphone::{
     Finalization, Generation, MicError, Mode, POLL, PacketBoundary, Packetizer, Running,
 };
 
-/// Runs one hold over `hal`. A registration whose teardown failed while opening is
-/// `Unconfirmed`, like one that fails at stop, so the gate stays unavailable.
+/// Runs one hold over `hal`.
 pub(super) fn capture_with<H: Hal>(
     hal: &H,
     token: &Generation,
@@ -26,16 +25,12 @@ pub(super) fn capture_with<H: Hal>(
     running: &Sender<Running>,
     output: &Sender<MicPcm>,
 ) -> Result<Finalization, MicError> {
-    let opened = Source::open(hal, token, session);
-    if matches!(opened, Err(MicError::Unconfirmed)) {
-        return Err(MicError::Unconfirmed);
-    }
     stream::run(
         token,
         session,
         output,
         &mut PacketBoundary::default(),
-        opened,
+        Source::open(hal, token, session),
         |source, packets, boundary| {
             collect(source, token, session, running, output, packets, boundary)
         },

@@ -64,6 +64,7 @@ pub(super) struct Fake {
     device: Mutex<Device>,
     failing: Mutex<Vec<&'static str>>,
     cancel_on: Mutex<Option<&'static str>>,
+    revoke_on: Mutex<Option<&'static str>>,
     token: Generation,
     calls: Mutex<Vec<&'static str>>,
     registered: Mutex<Option<Registered>>,
@@ -80,6 +81,7 @@ impl Fake {
             device: Mutex::new(device()),
             failing: Mutex::new(Vec::new()),
             cancel_on: Mutex::new(None),
+            revoke_on: Mutex::new(None),
             token: token.clone(),
             calls: Mutex::new(Vec::new()),
             registered: Mutex::new(None),
@@ -104,6 +106,11 @@ impl Fake {
         *lock(&self.cancel_on) = Some(name);
     }
 
+    /// Denies the permission as the call named `name` returns.
+    pub(super) fn revoke_on(&self, name: &'static str) {
+        *lock(&self.revoke_on) = Some(name);
+    }
+
     pub(super) fn calls(&self) -> Vec<&'static str> {
         lock(&self.calls).clone()
     }
@@ -112,6 +119,9 @@ impl Fake {
         lock(&self.calls).push(name);
         if *lock(&self.cancel_on) == Some(name) {
             self.token.cancel();
+        }
+        if *lock(&self.revoke_on) == Some(name) {
+            self.set_permission(Permission::Denied);
         }
         if lock(&self.failing).contains(&name) {
             return Err(MicError::Unavailable);

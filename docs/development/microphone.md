@@ -257,8 +257,8 @@ against a scripted fake.
 sequence. It starts IO and reports Running only once a valid cycle has arrived,
 so Running means input flows. The generation's start deadline bounds that wait.
 Accepting Running takes the acceptance edge from the host clock, as Windows
-takes its QPC edge. From then on the worker drains every 20 ms poll and checks
-the device. Input that stops advancing for two cycles plus 100 ms is
+takes its QPC edge. Once Running is sent the worker drains every 20 ms poll and
+checks the device. Input that stops advancing for two cycles plus 100 ms is
 `Unavailable`. At key-up it closes the ring and drains it once more, so every
 cycle committed before key-up is kept. The shared sequence then stops the
 source and checks it again, so a permission revoked before the receipt still

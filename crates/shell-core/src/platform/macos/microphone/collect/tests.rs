@@ -7,7 +7,6 @@ use kumochi_protocol::message::{GestureId, MicPcm};
 
 use super::capture_with;
 use crate::platform::macos::microphone::fake::{FRAMES, Fake};
-use crate::platform::macos::permission::Permission;
 use crate::platform::microphone::{
     CollectionGate, Finalization, MicError, MicOwner, Running, StopReason, StopReceipt,
 };
@@ -109,7 +108,7 @@ fn a_permission_revoked_before_the_receipt_discards_the_whole_hold() {
     let frames = f64::from(FRAMES);
     assert!(fake.cycle(frames, LATER, 0.5));
     assert!(fake.cycle(2.0 * frames, LATER, 0.5));
-    fake.set_permission(Permission::Denied);
+    fake.revoke_on("stop");
     owner.stop(StopReason::Release);
     assert_eq!(
         receipt(&mut owner),
@@ -171,4 +170,31 @@ fn an_unconfirmed_teardown_while_opening_keeps_the_gate_unavailable() {
     assert_eq!(receipt(&mut owner), Err(MicError::Unconfirmed));
     assert_eq!(lifecycle(&fake), ["default", "create", "usage", "destroy"]);
     assert!(gate.arm(GestureId(2)).is_err());
+}
+
+#[test]
+fn input_that_keeps_arriving_never_reads_as_stalled() {
+    let gate = CollectionGate::default();
+    let (fake, mut owner) = collecting(&gate);
+    let frames = f64::from(FRAMES);
+    let until = Instant::now() + Duration::from_millis(300);
+    let (mut cycles, mut forwarded) = (0_u32, 0_u32);
+    while Instant::now() < until {
+        cycles += 1;
+        assert!(fake.cycle(f64::from(cycles) * frames, LATER, 0.5));
+        while owner.pcm.try_recv().is_ok() {
+            forwarded += 1;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    owner.stop(StopReason::Release);
+    let packets = (cycles * FRAMES).div_ceil(960);
+    assert_eq!(
+        receipt(&mut owner),
+        Ok(finalized(Finalization::Released { packets }))
+    );
+    while owner.pcm.try_recv().is_ok() {
+        forwarded += 1;
+    }
+    assert_eq!(forwarded, packets);
 }
