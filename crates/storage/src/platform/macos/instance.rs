@@ -9,11 +9,11 @@ use objc2_core_foundation::{
 };
 use objc2_security::{
     SecItemCopyMatching, SecTask, errSecInteractionNotAllowed, errSecItemNotFound,
-    errSecMissingEntitlement, errSecSuccess, kSecAttrAccessControl, kSecAttrAccessGroup,
-    kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccount,
-    kSecAttrService, kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit,
-    kSecMatchLimitOne, kSecReturnAttributes, kSecReturnData, kSecUseAuthenticationUI,
-    kSecUseDataProtectionKeychain, kSecValueData,
+    errSecMissingEntitlement, errSecSuccess, kSecAttrAccessGroup, kSecAttrAccessible,
+    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccount, kSecAttrService,
+    kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitOne,
+    kSecReturnAttributes, kSecReturnData, kSecUseAuthenticationUI, kSecUseDataProtectionKeychain,
+    kSecValueData,
 };
 
 /// The capability's exact length.
@@ -57,7 +57,7 @@ pub enum ItemError {
     /// This edition has no item, or this process isn't entitled to its group.
     #[error("this process isn't admitted to the instance item")]
     NotAdmitted,
-    /// The item isn't one plain, protected 32-byte item.
+    /// The item isn't one protected 32-byte item.
     #[error("the instance item isn't the expected item")]
     Ineligible,
     /// Any other Security status.
@@ -148,7 +148,7 @@ impl InstanceItem {
     /// Inspects an existing item's attributes, without its data.
     ///
     /// # Errors
-    /// Status refusals, and `Ineligible` for anything but a plain protected item.
+    /// Status refusals, and `Ineligible` for anything but a protected item.
     pub fn inspect(&self) -> Result<(), ItemError> {
         let item = copy(&self.inspect_query())?;
         protection(&item).map(drop)
@@ -245,8 +245,10 @@ fn admitted_group(
     found.then_some(group).ok_or(ItemError::NotAdmitted)
 }
 
-/// The one protection check, for inspection and readback: exactly this device after first unlock,
-/// and no access control.
+/// The one protection check, for inspection and readback: exactly this device after first unlock.
+/// Security returns an access control (`accc`) on plain items too, so one isn't refused. Under
+/// `UIFail` an item whose access control asks for user presence can't hand back its data
+/// (`Unavailable`); an attributes-only inspect still passes it.
 pub(super) fn protection(item: &CFType) -> Result<&CFDictionary<CFString, CFType>, ItemError> {
     let item = item
         .downcast_ref::<CFDictionary>()
@@ -254,13 +256,10 @@ pub(super) fn protection(item: &CFType) -> Result<&CFDictionary<CFString, CFType
     // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation values.
     let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
     let k = keys();
-    let protected = item
-        .get(k.accessible)
-        .is_some_and(|class| *class == *k.protection.as_ref());
-    if !protected || item.contains_key(k.access_control) {
-        return Err(ItemError::Ineligible);
-    }
-    Ok(item)
+    item.get(k.accessible)
+        .is_some_and(|class| *class == *k.protection.as_ref())
+        .then_some(item)
+        .ok_or(ItemError::Ineligible)
 }
 
 /// Copies a protected item's 32-byte value into `into`, and nothing on any refusal.
@@ -296,7 +295,6 @@ pub(super) struct Keys {
     pub(super) ui_fail: &'static CFString,
     pub(super) accessible: &'static CFString,
     pub(super) protection: &'static CFString,
-    pub(super) access_control: &'static CFString,
     pub(super) value: &'static CFString,
     pub(super) return_data: &'static CFString,
     pub(super) return_attributes: &'static CFString,
@@ -324,7 +322,6 @@ pub(super) fn keys() -> Keys {
         ui_fail,
         accessible: constant!(kSecAttrAccessible),
         protection: constant!(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
-        access_control: constant!(kSecAttrAccessControl),
         value: constant!(kSecValueData),
         return_data: constant!(kSecReturnData),
         return_attributes: constant!(kSecReturnAttributes),
