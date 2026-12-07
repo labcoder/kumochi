@@ -1,8 +1,21 @@
-use super::*;
-use objc2_core_foundation::CFNumber;
-use objc2_security::kSecAttrAccessControl;
+use objc2_core_foundation::{CFBoolean, CFNumber, CFRetained};
+use objc2_security::{
+    kSecAttrAccessControl, kSecAttrAccessGroup, kSecAttrAccessible,
+    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccount, kSecAttrService,
+    kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitOne,
+    kSecReturnAttributes, kSecReturnData, kSecUseAuthenticationUI, kSecUseDataProtectionKeychain,
+    kSecValueData,
+};
 
-const PREFIX: &str = "PREFIX";
+use super::*;
+
+macro_rules! constant {
+    ($name:path) => {
+        // SAFETY: reads one immutable Security framework constant that the loader initialized.
+        unsafe { $name }
+    };
+}
+
 const GROUP: &str = "PREFIX.ai.kumochi.dev.instance";
 
 fn item() -> InstanceItem {
@@ -101,137 +114,6 @@ fn every_query_pins_the_exact_item_without_ui_and_the_update_payload_holds_only_
         !payload.contains_key(constant!(kSecUseAuthenticationUI)),
         "no UI switch in the payload"
     );
-}
-
-#[test]
-fn admission_needs_this_roles_exact_id_and_the_instance_group_under_the_same_prefix() {
-    let ids = AppleIds::DEV;
-    let text = |value: &str| CFString::from_str(value);
-    let groups = |entries: &[&str]| {
-        let entries: Vec<_> = entries.iter().map(|entry| text(entry)).collect();
-        let entries: Vec<&CFType> = entries.iter().map(|entry| -> &CFType { entry }).collect();
-        CFArray::from_objects(&entries)
-    };
-    let admit = |role, app_id: &CFType, groups: &CFType| {
-        admitted_group(ids, role, Some(app_id), Some(groups))
-    };
-    let both = groups(&["PREFIX.ai.kumochi.dev.brain", GROUP]);
-    let brain = text("PREFIX.ai.kumochi.dev.brain");
-    assert_eq!(admit(Role::Brain, &brain, &both), Ok(GROUP.to_owned()));
-    let shell_groups = groups(&[GROUP]);
-    assert_eq!(
-        admit(
-            Role::Shell,
-            &text("PREFIX.ai.kumochi.dev.shell"),
-            &shell_groups
-        ),
-        Ok(GROUP.to_owned())
-    );
-    let other = groups(&["QRSTU67890.ai.kumochi.dev.instance"]);
-    assert_eq!(
-        admit(
-            Role::Brain,
-            &text("QRSTU67890.ai.kumochi.dev.brain"),
-            &other
-        ),
-        Ok("QRSTU67890.ai.kumochi.dev.instance".to_owned()),
-        "a provisioned prefix that isn't the team's is still the prefix"
-    );
-    for app_id in [
-        ".ai.kumochi.dev.brain",
-        "ai.kumochi.dev.brain",
-        "PREFIX.ai.kumochi.dev.shell",
-        "PREFIX.ai.kumochi.brain",
-        "*.ai.kumochi.dev.brain",
-        "PREFIX*.ai.kumochi.dev.brain",
-        "PREFIX.*",
-        "PREFIX.ai.kumochi.dev.brainx",
-    ] {
-        assert_eq!(
-            admit(Role::Brain, &text(app_id), &both),
-            Err(ItemError::NotAdmitted),
-            "{app_id}"
-        );
-    }
-    for (app_id, group) in [
-        (".ai.kumochi.dev.brain", ".ai.kumochi.dev.instance"),
-        ("*.ai.kumochi.dev.brain", "*.ai.kumochi.dev.instance"),
-        (
-            "PREFIX.extra.ai.kumochi.dev.brain",
-            "PREFIX.extra.ai.kumochi.dev.instance",
-        ),
-    ] {
-        assert_eq!(
-            admit(Role::Brain, &text(app_id), &groups(&[group])),
-            Err(ItemError::NotAdmitted),
-            "{app_id} is refused even when its group is listed"
-        );
-    }
-    let number = CFNumber::new_i32(7);
-    assert_eq!(
-        admit(Role::Brain, &number, &both),
-        Err(ItemError::NotAdmitted)
-    );
-    assert_eq!(
-        admitted_group(ids, Role::Brain, None, Some(&both)),
-        Err(ItemError::NotAdmitted)
-    );
-    assert_eq!(
-        admit(Role::Brain, &brain, &text(GROUP)),
-        Err(ItemError::NotAdmitted),
-        "groups must be an array"
-    );
-    let group = text(GROUP);
-    let mixed = CFArray::<CFType>::from_objects(&[&number, &group]);
-    assert_eq!(
-        admit(Role::Brain, &brain, &mixed),
-        Err(ItemError::NotAdmitted),
-        "every group is a string"
-    );
-    assert_eq!(
-        admitted_group(ids, Role::Brain, Some(&brain), None),
-        Err(ItemError::NotAdmitted)
-    );
-    for entries in [
-        &["OTHER.ai.kumochi.dev.instance"][..],
-        &["PREFIX.*"],
-        &["PREFIX.ai.kumochi.dev.brain"],
-        &[],
-    ] {
-        assert_eq!(
-            admit(Role::Brain, &brain, &groups(entries)),
-            Err(ItemError::NotAdmitted),
-            "{entries:?}"
-        );
-    }
-    assert_eq!(PREFIX.len() + 1 + ids.instance_group.len(), GROUP.len());
-}
-
-#[test]
-fn only_dev_has_an_item() {
-    assert_eq!(instance_edition(ProductIdentity::DEV), Ok(AppleIds::DEV));
-    assert_eq!(
-        instance_edition(ProductIdentity::RELEASE),
-        Err(ItemError::NotAdmitted)
-    );
-    assert_eq!(
-        instance_edition(ProductIdentity::GATE),
-        Err(ItemError::NotAdmitted)
-    );
-}
-
-#[test]
-fn statuses_map_by_operation() {
-    for op in [Op::Read, Op::Write, Op::Delete] {
-        assert_eq!(status(op, 0), Ok(()));
-        assert_eq!(status(op, -25308), Err(ItemError::Unavailable));
-        assert_eq!(status(op, -34018), Err(ItemError::NotAdmitted));
-        assert_eq!(status(op, -25299), Err(ItemError::Failed(-25299)));
-        assert_eq!(status(op, -50), Err(ItemError::Failed(-50)));
-    }
-    assert_eq!(status(Op::Read, -25300), Err(ItemError::Missing));
-    assert_eq!(status(Op::Delete, -25300), Err(ItemError::Absent));
-    assert_eq!(status(Op::Write, -25300), Err(ItemError::Failed(-25300)));
 }
 
 fn attributes(pairs: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {

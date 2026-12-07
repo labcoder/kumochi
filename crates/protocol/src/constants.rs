@@ -354,6 +354,43 @@ pub fn generation_target(service: &str, kind: &str, generation: &str, index: usi
     format!("{service}/{CREDENTIAL_GENERATION_SEGMENT}/{kind}/{generation}/{index}")
 }
 
+/// The kind label of a pasted Anthropic key's generations, the one kind the shell stages.
+pub const ANTHROPIC_GENERATION_KIND: &str = "anthropic";
+
+/// One name in [`generation_target`]'s exact shape, split into its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenerationName<'a> {
+    /// The kind's label.
+    pub kind: &'a str,
+    /// The generation in [`generation_hex`]'s spelling.
+    pub generation: &'a str,
+    /// The chunk's index.
+    pub index: usize,
+}
+
+/// The inverse of [`generation_target`]: `name`'s parts when it is exactly that shape under
+/// `service`, with 32 lowercase hex digits and a canonically written index, and nothing else.
+#[must_use]
+pub fn generation_name<'a>(service: &str, name: &'a str) -> Option<GenerationName<'a>> {
+    let rest = name
+        .strip_prefix(service)?
+        .strip_prefix('/')?
+        .strip_prefix(CREDENTIAL_GENERATION_SEGMENT)?
+        .strip_prefix('/')?;
+    let mut parts = rest.split('/');
+    let (kind, generation, index) = (parts.next()?, parts.next()?, parts.next()?);
+    let hex = generation.len() == 32
+        && generation
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    let parsed = index.parse::<usize>().ok()?;
+    (hex && parts.next().is_none() && parsed.to_string() == index).then_some(GenerationName {
+        kind,
+        generation,
+        index: parsed,
+    })
+}
+
 /// The credential chunk size, below Windows' generic credential blob limit.
 pub const CREDENTIAL_CHUNK_SIZE: usize = 2000;
 
@@ -474,8 +511,40 @@ mod identity_tests;
 mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
-        SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG, account_targets, generation_target,
+        GenerationName, SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG, account_targets,
+        generation_name, generation_target,
     };
+
+    #[test]
+    fn a_generation_name_parses_only_generation_targets_exact_shape() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        let name = generation_target("svc", "anthropic", hex, 12);
+        assert_eq!(
+            generation_name("svc", &name),
+            Some(GenerationName {
+                kind: "anthropic",
+                generation: hex,
+                index: 12
+            })
+        );
+        let upper = "0123456789ABCDEF0123456789abcdef";
+        for refused in [
+            String::new(),
+            format!("svc/gen/anthropic/{hex}"),
+            format!("svc/gen/anthropic/{hex}/12/0"),
+            format!("svc/gen/anthropic/{hex}/012"),
+            format!("svc/gen/anthropic/{hex}/+12"),
+            format!("svc/gen/anthropic/{hex}/"),
+            format!("svc/gen/anthropic/{upper}/12"),
+            format!("svc/gen/anthropic/{}/12", &hex[1..]),
+            format!("svc/gen/anthropic/{hex}0/12"),
+            format!("svcx/gen/anthropic/{hex}/12"),
+            format!("svc/generation/anthropic/{hex}/12"),
+            format!("other/gen/anthropic/{hex}/12"),
+        ] {
+            assert_eq!(generation_name("svc", &refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn only_a_gate_identity_build_logs_the_gate_edition() {

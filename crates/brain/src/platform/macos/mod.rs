@@ -10,7 +10,6 @@ pub(super) mod clock;
 )]
 pub(super) mod credential;
 pub(super) mod entry;
-#[expect(unsafe_code, reason = "the instance item's writes call Security")]
 pub(super) mod instance;
 #[cfg_attr(
     not(test),

@@ -191,7 +191,8 @@ the Dev edition has an item.
 Release and Gate builds refuse with `NotAdmitted` before any call, until release packaging
 provisions their identifiers.
 
-- **One selector.** `crates/storage/src/platform/macos/instance.rs` holds it: a generic password
+- **One selector.** `crates/storage/src/platform/macos/instance.rs` holds it, built by `item.rs`,
+  which every instance-group item shares with the paste stage: a generic password
   in the group `P.<AppleIds::DEV.instance_group>`, with the instance service and account, the data
   protection keychain, not synchronizable, and `kSecUseAuthenticationUI` set to Fail on every add,
   copy, update and delete. The update payload holds the value alone. The item is
@@ -206,13 +207,15 @@ provisions their identifiers.
   back its data (`Unavailable`), though an attributes-only inspect still passes it. Anything else
   refuses with no update and no delete. The readback must hold exactly 32 bytes, and only the
   brain compares them, in constant time, with its own.
-- **Storage reads, the brain writes.** Storage makes the one `SecItemCopyMatching` call. The
+- **Storage makes every call, only the brain writes.** Storage makes each item call. Its
+  `InstanceItem` reads and inspects for either role, and only `InstanceWriter`, which admits the
+  brain alone, adds, updates the value and deletes. The
   shell's `platform/macos/instance.rs` reads through it only after the brain's READY byte and
   after K-7: `limit_core_dumps` (`platform/macos/core_dumps.rs`) sets `RLIMIT_CORE` to 0/0 for
   the whole shell and reads it back, so no core dump can hold the capability. It's idempotent; a
-  failure, or a readback other than 0/0, is a fixed `Harden` refusal and the item isn't read. The
-  brain's `platform/macos/instance.rs` makes the add, the value-only update and the delete, on a
-  no-copy CFData whose backing is wiped when CoreFoundation releases it.
+  failure, or a readback other than 0/0, is a fixed `Harden` refusal and the item isn't read. A
+  written value reaches Security as `wiped_view`'s no-copy CFData, whose backing is wiped when
+  CoreFoundation releases it. The brain's Keychain store hands its values over the same way.
 
 `startup::instance::InstanceAttempt` owns one publication and its `SessionCustody`, the exclusive
 lock on `session.lock` opened on the admitted product folder's descriptor (created privately, with

@@ -183,14 +183,14 @@ fn a_chunk_holds_1_to_2000_bytes() {
 
 #[test]
 fn a_chunks_view_holds_its_bytes_and_releases_its_backing_once() {
-    let before = RELEASED.with(std::cell::Cell::get);
+    let before = super::super::item::RELEASED.get();
     let view = wiped_view(b"test-only-view-sentinel").expect("a view");
     assert_eq!(view.to_vec(), b"test-only-view-sentinel");
     let (_, chunked) = chunk(&name(0), b"twelve bytes").expect("a chunk");
     assert_eq!(chunked.to_vec(), b"twelve bytes");
     drop((view, chunked));
     assert_eq!(
-        RELEASED.with(std::cell::Cell::get) - before,
+        super::super::item::RELEASED.get() - before,
         2,
         "each backing released once"
     );

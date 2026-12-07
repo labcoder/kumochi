@@ -3,21 +3,18 @@
 //! paste's generation names are admitted, each role gets only its own calls, and every refusal
 //! comes before any item call.
 
-use std::ffi::c_void;
 use std::ptr;
 
 use kumochi_protocol::constants::{
-    CREDENTIAL_CHUNK_SIZE, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE,
+    ANTHROPIC_GENERATION_KIND, CREDENTIAL_CHUNK_SIZE, CREDENTIAL_SERVICE, generation_name,
 };
 use kumochi_protocol::message::ANTHROPIC_KEY_BYTES;
-use objc2_core_foundation::{
-    CFAllocator, CFAllocatorContext, CFData, CFIndex, CFOptionFlags, CFRetained, CFString, CFType,
-};
-use objc2_security::{SecItemAdd, SecItemDelete, errSecAllocate};
-use zeroize::Zeroizing;
+use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
+use objc2_security::{SecItemAdd, SecItemDelete};
 
-use super::instance::{
+use super::item::{
     ItemError, ItemQuery, Op, Role, copy, entitled_group, keys, protected, selector, status,
+    wiped_view,
 };
 
 /// The most chunks a pasted key spans.
@@ -147,83 +144,12 @@ fn chunk(
     Ok((account, wiped_view(value)?))
 }
 
-/// A no-copy `CFData` over Kumochi's own zeroizing copy of `bytes`, wiped and freed when
-/// `CoreFoundation` releases the view. Security's own copies are beyond reach.
-fn wiped_view(bytes: &[u8]) -> Result<CFRetained<CFData>, ItemError> {
-    let len = CFIndex::try_from(bytes.len()).map_err(|_| ItemError::Ineligible)?;
-    let info = Box::into_raw(Box::new(Zeroizing::new(bytes.to_vec())));
-    // SAFETY: `info` is this function's live, unaliased Box; the pointer is taken after the move,
-    // so the view's bytes come from the allocation the allocator will own.
-    let backing = unsafe { &*info };
-    let start = backing.as_ptr();
-    let mut context = CFAllocatorContext {
-        version: 0,
-        info: info.cast(),
-        retain: None,
-        release: Some(release_backing),
-        copyDescription: None,
-        allocate: Some(allocate_nothing),
-        reallocate: None,
-        deallocate: Some(deallocate_nothing),
-        preferredSize: None,
-    };
-    // SAFETY: the context is fully initialized; the allocator copies it and owns `info`, which
-    // its release callback frees once.
-    let Some(owner) = (unsafe { CFAllocator::new(None, &raw mut context) }) else {
-        // SAFETY: no allocator was created, so `info` is still this function's Box.
-        drop(unsafe { Box::from_raw(info) });
-        return Err(ItemError::Failed(errSecAllocate));
-    };
-    // SAFETY: the bytes live until `owner` is released, and the view retains `owner` for as long
-    // as the view exists.
-    unsafe { CFData::with_bytes_no_copy(None, start, len, Some(&owner)) }
-        .ok_or(ItemError::Failed(errSecAllocate))
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many view backings this thread released, for the tests.
-    static RELEASED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Wipes and frees the view's backing when its allocator is released: the only owner of that Box.
-unsafe extern "C-unwind" fn release_backing(info: *const c_void) {
-    // SAFETY: `info` is the Box `wiped_view` gave this allocator, released exactly once.
-    drop(unsafe { Box::from_raw(info.cast_mut().cast::<Zeroizing<Vec<u8>>>()) });
-    #[cfg(test)]
-    RELEASED.with(|released| released.set(released.get() + 1));
-}
-
-/// The view's allocator never allocates; it only owns the backing.
-unsafe extern "C-unwind" fn allocate_nothing(
-    _: CFIndex,
-    _: CFOptionFlags,
-    _: *mut c_void,
-) -> *mut c_void {
-    ptr::null_mut()
-}
-
-/// The backing is freed by the release callback, not per deallocation.
-unsafe extern "C-unwind" fn deallocate_nothing(_: *mut c_void, _: *mut c_void) {}
-
 /// `account` if it names a chunk of a pasted Anthropic key's generation, in the canonical
 /// `<service>/gen/anthropic/<32 lowercase hex>/<index>` form, and nothing else.
 fn staged(account: &str) -> Result<CFRetained<CFString>, ItemError> {
-    let prefix = format!("{CREDENTIAL_SERVICE}/{CREDENTIAL_GENERATION_SEGMENT}/anthropic/");
-    let (generation, index) = account
-        .strip_prefix(&prefix)
-        .and_then(|rest| rest.split_once('/'))
+    generation_name(CREDENTIAL_SERVICE, account)
+        .filter(|name| name.kind == ANTHROPIC_GENERATION_KIND && name.index < CHUNKS)
         .ok_or(ItemError::Ineligible)?;
-    let hex = generation.len() == 32
-        && generation
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    let canonical = index
-        .parse::<usize>()
-        .is_ok_and(|parsed| parsed < CHUNKS && parsed.to_string() == index);
-    if !hex || !canonical {
-        return Err(ItemError::Ineligible);
-    }
     Ok(CFString::from_str(account))
 }
 
