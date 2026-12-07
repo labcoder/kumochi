@@ -13,6 +13,9 @@ use crate::link::output::{Claim, Denied, InhibitToken, OutputOwner};
 use crate::link::{Presentation, Session};
 use crate::platform::microphone::Generation;
 
+mod dispatch;
+pub use dispatch::After;
+
 /// Rechecks a busy owner gets per operation: an attempt budget, not a latency promise.
 pub const RECHECKS: u8 = 3;
 /// The fallback wake after a busy owner; any earlier wake retries first.
@@ -45,31 +48,28 @@ pub enum Stage {
     Ending,
 }
 
-/// One gesture's gate. The host's dispatcher steps it, so its fields are open to the host.
-// shortcut: the fields are pub while the GPUI dispatcher steps gates; they go private when
-// PR 4 moves the dispatcher's decisions here.
-#[non_exhaustive]
+/// One gesture's gate.
 pub struct Gate {
-    pub gesture: GestureId,
+    gesture: GestureId,
     /// The link generation and choice revision at key-down.
-    pub session: u64,
-    pub choice: u64,
+    session: u64,
+    choice: u64,
     /// The offer published at key-down; recognition and release compare it whole with the
     /// offer published then.
-    pub offer: Option<Offer>,
-    pub authority: Authority,
+    offer: Option<Offer>,
+    authority: Authority,
     /// The run to fence, taken once when `Warm` is applied.
-    pub run: Option<(u64, RunId)>,
+    run: Option<(u64, RunId)>,
     /// The generation recognition armed: retirement is proved on it.
-    pub mic: Option<Generation>,
-    pub bound: bool,
-    pub stage: Stage,
-    pub rechecks: u8,
+    mic: Option<Generation>,
+    bound: bool,
+    stage: Stage,
+    rechecks: u8,
     /// When the dispatcher steps this gate again, unless something wakes it first.
-    pub wake: Option<Instant>,
+    wake: Option<Instant>,
     /// The session to tell `VoiceHoldStopped` once its unstarted generation is discarded.
-    pub tell: Option<Session>,
-    pub received: bool,
+    tell: Option<Session>,
+    received: bool,
 }
 
 impl Gate {
@@ -104,7 +104,7 @@ impl Gate {
     }
 
     /// Spends one recheck and sets its fallback wake; false once the budget is spent.
-    pub fn recheck(&mut self, now: Instant) -> bool {
+    fn recheck(&mut self, now: Instant) -> bool {
         tracing::debug!(stage = ?FailureStage::Inhibit, left = self.rechecks, "held speech input owner busy");
         let Some(left) = self.rechecks.checked_sub(1) else {
             return false;
@@ -299,7 +299,7 @@ impl Gates {
 
     /// Steps every gate, keeping those `step` returns true for. The list stays borrowed, so
     /// `step` must not call a method that reads or changes it: that would panic.
-    pub fn retain(&self, step: impl FnMut(&mut Gate) -> bool) {
+    fn retain(&self, step: impl FnMut(&mut Gate) -> bool) {
         self.list.borrow_mut().retain_mut(step);
     }
 
@@ -577,14 +577,22 @@ impl Gates {
 }
 
 /// Whether a wake or deadline at `at` has come by `now`.
-pub fn due(at: Instant, now: Instant) -> bool {
+fn due(at: Instant, now: Instant) -> bool {
     now >= at
+}
+
+/// What a test reads of a gate.
+#[cfg(any(test, feature = "test-support"))]
+pub struct GateView<'a> {
+    pub stage: &'a Stage,
+    pub mic: Option<&'a Generation>,
+    pub bound: bool,
+    pub rechecks: u8,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Gates {
-    /// Reads `gesture`'s gate, if it has one.
-    pub fn gate<R>(&self, gesture: GestureId, read: impl FnOnce(&Gate) -> R) -> Option<R> {
+    fn find<R>(&self, gesture: GestureId, read: impl FnOnce(&Gate) -> R) -> Option<R> {
         self.list
             .borrow()
             .iter()
@@ -592,19 +600,31 @@ impl Gates {
             .map(read)
     }
 
+    /// Reads `gesture`'s gate, if it has one.
+    pub fn gate<R>(&self, gesture: GestureId, read: impl FnOnce(&GateView<'_>) -> R) -> Option<R> {
+        self.find(gesture, |gate| {
+            read(&GateView {
+                stage: &gate.stage,
+                mic: gate.mic.as_ref(),
+                bound: gate.bound,
+                rechecks: gate.rechecks,
+            })
+        })
+    }
+
     /// Whether `gesture` has a gate, and whether it holds a token.
     pub fn held(&self, gesture: GestureId) -> Option<bool> {
-        self.gate(gesture, |gate| matches!(gate.authority, Authority::Held(_)))
+        self.find(gesture, |gate| matches!(gate.authority, Authority::Held(_)))
     }
 
     /// The rechecks `gesture`'s gate has left.
     pub fn rechecks(&self, gesture: GestureId) -> Option<u8> {
-        self.gate(gesture, |gate| gate.rechecks)
+        self.find(gesture, |gate| gate.rechecks)
     }
 
     /// The run `gesture`'s gate fences.
     pub fn run(&self, gesture: GestureId) -> Option<(u64, RunId)> {
-        self.gate(gesture, |gate| gate.run).flatten()
+        self.find(gesture, |gate| gate.run).flatten()
     }
 }
 
