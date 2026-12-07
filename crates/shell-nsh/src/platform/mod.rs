@@ -3,6 +3,15 @@
 //! yet, and the OS conditions that say so belong here.
 
 #[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "only the Windows app opens its windows and asks the UI thread"
+    )
+)]
+#[path = "../app.rs"]
+pub(crate) mod app;
+#[cfg_attr(
     all(not(windows), not(test)),
     expect(
         dead_code,
@@ -26,6 +35,12 @@ mod calendar;
 pub(crate) mod capture;
 #[cfg(windows)]
 use calendar::local_date;
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only the Windows app copies a connection code")
+)]
+#[path = "../clipboard.rs"]
+pub(crate) mod clipboard;
 
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
@@ -72,6 +87,18 @@ pub(crate) mod shell;
     )
 )]
 pub(crate) mod shortcut;
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows app shows the shared views")
+)]
+#[path = "../surface_view.rs"]
+pub(crate) mod surface_view;
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows app shows the shared views")
+)]
+#[path = "../typing.rs"]
+pub(crate) mod typing_view;
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg_attr(
@@ -91,7 +118,18 @@ pub(crate) use windows::Windows as Os;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::instance::InstanceLock;
+use nsh_core::NodeId;
+
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(unused_imports, reason = "only the Windows app shows the shared views")
+)]
+pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
 
@@ -105,18 +143,27 @@ pub(crate) trait Host {
     fn run(deadline: Option<Instant>, backstop: backstop::Backstop) -> ExitCode;
 }
 
+/// The dock's keys, as the shared views reach them.
+pub(crate) trait Keys {
+    /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
+    /// the UI thread. `live` is cleared when a newer action in that section supersedes it.
+    fn press(
+        opening: u64,
+        node: Option<NodeId>,
+        serial: u64,
+        action: Action,
+        live: Option<Arc<AtomicBool>>,
+    );
+}
+
 /// The text engine the platform's views lay out with, for headless tests.
 #[cfg(all(test, windows))]
 pub(crate) type TextEngine = nsh_platform_windows::DWriteTextEngine;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) type TextEngine = nsh_platform_macos::CoreTextEngine;
-
-/// The shared shortcut section for a mounted Settings or Welcome opening.
-#[cfg(windows)]
-pub(crate) fn shortcut_section() -> nsh_core::element::AnyElement {
-    use nsh_core::element::IntoElement as _;
-    windows::shortcut::section().into_element()
-}
+/// Elsewhere there's no backend here, so the core's approximation.
+#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+pub(crate) type TextEngine = nsh_core::ApproxTextEngine;
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {

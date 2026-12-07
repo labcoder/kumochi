@@ -18,21 +18,17 @@ use kumochi_shell_core::{
     },
     platform::{keys::dispatch::Keys, presence::focus},
 };
-use nsh_core::{
-    NodeId,
-    element::{IntoElement, element_ref, global, run_on_main_thread},
-};
+use nsh_core::{NodeId, element::run_on_main_thread};
 use nsh_platform_windows::element_bounds;
 use windows::Win32::Foundation::HWND;
 
 use crate::platform::{
     shell::NativeEvent,
-    shortcut::{self, ACTIVE, CLOSED_THROUGH, Event, Lease, REQUESTED, Section},
+    shortcut::{ACTIVE, CLOSED_THROUGH, Event, Lease, REQUESTED, Section},
 };
 
 const DEFAULT: Target = Target::Default;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
-static NEXT_OPENING: AtomicU64 = AtomicU64::new(0);
 
 struct Wired {
     tell: Sender<NativeEvent>,
@@ -74,38 +70,16 @@ pub(super) fn wire(tell: Sender<NativeEvent>) {
     }));
 }
 
-/// Each mounted section owns an opening, including a revisit in the same window.
-pub(crate) fn section() -> impl IntoElement {
-    let opening = NEXT_OPENING.fetch_add(1, Ordering::Relaxed) + 1;
-    let model = global::<Section>();
-    let window = nsh_core::element::desktop::current_window();
-    let area = element_ref();
-    let current = Rc::new(RefCell::new(None::<Arc<AtomicBool>>));
-    shortcut::section(model, area, move |serial, action| {
-        if action != Action::Leave && !window.state().is_some_and(|state| state.focused) {
-            return;
-        }
-        let live = match action {
-            Action::Capture | Action::Try | Action::Restore => {
-                let next = Arc::new(AtomicBool::new(true));
-                if let Some(old) = current.replace(Some(Arc::clone(&next))) {
-                    old.store(false, Ordering::Release);
-                }
-                Some(next)
-            }
-            Action::Save => current.borrow().clone(),
-            Action::Leave => {
-                if let Some(old) = current.take() {
-                    old.store(false, Ordering::Release);
-                }
-                None
-            }
-        };
-        let node = (action != Action::Leave).then(|| area.node()).flatten();
-        drop(run_on_main_thread(move || {
-            press(opening, node, serial, action, live);
-        }));
-    })
+impl crate::platform::Keys for super::Windows {
+    fn press(
+        opening: u64,
+        node: Option<NodeId>,
+        serial: u64,
+        action: Action,
+        live: Option<Arc<AtomicBool>>,
+    ) {
+        press(opening, node, serial, action, live);
+    }
 }
 
 fn press(

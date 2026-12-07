@@ -21,13 +21,13 @@ use nsh_core::{
     AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points,
     PressEvent, Size,
 };
-use nsh_platform_windows::DWriteTextEngine;
 
 use super::{ActionKind, Host, Input, Instant, LinkEvent, Next, Owed, Session, Shell, Visit};
+use crate::platform::app::app_capabilities;
 use crate::platform::erase::{self, Page, Press, Screen};
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::NativeEvent;
-use crate::platform::windows::{app_capabilities, clipboard, typing_view};
+use crate::platform::{TextEngine, clipboard, typing_view};
 
 struct Fixture {
     shell: Shell,
@@ -113,7 +113,7 @@ impl Component for App {
 }
 
 struct Mounted {
-    core: Core<DWriteTextEngine>,
+    core: Core<TextEngine>,
     clock: Clock,
     _time: ClockGuard,
     links: Sender<LinkEvent>,
@@ -140,7 +140,7 @@ impl Mounted {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let mut core = Core::new(
-            DWriteTextEngine::default(),
+            TextEngine::default(),
             Size::new(Points(640.0), Points(700.0)),
         );
         core.set_environment(Environment {
