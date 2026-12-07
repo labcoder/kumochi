@@ -385,7 +385,11 @@ impl Presence {
 
     fn wait_cut(&mut self, waiting: Waiting, cx: &mut Context<'_, Self>) {
         self.voice.barge = Some(Waiting {
-            _recheck: self.voice.gates.after(cx.background_executor(), RECHECK),
+            _recheck: super::inhibit::poke_after(
+                &self.voice.gates,
+                cx.background_executor(),
+                RECHECK,
+            ),
             ..waiting
         });
     }

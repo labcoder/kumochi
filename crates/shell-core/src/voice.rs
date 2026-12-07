@@ -20,6 +20,11 @@ use crate::platform::microphone::{Finalization, Generation, MicError, Mode};
 use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
+mod failure;
+pub mod gates;
+
+pub use failure::{FailureReason, FailureStage};
+
 /// The target, connection and choice a hold's key-down was seen under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
