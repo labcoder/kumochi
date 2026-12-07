@@ -114,7 +114,9 @@ preset) from the `Launch` that `main` hands `app::run`.
 The root reaches the system through `Os` and the traits in `platform/mod.rs`, each a set of
 static functions with no state of its own: each backend keeps its state in its own thread-locals.
 "UI" is the UI thread, reached with `run_on_main_thread` or `ask`; "engine" is the engine thread,
-where the root runs. Each Windows `impl` sits beside the module it delegates to. The marker names
+where the root runs. Shared code calls a UI function only through `ask` or `run_on_main_thread`,
+never from an effect or a task: a backend keeps its state in UI-thread locals, which the engine
+thread doesn't see. Each Windows `impl` sits beside the module it delegates to. The marker names
 (`DOCK_MARKER`, `PANEL_MARKER`, `WINDOW_MARKER`, `QUIT_MARKER`) are shared; each backend
 registers its own components under them in `Host::run`.
 
