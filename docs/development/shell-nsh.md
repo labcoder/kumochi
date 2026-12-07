@@ -1037,9 +1037,8 @@ another tab or Settings section is selected; its accessible name carries the sam
 The panel, pop-out, and maintenance window render the same section views.
 Each host can save Appearance through the profile settings authority. A panel save carries
 both the current activated panel's ticket and the generation whose settings were shown.
-Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
-nor confirms an erase.
-The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
+Delete… confirms where it was pressed, in the panel, the pop-out or the app window, with the
+same Cancel-first dialog ([Delete everything](#delete-everything)).
 Settings updates reach every mounted view without moving the foreground.
 
 The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
@@ -1590,7 +1589,7 @@ onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: Delete… opens Privacy
+    Hidden --> Settings: nothing opens it now; its removal follows
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1599,12 +1598,14 @@ stateDiagram-v2
     Hidden --> Welcome: ordinary profile owes onboarding
     Settings --> Welcome: first ordinary snapshot owes onboarding
     Welcome --> Hidden: Finish later, Close or authoritative completion
+    Hidden --> Refused: a refusal after the host that asked closed
+    Refused --> Hidden: Close press, or the status moves on
 ```
 
 **Who owns what.**
 
 - shell-core's `Runs` holds admission, correlation, the retry offer and the status ([ipc.md](ipc.md#the-shells-side)).
-- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry and whether a confirmation can go. Only while the window shows, or as it closes.
+- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry, the erase opening and whether a confirmation can go. Only while the app window, the panel or the pop-out shows, or as one closes.
 - The root opens, focuses or closes the one window for it.
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
@@ -1612,10 +1613,11 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- In the panel, **Delete…** only opens or raises the app window on Privacy. In the app window, **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed: the panel or the pop-out, or the app window's Settings page, which nothing opens now (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
-- The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
-- The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox: `Press::Confirm` from the app window, `SettingsPress::ConfirmErase` from the panel or pop-out. The pump admits it only from a host it admits now, under the current erase opening: the app window while it shows Settings, the panel under its own activated opening, the pop-out while its window is admitted.
+- The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included, a new app window), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
+- After it the profile is inert, and the host that asked stays up: its row reads Requesting, its controls are disabled and Delete… is gone. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
 
@@ -1634,7 +1636,7 @@ do nothing there.
 - **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
-- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when the request goes is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
+- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is

@@ -53,24 +53,42 @@ impl Shell {
                 state,
                 maintenance,
             } => {
-                // `Runs` keeps what the answer changed; the page reads it from there.
-                let _status_kept =
-                    self.chat
-                        .runs_mut()
-                        .profile_erased(generation, request, state, maintenance);
+                // `Runs` keeps what the answer changed; the page reads it from there. A refusal
+                // reads in the host that asked, or in the app window once that host has closed.
+                let answered = self
+                    .chat
+                    .runs_mut()
+                    .profile_erased(generation, request, state, maintenance)
+                    .is_some();
+                if answered
+                    && matches!(self.erase_status(), EraseStatus::Refused(_))
+                    && self.page == Page::Hidden
+                    && self.panel().is_none()
+                    && self.popout().is_none()
+                {
+                    self.show(Page::Refused);
+                }
             }
             _ => {}
         }
     }
 
-    /// An accepted ordinary settings snapshot from `generation` opens the profile, and a shown
-    /// Settings a new opening.
+    /// An accepted ordinary settings snapshot from `generation` opens the profile and, when the
+    /// connection has none, an erase opening for whichever Settings host shows the confirmation.
     pub(super) fn profile_opened(&mut self, generation: u64) {
         if self.prefs.view_generation() == Some(generation) {
             self.chat.runs_mut().profile_opened(generation);
-            if self.page == Page::Settings && self.opening.is_none() {
+            if self.opening.is_none() {
                 self.issue_opening();
             }
+        }
+    }
+
+    /// A Settings host's visit began: a dialog made in an earlier visit, in any host, confirms
+    /// nothing now.
+    pub(super) fn host_visited(&mut self) {
+        if self.opening.is_some() && !self.inert() {
+            self.issue_opening();
         }
     }
 
@@ -105,6 +123,13 @@ impl Shell {
         true
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "OSC-1456 removes the Settings-only app page it opens"
+        )
+    )]
     pub(super) fn open_settings(&mut self, mut target: Option<SettingsTarget>) {
         if self.quit {
             return;
@@ -114,10 +139,12 @@ impl Shell {
             Page::Welcome(_) => return,
             Page::Hidden => {
                 self.show(Page::Settings);
-                self.issue_opening();
+                if self.opening.is_none() {
+                    self.issue_opening();
+                }
                 target.get_or_insert(SettingsTarget::Section(Section::default()));
             }
-            Page::Maintenance => target = None,
+            Page::Maintenance | Page::Refused => target = None,
             Page::Settings => {}
         }
         self.owed.push(Owed::Next(Next::RaiseApp {
@@ -143,6 +170,11 @@ impl Shell {
 
     /// Welcome has its own size and opening; a replaced window's late Close must not dismiss it.
     pub(super) fn show(&mut self, page: Page) {
+        // Maintenance owns the profile: a typing panel shown or asked is refused, the pop-out is
+        // hidden and a hovered peek is left.
+        if page == Page::Maintenance && self.page != page {
+            self.withdraw_profile_surfaces(Instant::now());
+        }
         if self.page != page {
             self.welcome_name_advance = NameAdvance::default();
             if self.page == Page::Welcome(Welcome::Voice) {
@@ -154,7 +186,10 @@ impl Shell {
                 || matches!(self.page, Page::Welcome(_)) != matches!(page, Page::Welcome(_)))
         {
             self.window += 1;
-            self.opening = None;
+            // A dialog made before this window, in any host, confirms nothing now.
+            if self.opening.is_some() {
+                self.issue_opening();
+            }
         }
         self.page = page;
     }
@@ -213,32 +248,14 @@ impl Shell {
                 press,
             ),
             Press::Close { window } if window == self.window => match self.page {
-                Page::Settings => {
-                    self.page = Page::Hidden;
-                    self.opening = None;
-                }
+                Page::Settings | Page::Refused => self.page = Page::Hidden,
                 Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden | Page::Maintenance => {}
             },
-            // One send per opening, and only one this build may make; the next consent needs a
-            // new opening.
             Press::Confirm {
                 opening,
                 remove_models,
-            } => {
-                if self.consent == Consent::On && self.opening == Some(opening) {
-                    // A refusal is the status the row reads next, never a log line.
-                    let _refused =
-                        chat.runs_mut()
-                            .confirm_erase(remove_models, &KeyPaste::default(), send);
-                    self.issue_opening();
-                    // The profile is the erase's now: a typing panel shown or asked is refused, and
-                    // a hovered peek is left.
-                    if self.inert() {
-                        self.withdraw_profile_surfaces(now);
-                    }
-                }
-            }
+            } if self.page == Page::Settings => self.confirm_erase(opening, remove_models),
             Press::TryAgain { offer } => {
                 let _refused = chat.runs_mut().try_again(offer, send);
             }
@@ -250,16 +267,39 @@ impl Shell {
                         self.owed.push(Owed::Act(act));
                     }
                 }
-                Page::Settings => {
-                    self.page = Page::Hidden;
-                    self.opening = None;
-                }
+                Page::Settings | Page::Refused => self.page = Page::Hidden,
                 Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden => {}
             },
-            // About an app window the page has since left.
-            Press::Close { .. } | Press::Unshown { .. } => {}
+            // About an app window the page has since left, or a Settings it no longer shows.
+            Press::Close { .. } | Press::Unshown { .. } | Press::Confirm { .. } => {}
         }
+    }
+
+    /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
+    /// build may make; the next consent needs a new opening. The host stays up and its row reads
+    /// the request; only maintenance withdraws it.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
+    pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
+        if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
+            return;
+        }
+        let Self {
+            chat,
+            link,
+            session,
+            ..
+        } = self;
+        let send = |message| {
+            session
+                .as_ref()
+                .is_some_and(|s| link.send_control(s, message))
+        };
+        // A refusal is the status the row reads next, never a log line.
+        let _refused = chat
+            .runs_mut()
+            .confirm_erase(remove_models, &KeyPaste::default(), send);
+        self.issue_opening();
     }
 
     /// The page the erase status asks for, and the screen handed to the root when it changed.
@@ -271,6 +311,8 @@ impl Shell {
         self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
             _ if self.page == Page::Maintenance => Page::Hidden,
+            EraseStatus::Refused(_) => self.page,
+            _ if self.page == Page::Refused => Page::Hidden,
             _ => self.page,
         });
         self.settle_microphone();

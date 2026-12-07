@@ -326,7 +326,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::VoicePress,
     },
-    OpenPrivacy,
+    /// Delete everything's final button, under the erase opening its dialog was made for.
+    ConfirmErase { opening: u64, remove_models: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
