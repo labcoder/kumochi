@@ -322,6 +322,20 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
+Every pressable control takes its states from `ui::control::Pressable`, set once there:
+- `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
+  colour, so a primary button tints toward its own text in both looks.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
+  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
+  control at rest, as the selected header tab does over its pill.
+- Keyboard focus draws `focus_ring`: two points of `ring`, two points out.
+- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
+  changes, never per frame. A disabled control keeps its resting fill.
+
+Text views can't take that trait, so their classes carry the same states. A link tints under the
+pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
+Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
+
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
 file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports
