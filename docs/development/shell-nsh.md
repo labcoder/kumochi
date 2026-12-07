@@ -101,21 +101,26 @@ or 1 when it never did, the one sign of a run that left no log. After a logout's
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
-**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. On the Mac the dock
-is the app's main window, with no hidden host to adopt from, so `macos/binding.rs`'s marker is an
-empty `NSView`, and the bind takes the window that view sits in. Only the first bind counts, and
-a refusal counts too. The window stays the surface's until the surface retires or the marker
+**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. `run_app`'s window is
+an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
+root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
+with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
+the first bind counts, and a refusal counts too. The window stays the surface's until the surface retires or the marker
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
   builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
   points. It sets that frame and orders the window front without activating it. The pump is told
   `DockPlaced` when the geometry changes.
-- **Hide** orders the window out and tells `DockPlaced(None)`.
+- **A retire during a resize.** Setting the frame lays the root out at once, and that runs other
+  UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards;
+  otherwise Place answers `Gone`.
+- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
 - **Retire** forgets the binding, then hides.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
-so this placement holds. A display change doesn't place the dock again yet. Capture exclusion
+so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
+follows a Space switch and sits over a full-screen app. A display change doesn't place the dock again yet. Capture exclusion
 still answers `Failed`, and every other role answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the

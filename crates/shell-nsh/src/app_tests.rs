@@ -18,14 +18,16 @@ fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
             a.frame,
             a.level,
             a.pointer_events,
-            a.transparent
+            a.transparent,
+            a.workspaces
         ),
         (
             Some(false),
             Some(WindowFrameStyle::None),
             Some(WindowLevel::AboveDock),
             Some(WindowPointerEvents::None),
-            Some(true)
+            Some(true),
+            Some(Workspaces::All)
         )
     );
     assert_eq!(
