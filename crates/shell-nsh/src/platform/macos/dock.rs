@@ -28,29 +28,48 @@ thread_local! {
     static PICTURE: Cell<DockPicture> = Cell::new(DockPicture::default());
     /// The surface the dock was last placed for, whose window a bar preview moves.
     static SURFACE: Cell<Option<SurfaceId>> = const { Cell::new(None) };
+    /// Where the pump last asked the dock placed, until a Hide; a display change places it again.
+    static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
+    /// The displays changed inside a Place's resize or a preview's move, which handles it as it ends.
+    static DISPLAYS_CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
-// shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
-// area and scale until the next Place; watch the screen-parameters notification (OSC-1432).
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on,
 /// or a window that doesn't read back at its frame and visible, hides it. A resize lays the root
-/// out at once, which runs other UI-thread asks inside it, so the dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
+/// out at once, which runs other UI-thread asks inside it, so the dock shows only if `surface`
+/// still holds `window` after it and no Hide or newer Place ran there.
 pub(super) fn place(
     window: &NSWindow,
     surface: SurfaceId,
     position: Position,
     mtm: MainThreadMarker,
 ) -> Outcome {
-    let Some((geometry, frame)) = geometry(position, mtm) else {
+    SURFACE.set(Some(surface));
+    WANTED.set(Some(position));
+    let Some((mut geometry, mut frame)) = geometry(position, mtm) else {
         window.orderOut(None);
         hidden();
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
-    SURFACE.set(Some(surface));
-    let outer = PLACING.replace(true);
-    window.setFrame_display(frame, true);
-    PLACING.set(outer);
+    loop {
+        let outer = PLACING.replace(true);
+        window.setFrame_display(frame, true);
+        PLACING.set(outer);
+        if outer || !DISPLAYS_CHANGED.take() {
+            break;
+        }
+        if !current(turn) {
+            displays_changed();
+            return Outcome::Failed(Failure::Os);
+        }
+        let Some(next) = self::geometry(position, mtm) else {
+            window.orderOut(None);
+            hidden();
+            return Outcome::Failed(Failure::Os);
+        };
+        (geometry, frame) = next;
+    }
     if binding::window(surface).as_deref() != Some(window) {
         return Outcome::Failed(Failure::Gone);
     }
@@ -71,12 +90,33 @@ pub(super) fn place(
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
+    WANTED.set(None);
     window.orderOut(None);
     forget();
     if window.isVisible() {
         return Outcome::Failed(Failure::Os);
     }
     Outcome::Done
+}
+
+/// The displays changed: places the dock again where the pump last asked, over the new desktop, as
+/// Windows does on its display change, and tells the pump if where it shows changed. Inside a
+/// Place's resize that Place frames again over the new desktop and answers for it, and inside a
+/// preview's move the dock is placed again once the move ends.
+pub(super) fn displays_changed() {
+    if busy() {
+        DISPLAYS_CHANGED.set(true);
+        return;
+    }
+    let (Some(surface), Some(position), Some(mtm)) =
+        (SURFACE.get(), WANTED.get(), MainThreadMarker::new())
+    else {
+        return;
+    };
+    let Some(window) = binding::window(surface) else {
+        return;
+    };
+    place(&window, surface, position, mtm);
 }
 
 /// Draws the placed dock as the pump wants it; the envelope holds the peek and the panel, so the
@@ -139,6 +179,10 @@ pub(super) fn moved() {
         let outer = PLACING.replace(true);
         let framed = reframe(g);
         PLACING.set(outer);
+        if DISPLAYS_CHANGED.take() {
+            displays_changed();
+            return;
+        }
         if !framed {
             return;
         }
@@ -542,6 +586,16 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 1)), None]);
         assert_eq!(PLACED.get(), None);
         assert_eq!(pointer::preview(), None);
+    }
+
+    #[test]
+    fn a_display_change_inside_a_preview_move_waits_and_ends_the_move() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        INSIDE.set(Some(displays_changed));
+        pointer::drag(BAR, SIDE);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        assert!(!DISPLAYS_CHANGED.get());
     }
 
     #[test]

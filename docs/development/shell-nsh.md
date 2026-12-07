@@ -166,8 +166,13 @@ keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
-follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
-again yet. Capture exclusion still answers `Failed`.
+follows a Space switch and sits over a full-screen app. A display change (plugged in, unplugged,
+arranged again, a new resolution or primary display) places the dock again where the pump last
+asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop` observes
+`NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
+cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
+the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
+The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
 
 **The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
 panel's marker names the window it sits in, never the host's or the dock's. Its window never
@@ -787,8 +792,8 @@ the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
   `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
   drop holds its preview until its stamp is replayed.
 - A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
-  and on Windows a display change each cancel the drag. Each dock makes those calls itself.
-  The Mac's dock tests pin them.
+  and a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin the first three.
 - `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
 
 The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
