@@ -498,6 +498,28 @@ unsafe extern "C" {
     fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
     fn acl_set_fd(fd: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
     fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+}
+
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+
+/// Whether the object `file` holds carries an ACL, read through libc rather than the inspection
+/// under test.
+pub(in crate::platform::macos) fn carries_acl(file: &File) -> Result<bool, Untrusted> {
+    // SAFETY: file is held; the call returns a new ACL or null, and reads nothing else.
+    let Some(acl) = NonNull::new(unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) })
+    else {
+        return match io::Error::last_os_error().raw_os_error() {
+            Some(libc::ENOENT) => Ok(false),
+            _ => Err(Untrusted::Io),
+        };
+    };
+    // SAFETY: this function uniquely owns the ACL acl_get_fd_np returned.
+    if unsafe { acl_free(acl.as_ptr()) } == 0 {
+        Ok(true)
+    } else {
+        Err(Untrusted::Io)
+    }
 }
 
 pub(in crate::platform::macos) fn install_acl(file: &File, text: &CStr) -> Result<(), Untrusted> {
