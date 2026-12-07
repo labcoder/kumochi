@@ -63,7 +63,13 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
                     .pl(px(20.0))
                     .pt(px(4.0))
                     .gap(px(4.0))
-                    .child(dynamic(move || entries(c, key, work))),
+                    .child(dynamic(move || {
+                        if open.get() {
+                            entries(c, key, work)
+                        } else {
+                            view()
+                        }
+                    })),
             )
             .child(trigger),
     )
