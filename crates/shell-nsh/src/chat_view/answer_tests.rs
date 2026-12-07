@@ -606,9 +606,10 @@ fn inline_code_sits_on_its_own_chip_with_room_at_each_side() {
         .map(|b| b.color);
     assert_eq!(chip, Some(color(crate::ui::theme::Tone::Code.token())));
     assert_ne!(chip, Some(color("secondary")));
-    assert!(
-        !t.text.contains("Some cool words."),
-        "the chip keeps room at each side: {:?}",
-        t.text
+    let room: Vec<(u32, Points)> = t.attachments.iter().map(|a| (a.index, a.width)).collect();
+    assert_eq!(
+        room,
+        [(at - 1, Points(4.0)), (at + 4, Points(4.0))],
+        "four points of room on each side of the code"
     );
 }
