@@ -601,7 +601,11 @@ fn an_old_connections_late_answer_owes_no_paint_with_no_cut_pending() {
     rig.driver().connected();
     rig.driver().described(2, &Bounded::default());
     rig.frame(2, begin(B), 10);
-    rig.frame(2, commit_frame(B, 0, rect("b")), 20);
+    // A still step: a moving entrance owes another frame whenever the clock crosses a millisecond.
+    let still = step(
+        r#"{"step":{"id":"b","put":[{"shape":{"id":"b","kind":"rect","box":[0,0,10,10],"enter":"none"}}]}}"#,
+    );
+    rig.frame(2, commit_frame(B, 0, still), 20);
     rig.work();
     rig.driver().settle();
     rig.heard();
