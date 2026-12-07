@@ -191,7 +191,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
-/// The shell, which captures the microphone, and the brain nested in it as a background helper.
+/// The shell, which will capture the microphone, and the brain nested in it as a background helper.
 fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
     [
         Role {
