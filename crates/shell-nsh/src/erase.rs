@@ -273,14 +273,19 @@ fn label(category: Category) -> Text {
 }
 
 /// A checkbox with its help line under it, which screen readers read after its name.
-fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElement {
+fn choice(
+    checked: impl Fn() -> bool + Copy + 'static,
+    check: impl Fn(bool) + 'static,
+    label: String,
+    help: String,
+) -> impl IntoElement {
     let described = element_ref();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(
             checkbox()
-                .checked(move || checked.get())
-                .on_change(move |next: &bool| checked.set(*next))
+                .checked(checked)
+                .on_change(move |next: &bool| check(*next))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -295,7 +300,7 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
                         .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
                 })
                 .indicator(
-                    text(move || if checked.get() { "✓" } else { "" })
+                    text(move || if checked() { "✓" } else { "" })
                         .text_color(|| theme().primary_foreground),
                 )
                 .accessibility_described_by(move || Option::<ElementTarget>::from(described))
@@ -326,7 +331,7 @@ pub(crate) fn content(
     });
     let pad = || px(length(Size::PadWindow, 28.0));
     // The opening the shown confirmation was made under; a new one from the pump closes it.
-    let consent = signal(None::<u64>);
+    let consent = signal(None::<Pending>);
     let tell_page = tell.clone();
     view()
         .size_full()
@@ -450,7 +455,7 @@ fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
 fn stop_sample_key(
     window: u64,
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
+    consent: Signal<Option<Pending>>,
     tell: impl Fn(Press),
 ) -> impl Fn(&nsh_core::KeyEvent) {
     move |event| {
@@ -464,7 +469,7 @@ fn stop_sample_key(
         if let Some((opening, generation)) = screen.with_untracked(|screen| {
             (screen.window == window
                 && screen.page == Page::Settings
-                && !confirms_erase(window, screen, consent.get_untracked())
+                && !confirms_erase(window, screen, consent.get_untracked().map(|p| p.opening))
                 && screen
                     .voice
                     .as_deref()
@@ -481,12 +486,20 @@ fn stop_sample_key(
     }
 }
 
+/// The confirmation a host shows: the opening Delete… took and the checkbox as it stands. The
+/// final press sends this value, so nothing reads the dialog after it closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pending {
+    opening: u64,
+    remove_models: bool,
+}
+
 /// Delete everything confirms in the Settings host where Delete… was pressed: Delete… (the first
 /// half) takes the pump's current opening, the dialog (the second) shows while that opening is
 /// current and the host shows Settings, and a host leaving Settings cancels it.
 pub(super) fn consent(
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
+    consent: Signal<Option<Pending>>,
     visible: impl Fn() -> bool + Copy + 'static,
     confirm: impl Fn(u64, bool) + Clone + 'static,
 ) -> (impl Fn() + Copy + 'static, impl IntoElement) {
@@ -496,13 +509,17 @@ pub(super) fn consent(
         }
     });
     let shows = move || {
-        let held = consent.get();
+        let held = consent.get().map(|pending| pending.opening);
         visible() && held.is_some() && held == screen.with(|s| s.opening)
     };
     (
         move || {
             if visible() {
-                consent.set(screen.with_untracked(|s| s.opening));
+                // Unchecked at every opening.
+                consent.set(screen.with_untracked(|s| s.opening).map(|opening| Pending {
+                    opening,
+                    remove_models: false,
+                }));
             }
         },
         when(shows, move || {
@@ -511,17 +528,15 @@ pub(super) fn consent(
     )
 }
 
-/// Delete everything's Cancel-first confirmation for the opening `consent` holds; `confirm` gets
-/// that opening and the checkbox once, and the dialog closes.
+/// Delete everything's Cancel-first confirmation for what `consent` holds; `confirm` gets that
+/// opening and the checkbox once, and the dialog closes.
 fn confirmation(
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
+    consent: Signal<Option<Pending>>,
     confirm: impl Fn(u64, bool) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
-    // Unchecked at every opening: the dialog is made anew for each.
-    let remove_models = signal(false);
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
@@ -566,7 +581,14 @@ fn confirmation(
                                     .children(scope.into_iter().map(body))
                                     .child(muted(strings.get(Text::EraseOutside)))
                                     .child(choice(
-                                        remove_models,
+                                        move || consent.get().is_some_and(|p| p.remove_models),
+                                        move |checked| {
+                                            consent.update(|pending| {
+                                                if let Some(pending) = pending {
+                                                    pending.remove_models = checked;
+                                                }
+                                            });
+                                        },
                                         strings.get(Text::EraseModelsChoice),
                                         strings.get(Text::EraseModelsHelp),
                                     ))
@@ -595,9 +617,9 @@ fn confirmation(
                                     move || {
                                         // Taken before anything re-renders, so a second press finds
                                         // nothing to confirm.
-                                        if let Some(opening) = consent.get() {
+                                        if let Some(pending) = consent.get() {
                                             consent.set(None);
-                                            confirm(opening, remove_models.get());
+                                            confirm(pending.opening, pending.remove_models);
                                         }
                                     },
                                 )),

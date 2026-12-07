@@ -86,7 +86,10 @@ pub(super) fn content(
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    (consent, erase): (Signal<Option<u64>>, impl Fn(u64, bool) + Clone + 'static),
+    (consent, erase): (
+        Signal<Option<super::erase::Pending>>,
+        impl Fn(u64, bool) + Clone + 'static,
+    ),
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn(Input) + Clone + 'static,
