@@ -1,6 +1,6 @@
 //! The shell's launch flags: `--quit-after-ms=<1..=120000>`, and in a Gate build
-//! `--open-typing-after-ms=<1..=120000>` and `--kumo-preset=<state>[:<option>]...`, each at most
-//! once, and nothing else.
+//! `--open-typing-after-ms=<1..=120000>`, `--kumo-preset=<state>[:<option>]...` and
+//! `--draw-timing`, each at most once, and nothing else.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -19,6 +19,9 @@ pub(crate) struct Launch {
     pub(crate) open_typing_after: Option<Duration>,
     /// The Kumo the peek shows, held open, in place of the live one; Gate only.
     pub(crate) kumo: Option<Preset>,
+    /// Whether the shell asks the brain's offline drawing replay once, as soon as its pair admits
+    /// turns; Gate only.
+    pub(crate) draw_timing: bool,
 }
 
 /// Why the flags were refused. Unit variants only, so no argument value is kept or shown.
@@ -36,6 +39,8 @@ pub(crate) enum LaunchError {
     Kumo,
     #[error("--kumo-preset comes at most once")]
     KumoRepeated,
+    #[error("--draw-timing comes at most once")]
+    DrawTimingRepeated,
     #[error("unknown launch flag")]
     Unknown,
 }
@@ -52,8 +57,15 @@ impl Launch {
         args: impl Iterator<Item = OsString>,
     ) -> Result<Self, LaunchError> {
         let (mut quit_after, mut open_typing_after, mut kumo) = (None, None, None);
+        let mut draw_timing = false;
         for arg in args {
             let arg = arg.to_str().ok_or(LaunchError::Unknown)?;
+            if GATE && arg == "--draw-timing" {
+                if std::mem::replace(&mut draw_timing, true) {
+                    return Err(LaunchError::DrawTimingRepeated);
+                }
+                continue;
+            }
             if GATE && let Some(value) = arg.strip_prefix("--open-typing-after-ms=") {
                 let delay = quit_after_ms(value).ok_or(LaunchError::OpenDelay)?;
                 if open_typing_after.replace(delay).is_some() {
@@ -80,6 +92,7 @@ impl Launch {
             quit_after,
             open_typing_after,
             kumo,
+            draw_timing,
         })
     }
 }
@@ -97,6 +110,7 @@ mod tests {
             quit_after: Some(Duration::from_millis(millis)),
             open_typing_after: None,
             kumo: None,
+            draw_timing: false,
         }
     }
 
@@ -121,6 +135,7 @@ mod tests {
                     quit_after: None,
                     open_typing_after: None,
                     kumo: None,
+                    draw_timing: false,
                 }),
             ),
         ] {
@@ -190,6 +205,28 @@ mod tests {
         }
         assert_eq!(
             parse(&["--kumo-preset=ready"]),
+            Err(LaunchError::Unknown),
+            "the tests build without the Gate identity"
+        );
+    }
+
+    #[test]
+    fn only_a_gate_build_takes_the_draw_timing_fixture() {
+        let gate = |args: &[&str]| Launch::parse_in::<true>(args.iter().map(OsString::from));
+        assert_eq!(
+            gate(&["--quit-after-ms=500", "--draw-timing"]),
+            Ok(Launch {
+                draw_timing: true,
+                ..after(500)
+            })
+        );
+        assert_eq!(
+            gate(&["--draw-timing", "--draw-timing"]),
+            Err(LaunchError::DrawTimingRepeated)
+        );
+        assert_eq!(gate(&["--draw-timing=1"]), Err(LaunchError::Unknown));
+        assert_eq!(
+            parse(&["--draw-timing"]),
             Err(LaunchError::Unknown),
             "the tests build without the Gate identity"
         );

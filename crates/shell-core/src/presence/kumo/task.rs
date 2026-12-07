@@ -54,6 +54,8 @@ struct Announcement {
     run: RunId,
     thread: ThreadId,
     live: bool,
+    /// The live run's latest working phase.
+    phase: Phase,
     completion: Completion,
 }
 
@@ -159,8 +161,15 @@ impl Attention {
                 run,
                 thread,
                 live: true,
+                phase,
                 completion: Completion::Unseen,
             });
+        } else if matches!(phase, Phase::Thinking | Phase::Answering)
+            && let Some(last) = self.last_run.as_mut()
+            && last.matches(thread, run)
+            && last.live
+        {
+            last.phase = phase;
         }
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed)
             && let Some(last) = self.last_run.as_mut()
@@ -248,6 +257,16 @@ impl Attention {
         })
     }
 
+    /// A pair already connected, with Kumo's chat named, for the shells' tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn paired_for_tests(generation: u64, main: ThreadId) -> Self {
+        Self {
+            generation: Some(generation),
+            main: Some(main),
+            ..Self::default()
+        }
+    }
+
     /// The current pair's Tasks tab counts; none before its first count arrives.
     pub fn counts(&self) -> Option<TaskCounts> {
         self.counts
@@ -260,6 +279,12 @@ impl Attention {
             thread: last.thread,
             run: last.run,
         })
+    }
+
+    /// The working task's latest phase: Thinking until its answer streams, then Answering.
+    pub fn working_phase(&self) -> Option<Phase> {
+        self.working()?;
+        self.last_run.as_ref().map(|last| last.phase)
     }
 
     /// Projects a current pair's task row without making a list read into a bar notice.

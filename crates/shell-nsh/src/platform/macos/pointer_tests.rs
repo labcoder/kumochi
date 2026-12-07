@@ -1,0 +1,501 @@
+use std::sync::Arc;
+
+use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::Hit;
+use kumochi_shell_core::presence::wanted::PeekEvent;
+
+use super::*;
+use crate::platform::shell::Pick;
+
+const AWAY: fn() -> bool = || false;
+const HELD: fn() -> bool = || true;
+const ENTERED: Option<Told> = Some(Told::Entered);
+const LEFT: Option<Told> = Some(Told::Left);
+const CLICKED: Option<Told> = Some(Told::Clicked);
+const MOVED: Option<Told> = Some(Told::Moved);
+/// On the left side, halfway down.
+const SIDE: [i32; 2] = [5, 450];
+
+/// What the pump is told, for comparing.
+#[derive(Debug, PartialEq, Eq)]
+enum Told {
+    Entered,
+    Left,
+    Clicked,
+    Retry(u64),
+    Tapped,
+    /// The bar's preview moved or ended.
+    Moved,
+    Dropped {
+        from: Position,
+        position: DockPosition,
+        stamp: u64,
+    },
+}
+
+fn told(event: Option<NativeEvent>) -> Option<Told> {
+    event.map(|event| match event {
+        NativeEvent::Pointer(PeekEvent::HoverEntered) => Told::Entered,
+        NativeEvent::Pointer(PeekEvent::HoverLeft) => Told::Left,
+        NativeEvent::Pointer(PeekEvent::BarTapped) => Told::Tapped,
+        NativeEvent::PeekClicked => Told::Clicked,
+        NativeEvent::Picked(Pick::Retry(id)) => Told::Retry(id),
+        NativeEvent::BarReleased {
+            from,
+            position,
+            stamp,
+        } => Told::Dropped {
+            from,
+            position,
+            stamp,
+        },
+        _ => panic!("only hover, clicks and drops are told"),
+    })
+}
+
+fn heard(heard: Option<Heard>) -> Option<Told> {
+    match heard? {
+        Heard::Told(event) => told(Some(event)),
+        Heard::Drag(Dragged::Still) => None,
+        Heard::Drag(Dragged::Previewed | Dragged::Lost) => Some(Told::Moved),
+        Heard::Drag(Dragged::Clicked(click)) => told(click),
+        Heard::Drag(Dragged::Dropped { told: event, stamp }) => {
+            let told = told(Some(event));
+            assert!(
+                matches!(told, Some(Told::Dropped { stamp: own, .. }) if own == stamp),
+                "a drop awaits its own replay"
+            );
+            told
+        }
+    }
+}
+
+impl Pointer {
+    fn at(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Told> {
+        heard(self.on(contact, holds_peek))
+    }
+
+    fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
+        told(self.set(g, at, AWAY))
+    }
+
+    fn held_to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
+        told(self.set(g, at, HELD))
+    }
+}
+/// On the band, in the corridor, on the card, and right of the band at rest.
+const BAND: [i32; 2] = [700, 10];
+const CORRIDOR: [i32; 2] = [700, 40];
+const CARD: [i32; 2] = [720, 110];
+const BESIDE: [i32; 2] = [800, 10];
+
+/// The top-centre dock on a 1440 by 900 work area at 1x: band 672..768 by 0..24, corridor
+/// 672..768 by 0..64, card 550..890 by 64..156.
+fn placed(visibility: Visibility) -> DockGeometry {
+    DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(visibility),
+    )
+    .expect("a geometry")
+}
+
+fn pointer(visibility: Visibility) -> Pointer {
+    let mut pointer = Pointer::default();
+    assert_eq!(pointer.to(Some(placed(visibility)), None), None);
+    pointer
+}
+
+/// The top-centre bar let go where it stays, under `stamp`.
+fn dropped(stamp: u64) -> Told {
+    Told::Dropped {
+        from: Position::TopCenter,
+        position: DockPosition::TopCenter,
+        stamp,
+    }
+}
+
+/// The pump replays the drop the pointer waits on.
+fn replayed(pointer: &mut Pointer) {
+    let stamp = pointer
+        .rules
+        .awaiting_replay()
+        .expect("a drop awaits replay");
+    assert!(pointer.rules.settle(stamp));
+}
+
+fn click(pointer: &mut Pointer, down: [i32; 2], up: [i32; 2]) -> Option<Told> {
+    assert_eq!(pointer.at(Contact::Down(down), AWAY), None);
+    pointer.at(Contact::Up(up), AWAY)
+}
+
+#[test]
+fn the_pointer_owns_the_band_at_rest_and_the_open_corridor_and_card_unless_a_panel_grew() {
+    let band = Some([672, 0, 96, 24]);
+    assert_eq!(owned(&placed(Visibility::Rest)), [band, None]);
+    assert_eq!(
+        owned(&placed(Visibility::Open)),
+        [Some([672, 0, 96, 64]), Some([550, 64, 340, 92])]
+    );
+    let grown = DockGeometry {
+        panel: Some(3),
+        ..placed(Visibility::Open)
+    };
+    assert_eq!(owned(&grown), [band, None]);
+    let hidden = DockGeometry {
+        visibility: None,
+        ..placed(Visibility::Open)
+    };
+    assert_eq!(owned(&hidden), [None, None]);
+}
+
+#[test]
+fn only_a_shape_inside_the_owned_rectangle_is_a_target() {
+    let open = pointer(Visibility::Open);
+    let card = |press: Option<Press>| press.map(|press| press.hit);
+    assert_eq!(card(open.target(CARD)), Some(Hit::Peek));
+    assert_eq!(card(open.target(BAND)), Some(Hit::Bar));
+    assert_eq!(open.target([551, 65]), None, "the card's rounded corner");
+    assert_eq!(open.target([549, 100]), None);
+    let rest = pointer(Visibility::Rest);
+    assert_eq!(rest.target(CORRIDOR), None);
+    assert_eq!(rest.target(CARD), None);
+    assert_eq!(card(rest.target([672, 23])), Some(Hit::Bar));
+    assert_eq!(rest.target([768, 0]), None);
+    assert_eq!(rest.target([700, 24]), None);
+    let mut grown = Pointer::default();
+    let panel = DockGeometry {
+        panel: Some(3),
+        ..placed(Visibility::Open)
+    };
+    grown.to(Some(panel), None);
+    assert_eq!(card(grown.target([700, 23])), Some(Hit::Bar));
+    assert_eq!(
+        grown.target([700, 24]),
+        None,
+        "the corridor under the panel"
+    );
+    assert_eq!(grown.target(CARD), None, "the card under the panel");
+}
+
+#[test]
+fn hovering_tells_entering_and_leaving_once_and_a_held_peek_hides_leaving() {
+    let mut rest = pointer(Visibility::Rest);
+    assert_eq!(rest.at(Contact::Moved(BAND), AWAY), ENTERED);
+    assert_eq!(rest.at(Contact::Moved([701, 11]), AWAY), None);
+    assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), LEFT);
+    assert_eq!(rest.at(Contact::Left, AWAY), None);
+    assert_eq!(rest.at(Contact::Moved(BAND), AWAY), ENTERED);
+    assert_eq!(rest.at(Contact::Left, HELD), None);
+    assert_eq!(rest.at(Contact::Moved(BAND), HELD), ENTERED);
+    assert_eq!(rest.at(Contact::Dragged(BESIDE), AWAY), LEFT);
+}
+
+#[test]
+fn a_new_dock_reads_where_the_pointer_is_now() {
+    let mut pointer = Pointer::default();
+    assert_eq!(
+        pointer.to(Some(placed(Visibility::Open)), Some(CARD)),
+        ENTERED
+    );
+    assert_eq!(pointer.to(Some(placed(Visibility::Rest)), Some(BAND)), None);
+    assert_eq!(pointer.to(Some(placed(Visibility::Rest)), Some(CARD)), LEFT);
+    assert_eq!(
+        pointer.to(Some(placed(Visibility::Rest)), Some(BAND)),
+        ENTERED
+    );
+    assert_eq!(pointer.to(None, Some(BAND)), LEFT);
+    assert_eq!(
+        pointer.at(Contact::Moved(BAND), AWAY),
+        None,
+        "no dock, no hover"
+    );
+}
+
+#[test]
+fn a_card_or_corridor_click_opens_typing_and_a_mouse_click_on_the_bar_does_nothing() {
+    let mut open = pointer(Visibility::Open);
+    assert_eq!(click(&mut open, CARD, [721, 111]), CLICKED);
+    assert_eq!(click(&mut open, CORRIDOR, [705, 40]), CLICKED);
+    assert_eq!(click(&mut open, BAND, BAND), None);
+    assert_eq!(click(&mut open, CARD, BESIDE), None);
+    assert_eq!(click(&mut open, [100, 100], CARD), None);
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "no press, no click");
+}
+
+#[test]
+fn a_press_ends_when_it_leaves_its_shape_moves_past_a_tap_or_the_dock_changes() {
+    let mut open = pointer(Visibility::Open);
+    open.at(Contact::Down(CARD), AWAY);
+    open.at(Contact::Dragged(BESIDE), AWAY);
+    assert_eq!(
+        open.at(Contact::Up(CARD), AWAY),
+        None,
+        "dragged off and back"
+    );
+    open.at(Contact::Down(CORRIDOR), AWAY);
+    open.at(Contact::Dragged([706, 40]), AWAY);
+    assert_eq!(
+        open.at(Contact::Up([700, 40]), AWAY),
+        Some(dropped(1)),
+        "past a tap, the bar drags"
+    );
+    replayed(&mut open);
+    open.at(Contact::Down(CORRIDOR), AWAY);
+    assert_eq!(
+        open.at(Contact::Up([707, 40]), AWAY),
+        Some(dropped(2)),
+        "released past a tap"
+    );
+    replayed(&mut open);
+    open.at(Contact::Down(CARD), AWAY);
+    open.at(Contact::Moved(CARD), AWAY);
+    assert_eq!(
+        open.at(Contact::Up(CARD), AWAY),
+        None,
+        "a release lost elsewhere"
+    );
+    open.at(Contact::Down(CARD), AWAY);
+    open.at(Contact::Dragged([800, 140]), AWAY);
+    assert_eq!(
+        open.at(Contact::Up([800, 140]), AWAY),
+        CLICKED,
+        "a card press may move within the card"
+    );
+    open.at(Contact::Down(CARD), AWAY);
+    open.at(Contact::Left, AWAY);
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "left the panel");
+    open.at(Contact::Down(CARD), AWAY);
+    open.to(Some(placed(Visibility::Open)), Some(CARD));
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), CLICKED);
+    open.at(Contact::Down(CARD), AWAY);
+    let reopened = DockGeometry {
+        peek_opening: std::num::NonZeroU64::new(2),
+        ..placed(Visibility::Open)
+    };
+    open.to(Some(reopened), Some(CARD));
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "the peek reopened");
+}
+
+#[test]
+fn beside_the_open_corridor_above_the_card_nothing_is_pressed_or_hovered() {
+    let mut open = pointer(Visibility::Open);
+    assert_eq!(open.target([671, 10]), None);
+    assert_eq!(open.target([768, 63]), None);
+    assert_eq!(open.target([600, 30]), None);
+    assert_eq!(open.at(Contact::Moved([600, 30]), AWAY), None);
+    assert_eq!(click(&mut open, [600, 30], [600, 30]), None);
+}
+
+#[test]
+fn a_held_peek_hides_the_leave_a_new_dock_reads() {
+    let mut pointer = Pointer::default();
+    assert_eq!(
+        pointer.held_to(Some(placed(Visibility::Rest)), Some(BAND)),
+        ENTERED
+    );
+    assert_eq!(
+        pointer.held_to(Some(placed(Visibility::Rest)), Some(BESIDE)),
+        None
+    );
+    assert_eq!(
+        pointer.to(Some(placed(Visibility::Rest)), Some(BAND)),
+        ENTERED
+    );
+}
+
+#[test]
+fn at_2x_a_tap_and_the_retry_link_scale() {
+    let doubled = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 2880, 1800],
+        2.0,
+        Some(Visibility::Open),
+    )
+    .expect("a geometry");
+    let mut open = Pointer::default();
+    open.to(Some(doubled), None);
+    assert_eq!(
+        click(&mut open, [1400, 80], [1411, 80]),
+        CLICKED,
+        "11 px is a tap"
+    );
+    assert_eq!(
+        click(&mut open, [1400, 80], [1412, 80]),
+        Some(dropped(2)),
+        "12 px is not"
+    );
+    replayed(&mut open);
+    let offer = Arc::new(4);
+    open.retry = Arc::downgrade(&offer);
+    let retried = Some(Told::Retry(4));
+    assert_eq!(click(&mut open, [1360, 228], [1519, 275]), retried);
+    assert_eq!(click(&mut open, [1360, 228], [1520, 275]), None);
+    assert_eq!(click(&mut open, [1359, 228], [1359, 228]), CLICKED);
+}
+
+#[test]
+fn only_a_live_offer_replaces_the_one_kept() {
+    let offer = Arc::new(9);
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Open)), None));
+    retry(Arc::downgrade(&offer));
+    retry(Weak::new());
+    let mut kept = POINTER.take();
+    assert_eq!(
+        click(&mut kept, [680, 114], [680, 114]),
+        Some(Told::Retry(9))
+    );
+}
+
+#[test]
+fn a_visible_retry_offer_is_pressed_while_it_lives_and_closing_the_peek_drops_it() {
+    let link = [680, 114];
+    let mut open = pointer(Visibility::Open);
+    let offer = Arc::new(7);
+    open.retry = Arc::downgrade(&offer);
+    let retried = Some(Told::Retry(7));
+    assert_eq!(click(&mut open, link, [759, 137]), retried);
+    open.to(Some(placed(Visibility::Rest)), None);
+    open.to(Some(placed(Visibility::Open)), None);
+    assert_eq!(click(&mut open, link, link), CLICKED);
+    open.retry = Arc::downgrade(&offer);
+    drop(offer);
+    assert_eq!(click(&mut open, link, link), CLICKED);
+}
+
+#[test]
+fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go() {
+    let mut rest = pointer(Visibility::Rest);
+    assert_eq!(rest.at(Contact::Moved(BAND), AWAY), ENTERED);
+    assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
+    assert_eq!(rest.at(Contact::Dragged([705, 10]), AWAY), None, "a tap");
+    assert_eq!(rest.rules.preview(), None);
+    assert_eq!(rest.at(Contact::Dragged([706, 10]), AWAY), MOVED);
+    assert_eq!(
+        rest.rules.preview(),
+        Some(Position::Along {
+            edge: DockEdge::Top,
+            permille: 489
+        })
+    );
+    assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
+    assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), None, "a panel left");
+    assert_eq!(rest.at(Contact::Left, AWAY), None);
+    let dropped = Some(Told::Dropped {
+        from: Position::TopCenter,
+        position: DockPosition::MiddleLeft,
+        stamp: 1,
+    });
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), dropped);
+    assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
+    assert_eq!(rest.rules.held_stamp(), None, "no press before the replay");
+    assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), None, "nor hover");
+    assert!(!rest.rules.settle(2), "another drop's replay");
+    assert!(rest.rules.settle(1));
+    assert_eq!(rest.rules.preview(), None);
+    assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), LEFT);
+}
+
+#[test]
+fn another_button_or_an_unseen_release_cancels_the_drag_and_its_tap() {
+    let mut open = pointer(Visibility::Open);
+    open.at(Contact::Down(CORRIDOR), AWAY);
+    assert_eq!(open.at(Contact::Other, AWAY), None, "nothing previewed");
+    assert_eq!(open.rules.held_stamp(), None);
+    assert_eq!(open.at(Contact::Up(CORRIDOR), AWAY), None, "no click");
+    open.at(Contact::Down(CORRIDOR), AWAY);
+    open.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(open.at(Contact::Other, AWAY), MOVED);
+    assert_eq!(open.rules.preview(), None);
+    assert_eq!(open.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+    open.at(Contact::Down(CORRIDOR), AWAY);
+    open.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(
+        open.at(Contact::Down(BAND), AWAY),
+        MOVED,
+        "an unseen release"
+    );
+    assert_eq!(
+        (open.rules.held_stamp(), open.rules.preview()),
+        (None, None)
+    );
+    open.at(Contact::Down(CARD), AWAY);
+    assert_eq!(open.at(Contact::Other, AWAY), None);
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "nor a card click");
+}
+
+#[test]
+fn its_own_preview_keeps_the_drag_and_forgets_the_hover_and_no_dock_ends_it() {
+    let mut rest = Pointer::default();
+    assert_eq!(rest.to(Some(placed(Visibility::Rest)), Some(BAND)), ENTERED);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    let previewing = DockGeometry {
+        preview: rest.rules.preview(),
+        ..placed(Visibility::Rest)
+    };
+    let [x, y, ..] = owned(&previewing)[0].expect("the previewed band");
+    assert_eq!(rest.to(Some(previewing), Some([x, y])), None, "no hover");
+    assert_eq!(rest.to(Some(previewing), Some(BESIDE)), None, "no leave");
+    assert_eq!(rest.rules.held_stamp(), Some(1));
+    assert_eq!(rest.to(None, None), None);
+    assert_eq!(
+        (rest.rules.held_stamp(), rest.rules.preview()),
+        (None, None)
+    );
+    assert_eq!(
+        rest.to(Some(placed(Visibility::Rest)), Some(BAND)),
+        ENTERED,
+        "entered again"
+    );
+}
+
+#[test]
+fn a_drop_the_pump_cannot_hear_ends_its_preview_and_one_it_hears_waits() {
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+    drag(BAND, SIDE);
+    let_go(SIDE);
+    assert_eq!(preview(), None, "never replayed");
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    drag(BAND, SIDE);
+    let left_half = Some(Position::Along {
+        edge: DockEdge::Left,
+        permille: 500,
+    });
+    assert_eq!(preview(), left_half);
+    let_go(SIDE);
+    assert_eq!(preview(), left_half);
+    assert_eq!(
+        told(heard.try_recv().ok()),
+        Some(Told::Dropped {
+            from: Position::TopCenter,
+            position: DockPosition::MiddleLeft,
+            stamp: 2,
+        })
+    );
+}
+
+#[test]
+fn a_screen_point_falls_in_the_physical_pixel_under_it() {
+    let rect = [100, 40, 600, 200];
+    let frame = super::super::dock::frame(rect, 2.0, 982.0).expect("a frame");
+    let top = frame.origin.y + frame.size.height;
+    let right = frame.origin.x + frame.size.width;
+    assert_eq!(
+        physical(NSPoint::new(frame.origin.x, top - 0.25), 2.0, 982.0),
+        Some([100, 40])
+    );
+    assert_eq!(
+        physical(
+            NSPoint::new(right - 0.25, frame.origin.y + 0.25),
+            2.0,
+            982.0
+        ),
+        Some([699, 239])
+    );
+    assert_eq!(physical(NSPoint::new(1e12, 0.0), 1.0, 900.0), None);
+    assert_eq!(physical(NSPoint::new(f64::NAN, 0.0), 1.0, 900.0), None);
+}

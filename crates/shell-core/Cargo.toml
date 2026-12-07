@@ -32,8 +32,16 @@ libc = "=0.2.191"
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "NSApplication",
     "NSScreen",
     "objc2-core-foundation",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
 ] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "std",
@@ -117,6 +125,8 @@ kumochi-brain = { path = "../brain", features = ["test-support"] }
 test-support = []
 # First light's link: first touch at READY and no relaunch. Debug builds only.
 first-light = []
+# The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
+key-paste-acceptance = []
 
 [lints]
 workspace = true

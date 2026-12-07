@@ -850,6 +850,7 @@ fn the_open_carries_the_last_anchor_and_a_new_placement_restacks_once() {
             host,
             request,
             behind,
+            ..
         },
     ] = asked[..]
     else {
@@ -1154,6 +1155,18 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     rig.driver().settle();
     assert_eq!(opens(&rig.stage().controls()), []);
     assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
+}
+
+#[test]
+fn only_a_gate_build_whose_platform_wires_the_stage_draws() {
+    let staged = Roles::wired(&[Role::Surfaces, Role::Drawing]);
+    let unstaged = Roles::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    assert!(draws::<true>(staged));
+    assert!(!draws::<true>(unstaged), "no stage, no drawings");
+    assert!(!draws::<false>(staged), "not a Gate build");
+    let (natives, _heard) = async_channel::unbounded();
+    let started = Drawings::started(staged, &natives).map(|started| started.is_ok());
+    assert_eq!(started, GATE_IDENTITY.then_some(true));
 }
 
 #[path = "drawing_place_tests.rs"]

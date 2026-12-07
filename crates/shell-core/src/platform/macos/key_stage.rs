@@ -1,6 +1,6 @@
 //! The Mac key-stage writer: a pasted key's chunks added to the instance group by storage's exact
-//! selector, add-only. Dormant: `write_key_stage` still refuses on macOS until the signed paste
-//! checks admit the key row.
+//! selector, add-only. Only the `key-paste-acceptance` build routes `write_key_stage` here, until
+//! the signed paste checks admit the key row.
 
 use kumochi_protocol::message::KeyStageId;
 use kumochi_storage::StageWriter;

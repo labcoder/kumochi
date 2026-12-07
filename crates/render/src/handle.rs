@@ -545,7 +545,10 @@ impl Renderer {
                 lost = Some((host, gone));
             }
             Report::Ended { host, .. } if self.current == Some(host) => self.current = None,
-            Report::Stopped { .. } => self.queues = None,
+            Report::Stopped { host, gone } => {
+                self.queues = None;
+                lost = host.filter(|_| gone).map(|host| (host, true));
+            }
             _ => {}
         }
         if let Some((host, gone)) = lost {

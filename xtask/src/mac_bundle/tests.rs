@@ -73,6 +73,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
             mode: Mode::Dev,
             shell: Shell::Gpui,
             first_light: false,
+            key_paste: false,
             identity: SHA1.to_owned(),
             shell_profile: "s".into(),
             brain_profile: "b".into(),
@@ -615,6 +616,62 @@ fn first_light_is_a_dev_flag_for_the_nativeshell_shell_given_at_most_once() {
     assert_eq!(
         refused(&[&["--first-light", "--first-light"][..], &full].concat()),
         "--first-light given twice"
+    );
+}
+
+#[test]
+fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
+    let full = [
+        "--identity",
+        SHA1,
+        "--shell",
+        "nsh",
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+    ];
+    let first_light = [&["--first-light"][..], &full].concat();
+    assert_eq!(
+        args(&first_light).expect("first light").features(),
+        Some("kumochi-brain/first-light,kumochi-shell-nsh/first-light")
+    );
+    assert_eq!(args(&full).expect("plain").features(), None);
+    for list in [
+        [&["--first-light", "--key-paste"][..], &full].concat(),
+        [&["--key-paste"][..], &full[..], &["--first-light"]].concat(),
+    ] {
+        let parsed = args(&list).expect("key paste");
+        assert_eq!(
+            (parsed.mode, parsed.first_light, parsed.key_paste),
+            (Mode::Dev, true, true)
+        );
+        assert_eq!(
+            parsed.features(),
+            Some(
+                "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
+                 kumochi-shell-nsh/key-paste-acceptance"
+            )
+        );
+        assert_eq!(
+            build_args(parsed.shell, parsed.features())[7..],
+            [
+                "--features",
+                "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
+                 kumochi-shell-nsh/key-paste-acceptance"
+            ]
+        );
+    }
+    let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
+    assert_eq!(
+        refused(&[&["--key-paste"][..], &full].concat()),
+        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
+    );
+    assert_eq!(
+        refused(&[&["--first-light", "--key-paste", "--key-paste"][..], &full].concat()),
+        "--key-paste given twice"
     );
 }
 
@@ -1296,7 +1353,10 @@ fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
 
 #[test]
 fn every_first_light_feature_is_one_its_package_declares() {
-    for feature in FIRST_LIGHT.split(',') {
+    for feature in FIRST_LIGHT
+        .split(',')
+        .chain(FIRST_LIGHT_KEY_PASTE.split(','))
+    {
         let (package, name) = feature.split_once('/').expect("a package's feature");
         let manifest = match package {
             "kumochi-brain" => include_str!("../../../crates/brain/Cargo.toml"),

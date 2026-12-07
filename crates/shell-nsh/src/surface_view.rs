@@ -16,6 +16,7 @@ use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::ui::button::{Kind, action_button};
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
@@ -260,25 +261,29 @@ impl Header {
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
-        let visit = signal(None::<chat::Visit>);
-        let send = natives.clone();
-        let host = computed(move || {
-            if self.admitted.get() && self.navigation.get().tab() == Tab::Chat {
-                host()
-            } else {
-                None
+        let host = computed(host);
+        let on = move |tab| {
+            move || {
+                (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host.get())?
             }
+        };
+        let visit = visits(on(Tab::Chat), natives.clone(), |visit, entered| {
+            NativeEvent::Chat(
+                visit,
+                if entered {
+                    chat::Input::Enter
+                } else {
+                    chat::Input::Leave
+                },
+            )
         });
-        effect(move || {
-            let next = host.get().map(chat::Visit::new);
-            if let Some(entered) = &next {
-                drop(send.try_send(NativeEvent::Chat(entered.clone(), chat::Input::Enter)));
-                let (visit, natives) = (entered.clone(), send.clone());
-                cleanup(move || {
-                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Leave)));
-                });
-            }
-            visit.set(next);
+        visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
+            let input = if entered {
+                chat::TasksInput::Enter
+            } else {
+                chat::TasksInput::Leave
+            };
+            NativeEvent::Tasks(visit, input)
         });
         ChatMount {
             conversation,
@@ -286,6 +291,26 @@ impl Header {
             natives,
         }
     }
+}
+
+/// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
+fn visits(
+    host: impl Fn() -> Option<chat::Host> + 'static,
+    natives: Sender<NativeEvent>,
+    tell: fn(chat::Visit, bool) -> NativeEvent,
+) -> Signal<Option<chat::Visit>> {
+    let visit = signal(None::<chat::Visit>);
+    let host = computed(host);
+    effect(move || {
+        let next = host.get().map(chat::Visit::new);
+        if let Some(entered) = &next {
+            drop(natives.try_send(tell(entered.clone(), true)));
+            let (visit, natives) = (entered.clone(), natives.clone());
+            cleanup(move || drop(natives.try_send(tell(visit, false))));
+        }
+        visit.set(next);
+    });
+    visit
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -314,13 +339,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = settings_view::action_button(
+    let action = action_button(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        settings_view::Kind::Plain,
+        Kind::Plain,
         move || !admitted.get(),
     )
     .on_press(move || {
@@ -413,11 +438,7 @@ impl Mount {
                             save(preference(generation, press));
                         }
                     },
-                    move || {
-                        if accepts() {
-                            delete(ViewPress::Settings(SettingsPress::OpenPrivacy));
-                        }
-                    },
+                    (signal(None), confirm_erase(accepts, delete)),
                     (accepts, move |input| connect(ViewPress::Connections(input))),
                 ))
         });
@@ -463,6 +484,21 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Voice(press) => SettingsPress::Voice { generation, press },
     })
+}
+
+/// Delete everything's final press from this host, sent only while it takes Settings input.
+fn confirm_erase(
+    accepts: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn(ViewPress) + Clone + 'static,
+) -> impl Fn(u64, bool) + Clone + 'static {
+    move |opening, remove_models| {
+        if accepts() {
+            press(ViewPress::Settings(SettingsPress::ConfirmErase {
+                opening,
+                remove_models,
+            }));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -561,10 +597,18 @@ mod tests {
             reports.try_recv(),
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
         ));
+        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter)) = reports.try_recv() else {
+            panic!("the window entered Tasks");
+        };
+        assert_eq!(tasks.host(), current.host());
         window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
         let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
             panic!("returning to Chat created a new visit");
         };
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Tasks(visit, chat::TasksInput::Leave)) if visit == tasks
+        ));
         assert_eq!(reopened.host(), current.host());
         assert!(reopened != current);
         root.dispose();

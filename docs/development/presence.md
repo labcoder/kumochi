@@ -82,9 +82,10 @@ visible bounds and does not cross this boundary.
 
 Shell Core's `presence/desktop.rs` holds the geometry a Mac presence will place with. Its Mac
 reader, `platform/macos/desktop.rs`, lists the active displays from Quartz and reads the first
-`NSScreen`'s `visibleFrame` on the main thread; nothing calls it yet. Quartz is live while
-AppKit's screens change only when its run loop delivers the screen-parameters notification, so a
-placer has to read again on that notification; nothing does yet. The mapping takes Quartz
+`NSScreen`'s `visibleFrame` on the main thread, and the Mac dock places with it. Quartz is live
+while AppKit's screens change only when its run loop delivers the screen-parameters notification,
+so the dock reads again on that notification (`DisplayWatch`); AppKit updates its screens before
+it posts it. The mapping takes Quartz
 displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
@@ -275,10 +276,11 @@ activation, so ordinary desktop app switching does not invalidate them.
 
 ## Roles and surface bindings
 
-`presence::role` names the five parts the presence asks of its platform: `Surfaces` (paint
+`presence::role` names the six parts the presence asks of its platform: `Surfaces` (paint
 surfaces, their stack order and capture exclusion), `Pointer` (the pointer and the screen
-watch's sources), `Dock` (work area, placement, hit band and mask, typing focus), `Tray` and
-`Keys` (the hold chord and Esc ownership). A shell fixes a `Report` before any window opens,
+watch's sources), `Dock` (work area, placement, hit band and mask, typing focus), `Tray`,
+`Keys` (the hold chord and Esc ownership) and `Drawing` (the renderer's drawing stage: its host,
+painter and preparation threads). A shell fixes a `Report` before any window opens,
 one `Capability` per role: `Available` when it has a backend for the role, which only means its
 requests can be asked, or `Unavailable(NoBackend)`. A role that isn't available refuses its
 requests before anything is asked. The Mac's `NotGranted` and a `Refused` reason come with
@@ -480,7 +482,9 @@ the corridor from the band to the card and the card's rounded shape. Rows are th
 those shapes, never their bounding interval: they sample the card at pixel centres, so a side-edge
 row at the card's rounded corner holds two spans, the corridor and the card, with the app's pixels
 between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
-does nothing, and a click on the open corridor or card opens the panel.
+does nothing, and a click on the open corridor or card opens the panel. For a system whose input
+surfaces are rectangles (the Mac), `Shapes::owned_rects` gives the band, or the corridor and the
+card: the one exception to exact rows, since they also own the card's rounded corners.
 
 ```mermaid
 flowchart LR

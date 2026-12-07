@@ -262,6 +262,119 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
     }
 }
 
+thread_local! {
+    static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The shared Settings content on Privacy, in a build that may send a confirmation, recording
+/// what the final button hands on.
+struct OfferedPrivacy;
+
+impl Component for OfferedPrivacy {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view;
+        use kumochi_shell_core::runs::EraseStatus;
+        let settings = Settings {
+            screen: signal(Screen {
+                status: EraseStatus::Available,
+                link: kumochi_shell_core::link::LinkState::Connected,
+                offered: true,
+                opening: Some(7),
+                appearance_generation: Some(1),
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::Privacy,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |_, _| {},
+            (signal(None), |opening, remove_models| {
+                CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
+            }),
+            (|| true, |_| {}),
+        )
+    }
+}
+
+fn labelled(items: &[MountItem], label: &str) -> NodeId {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(label)
+                    && props.accessibility.role != AccessibilityRole::AlertDialog =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+}
+
+/// The final press hands on the checkbox as it stood, though the press closes the dialog that
+/// showed it.
+#[test]
+fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
+    CONFIRMED.with(|c| c.borrow_mut().clear());
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+    };
+    press(&mut core, labelled(&items, "Delete everything, Delete…"));
+    items.extend(core.commit().expect("the dialog opens").items);
+    let checkbox = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Checkbox =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the dialog's one checkbox");
+    press(&mut core, checkbox);
+    items.extend(core.commit().map_or_default(|batch| batch.items));
+    let role = |node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => Some(props.accessibility.role),
+            _ => None,
+        })
+    };
+    let confirm = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Delete everything" => Some(*id),
+            _ => None,
+        })
+        .find_map(|text| {
+            path_from_root(&items, text)
+                .into_iter()
+                .rev()
+                .find(|&node| role(node) == Some(AccessibilityRole::Button))
+        })
+        .expect("the dialog's final button");
+    press(&mut core, confirm);
+    let _closed = core.commit();
+    assert_eq!(CONFIRMED.with(|c| c.borrow().clone()), [(7, true)]);
+}
+
 #[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
     let (mut core, items) = mount::<AppSettings>();

@@ -1,6 +1,7 @@
 //! The macOS reader for the Accounts key row: on an explicit paste and off the UI thread, the
 //! UTF-8 text of the general pasteboard's one item, never another type, and never a write.
-//! Dormant: `KeyClipboardRead` still refuses on macOS until the signed paste checks admit the row.
+//! Only the `key-paste-acceptance` build routes `KeyClipboardRead` here until the signed paste
+//! checks admit the row.
 //!
 //! Every `AppKit` call goes through `clipboard.m`, which catches an Objective-C exception before it
 //! reaches a Rust frame, where the release profile's `panic = "abort"` would end the process.
@@ -93,8 +94,9 @@ fn read_from<B: Board>(
     checked()?;
     let item = board.sole_item()?.ok_or(ClipboardRefusal::Invalid)?;
     checked()?;
-    // shortcut: only Kumochi's copy is bounded; AppKit holds the provider's whole data first, and
-    // no API caps that. Upgrade if a hard process-memory bound is ever required.
+    // shortcut: only Kumochi's copy is bounded and wiped; AppKit holds the provider's whole data
+    // first and frees it unwiped, and no API caps or wipes it. Upgrade if a hard process-memory
+    // bound is ever required.
     let mut copy = Zeroizing::new(vec![0; MAX_KEY_CLIPBOARD_BYTES]);
     let read = board.utf8(&item, &mut copy);
     checked()?;

@@ -91,7 +91,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and the dock's marker as its one native component. The root asks NativeShell for
+with NativeShell's image cache off and the dock's and the typing panel's markers as its native components. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -109,28 +109,104 @@ the first bind counts, and a refusal counts too. The window stays the surface's 
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
-  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
-  points. It sets that frame and orders the window front without activating it. The pump is told
-  `DockPlaced` when the geometry changes.
+  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
+  sets that frame, orders the window front without activating it, and applies the wanted picture.
+  The pump is told `DockPlaced` when the geometry changes.
 - **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
   (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
   pump sends one only after this Place's deadline, so the newer ask wins.
-- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
+- **Read back.** Like Windows' readback, Place answers `Done` only once the window reads back at
+  its frame and visible; otherwise it hides the window and answers `Os`. A bar preview's move
+  reads back the same way and hides the dock if it doesn't stick. Hide answers `Os` if the window
+  still reads back visible. Unlike Windows, it checks once, with no retries, and reads neither the
+  window level nor the pointer panels.
+- **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
+  dock was placed.
 - **Retire** forgets the binding, then hides.
+- **Present** keeps the pump's wanted picture (the shared `DockPicture`) and tells the placed dock's
+  new `visibility` and `peek_opening` in `DockPlaced` when they change. The typing panel is
+  admitted only through `dock::admit_panel`.
+  The envelope already holds the peek and the panel, so the window doesn't move. A Present during a
+  Place's resize waits for it: that Place draws it as it ends, or, superseded, draws it on the dock
+  a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
+  (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems.
+
+**The dock's pointer.** The dock's window passes every click through. `macos/pointer.rs` owns
+up to two clear, non-activating `NSPanel`s of its own at the dock's level on every workspace, one
+per rectangle of `Shapes::owned_rects`: the band at rest, the corridor and the card when the peek
+is open, and the band alone once a panel grew from the peek, so they never cover the typing panel.
+Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
+nothing taking clicks. Their view takes the first click without activating the app and tracks the
+pointer while another app is active. Each move, press, drag and release goes through the shared
+`PeekPointer` over shell-core's `hit_with_retry`, as on Windows: entering and
+leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
+`PeekClicked`, and one on a live Retry offer `Pick::Retry`. A mouse is never a touch, so the bar
+is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
+the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
+rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
+and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
+included where it lies outside them.
+
+**The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
+`BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
+pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
+moves the dock's own window to the preview's envelope and confirms it with the saved `position`
+and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
+root out as a Place does, so a Hide or newer Place inside it supersedes it, and a preview changed
+inside it moves again. The pointer forgets its hover while a preview shows, and the next move
+enters again. A release within the tap clicks. A release past it tells `BarReleased` and holds
+the preview, ignoring the pointer, until the pump's replay ends it: its Place, as every Place
+does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
+settles at once. Another button pressed over the panels, a press whose release went unseen, a
+presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
+panel while a preview shows. There's no Esc during the drag, since the panels never take the
+keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
-follows a Space switch and sits over a full-screen app. A display change doesn't place the dock
-again yet. Capture exclusion still answers `Failed`.
+follows a Space switch and sits over a full-screen app. A display change (plugged in, unplugged,
+arranged again, a new resolution or primary display) places the dock again where the pump last
+asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop` observes
+`NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
+cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
+the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
+The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
+
+**The typing panel.** `macos/typing.rs` serves the shared panel (`panel.rs`) on the Mac. The
+panel's marker names the window it sits in, never the host's or the dock's. Its window never
+activates the app: `Panels::panel_input` makes it a non-activating panel (`activate: false`) that
+stays focusable while it takes no pointer, above the dock and on every workspace. So it takes the
+keyboard while another app stays in front, the way a menu bar app's panel does; only a launch
+shows that it does.
+- **Frame** serves the opening once no earlier one holds or is taking the keyboard, and the dock
+  admits it at the placed position (`dock::admit_panel`), which draws the panel's glass.
+- **Shape** has no region step: once the panel shows, takes no pointer and has its placement's
+  frame, the placement is installed. The panel takes the pointer over its whole rectangle.
+- **Show** makes the passive panel key, once per opening, and reads it back: `Activated` or
+  `Refused`. A refusal stays for that opening.
+- **Departure** is `Panel` while the panel is key, `Transient` while another of this app's windows
+  is key or this app is in front, and otherwise `Elsewhere`, the app in front, which never lost
+  activation.
+- **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
+  out after its fade; until then keys reach the blurred panel.
+
+The pop-out and the quit question still answer dormant.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
-  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
+  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
+  window began letting clicks through), the mouse's screen location in that same root view. A
+  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
+  crossed the dock rather than under the item (a first-light check). The pick goes
+  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
+  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
   Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
@@ -217,8 +293,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. `Surfaces` and `Dock` have their own markers, `DormantSurfaces` and `DormantDock`, which only
-`Unsupported` carries, since the Mac binds the dock's window and shows the menu bar item. A dormant `REPORT` wires none of those roles, so the pump fails the
+runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+`DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
+menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
@@ -260,6 +337,23 @@ Code names a token and never writes a raw colour, length or timing:
 - The springs are `ui::motion`'s `window` and `kumo`, each a response (how
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
+
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+
+Every pressable control takes its states from `ui::control::Pressable`, set once there:
+- `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
+  colour, so a primary button tints toward its own text in both looks.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
+  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
+  control at rest, as the selected header tab does over its pill.
+- Keyboard focus draws `focus_ring`: two points of `ring`, two points out.
+- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
+  changes, never per frame. A disabled control keeps its resting fill.
+
+Text views can't take that trait, so their classes carry the same states. A link tints under the
+pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
+Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -395,8 +489,7 @@ link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell r
 threads. It uses `AudioSession::QueuedRequired` with `Narration::Plain`. This shares the GPUI
 shell's output registration, speech packets, retirement and cancellation, without synchronizing
 speech to drawing steps. The drawing owner's
-profile (below) replaces the empty text profile (`DrawingText::default()`) when drawings switch
-on. The event channel is unbounded and always drained. The link
+profile (below) replaces the empty text profile (`DrawingText::default()`) when the shell draws. The event channel is unbounded and always drained. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
 
@@ -442,9 +535,9 @@ order. A poll that finds nothing waiting starts the count again. Only the link's
 the native senders the root keeps never hold a dead link open, and the native route's end only
 stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
 
-**The drawing's route.** `serve` is `run` with no stage route, which is what production runs, so
-the two routes and `TURNS` above are unchanged. Given a `Stage` (the drawing owner's tests do),
-`run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
+**The drawing's route.** `serve` is `run` with no stage route when the shell doesn't draw, so
+the two routes and `TURNS` above are unchanged. Given the drawing owner and its `Stage` (a Gate
+build, below, and the drawing owner's tests), `run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
 with a third turn per poll. After every event of any route, including each event within a link
 batch, the pump settles the drawing (`Driver::settle`, below) and keeps one timer, made by
 the stage's `timer` for the next deadline. A new deadline replaces it and the old one drops,
@@ -463,9 +556,12 @@ attempt limit again until the next open `Connected`.
 
 ### The drawing owner's port
 
-`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell, built ahead of the
-switch. `Shell` holds `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner, but only tests
-build the second (`Shell::drawing`), so production still refuses every drawing. `Drawings` holds the
+`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell. `Shell` holds
+`Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
+`Drawings::started` for the owner and its stage route, which it gives only when the backend's
+`Host::REPORT` wires `Role::Drawing` (Windows; the Mac has no render stage) and the build has the
+Gate identity, and `serve` puts it in place of the refuser. Every other build still refuses every
+drawing; the switch drops the Gate condition. `Drawings` holds the
 presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
 renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
@@ -519,12 +615,13 @@ flowchart LR
   and asks for another only while the drawing moves and the painter is open; a barrier's report asks
   after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
   Any other data frame credits its bytes only on its own connection.
-- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
-  anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
+- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped`, `Excluded` and the
+  current anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
   machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
   drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
-  host opens with no lease until the drawing slot is bound to it (OSC-1378).
+  host opens under the capture lease in force, which binds it to the drawing slot
+  ([capture exclusion](#capture-exclusion)).
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
@@ -564,7 +661,7 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
-- **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
+- **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
@@ -573,26 +670,29 @@ flowchart LR
   makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
   it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
   Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
-  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot for the
-  switch: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
+  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
   the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
   once it has one, and always the family. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Production calls
-  neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
-  so it measures nothing, opens no host and still refuses every drawing. What the next parts
-  inherit:
+  nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
+  build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
+  opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - The switch puts `Drawings::start` and its route in `serve`, and `text_profiles` on the link.
+  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
+    this shell admits no screen hold.
+- **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
+  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
 
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+as their backends, and `Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
 components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
 question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
@@ -683,6 +783,21 @@ even during the 260 ms leave grace: crossing the gap needn't close the card. A r
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
+Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
+with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
+that stays on the band or corridor within six logical pixels. Each system's input surface finds
+the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
+
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin the first three.
+- `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
+
+The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
+system.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
@@ -932,9 +1047,8 @@ another tab or Settings section is selected; its accessible name carries the sam
 The panel, pop-out, and maintenance window render the same section views.
 Each host can save Appearance through the profile settings authority. A panel save carries
 both the current activated panel's ticket and the generation whose settings were shown.
-Delete… in panel Privacy only opens or raises the app window on Privacy; it neither prepares
-nor confirms an erase.
-The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
+Delete… confirms where it was pressed, in the panel, the pop-out or the app window, with the
+same Cancel-first dialog ([Delete everything](#delete-everything)).
 Settings updates reach every mounted view without moving the foreground.
 
 The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
@@ -943,7 +1057,8 @@ whether the dock is mid-turn, the opening's frame, its input shape, whether its 
 inside it, the one foreground claim, the field check, where the foreground went, the hide and
 whether the panel is shown. The Windows half
 (`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
-and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
+and the tray menu's continuity. The Mac half (`platform/macos/typing.rs`,
+[The Mac](#the-mac-first-light)) keeps the opening it serves and whether its panel took the keyboard. Where no backend runs, the frame answers that no dock is
 placed, so every opening ends `TypingEvent::Refused`.
 
 ### Open as window
@@ -1074,7 +1189,9 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on a `secondary` chip. A table draws only hairlines under its rows,
+level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on the `code` chip with four points of room each side, a lavender tint.
+On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
+blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
 on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
 a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
@@ -1271,7 +1388,7 @@ main window the binding adopted, which its placements show), its hit proxy, the 
 and the pop-out (the normal conversation window, in `Slot::Threads`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
-receipt. Every other slot answers that it has no window.
+receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
@@ -1298,6 +1415,35 @@ receipt. Every other slot answers that it has no window.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
+
+The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
+snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
+restore goes to the stage as the painter's request. Each receipt answers only the ask its own
+request was sent for, so a stale `Excluded` never answers a later lease; a send the painter
+refuses, with one of its kind still out, fails the ask at once. The host opens covered under the
+lease in force, and that open binds the slot, so the lease isn't granted again until the stage
+confirms the host's cover. An open that fails revokes only the lease it was asked under, and a
+host proved gone, by its retire or by a stage that destroyed it as it stopped, frees its slot
+with nothing to restore. A host the stage left behind holds its slot as debt until it is proved
+gone. Each pump turn ends with that exchange (`Shell::exclusion_turn`), after the drawing's
+settle.
+
+```mermaid
+sequenceDiagram
+    participant C as Capture (lease)
+    participant S as Shell::exclusion_turn
+    participant D as Drawings
+    participant R as Stage
+    C->>S: Route::Drawing(Snapshot)
+    S->>D: unproved()
+    D-->>C: Read(host)
+    C->>S: Route::Drawing(Exclude)
+    S->>D: cover(ask, host, lease)
+    D->>R: Exclude { request }
+    R-->>D: Excluded { request, ok }
+    D-->>S: Bound::Answered(ask, Done)
+    S->>C: drawing_answered: Granted
+```
 
 Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
 refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
@@ -1453,7 +1599,7 @@ onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: Delete… opens Privacy
+    Hidden --> Settings: nothing opens it now; its removal follows
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1462,12 +1608,14 @@ stateDiagram-v2
     Hidden --> Welcome: ordinary profile owes onboarding
     Settings --> Welcome: first ordinary snapshot owes onboarding
     Welcome --> Hidden: Finish later, Close or authoritative completion
+    Hidden --> Refused: a refusal after the host that asked closed
+    Refused --> Hidden: Close press, or the status moves on
 ```
 
 **Who owns what.**
 
 - shell-core's `Runs` holds admission, correlation, the retry offer and the status ([ipc.md](ipc.md#the-shells-side)).
-- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry and whether a confirmation can go. Only while the window shows, or as it closes.
+- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry, the erase opening and whether a confirmation can go. Only while the app window, the panel or the pop-out shows, or as one closes.
 - The root opens, focuses or closes the one window for it.
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
@@ -1475,10 +1623,11 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- In the panel, **Delete…** only opens or raises the app window on Privacy. In the app window, **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed: the panel or the pop-out, or the app window's Settings page, which nothing opens now (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
-- The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
-- The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox: `Press::Confirm` from the app window, `SettingsPress::ConfirmErase` from the panel or pop-out. The pump admits it only from a host it admits now, under the current erase opening: the app window while it shows Settings, the panel under its own activated opening, the pop-out while its window is admitted.
+- The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included, a new app window), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
+- After it the profile is inert, and the host that asked stays up: its row reads Requesting, its controls are disabled and Delete… is gone. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
 
@@ -1497,7 +1646,7 @@ do nothing there.
 - **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
-- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when the request goes is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
+- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
@@ -1569,6 +1718,15 @@ machine stretches them.
   activation never yields a `Foreground`, so Q-18's native row owes it.
 - No unit test reaches the pin's mount order or its first frame's move, so only the native
   typing-set rows show the panel's marker is under the panel at its first state.
+- The Mac typing panel is unproved in the app: whether it reads back key while another app stays
+  in front, the keyboard's return as it orders out after its fade, the front app's identity across
+  two polls, and its fit at 1x and 2x are native rows.
+- The Mac dock's pointer is unproved in the app: the pointer panels' first click without
+  activation, their clear pixels taking the pointer, their tracking while another app is active,
+  a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
+  2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
+  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
   on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
@@ -1719,7 +1877,9 @@ wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
-editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+editing attempt. Save and Restore read the route when pressed and stay mounted across a route
+change: a remounted, focused Save would leave the section and retire the attempt its own check
+needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

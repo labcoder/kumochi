@@ -213,6 +213,16 @@ impl Shapes {
         ]
     }
 
+    /// The rectangles that hold every row owned at `visibility`, for an input surface made of
+    /// rectangles: the band at rest; the corridor and the card when open, which own every pixel
+    /// of the rows but the card's rounded corners.
+    pub fn owned_rects(&self, visibility: Visibility) -> [Option<[i32; 4]>; 2] {
+        match visibility {
+            Visibility::Rest => [Some(self.band), None],
+            Visibility::Open => [Some(self.corridor), Some(self.card.rect)],
+        }
+    }
+
     /// Pad the bounds by 32 logical pixels, and the card by 78 above it, where Kumo sits with its
     /// light, clipped to the work area used for placement.
     pub fn envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
@@ -350,6 +360,32 @@ mod tests {
     };
 
     const NONE: RowSpans = [None; 4];
+
+    #[test]
+    fn the_owned_rects_are_the_band_at_rest_and_the_corridor_and_card_open_and_hold_every_row() {
+        let shapes = Position::TopCenter
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("fits");
+        assert_eq!(
+            shapes.owned_rects(Visibility::Rest),
+            [Some([672, 0, 96, 24]), None]
+        );
+        assert_eq!(
+            shapes.owned_rects(Visibility::Open),
+            [Some([672, 0, 96, 64]), Some([550, 64, 340, 92])]
+        );
+        for visibility in [Visibility::Rest, Visibility::Open] {
+            let rects = shapes.owned_rects(visibility);
+            for row in -1..=900 {
+                for [left, right] in shapes.row_spans(row, visibility).into_iter().flatten() {
+                    let held = rects.into_iter().flatten().any(|[x, y, width, height]| {
+                        (y..y + height).contains(&row) && x <= left && right <= x + width
+                    });
+                    assert!(held, "row {row} at {visibility:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn retry_requires_the_same_visible_offer_at_both_ends_of_a_card_press() {
