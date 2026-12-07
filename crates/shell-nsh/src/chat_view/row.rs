@@ -204,7 +204,9 @@ fn message_text(
     row: Row,
 ) -> AnyElement {
     let mine = matches!(row, Row::Mine(_));
-    let rich = body.filter(|_| !mine && writing.is_none());
+    let rich = body
+        .filter(|_| !mine && writing.is_none())
+        .map(answer::document);
     let focus = signal(0_u64);
     let name = {
         let strings = Rc::clone(strings);
@@ -219,10 +221,8 @@ fn message_text(
                         strings.chat_message(&speaker, s.part(live.part).0)
                     })
                 })
-            } else if rich.is_some() {
-                body.map_or_else(String::new, |body| {
-                    body.with(|(s, _)| strings.chat_message(&speaker, &answer::plain(s)))
-                })
+            } else if let Some(document) = rich {
+                document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
             } else {
                 body.map_or_else(String::new, |body| {
                     body.with(|(s, _)| strings.chat_message(&speaker, s))
@@ -234,13 +234,13 @@ fn message_text(
         selected: current.get(),
         ..Default::default()
     };
-    if let Some(body) = rich {
+    if let Some(document) = rich {
         // Labelled but not one element, so its pictures and Copy code stay their own elements.
         return view()
             .element_ref(&target)
             .label(name)
             .accessibility_state(state)
-            .child(answer::rich(body, strings))
+            .child(answer::rich(document, strings))
             .into_element();
     }
     let mut words = writing

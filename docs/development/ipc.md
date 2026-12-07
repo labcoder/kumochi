@@ -645,7 +645,7 @@ flowchart LR
 | Page message | Direction | Fields |
 |---|---|---|
 | `PageRequest` | Shell to brain, data | `request`, `PageOf::Threads { search, after }`, `PageOf::Events { thread, before }` or `PageOf::EventsAfter { thread, after }` |
-| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`), `next` |
+| `ThreadList` | Brain to shell, data | `request`, thread rows (`id`, `title`, `updated_ms`, `kind`, optional `choice`, optional `task`, `last_line`), `next` |
 | `Page` | Brain to shell, data | `request`, `thread`, events (`id`, `created_ms`, optional `run`, `kind`, `text`, `cut`), `next` |
 | `PageFailed` | Brain to shell, data | `request`; the read failed and the brain logged its kind |
 
@@ -805,6 +805,11 @@ pair; reconnect restores the standing mark without replaying that completion. Ti
 stay out of diagnostics and pipe recordings. These are presentation inputs, not
 instructions to open a view.
 
+The same writer sends `TaskCounts` for the Tasks tab: live tasks awake and needing you, and
+live tasks asleep. It sends them when a watch starts, after a write changes them, and when the
+next awake task falls asleep, never twice in a row unchanged. Kumo's chat and hidden tasks
+don't count. The pipe tap records the counts, which carry no content.
+
 A consumer may acknowledge a Done run on explicit open, never on a list read or
 automatic focus. Only the store clears the standing mark: a stale acknowledgement
 cannot clear a newer run. Working comes from a live run announcement, not an Active
@@ -814,6 +819,7 @@ database row or a pending shell turn.
 |---|---|---|
 | `ThreadOp::AcknowledgeDone` | Control, shell to brain | The displayed `thread` and exact Done `run`; a committed change invalidates the list. |
 | `TaskAttention` | Control, brain to shell | Optional standing `task` and newly `completed` task. Both use bounded titles. |
+| `TaskCounts` | Control, brain to shell | `needs_you` and `sleeping`. Appended as control tag 46; an older shell never receives it, since pairs need matching builds. |
 | `ThreadOp::Rename` | Control, shell to brain | `thread`, `title`: a `ThreadTitle`, trimmed, one line, 1–80 characters, checked on decode |
 | `ThreadOp::SetModel` | Control, shell to brain | `request`, `thread`, `choice`: a `ModelSlug` (1–64 bytes of `[a-z0-9._-]`) and an `Effort` (`Low` to `Max`, the documented vocabulary), or `None` to clear it so each later run uses the global default |
 | `ThreadModelSet` | Control, brain to shell | `request`, `thread`, and `result`: the committed `ChoiceRead` |

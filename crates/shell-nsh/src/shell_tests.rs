@@ -582,6 +582,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
                 last_activity_ms: activity,
                 state: TaskState::Done,
             }),
+            last_line: String::new(),
         })),
     };
 
@@ -839,6 +840,7 @@ fn an_opening_says_the_status_alone_as_it_stands_at_that_moment() {
                 last_activity_ms: ms,
                 state,
             }),
+            last_line: String::new(),
         })
     };
     shell.apply(LinkEvent::TaskAttention {
@@ -903,6 +905,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
                 last_activity_ms: wall,
                 state: TaskState::Done,
             }),
+            last_line: String::new(),
         })),
         task: None,
     };
@@ -2461,6 +2464,7 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
                 last_activity_ms: ms,
                 state: TaskState::NeedsYou,
             }),
+            last_line: String::new(),
         })),
         completed: None,
     };
@@ -2572,6 +2576,7 @@ fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wak
             last_activity_ms: ms,
             state: TaskState::Done,
         }),
+        last_line: String::new(),
     });
     shell.apply(LinkEvent::TaskAttention {
         generation: 1,

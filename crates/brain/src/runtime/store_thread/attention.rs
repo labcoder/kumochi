@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{RunId, TaskFact, ThreadId, ThreadRow};
+use kumochi_protocol::message::{RunId, TaskCounts, ThreadId, ThreadRow};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Purger, answer, serve_op};
@@ -22,6 +22,8 @@ enum Published {
 pub(super) struct Attention {
     session: Option<u64>,
     published: Published,
+    /// The counts last sent on this watch; none sends the next read's.
+    counts: Option<TaskCounts>,
     refresh_at: Option<Instant>,
 }
 
@@ -30,6 +32,7 @@ impl Attention {
         Self {
             session: None,
             published: Published::Unsent,
+            counts: None,
             refresh_at: None,
         }
     }
@@ -78,6 +81,7 @@ impl Attention {
         if let StoreOp::WatchTaskAttention { session } = op {
             self.session = session;
             self.published = Published::Unsent;
+            self.counts = None;
             self.refresh_at = None;
             self.publish(store, acks, None);
             return false;
@@ -116,11 +120,14 @@ impl Attention {
             return;
         };
         let clock = (Instant::now(), now_ms());
-        let task = match store
-            .reconnect()
-            .and_then(|()| store.task_attention_at(clock.1))
-        {
-            Ok(task) => task,
+        let read = store.reconnect().and_then(|()| {
+            Ok((
+                store.task_attention_at(clock.1)?,
+                store.task_counts_at(clock.1)?,
+            ))
+        });
+        let (task, (counts, asleep_ms)) = match read {
+            Ok(read) => read,
             Err(error) => {
                 self.read_failed(session, &error, acks);
                 return;
@@ -132,7 +139,8 @@ impl Attention {
                 None
             })
         });
-        self.snapshot(session, task, completed, clock, acks);
+        self.snapshot(session, task, completed, acks);
+        self.counted(session, counts, asleep_ms, clock, acks);
     }
 
     fn read_failed(&mut self, session: u64, error: &StoreError, acks: &UnboundedSender<Input>) {
@@ -157,17 +165,8 @@ impl Attention {
         session: u64,
         task: Option<ThreadRow>,
         completed: Option<ThreadRow>,
-        (now, now_ms): (Instant, i64),
         acks: &UnboundedSender<Input>,
     ) {
-        self.refresh_at = task.as_ref().and_then(|row| {
-            let expires_ms = row
-                .task?
-                .last_activity_ms
-                .saturating_add(TaskFact::QUIET_MS + 1);
-            let delay = u64::try_from(expires_ms.saturating_sub(now_ms)).unwrap_or(0);
-            now.checked_add(Duration::from_millis(delay))
-        });
         if matches!(&self.published, Published::Saved(previous) if *previous == task)
             && completed.is_none()
         {
@@ -183,6 +182,29 @@ impl Attention {
             },
         );
     }
+
+    /// Sends changed counts and wakes at `asleep_ms`, when the next awake task falls asleep. The
+    /// bar's row is an awake task, so this also ends its mark.
+    fn counted(
+        &mut self,
+        session: u64,
+        counts: TaskCounts,
+        asleep_ms: Option<i64>,
+        clock: (Instant, i64),
+        acks: &UnboundedSender<Input>,
+    ) {
+        self.refresh_at = asleep_ms.and_then(|ms| at_wall(ms, clock));
+        if self.counts != Some(counts) {
+            self.counts = Some(counts);
+            answer(acks, Input::TaskCountsRead { session, counts });
+        }
+    }
+}
+
+/// The monotonic instant of wall time `at_ms`, read against `clock`; now when it has passed.
+fn at_wall(at_ms: i64, (now, now_ms): (Instant, i64)) -> Option<Instant> {
+    let delay = u64::try_from(at_ms.saturating_sub(now_ms)).unwrap_or(0);
+    now.checked_add(Duration::from_millis(delay))
 }
 
 #[cfg(test)]
