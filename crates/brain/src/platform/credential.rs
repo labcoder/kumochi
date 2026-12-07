@@ -95,6 +95,9 @@ pub(crate) fn admitted_store() -> Result<NativeCredentialStore, CredentialStoreE
     }
 }
 
+/// A store the shell stages pasted keys in, apart from the vault's own; never a private store.
+pub(crate) trait PasteStore: CredentialStore {}
+
 /// Where the shell stages a pasted key for the vault to adopt.
 pub(crate) enum PasteStage {
     /// In the vault's own store, which the shell writes too: Credential Manager on Windows.
@@ -111,7 +114,7 @@ pub(crate) enum PasteStage {
         not(any(target_os = "macos", test)),
         expect(dead_code, reason = "only the Mac stages in a store of its own")
     )]
-    Own(Box<dyn CredentialStore>),
+    Own(Box<dyn PasteStore>),
     /// Out of this process's reach: a paste is refused, and a staged name stays owed.
     #[cfg_attr(
         all(windows, not(test)),
@@ -375,6 +378,7 @@ mod tests {
     }
 
     /// A test binary isn't admitted to the instance group either, so its paste stage is refused.
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_unadmitted_brain_gets_a_refused_paste_stage() {
         assert!(matches!(admitted_stage(), PasteStage::Refused));

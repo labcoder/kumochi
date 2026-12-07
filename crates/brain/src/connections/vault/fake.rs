@@ -191,6 +191,8 @@ impl FakeStore {
     }
 }
 
+impl crate::platform::credential::PasteStore for FakeStore {}
+
 impl CredentialStore for FakeStore {
     fn get(&self, target: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
         let mut state = self.0.lock().expect("fake lock");

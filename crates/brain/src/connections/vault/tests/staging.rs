@@ -744,7 +744,13 @@ fn an_unreachable_stage_keeps_its_pastes_owed_until_it_is_back() {
         assert_eq!(staging.names(), staged, "nothing deleted the chunks");
         assert_eq!(loaded(&mut vault).as_deref(), Some(OLD));
     }
-    let _vault = open_split(&private, &staging, &service, &path);
+    drop(open_split(&private, &staging, &service, &path));
     assert!(staging.names().is_empty(), "the reachable stage was swept");
+    assert_eq!(
+        state(),
+        "removed",
+        "the refused lifetimes didn't count toward the proof"
+    );
+    let _vault = open_split(&private, &staging, &service, &path);
     assert_eq!(state(), "swept");
 }

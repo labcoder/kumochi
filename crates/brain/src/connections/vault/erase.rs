@@ -132,6 +132,10 @@ impl<S: CredentialStore> Vault<S> {
         let mut clean = true;
         for kind in KINDS {
             for row in self.authority.retired_kind(kind)? {
+                if self.unreachable() == Some(row.store()) {
+                    clean = false;
+                    continue;
+                }
                 let store = self.store_for(row.store());
                 let found = lifetime == Lifetime::Verifying
                     && generation::any_present(store, &self.service, &row);
@@ -561,5 +565,88 @@ mod tests {
             open_erase().erase_pass(Lifetime::Verifying).unwrap(),
             Erased::Clean { others: 0 }
         );
+    }
+
+    /// A staged paste is erased in the stage the shell wrote it to; while that stage is unreachable
+    /// it stays owed.
+    #[test]
+    fn an_erase_reaches_the_paste_stage_and_stays_owed_while_it_is_unreachable() {
+        let profile = Scratch::new("erase-stage");
+        let lock = Arc::new(SessionLock::try_acquire(&profile.dir().join(SESSION_LOCK)).unwrap());
+        let store = FakeStore::default();
+        let staging = FakeStore::default();
+        let service = "erase-stage";
+        let wrap = |authority, stage| Vault {
+            authority,
+            store: store.clone(),
+            stage,
+            service: service.to_owned(),
+            paste: None,
+            owner: Owner::new(lock.authority_path()),
+            _session: Arc::clone(&lock),
+        };
+        let own = || PasteStage::Own(Box::new(staging.clone()));
+        let chunk = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7; 16]));
+        let mut original = wrap(
+            Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap(),
+            own(),
+        );
+        original.save_anthropic_key(b"offline-key-fixture").unwrap();
+        let revision = original
+            .authority
+            .current(Kind::AnthropicKey)
+            .unwrap()
+            .revision;
+        let staged = original.authority.begin_paste(revision, 16).unwrap();
+        let staged_name = kumochi_protocol::constants::generation_target(
+            service,
+            "anthropic",
+            &staged.generation().hex(),
+            0,
+        );
+        staging.set(&staged_name, &chunk()).unwrap();
+        drop(original);
+        let state = || -> String {
+            rusqlite::Connection::open(lock.authority_path())
+                .unwrap()
+                .query_row(
+                    "SELECT state FROM generations WHERE store = 'staging'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let open_erase = |stage| {
+            wrap(
+                Authority::open_for_erase_with_custody(&lock, 1, 1).unwrap(),
+                stage,
+            )
+        };
+
+        for lifetime in [Lifetime::First, Lifetime::Verifying] {
+            assert_eq!(
+                open_erase(PasteStage::Refused)
+                    .erase_pass(lifetime)
+                    .unwrap(),
+                Erased::Remains
+            );
+            assert_eq!(staging.names(), std::slice::from_ref(&staged_name));
+            assert_eq!(state(), "removed", "owed, never recorded as swept");
+        }
+
+        assert_eq!(
+            open_erase(own()).erase_pass(Lifetime::First).unwrap(),
+            Erased::Remains,
+            "a delete is proved only by a later lifetime"
+        );
+        assert!(
+            staging.names().is_empty(),
+            "the staged chunk went from its stage"
+        );
+        assert_eq!(
+            open_erase(own()).erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Clean { others: 0 }
+        );
+        assert_eq!(state(), "swept");
     }
 }

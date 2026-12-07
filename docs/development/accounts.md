@@ -49,7 +49,9 @@ only as its paste stage, never as its private store: it gets and deletes chunks 
 `PasteStage`: `Shared` on Windows, where Credential Manager is both; `Own(StageStore)` on the Mac
 once the instance group admits this process as the brain; `Refused` otherwise. A refused stage
 refuses every paste before a plan is minted, and its retired pastes stay owed, never recorded as
-swept, until a later open reaches the stage. Every vault open, the erase's included, takes it. The
+swept, until a later open reaches the stage. A refused open leaves those rows untouched, not even
+marked as tried, so only lifetimes that reach the stage count toward the two that prove a paste
+gone. Every vault open, the erase's included, takes it. The
 Mac paste stays dormant: only the acceptance build's shell offers it.
 One 30-second deadline starts at the click and includes the read, the write and
 the save reply. Disconnect or expiry discards the read and prevents late

@@ -10,7 +10,7 @@ use kumochi_storage::{ItemError, StageReader};
 use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound};
 use zeroize::Zeroizing;
 
-use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
+use crate::platform::credential::{CredentialStore, CredentialStoreError, PasteStore, SecretBytes};
 
 /// The paste stage, read and delete only.
 #[derive(Debug)]
@@ -45,6 +45,8 @@ impl<C: Chunks> CredentialStore for StageStore<C> {
         delete(&self.chunks, target)
     }
 }
+
+impl<C: Chunks> PasteStore for StageStore<C> {}
 
 /// The stage's two calls, which tests answer without the Keychain.
 pub(super) trait Chunks: Send + Sync + fmt::Debug {

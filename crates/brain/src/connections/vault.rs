@@ -846,10 +846,16 @@ impl<S: CredentialStore> Vault<S> {
         }
     }
 
+    /// The store whose rows this open leaves untouched, neither deleted nor marked as tried, so
+    /// only lifetimes that reach it count toward proving its names gone.
+    fn unreachable(&self) -> Option<authority::Store> {
+        matches!(self.stage, PasteStage::Refused).then_some(authority::Store::Staging)
+    }
+
     /// One bounded pass over removed generations' names. A failure stays owed to a later pass,
     /// and nothing the store returns changes which generation is current.
     fn sweep(&mut self) {
-        let batch = match self.authority.retired(SWEEP) {
+        let batch = match self.authority.retired(SWEEP, self.unreachable()) {
             Ok(batch) => batch,
             Err(error) => {
                 tracing::warn!(%error, "removed credentials weren't listed for cleanup");
