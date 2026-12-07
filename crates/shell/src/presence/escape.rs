@@ -295,15 +295,14 @@ impl Presence {
             if self.drop_cut_hold(Some(gesture), cx) {
                 return Ok(());
             }
-            let Some(revoked) = self.voice.state.revoked(gesture) else {
+            let Some((revoked, steps)) = self.revoked_voice(gesture) else {
                 return if cut || self.voice_working() {
                     Ok(())
                 } else {
                     self.escape_with_speech(speech, cx)
                 };
             };
-            self.marks_changed(cx);
-            self.cancel_voice_gesture(gesture, cx);
+            self.apply_voice(steps, cx);
             let now = std::time::Instant::now();
             let moving = self.moving_run(now);
             if let Some(tail) = revoked.settle(&mut self.voice.state, moving) {

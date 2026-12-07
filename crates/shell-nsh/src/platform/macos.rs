@@ -12,6 +12,7 @@ use kumochi_protocol::constants::{self, ProductIdentity};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
+use kumochi_shell_core::platform::macos::desktop::DisplayWatch;
 use kumochi_shell_core::presence::role::{Report, Role};
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
@@ -77,6 +78,7 @@ impl Host for Mac {
         let components = Components::default();
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
         binding::register(&components, mtm);
+        let _displays = DisplayWatch::new(dock::displays_changed, mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
         let _ran = run_app(
             AppSource::Rust(root),

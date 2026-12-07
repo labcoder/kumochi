@@ -22,7 +22,10 @@ pub(super) mod clipboard;
     reason = "Darwin resource-limit calls are isolated to this platform adapter"
 )]
 mod core_dumps;
-#[expect(unsafe_code, reason = "reads Quartz's display list")]
+#[expect(
+    unsafe_code,
+    reason = "reads Quartz's display list and watches AppKit's display changes"
+)]
 pub mod desktop;
 mod instance;
 #[cfg_attr(
