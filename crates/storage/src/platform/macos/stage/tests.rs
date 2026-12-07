@@ -1,4 +1,6 @@
-use kumochi_protocol::constants::{ANTHROPIC_KEY_ACCOUNT, INSTANCE_SERVICE, generation_target};
+use kumochi_protocol::constants::{
+    ANTHROPIC_KEY_ACCOUNT, INSTANCE_SERVICE, account_targets, generation_target,
+};
 use objc2_core_foundation::{CFBoolean, CFDictionary};
 use objc2_security::{
     kSecAttrAccessControl, kSecAttrAccessGroup, kSecAttrAccessible,
@@ -106,6 +108,7 @@ fn only_a_pasted_anthropic_generations_canonical_names_are_admitted() {
     let refused = [
         String::new(),
         ANTHROPIC_KEY_ACCOUNT.to_owned(),
+        format!("{CREDENTIAL_SERVICE}/gen/anthropic/{HEX}"),
         generation_target(CREDENTIAL_SERVICE, "github", HEX, 0),
         generation_target(INSTANCE_SERVICE, "anthropic", HEX, 0),
         generation_target(CREDENTIAL_SERVICE, "anthropic", &HEX.to_uppercase(), 0),
@@ -118,13 +121,43 @@ fn only_a_pasted_anthropic_generations_canonical_names_are_admitted() {
         format!("{CREDENTIAL_SERVICE}/gen/anthropic/{HEX}/+1"),
         format!("{CREDENTIAL_SERVICE}/gen/anthropic/{HEX}/"),
     ];
-    for account in &refused {
+    for account in refused
+        .iter()
+        .cloned()
+        .chain(account_targets(CREDENTIAL_SERVICE))
+    {
         assert_eq!(
-            staged(account).err(),
+            staged(&account).err(),
             Some(ItemError::Ineligible),
             "{account}"
         );
     }
+}
+
+#[test]
+fn the_shell_only_writes_and_the_brain_only_reads() {
+    assert_eq!(
+        (StageWriter::ROLE, StageReader::ROLE),
+        (Role::Shell, Role::Brain)
+    );
+}
+
+#[test]
+fn each_call_refuses_what_the_stage_doesnt_hold_before_any_item_call() {
+    let writer = StageWriter(stage());
+    let reader = StageReader(stage());
+    let mut into = [0xEE_u8; CREDENTIAL_CHUNK_SIZE];
+    assert_eq!(
+        [
+            writer.add("other", &[1]),
+            writer.add(&name(0), &[]),
+            writer.add(&name(0), &[1; CREDENTIAL_CHUNK_SIZE + 1]),
+            reader.read("other", &mut into).map(drop),
+            reader.delete("other"),
+        ],
+        [const { Err(ItemError::Ineligible) }; 5]
+    );
+    assert_eq!(into, [0xEE; CREDENTIAL_CHUNK_SIZE], "nothing copied");
 }
 
 #[test]

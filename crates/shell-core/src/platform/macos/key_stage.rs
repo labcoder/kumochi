@@ -31,7 +31,7 @@ mod tests {
             .expect("valid fixture");
         let permit = StagePermit::new(KeyStagePlan {
             id: KeyStageId([0xab; 16]),
-            len: 100,
+            len: 99,
         });
         assert_eq!(write(permit, key), Err(StageError::Unsupported));
     }

@@ -46,12 +46,14 @@ impl std::fmt::Debug for StageReader {
 }
 
 impl StageWriter {
+    const ROLE: Role = Role::Shell;
+
     /// Admits this process as the shell, from its own entitlements, before any item call.
     ///
     /// # Errors
     /// `NotAdmitted` for another edition or role, or claims that don't name the instance group.
     pub fn admit() -> Result<Self, ItemError> {
-        entitled_group(Role::Shell).map(|group| Self(Stage { group }))
+        entitled_group(Self::ROLE).map(|group| Self(Stage { group }))
     }
 
     /// Adds `value` as the chunk named `account`, with `SecItemAdd` alone.
@@ -69,12 +71,14 @@ impl StageWriter {
 }
 
 impl StageReader {
+    const ROLE: Role = Role::Brain;
+
     /// Admits this process as the brain, from its own entitlements, before any item call.
     ///
     /// # Errors
     /// `NotAdmitted` for another edition or role, or claims that don't name the instance group.
     pub fn admit() -> Result<Self, ItemError> {
-        entitled_group(Role::Brain).map(|group| Self(Stage { group }))
+        entitled_group(Self::ROLE).map(|group| Self(Stage { group }))
     }
 
     /// Copies the chunk named `account` into `into`: its length.
