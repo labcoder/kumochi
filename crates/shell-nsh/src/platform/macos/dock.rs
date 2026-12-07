@@ -17,13 +17,15 @@ use crate::platform::shell::{DockGeometry, NativeEvent};
 thread_local! {
     /// The geometry the pump was last told the dock shows at.
     static PLACED: Cell<Option<DockGeometry>> = const { Cell::new(None) };
+    /// Counts each Place and Hide begun, so a Place can tell that a newer one ran inside it.
+    static TURN: Cell<u64> = const { Cell::new(0) };
 }
 
 // shortcut: a display change doesn't place the dock again; watch the screen-parameters
 // notification once the dock presents more than its window.
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on
 /// hides it. A resize lays the root out at once, which runs other UI-thread asks inside it, so the
-/// dock shows only if `surface` still holds `window` after it.
+/// dock shows only if `surface` still holds `window` after it and no Hide or newer Place ran there.
 pub(super) fn place(
     window: &NSWindow,
     surface: SurfaceId,
@@ -34,9 +36,13 @@ pub(super) fn place(
         hide(window);
         return Outcome::Failed(Failure::Os);
     };
+    let turn = begin();
     window.setFrame_display(frame, true);
     if binding::window(surface).as_deref() != Some(window) {
         return Outcome::Failed(Failure::Gone);
+    }
+    if !current(turn) {
+        return Outcome::Failed(Failure::Os);
     }
     window.orderFrontRegardless();
     told(PLACED.replace(Some(geometry)), Some(geometry));
@@ -46,8 +52,27 @@ pub(super) fn place(
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
     window.orderOut(None);
-    told(PLACED.take(), None);
+    hidden();
     Outcome::Done
+}
+
+/// Records the dock hidden: a Place still running is superseded, and the pump is told if it was
+/// placed.
+fn hidden() {
+    begin();
+    told(PLACED.take(), None);
+}
+
+/// Begins a Place or Hide, superseding any still running, and returns its turn.
+fn begin() -> u64 {
+    let turn = TURN.get().wrapping_add(1);
+    TURN.set(turn);
+    turn
+}
+
+/// Whether `turn` is still the newest Place or Hide begun.
+fn current(turn: u64) -> bool {
+    TURN.get() == turn
 }
 
 /// Tells the pump where the dock shows now, if that isn't what it was told `before`.
@@ -122,6 +147,18 @@ mod tests {
         assert_eq!(told(top, left), Some(left));
         assert_eq!(told(top, None), Some(None));
         assert_eq!(told(None, None), None);
+    }
+
+    #[test]
+    fn a_hide_or_newer_place_inside_a_place_supersedes_it() {
+        let place = begin();
+        assert!(current(place));
+        hidden();
+        assert!(!current(place));
+        let outer = begin();
+        let inner = begin();
+        assert!(!current(outer));
+        assert!(current(inner));
     }
 
     #[test]
