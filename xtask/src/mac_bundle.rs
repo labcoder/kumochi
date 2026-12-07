@@ -10,7 +10,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, ProductIdentity, SHELL_EXE};
+use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE};
 use serde_json::{Value, json};
 
 use plist::{catalog_line, plist};
@@ -45,8 +45,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const MAX_CERTIFICATES: usize = 64;
 /// The default-off features that admit a Dev brain and the `NativeShell` shell for first light.
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
-/// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`.
-const NSH_BIN: &str = "kumochi-nsh";
+/// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
+/// executable's stem.
+const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
     "  mac-bundle [--beta | --first-light] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>

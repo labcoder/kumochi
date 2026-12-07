@@ -684,11 +684,8 @@ fn the_nativeshell_shells_binary_is_the_one_its_manifest_declares() {
         toml::from_str(include_str!("../../../crates/shell-nsh/Cargo.toml")).expect("a manifest");
     let bins = manifest["bin"].as_array().expect("its binaries");
     assert_eq!(bins.len(), 1);
-    assert_eq!(bins[0]["name"].as_str(), Some(NSH_BIN));
-    assert_eq!(
-        format!("{NSH_BIN}.exe"),
-        kumochi_protocol::constants::NSH_SHELL_EXE
-    );
+    assert_eq!(bins[0]["name"].as_str(), Some("kumochi-nsh"));
+    assert_eq!(NSH_BIN, "kumochi-nsh");
 }
 
 #[test]
