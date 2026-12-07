@@ -150,6 +150,10 @@ fn deleting_a_staged_chunk_succeeds_once_it_is_gone() {
 #[test]
 fn the_stage_writes_nothing() {
     let (store, script) = staged(Ok(vec![1]), Ok(()));
+    assert!(matches!(
+        store.query(&name(), &[]),
+        Err(CredentialStoreError::Unsupported)
+    ));
     let secret = Secret::new(Zeroizing::new(vec![1, 2, 3]));
     assert!(matches!(
         store.set(&name(), &secret),
@@ -157,10 +161,6 @@ fn the_stage_writes_nothing() {
     ));
     assert!(matches!(
         store.set_owned(&name(), &secret, None),
-        Err(CredentialStoreError::Unsupported)
-    ));
-    assert!(matches!(
-        store.query(&name(), &[]),
         Err(CredentialStoreError::Unsupported)
     ));
     assert!(asked(&script).is_empty(), "no stage call");
