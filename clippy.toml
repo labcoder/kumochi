@@ -7,3 +7,7 @@ allow-print-in-tests = true
 [[disallowed-methods]]
 path = "wgpu::Device::destroy"
 reason = "drop the device: destroying one faults the software adapter while others work"
+
+[[disallowed-methods]]
+path = "nsh_core::element::ambient::clipboard_string"
+reason = "it reads the whole pasteboard unbounded, with no change-count or item check, so it must never carry a key"

@@ -19,10 +19,12 @@ use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
+use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
     DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
+use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -118,6 +120,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
+#[path = "shell/pointer.rs"]
+pub(crate) mod pointer;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -130,6 +134,8 @@ pub(crate) use peek::{DockGeometry, Presentation};
 /// window's end, and the quit.
 pub(crate) enum NativeEvent {
     Chat(chat::Visit, chat::Input),
+    /// The Tasks tab of `Visit`'s host.
+    Tasks(chat::Visit, chat::TasksInput),
     /// The message box on the Chat tab of `Visit`'s host.
     Compose(chat::Visit, chat::compose::Input),
     /// Physical placement read back by the UI thread, or no confirmed line.
@@ -172,6 +178,10 @@ pub(crate) enum NativeEvent {
     /// A press in the app window.
     Erase(Press),
     Connections(connections::Host, connections::Input),
+    /// A paste's clipboard read returned from the blocking pool.
+    KeyClipboard(Attempt, KeyClipboardResult),
+    /// A paste's staged write returned from the blocking pool.
+    KeyWritten(KeyWriteResult),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
     PreviewSubmitted(voice_settings::PreviewReceipt),
@@ -209,13 +219,6 @@ pub(crate) enum NativeEvent {
     /// effects on.
     Drawable(Backdrop),
     /// A drawing's preparation finished off the engine thread.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing builds the drawing owner until the switch"
-        )
-    )]
     Prepared(Box<Completion>),
 }
 
@@ -240,10 +243,13 @@ impl fmt::Debug for NativeEvent {
             Self::OpenTyping => "OpenTyping",
             Self::Erase(_) => "Erase",
             Self::Connections(_, _) => "Connections",
+            Self::KeyClipboard(..) => "KeyClipboard",
+            Self::KeyWritten(_) => "KeyWritten",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
+            Self::Tasks(_, _) => "Tasks",
             Self::Compose(_, _) => "Compose",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
@@ -452,6 +458,10 @@ pub(crate) enum Next {
     Screen(Screen),
     Connections(connections::Projection),
     CopyConnectionCode(connections::Challenge),
+    /// Capture the paste's clipboard read now and run it off the UI thread.
+    ReadKey(connections::ReadKey),
+    /// Write the paste's staged chunks off the UI thread.
+    WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     RaiseApp {
         window: u64,
@@ -493,14 +503,7 @@ pub(crate) struct Verdict {
 enum Scenes {
     /// No drawing surface: each frame's credit, and a refusal of the scene a call draws on.
     Refused(Refuser),
-    /// The drawing owner, which only tests build until drawings are switched on.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing builds the drawing owner until the switch"
-        )
-    )]
+    /// The drawing owner, which only a Gate build starts until drawings are switched on.
     Drawn(Box<Drawings>),
 }
 
@@ -767,6 +770,10 @@ impl Shell {
                 self.chat_input(visit, input);
                 None
             }
+            NativeEvent::Tasks(visit, input) => {
+                self.tasks_input(visit, input);
+                None
+            }
             NativeEvent::Compose(visit, input) => {
                 self.compose(visit, input);
                 None
@@ -777,6 +784,14 @@ impl Shell {
             }
             NativeEvent::Connections(host, input) => {
                 self.connections_input(host, input, now);
+                None
+            }
+            NativeEvent::KeyClipboard(at, result) => {
+                self.key_clipboard(at, result, now);
+                None
+            }
+            NativeEvent::KeyWritten(result) => {
+                self.key_written(&result, now);
                 None
             }
             NativeEvent::MicrophoneObserved(ticket, observation) => {
@@ -1774,6 +1789,7 @@ pub(crate) async fn pump(
         chat::Chat::default(),
         events,
         natives,
+        None::<(Drawings, NoStage)>,
         Report::wired(&[]),
         act,
         |_| {},
@@ -1788,7 +1804,7 @@ pub(crate) struct Stage<T> {
     pub(crate) timer: T,
 }
 
-/// The production pump has no stage route, and so no drawing timer.
+/// A pump that doesn't draw has no stage route, and so no drawing timer.
 type NoStage = Stage<fn(Instant) -> Pending<()>>;
 
 /// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
@@ -1796,12 +1812,18 @@ type NoStage = Stage<fn(Instant) -> Pending<()>>;
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
 /// whatever the native route holds; the native route's end only stops its reads. `link` is
-/// `None` when it never started.
-pub(crate) async fn serve(
+/// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
+/// is the pump's third; without it, every scene is refused.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the root hands over each route the pump drains"
+)]
+pub(crate) async fn serve<F: Future<Output = ()>>(
     link: Option<LinkHandle>,
     chat: chat::Chat,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
+    drawing: Option<(Drawings, Stage<impl Fn(Instant) -> F>)>,
     report: Report,
     mut act: impl FnMut(Act),
     post: impl FnMut(Next),
@@ -1810,16 +1832,12 @@ pub(crate) async fn serve(
         act(Act::Quit);
         return;
     };
-    run(
-        Shell::with_chat(link, chat),
-        links,
-        natives,
-        None::<NoStage>,
-        report,
-        act,
-        post,
-    )
-    .await;
+    let mut shell = Shell::with_chat(link, chat);
+    let Some((drawings, stage)) = drawing else {
+        return run(shell, links, natives, None::<NoStage>, report, act, post).await;
+    };
+    shell.scenes = Scenes::Drawn(Box::new(drawings));
+    run(shell, links, natives, Some(stage), report, act, post).await;
 }
 
 /// [`serve`] on `shell`, with the drawing's stage route as a third route when it has one:
@@ -2109,15 +2127,26 @@ pub(crate) async fn retired<B: Future>(
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
-/// Starts the scene dropper, then the backend's link with the ordinary queued speaker.
-/// `None` when either can't start, and the pump asks for quit;
+/// Starts the scene dropper, then the backend's link with the ordinary queued speaker, which
+/// samples the drawing font on each attempt with `profiles` when the shell draws, and sends none
+/// when it doesn't. `None` when either can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
-pub(crate) fn started() -> (Option<LinkHandle>, Receiver<LinkEvent>) {
+pub(crate) fn started(
+    profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
         .and_then(|()| Os::link(sender))
-        .and_then(|(link, start)| start.spawn(|_| DrawingText::default()).map(|()| link))
+        .and_then(|(link, start)| {
+            let mut profiles = profiles;
+            let sample = move |now| {
+                profiles
+                    .as_mut()
+                    .map_or_else(DrawingText::default, |p| p(now))
+            };
+            start.spawn(sample).map(|()| link)
+        })
         .ok();
     (link, events)
 }

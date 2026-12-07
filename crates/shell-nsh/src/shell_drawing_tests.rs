@@ -405,6 +405,51 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
 }
 
 #[test]
+fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
+    let (links, link_events) = async_channel::unbounded();
+    let (natives, native_events) = async_channel::unbounded();
+    let (_sink, events) = route();
+    let (painter, stage) = fixture::painter();
+    let spawn: crate::drawing::Spawn = Box::new(move |work| {
+        let done = work(&mut Shaper);
+        natives
+            .try_send(NativeEvent::Prepared(Box::new(done)))
+            .expect("the native route is open");
+    });
+    let drawing = Stage {
+        events,
+        timer: |_| std::future::pending::<()>(),
+    };
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let running = serve(
+        Some(link),
+        chat::Chat::default(),
+        link_events,
+        native_events,
+        Some((Drawings::new(staged(), painter, spawn), drawing)),
+        Report::wired(&[]),
+        |_| {},
+        |_| {},
+    );
+    let mut running = pin!(running);
+    let (_session, open) = connected(1);
+    let frames = [
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, rect("a")), 20),
+    ];
+    for event in open.into_iter().chain(frames) {
+        links.try_send(event).expect("unbounded");
+    }
+    drain(running.as_mut());
+    assert_eq!(opens(&stage).len(), 1, "the visible sample opens the host");
+    let failed = std::iter::from_fn(|| controls.try_recv().ok())
+        .filter(|control| matches!(control, ControlToBrain::SceneFailed { .. }))
+        .count();
+    assert_eq!(failed, 0, "the refuser would fail the scene");
+}
+
+#[test]
 fn each_route_takes_one_turn_a_poll_with_the_stage_attached() {
     let (rig, running) = pump();
     let stale = || LinkEvent::Data {

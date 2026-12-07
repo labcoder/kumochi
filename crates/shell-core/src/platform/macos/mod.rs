@@ -5,15 +5,18 @@
     reason = "Darwin process calls are isolated to this platform adapter"
 )]
 mod child;
-#[expect(
-    dead_code,
-    reason = "the Mac key row reads through it once the signed paste checks admit it"
+#[cfg_attr(
+    not(feature = "key-paste-acceptance"),
+    expect(
+        dead_code,
+        reason = "the Mac key row reads through it once the signed paste checks admit it"
+    )
 )]
 #[expect(
     unsafe_code,
     reason = "the pasteboard shim's calls are isolated to this platform adapter"
 )]
-mod clipboard;
+pub(super) mod clipboard;
 #[expect(
     unsafe_code,
     reason = "Darwin resource-limit calls are isolated to this platform adapter"
@@ -23,13 +26,13 @@ mod core_dumps;
 pub mod desktop;
 mod instance;
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "key-paste-acceptance")),
     expect(
         dead_code,
         reason = "the Mac key row writes through it once the signed paste checks admit it"
     )
 )]
-mod key_stage;
+pub(super) mod key_stage;
 mod leg;
 #[cfg(test)]
 mod link_tests;

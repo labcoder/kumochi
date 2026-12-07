@@ -1,7 +1,7 @@
-//! The presence's five roles and what each can do in this build, fixed before any window opens. A
+//! The presence's six roles and what each can do in this build, fixed before any window opens. A
 //! role with no backend wired here is unavailable, and its requests are refused before any effect.
 
-/// What the presence asks of its platform, in five parts.
+/// What the presence asks of its platform, in six parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// Paint and drawing surfaces, their stack order and their capture exclusion.
@@ -14,6 +14,8 @@ pub enum Role {
     Tray,
     /// The hold chord and Esc ownership.
     Keys,
+    /// The renderer's drawing stage: its host, painter and preparation threads.
+    Drawing,
 }
 
 /// What a role can do here.
@@ -34,12 +36,12 @@ pub enum Reason {
 
 /// One capability per role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Report([Capability; 5]);
+pub struct Report([Capability; 6]);
 
 impl Report {
     /// `wired` available and every other role unavailable with no backend.
     pub const fn wired(wired: &[Role]) -> Self {
-        let mut roles = [Capability::Unavailable(Reason::NoBackend); 5];
+        let mut roles = [Capability::Unavailable(Reason::NoBackend); 6];
         let mut at = 0;
         while at < wired.len() {
             roles[index(wired[at])] = Capability::Available;
@@ -60,6 +62,7 @@ const fn index(role: Role) -> usize {
         Role::Dock => 2,
         Role::Tray => 3,
         Role::Keys => 4,
+        Role::Drawing => 5,
     }
 }
 
@@ -67,17 +70,18 @@ const fn index(role: Role) -> usize {
 mod tests {
     use super::*;
 
-    const ALL: [Role; 5] = [
+    const ALL: [Role; 6] = [
         Role::Surfaces,
         Role::Pointer,
         Role::Dock,
         Role::Tray,
         Role::Keys,
+        Role::Drawing,
     ];
 
     #[test]
     fn only_the_wired_roles_are_available() {
-        let report = Report::wired(&[Role::Surfaces, Role::Tray]);
+        let report = Report::wired(&[Role::Surfaces, Role::Tray, Role::Drawing]);
         let none = Capability::Unavailable(Reason::NoBackend);
         assert_eq!(
             ALL.map(|role| report.get(role)),
@@ -86,12 +90,13 @@ mod tests {
                 none,
                 none,
                 Capability::Available,
-                none
+                none,
+                Capability::Available
             ]
         );
         assert_eq!(
             ALL.map(|role| Report::wired(&[]).get(role)),
-            [none; 5],
+            [none; 6],
             "nothing wired, nothing available"
         );
     }

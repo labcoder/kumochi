@@ -62,6 +62,13 @@ pub(crate) enum Input {
     Retry,
 }
 
+/// The Tasks tab's visit: Browse lists tasks only while a tab shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TasksInput {
+    Enter,
+    Leave,
+}
+
 #[derive(Clone)]
 pub(crate) struct Chat(Rc<RefCell<Model>>);
 
@@ -73,6 +80,9 @@ impl fmt::Debug for Chat {
 
 struct Model {
     threads: Threads,
+    /// The task list and the open task's history, sharing the read slots with `threads`.
+    browse: Threads,
+    tasks: Option<Visit>,
     runs: Runs,
     phase: Option<LiveAnswer>,
     day_at: fn(i64) -> Day,
@@ -143,6 +153,7 @@ impl Model {
             pair.grant(credit);
         }
         self.threads.disconnected();
+        self.browse.disconnected();
         self.threads.select(None);
         self.threads.settings = None;
         self.phase = None;
@@ -155,14 +166,21 @@ impl Model {
             self.project();
         }
     }
+
+    fn leave_tasks(&mut self) {
+        self.tasks = None;
+        self.browse.hide();
+    }
 }
 
 impl Chat {
     pub(crate) fn new(day_at: fn(i64) -> Day) -> Self {
-        let (_, mut threads) = Threads::bounded_pair();
+        let (browse, mut threads) = Threads::bounded_pair();
         threads.show();
         Self(Rc::new(RefCell::new(Model {
             threads,
+            browse,
+            tasks: None,
             runs: Runs::for_chat_history(),
             phase: None,
             day_at,
@@ -254,6 +272,7 @@ impl Chat {
         {
             m.disconnected(Some(pair));
             m.threads.connected();
+            m.browse.connected();
         }
         m.runs.settings(view.main_thread);
         m.threads.follow(Some(view.main_thread));
@@ -294,6 +313,19 @@ impl Chat {
         m.refresh();
     }
 
+    fn tasks_input(&self, visit: Visit, input: TasksInput) {
+        let mut m = self.0.borrow_mut();
+        match input {
+            TasksInput::Enter => {
+                m.tasks = Some(visit);
+                m.browse.show();
+                m.requests = true;
+            }
+            TasksInput::Leave if m.tasks.as_ref() == Some(&visit) => m.leave_tasks(),
+            TasksInput::Leave => {}
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_input(&self, input: Input) {
         let visit = self.0.borrow().visit.clone();
@@ -322,6 +354,17 @@ impl Chat {
             })
         });
         m.refresh();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listed_for_tests(&self) -> Vec<ThreadId> {
+        self.0
+            .borrow()
+            .browse
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .collect()
     }
 
     /// Ends the live answer as the brain's terminal phase would.
@@ -403,24 +446,45 @@ impl Shell {
         }
     }
 
+    pub(super) fn tasks_input(&self, visit: Visit, input: TasksInput) {
+        if input == TasksInput::Leave || self.admits_chat(visit.host()) {
+            self.chat.tasks_input(visit, input);
+        }
+    }
+
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.pace(now);
         self.compose_settle();
-        let host = self.chat.0.borrow().visit.as_ref().map(Visit::host);
-        let Some(host) = host else { return };
-        if !self.admits_chat(host) {
-            self.chat.0.borrow_mut().visit = None;
-            return;
+        let hosts = {
+            let m = self.chat.0.borrow();
+            [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
+        };
+        let [chat, tasks] = hosts.map(|host| host.map(|host| self.admits_chat(host)));
+        let mut model = self.chat.0.borrow_mut();
+        if chat == Some(false) {
+            model.visit = None;
         }
+        if tasks == Some(false) {
+            model.leave_tasks();
+        }
+        let chat = chat == Some(true) && model.threads.open.is_some();
+        let tasks = tasks == Some(true);
         let Some(session) = self.session.as_ref().filter(|s| s.open()) else {
             return;
         };
-        let mut m = self.chat.0.borrow_mut();
-        if m.retry_at.is_some_and(|at| now < at) || !m.requests || m.threads.open.is_none() {
+        if !(chat || tasks) || model.retry_at.is_some_and(|at| now < at) || !model.requests {
             return;
         }
-        m.retry_at = None;
-        match self.link.try_send_pages(session, &mut m.threads) {
+        model.retry_at = None;
+        let m = &mut *model;
+        let mut sent = PageSend::Queued;
+        if chat {
+            sent = self.link.try_send_pages(session, &mut m.threads);
+        }
+        if tasks && sent == PageSend::Queued {
+            sent = self.link.try_send_pages(session, &mut m.browse);
+        }
+        match sent {
             PageSend::Queued => m.requests = false,
             PageSend::Busy => {
                 let at = now + Duration::from_millis(16);
@@ -428,7 +492,7 @@ impl Shell {
                 self.owed.push(Owed::Next(Next::Wake(at)));
             }
             PageSend::Refused => {
-                drop(m);
+                drop(model);
                 if let Some(end) = self.end_session() {
                     self.owed.push(Owed::Act(end));
                 }
@@ -444,6 +508,7 @@ impl Shell {
                     m.disconnected(None);
                 }
                 m.threads.connected();
+                m.browse.connected();
             }
             LinkEvent::State(_) | LinkEvent::Connected(_) => {
                 m.disconnected(None);
@@ -461,7 +526,10 @@ impl Shell {
             }
             _ if m.runs.maintenance_connection() => return,
             _ if self.session.as_ref().is_none_or(|s| !s.open()) => return,
-            LinkEvent::ThreadsChanged => m.threads.changed(),
+            LinkEvent::ThreadsChanged => {
+                m.threads.changed();
+                m.browse.changed();
+            }
             &LinkEvent::RunState {
                 generation,
                 run,
@@ -512,6 +580,7 @@ impl Shell {
                     }
                 }
                 m.threads.run_state(thread);
+                m.browse.run_state(thread);
             }
             _ => return,
         }
@@ -569,6 +638,14 @@ impl Shell {
                 m.refresh();
                 credit
             }
+            DataToShell::Page { request, .. }
+            | DataToShell::ThreadList { request, .. }
+            | DataToShell::PageFailed { request }
+                if m.browse.owns_request(request) =>
+            {
+                m.requests = true;
+                m.browse.receive(message, bytes)
+            }
             _ => bytes,
         };
         if credit != 0 {
@@ -607,361 +684,5 @@ fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use kumochi_protocol::message::{DockPosition, EraseState, Incarnation, RunId, ThreadId};
-    use kumochi_shell_core::link::{LinkHandle, Session};
-
-    use super::super::tests::settings_at;
-    use super::*;
-
-    #[test]
-    fn maintenance_as_the_first_control_report_repays_early_data_once() {
-        let mut shell = Shell::new(LinkHandle::detached());
-        let pair = Session::detached(1, Incarnation(1));
-        let _ = shell.apply(LinkEvent::Connected(pair.clone()));
-        shell.chat_data(
-            1,
-            DataToShell::AssistantText {
-                run: RunId(7),
-                delta: "private-held-sentinel".into(),
-            },
-            17,
-        );
-        assert_eq!(pair.granted(), 0);
-        for _ in 0..2 {
-            let _ = shell.apply(LinkEvent::ProfileErase {
-                generation: 1,
-                request: None,
-                state: EraseState::Erasing,
-                maintenance: true,
-            });
-            assert!(shell.chat.runs().maintenance_connection());
-            assert_eq!(pair.granted(), 17);
-        }
-    }
-
-    #[test]
-    fn replacing_the_main_thread_releases_unclassified_text_only_to_its_pair() {
-        let mut shell = Shell::new(LinkHandle::detached());
-        let pair = Session::detached(1, Incarnation(1));
-        let _ = shell.apply(LinkEvent::Connected(pair.clone()));
-        let _ = shell.apply(settings_at(1, DockPosition::Center));
-        let delta = |run, words: &str, bytes| LinkEvent::Data {
-            generation: 1,
-            message: DataToShell::AssistantText {
-                run: RunId(run),
-                delta: words.into(),
-            },
-            bytes,
-        };
-        let _ = shell.apply(delta(7, "old-held-sentinel", 11));
-        assert_eq!(pair.granted(), 0);
-        let mut settings = settings_at(1, DockPosition::Center);
-        let LinkEvent::Settings { view, .. } = &mut settings else {
-            unreachable!();
-        };
-        view.main_thread = ThreadId(2);
-        let _ = shell.apply(settings);
-        assert_eq!(pair.granted(), 11);
-        let _ = shell.apply(delta(7, "late-old-sentinel", 13));
-        assert_eq!(pair.granted(), 24);
-        let state = |run| LinkEvent::RunState {
-            generation: 1,
-            run: RunId(run),
-            thread: ThreadId(2),
-            phase: Phase::Answering,
-            origin: None,
-            error: None,
-        };
-        let _ = shell.apply(state(7));
-        assert_eq!(pair.granted(), 24);
-        assert_eq!(shell.chat.runs().shown(), None);
-        let _ = shell.apply(state(8));
-        let _ = shell.apply(delta(8, "new profile", 17));
-        assert_eq!(pair.granted(), 41);
-        assert_eq!(shell.chat.runs().shown().unwrap().text, "new profile");
-    }
-
-    #[test]
-    fn a_spoken_reply_waits_for_speech_then_opens_at_its_deadline_or_end() {
-        use kumochi_protocol::message::SegmentId;
-
-        for ending in ["deadline", "run end"] {
-            let mut shell = Shell::new(LinkHandle::detached());
-            let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-            let _ = shell.apply(settings_at(1, DockPosition::Center));
-            let data = |message| LinkEvent::Data {
-                generation: 1,
-                message,
-                bytes: 8,
-            };
-            let run = RunId(7);
-            for event in [
-                LinkEvent::RunState {
-                    generation: 1,
-                    run,
-                    thread: ThreadId(1),
-                    phase: Phase::Answering,
-                    origin: None,
-                    error: None,
-                },
-                data(DataToShell::ReplySpeech { run, spoken: true }),
-                data(DataToShell::AssistantText {
-                    run,
-                    delta: "One. ".into(),
-                }),
-                data(DataToShell::ReplySegment {
-                    run,
-                    segment: SegmentId(0),
-                    text_end: 5,
-                }),
-            ] {
-                let _ = shell.apply(event);
-            }
-            let shown = |shell: &Shell| shell.chat.read(|_, _, s| s.unwrap().part(0).0.to_owned());
-            assert_eq!(shown(&shell), "");
-            shell.chat_settle(Instant::now());
-            let deadline = shell
-                .chat
-                .runs()
-                .pace_deadline()
-                .expect("a hidden sentence waits");
-            assert!(
-                shell
-                    .owed
-                    .iter()
-                    .any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == deadline)),
-                "the pump is woken at the deadline"
-            );
-            if ending == "run end" {
-                let _ = shell.apply(data(DataToShell::RunEnd { run }));
-            } else {
-                shell.chat_settle(deadline);
-            }
-            assert_eq!(shown(&shell), "One. ", "{ending}");
-            assert_eq!(shell.chat.runs().pace_deadline(), None, "{ending}");
-        }
-    }
-
-    #[test]
-    fn a_stop_that_reveals_a_paced_reply_publishes_it_at_the_next_settle() {
-        use kumochi_protocol::message::SegmentId;
-
-        let mut shell = Shell::new(LinkHandle::detached());
-        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-        let _ = shell.apply(settings_at(1, DockPosition::Center));
-        let data = |message| LinkEvent::Data {
-            generation: 1,
-            message,
-            bytes: 8,
-        };
-        let run = RunId(7);
-        for event in [
-            LinkEvent::RunState {
-                generation: 1,
-                run,
-                thread: ThreadId(1),
-                phase: Phase::Answering,
-                origin: None,
-                error: None,
-            },
-            data(DataToShell::ReplySpeech { run, spoken: true }),
-            data(DataToShell::AssistantText {
-                run,
-                delta: "One. ".into(),
-            }),
-            data(DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(0),
-                text_end: 5,
-            }),
-        ] {
-            let _ = shell.apply(event);
-        }
-        shell.chat_settle(Instant::now());
-        let version = |shell: &Shell| shell.chat.0.borrow().version;
-        let hidden = version(&shell);
-        assert!(shell.stop_typed(), "the run was working");
-        shell.chat_settle(Instant::now());
-        assert_eq!(
-            shell.chat.read(|_, _, s| s.map(|s| s.part(0).0.to_owned())),
-            Some("One. ".to_owned())
-        );
-        assert_eq!(
-            version(&shell),
-            hidden.wrapping_add(1),
-            "the stop's reveal is projected"
-        );
-    }
-
-    #[test]
-    fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
-        use kumochi_protocol::message::{SegmentId, Tool, Work};
-        use kumochi_shell_core::speaker::Frontier;
-
-        let mut shell = Shell::new(LinkHandle::detached());
-        let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-        let _ = shell.apply(settings_at(1, DockPosition::Center));
-        let data = |message| LinkEvent::Data {
-            generation: 1,
-            message,
-            bytes: 8,
-        };
-        let run = RunId(7);
-        for event in [
-            LinkEvent::RunState {
-                generation: 1,
-                run,
-                thread: ThreadId(1),
-                phase: Phase::Answering,
-                origin: None,
-                error: None,
-            },
-            data(DataToShell::ReplySpeech { run, spoken: true }),
-            data(DataToShell::AssistantText {
-                run,
-                delta: "Here's a soft background.".into(),
-            }),
-            data(DataToShell::ReplySegment {
-                run,
-                segment: SegmentId(0),
-                text_end: 25,
-            }),
-            data(DataToShell::Work {
-                run,
-                work: Work::CallStarted {
-                    call: 0,
-                    tool: Tool::Draw,
-                },
-            }),
-        ] {
-            let _ = shell.apply(event);
-        }
-        let seen = |shell: &Shell| {
-            let m = shell.chat.0.borrow();
-            let shown = m.runs.shown().unwrap();
-            (shown.part(0).0.to_owned(), rows(shown).1, m.version)
-        };
-        shell.chat_settle(Instant::now());
-        let (text, parts, hidden) = seen(&shell);
-        assert_eq!((text.as_str(), parts), ("", Some(0)), "the sentence waits");
-        let level = Frontier {
-            run,
-            started: Some(SegmentId(0)),
-            finished: None,
-            silent: false,
-        };
-        shell
-            .chat
-            .0
-            .borrow_mut()
-            .runs
-            .frontier(level, Instant::now());
-        shell.chat_settle(Instant::now());
-        assert_eq!(
-            seen(&shell),
-            (
-                "Here's a soft background.".to_owned(),
-                Some(1),
-                hidden.wrapping_add(1)
-            ),
-            "speech reached the first part, so its row is projected once"
-        );
-    }
-
-    #[test]
-    fn a_cut_preview_publishes_its_caption_once_and_credits_later_text() {
-        use kumochi_protocol::message::MAX_PAGE_BYTES;
-
-        let mut shell = Shell::new(LinkHandle::detached());
-        let pair = Session::detached(1, Incarnation(1));
-        let _ = shell.apply(LinkEvent::Connected(pair.clone()));
-        let _ = shell.apply(settings_at(1, DockPosition::Center));
-        let _ = shell.apply(LinkEvent::RunState {
-            generation: 1,
-            run: RunId(7),
-            thread: ThreadId(1),
-            phase: Phase::Answering,
-            origin: None,
-            error: None,
-        });
-        shell.chat.input(Visit::new(Host::Panel(1)), Input::Enter);
-        let delta = |text: &str| {
-            shell.chat_data(
-                1,
-                DataToShell::AssistantText {
-                    run: RunId(7),
-                    delta: text.into(),
-                },
-                16 + u32::try_from(text.len()).unwrap(),
-            );
-        };
-        delta(&"x".repeat(MAX_PAGE_BYTES));
-        assert!(shell.chat.take_change());
-        shell.chat.read(|_, _, shown| assert!(!shown.unwrap().cut));
-        delta("!");
-        assert!(
-            shell.chat.take_change(),
-            "the prefix stayed still but acquired a caption"
-        );
-        shell.chat.read(|_, _, shown| {
-            let shown = shown.unwrap();
-            assert_eq!((shown.text.len(), shown.cut), (MAX_PAGE_BYTES, true));
-        });
-        let before = pair.granted();
-        delta("hidden");
-        assert_eq!(pair.granted(), before + 22);
-        assert!(
-            !shell.chat.take_change(),
-            "the retained prefix and caption are unchanged"
-        );
-    }
-
-    #[test]
-    fn hidden_history_retires_its_owned_text_without_reopening_a_maintenance_pair() {
-        let mut shell = Shell::new(LinkHandle::detached());
-        let session = Session::detached(1, Incarnation(1));
-        let _ = shell.apply(LinkEvent::Connected(session.clone()));
-        assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(9))));
-        let _ = shell.apply(settings_at(1, DockPosition::Center));
-        shell
-            .chat
-            .read(|threads, _, _| assert_eq!(threads.open, Some(ThreadId(1))));
-        let _ = shell.apply(LinkEvent::RunState {
-            generation: 1,
-            run: RunId(7),
-            thread: ThreadId(1),
-            phase: Phase::Answering,
-            origin: None,
-            error: None,
-        });
-        let delta = || LinkEvent::Data {
-            generation: 1,
-            message: DataToShell::AssistantText {
-                run: RunId(7),
-                delta: "private-maintenance-sentinel".into(),
-            },
-            bytes: 8,
-        };
-        let _ = shell.apply(delta());
-        shell.chat.read(|_, _, shown| {
-            assert_eq!(shown.unwrap().text, "private-maintenance-sentinel");
-        });
-        assert!(!shell.chat.take_change());
-        let _ = shell.apply(LinkEvent::ProfileErase {
-            generation: 1,
-            request: None,
-            state: EraseState::Erasing,
-            maintenance: true,
-        });
-        assert!(shell.chat.take_change());
-        let _ = shell.apply(delta());
-        assert_eq!(session.granted(), 16);
-        assert_eq!(shell.chat.runs().shown(), None);
-        assert!(shell.chat.runs().maintenance_connection());
-        shell.chat.read(|threads, _, _| {
-            assert_eq!(threads.events, []);
-            assert_eq!(threads.settings, None);
-        });
-    }
-}
+#[path = "chat/tests.rs"]
+mod tests;

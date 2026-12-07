@@ -17,6 +17,7 @@ use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
@@ -37,6 +38,7 @@ use nsh_core::element::{
     spawn, timer, timer_until,
 };
 
+use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
@@ -215,8 +217,25 @@ impl Component for EmptyApp {
         // The quit task belongs to the root, not to the handler that asked: a close press runs in
         // an effect whose next run would cancel what it spawned.
         let root = Owner::current();
-        let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
+        let started = Drawings::started(Os::REPORT, &natives).and_then(|started| {
+            // The engine thread writes no log; a refused thread is noted from the blocking pool.
+            started
+                .inspect_err(|_| {
+                    drop(blocking(|| {
+                        tracing::warn!("a preparation thread didn't start; drawings are refused");
+                    }));
+                })
+                .ok()
+        });
+        let drawing = started.map(|(drawings, events)| {
+            let stage = shell::Stage {
+                events,
+                timer: timer_until,
+            };
+            (drawings, stage)
+        });
+        let (link, events) = shell::started(drawing.is_some().then(text_profiles));
         let cleanups = watch_platform(link.clone(), natives.clone());
         let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
@@ -300,6 +319,7 @@ impl Component for EmptyApp {
             chat,
             events,
             heard,
+            drawing,
             Os::REPORT,
             acts,
             move |next| match next {
@@ -323,6 +343,19 @@ impl Component for EmptyApp {
                     settings.connections.set(next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
+                Next::ReadKey(shell::connections::ReadKey(attempt)) => {
+                    let (captured, route) = (KeyClipboardRead::capture(), poster.clone());
+                    drop(blocking(move || {
+                        let (at, result) = attempt.read(captured);
+                        route.try_send(NativeEvent::KeyClipboard(at, result)).ok();
+                    }));
+                }
+                Next::WriteKey(shell::connections::WriteKey(job)) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        route.try_send(NativeEvent::KeyWritten(job.run())).ok();
+                    }));
+                }
                 Next::Microphone(work) => Os::microphones(&poster, work),
                 Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {

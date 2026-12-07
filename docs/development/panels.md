@@ -63,6 +63,57 @@ dismissal. `open` returns the Cancel focus handle, or `None` when another dialog
 or a previous confirmation is still exiting. A weak per-window lifetime guard follows the
 Kit builder through unmount, because Kit's `has_active_dialog` excludes exiting dialogs.
 
+## The Tasks tab
+
+`crates/shell-core/src/tasks.rs` holds the NativeShell Tasks tab's shared logic. It does no I/O.
+
+`tasks::overview` projects the list member's rows into groups, in this order: Needs you, Working,
+Done, Earlier and Sleeping.
+- A row's group comes from `Attention::state`, so live work overlays the saved state, rows age into
+  Sleeping at the five-day boundary, and Kumo's chat and another pair's rows never show.
+- Within a group, cards sort by last activity, newest first, with the higher thread id first on a tie.
+- A working card's line is the run's live phase (`Attention::working_phase`). Any other card's
+  line is the row's `last_line`, when there is one.
+- A card is Deleting while `Runs` holds its delete slot, or DeleteFailed when it is the task whose
+  delete the shell last saw answered with nothing changed.
+- Sleeping shows only when the session's `Sleeping::Shown` is on, or during a search.
+- The tab's number and "Show sleeping" come from the brain's `TaskCounts`, since pages hold only
+  the rows read so far.
+- `List` says whether the list is offline, loading its first page, failed before one landed, or
+  ready, so the empty line never shows before a page lands.
+- A card's said line prints only its length under `Debug`.
+
+The tab holds `Open::{Overview, New, Task(id)}` as intent only; `Runs` alone owns the input
+target. `tasks::apply` runs on every tab or intent change:
+- The Tasks tab addresses its open task, or New. Every other tab, the overview, and a hidden panel
+  (which passes the Chat tab) address Kumo.
+- It calls `select_thread` or `back_to_kumo` only when the target differs, because each one
+  cancels a hold and forgets held texts.
+- It returns the intent that holds. A refused open, such as a task holding a delete slot, keeps the
+  target it had. A new task whose first message is still unanswered when the tab is left returns as
+  the overview, since its card shows there. Turns owed to Kumo or to an older New selection never
+  hold back a new task.
+
+`tasks::reconcile` runs after each link event or confirmed delete that can move the target, before
+any `apply`, so a stale intent never undoes the move:
+- A new task's first `RunState` turns New into `Task(id)`.
+- A pre-run refusal turns a task back into New.
+- A confirmed delete turns it into the overview.
+
+Both functions select the list member's open thread only when it changes.
+
+NativeShell keeps both members of `Threads::bounded_pair()`. They share the four read slots. Chat
+stays on Kumo's thread, so its reading position survives a tab switch. Browse lists tasks only
+while a host shows the Tasks tab:
+- The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
+  Browse and leaving hides it, so a hidden list reads nothing.
+- The pump sends each member's `pump_requests`: Kumo's page first, then Browse's list page and,
+  once a task is open, its page. NativeShell never reads issue cards.
+- A reply goes to the member that owns its request, and its whole frame is credited back, as it
+  is for Chat. A reply nobody owns is credited too.
+- `ThreadsChanged` and each `RunState` read the list again. A reconnect starts it over from the
+  first page.
+
 ## Labels and inline rename
 
 The plain list pins Kumo first using `ThreadRow.kind == Main`; continuations omit it. Search
