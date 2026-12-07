@@ -16,8 +16,12 @@ use crate::platform::macos::permission::{Permission, admit};
 use crate::platform::microphone::stream::Stream;
 use crate::platform::microphone::{Format, Generation, MicError, Mode, POLL};
 
-/// How long teardown waits for an IO cycle in progress to let go of the ring.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// How long teardown waits for an IO cycle in progress to let go of the ring; tests shorten it.
+const CLOSE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(60)
+} else {
+    Duration::from_secs(2)
+};
 
 /// One reading of an input device's state.
 #[derive(Clone, Debug, PartialEq)]
