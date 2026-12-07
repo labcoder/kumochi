@@ -109,15 +109,23 @@ the first bind counts, and a refusal counts too. The window stays the surface's 
 ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
 window:
 - **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
-  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
-  points. It sets that frame and orders the window front without activating it. The pump is told
-  `DockPlaced` when the geometry changes.
+  builds the shared `DockGeometry`, and flips its envelope to a bottom-left frame in points. It
+  sets that frame, orders the window front without activating it, and applies the wanted picture.
+  The pump is told `DockPlaced` when the geometry changes.
 - **Asks during a resize.** Setting the frame lays the root out at once, and that runs other
   UI-thread asks inside it. So the window is shown only if the surface still holds it afterwards
   (otherwise Place answers `Gone`) and no Hide or newer Place ran inside it (otherwise `Os`). The
   pump sends one only after this Place's deadline, so the newer ask wins.
-- **Hide** orders the window out and tells `DockPlaced(None)` if the dock was placed.
+- **Hide** orders the window out, forgets what was presented, and tells `DockPlaced(None)` if the
+  dock was placed.
 - **Retire** forgets the binding, then hides.
+- **Present** keeps the pump's wanted picture (the shared `DockPicture`) and tells the placed dock's
+  new `visibility` and `peek_opening` in `DockPlaced` when they change; no panel is admitted yet.
+  The envelope already holds the peek and the panel, so the window doesn't move. A Present during a
+  Place's resize waits for it: that Place draws it as it ends, or, superseded, draws it on the dock
+  a nested Place showed. A Present to a dock not placed is dropped. The peek's opening number is shared
+  (`DockGeometry::confirmed_after`), so the announcer reads it the same way on both systems. The
+  whole window still passes clicks through, so nothing on the dock takes the pointer yet.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
