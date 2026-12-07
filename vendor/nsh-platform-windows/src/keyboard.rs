@@ -160,9 +160,10 @@ pub(crate) fn seen(view: &NshView) -> bool {
 /// field, that the batch hid (`display: none` around it lays it out at no
 /// size, or `visibility: hidden`), and its blur is reported, as on macOS
 /// (`release_hidden_focus`). Neither hides a window, so the keys would
-/// still act on what the user cannot see. A focused link the batch removed
-/// or made no stop leaves too, so its `FOCUSED` state and blur don't wait
-/// for the next read of the focus (which may be a UI Automation query).
+/// still act on what the user cannot see. A focus the batch made no stop
+/// (a view or a link removed, disabled or made `focusable={false}`, as
+/// [`valid`] judges it) leaves too, so its `FOCUSED` state and blur don't
+/// wait for the next read of the focus (which may be a UI Automation query).
 pub(crate) fn release_hidden_focus(surface: &Surface) {
     if let Some(field) = crate::text_input::focused(surface)
         && !seen(&field)
@@ -179,9 +180,10 @@ pub(crate) fn release_hidden_focus(surface: &Surface) {
             .filter(|(window, view)| {
                 view.attached()
                     && (!seen(view)
-                        || links
-                            .get(window)
-                            .is_some_and(|&node| link_stop(view, node).is_none()))
+                        || match links.get(window) {
+                            Some(&node) => link_stop(view, node).is_none(),
+                            None => !is_stop(view),
+                        })
             })
             .map(|(window, _)| *window)
             .collect()
@@ -2121,14 +2123,17 @@ mod tests {
         assert!(!activate(&surface, &key(0x0D)), "nothing is left to press");
     }
 
-    /// The batch that makes the focused link no stop reports its blur, before
-    /// anything reads the focus.
+    /// The batch that makes the focused link or view no stop reports its blur,
+    /// before anything reads the focus; one that leaves it a stop keeps it.
     #[test]
-    fn a_batch_releases_a_focused_link_that_is_no_stop_any_more() {
+    fn a_batch_releases_a_focus_that_is_no_stop_any_more() {
         let surface = surface();
         let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
         assert!(focus_link(&surface, &text, 10));
         surface.record_events();
+        release_hidden_focus(&surface);
+        assert_eq!(surface.take_events(), []);
+        assert!(focused_link(&surface, ROOT_ID).is_some());
         set_words(&text, "Read one.", &[(5, 8, 10, false)]);
         release_hidden_focus(&surface);
         assert_eq!(
@@ -2136,6 +2141,26 @@ mod tests {
             [(10, EventKind::Blur, EventPayload::None)]
         );
         assert!(surface.keyboard.link.borrow().is_empty());
+        assert!(surface.keyboard.focus.borrow().is_empty());
+        let view = focusable(&surface, 2);
+        assert!(focus_control(&surface, &view));
+        surface.take_events();
+        release_hidden_focus(&surface);
+        assert_eq!(surface.take_events(), []);
+        let mut props: ViewProps = (*view.state().props).clone();
+        props.accessibility.state.disabled = true;
+        apply(
+            &surface,
+            &[MountItem::ViewProps {
+                id: 2,
+                props: Box::new(props),
+            }],
+        );
+        release_hidden_focus(&surface);
+        assert_eq!(
+            surface.take_events(),
+            [(2, EventKind::Blur, EventPayload::None)]
+        );
         assert!(surface.keyboard.focus.borrow().is_empty());
     }
 
