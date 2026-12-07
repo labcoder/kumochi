@@ -11,8 +11,8 @@ use async_channel::{Receiver, Sender};
 use kumochi_shell_core::strings::Strings;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
-    Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, SharedString,
-    computed, signal, spawn,
+    Component, Environment, IntoElement, NoEvent, Root, Scope, SharedString, computed, signal,
+    spawn,
 };
 use nsh_core::platform::Os;
 use nsh_core::time::{Clock, ClockGuard};
@@ -22,7 +22,7 @@ use nsh_core::{
 };
 use nsh_platform_windows::DWriteTextEngine;
 
-use super::answer::{Notes, opens, rich, shown_address};
+use super::answer::rich;
 use crate::platform::windows::app_capabilities;
 
 thread_local! {
@@ -43,14 +43,10 @@ impl Component for App {
                 body.set(next.into());
             }
         });
-        let notes = Notes::new();
-        nsh_core::element::view()
-            .child(rich(
-                computed(move || (body.get(), false)),
-                &Rc::new(Strings::english()),
-                notes,
-            ))
-            .child(notes.caption(Rc::new(Strings::english())))
+        rich(
+            computed(move || (body.get(), false)),
+            &Rc::new(Strings::english()),
+        )
     }
 }
 
@@ -282,6 +278,7 @@ fn untrusted_markdown_reaches_nothing_until_an_allowed_link_is_pressed() {
         let node = *links
             .get(blocked)
             .unwrap_or_else(|| panic!("{blocked} is a link"));
+        // clicks 0 is a press no pointer made: an assistive technology's, or the context menu's Open link.
         for clicks in [1, 0] {
             m.press(node, clicks);
             assert_eq!(m.opened(), Vec::<String>::new(), "{blocked} stays shut");
@@ -302,6 +299,13 @@ fn untrusted_markdown_reaches_nothing_until_an_allowed_link_is_pressed() {
     let linked_picture = m.named(AccessibilityRole::Link, "linked cat");
     m.press(linked_picture, 1);
     assert_eq!(m.opened(), ["https://example.com/page"]);
+    let picture = m.named(AccessibilityRole::ImageButton, "inline cat");
+    m.press(picture, 1);
+    assert_eq!(
+        m.opened(),
+        ["https://img.example/a.png"],
+        "a press opens the address, a load never happens"
+    );
     assert_eq!(m.reached, Vec::<String>::new(), "presses loaded nothing");
 }
 
@@ -380,40 +384,42 @@ fn an_answer_grown_a_byte_at_a_time_ends_as_its_fresh_mount() {
 }
 
 #[test]
-fn the_opener_takes_web_and_mail_addresses_only() {
-    for url in [
-        "https://a.example",
-        "HTTP://a.example",
-        "mailto:a@b.example",
-        "https:",
-    ] {
-        assert!(opens(url), "{url}");
-    }
-    for url in [
-        "",
-        "file:///C:/x",
-        "docs/a.md",
-        r"\\server\share",
-        "//a.example/x",
-        "C:/Windows/notepad.exe",
-        "javascript:alert(1)",
-        "data:text/html,x",
-        "ms-settings:privacy",
-        "httpss://a.example",
-        " https://a.example",
-    ] {
-        assert!(!opens(url), "{url}");
-    }
+fn a_note_changes_one_mounted_text_so_a_reader_hears_it() {
+    let mut m = Mounted::new("[file](file:///x)");
+    let note = |m: &Mounted| {
+        let ids: Vec<NodeId> = m
+            .text
+            .iter()
+            .filter(|(_, t)| t.text == REFUSED)
+            .map(|(&id, _)| id)
+            .collect();
+        assert_eq!(ids.len(), 1, "one note text");
+        ids[0]
+    };
+    let file = m.links()["file:///x"];
+    m.press(file, 1);
+    let first = note(&m);
+    m.after(Duration::from_secs(4));
+    assert_eq!(m.text[&first].text, "", "the same text empties");
+    m.press(file, 1);
+    assert_eq!(note(&m), first, "and says the next note");
 }
 
 #[test]
-fn a_picture_address_shows_at_most_eighty_characters() {
-    let exact = "é".repeat(80);
-    assert_eq!(shown_address(&exact), exact);
-    assert_eq!(shown_address(&"é".repeat(81)), format!("{exact}…"));
-    assert_eq!(shown_address(""), "");
-    let strings = Strings::english();
-    assert_eq!(strings.picture(""), "Picture");
-    assert_eq!(strings.picture(" "), "Picture");
-    assert_eq!(strings.picture("a cat"), "Picture: a cat");
+fn single_line_breaks_stay_when_an_answer_settles() {
+    let m = Mounted::new(
+        "Name: Kumo
+Role: **helper**
+
+Next paragraph.",
+    );
+    assert!(
+        m.says(
+            "Name: Kumo
+Role: helper"
+        ),
+        "{:?}",
+        m.words()
+    );
+    assert!(m.says("Next paragraph."));
 }

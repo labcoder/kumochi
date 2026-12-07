@@ -14,7 +14,7 @@ use nsh_core::element::{
     when,
 };
 
-use super::answer::{self, Notes};
+use super::answer;
 use super::{Conversation, Input, List};
 use crate::platform::settings_view::{Kind, action, length};
 use crate::ui::theme::{Size, Tone};
@@ -127,8 +127,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             list.active_message.set(None);
         }
     });
-    let notes = (matches!(row, Row::Kumo(_)) && writing.is_none()).then(Notes::new);
-    let words = message_text(writing, body, strings, speaker, current, target, row, notes);
+    let words = message_text(writing, body, &strings, speaker, current, target, row);
     let mut bubble = view().style_with(move |style| {
         if current.get() {
             style
@@ -181,24 +180,20 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
 
 /// The message's own text: the live answer while it writes as plain appended text, a settled answer
 /// as rich text, and the person's own words as they typed them.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one row's parts, each read once where the text is made"
-)]
 fn message_text(
     writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
-    strings: Rc<Strings>,
+    strings: &Rc<Strings>,
     speaker: String,
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
-    notes: Option<Notes>,
 ) -> AnyElement {
     let mine = matches!(row, Row::Mine(_));
+    let rich = body.filter(|_| !mine && writing.is_none());
     let focus = signal(0_u64);
     let name = {
-        let strings = Rc::clone(&strings);
+        let strings = Rc::clone(strings);
         move || {
             if let Some(live) = writing {
                 live.c.life.get();
@@ -207,6 +202,10 @@ fn message_text(
                 current.get();
                 live.read(|shown| {
                     shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
+                })
+            } else if rich.is_some() {
+                body.map_or_else(String::new, |body| {
+                    body.with(|(s, _)| strings.chat_message(&speaker, &answer::plain(s)))
                 })
             } else {
                 body.map_or_else(String::new, |body| {
@@ -219,14 +218,13 @@ fn message_text(
         selected: current.get(),
         ..Default::default()
     };
-    if let (Some(notes), Some(body)) = (notes, body) {
-        // Labelled but not one element, so its links and Copy code stay reachable.
+    if let Some(body) = rich {
+        // Labelled but not one element, so its pictures and Copy code stay their own elements.
         return view()
             .element_ref(&target)
             .label(name)
             .accessibility_state(state)
-            .child(answer::rich(body, &strings, notes))
-            .child(notes.caption(strings))
+            .child(answer::rich(body, strings))
             .into_element();
     }
     let mut words = writing

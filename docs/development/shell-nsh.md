@@ -861,8 +861,11 @@ Markdown, which stays the source. The answer being written stays on the plain `a
 path: the pin's view rebuilds its whole last block every frame, so streaming through it would
 lay out the growing block again on each frame. The live answer turns into rich text in the same
 row once it settles (the handoff keeps the key); live formatting waits on an append path in the
-pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing, so the
-switch only adds what formatting adds.
+pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing, and a
+`MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
+switch only adds what formatting adds. A row's accessible name is its plain text, without the
+Markdown's marks. Each list cell is drawn from a memo of its own row's inputs, so a publish that
+leaves a row alone doesn't rebuild its text view.
 
 ```mermaid
 flowchart LR
@@ -878,12 +881,16 @@ flowchart LR
 Untrusted Markdown makes no request of its own: HTML and math are off, the image hook returns
 before the pin creates or sizes an image, and links only report (`TextViewLinks::Report`). The
 opener refuses a file, a relative path, a share, a protocol-relative address and every other
-scheme, and the root's `openUrl` grant holds the same three schemes, so the core refuses them too.
+scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
+`LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
 An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
 what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
-A note under the answer says Copied, Couldn't copy or why a link stayed shut, in a polite live
-region, for three seconds.
+A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
+shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
+the Windows backend announces a changed text, not a new one. Links inside text are spans, which
+this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
+follow-up); pictures and Copy code are their own elements.
 
 ### Connections
 

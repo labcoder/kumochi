@@ -29,6 +29,7 @@ use super::shell::chat::{Chat, Input, Visit};
 
 #[path = "chat_view/answer.rs"]
 mod answer;
+pub(crate) use answer::LINK_SCHEMES;
 #[path = "chat_view/reading.rs"]
 mod reading;
 #[path = "chat_view/row.rs"]
@@ -87,6 +88,17 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
             })
             .unwrap_or_default()
     }
+}
+
+/// One list cell's inputs.
+#[derive(Clone, PartialEq)]
+struct Cell {
+    index: usize,
+    key: RowKey,
+    row: Row,
+    previous: Option<Row>,
+    older: bool,
+    assistant: String,
 }
 
 #[derive(PartialEq)]
@@ -420,29 +432,48 @@ impl List {
         )
     }
 
-    fn cell(self, index: usize, first_visible: Signal<bool>) -> Option<impl IntoElement> {
-        let visit = self.visit.get();
+    /// What cell `index` is drawn from, so a publish that leaves it alone doesn't redraw it.
+    fn cell_of(self, index: usize) -> Option<Cell> {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
-            let previous = index.checked_sub(1).map(|i| p.rows[i].1);
-            let gap = match (previous, row) {
-                (None, _) => 0.0,
-                (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
-                _ => 8.0,
-            };
-            let mut cell = view()
-                .native_id(&self.tag.with(|host| format!("{host}:{index}")))
-                .pt(px(gap))
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    if self.accepts(visit) {
-                        self.row_layout(key, bounds.size);
-                    }
-                });
-            if index == 0 && p.older {
-                cell = cell.child(self.older_button(move || first_visible.get()));
-            }
-            Some(cell.child(row::row(self, &p.assistant, key, row)))
+            Some(Cell {
+                index,
+                key,
+                row,
+                previous: index.checked_sub(1).map(|i| p.rows[i].1),
+                older: index == 0 && p.older,
+                assistant: p.assistant.clone(),
+            })
         })
+    }
+
+    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+        let visit = self.visit.get();
+        let &Cell {
+            index,
+            key,
+            row,
+            previous,
+            older,
+            ..
+        } = cell;
+        let gap = match (previous, row) {
+            (None, _) => 0.0,
+            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
+            _ => 8.0,
+        };
+        let mut view = view()
+            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .pt(px(gap))
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if self.accepts(visit) {
+                    self.row_layout(key, bounds.size);
+                }
+            });
+        if older {
+            view = view.child(self.older_button(move || first_visible.get()));
+        }
+        view.child(row::row(self, &cell.assistant, key, row))
     }
 
     fn rows(self) -> impl IntoElement {
@@ -453,7 +484,10 @@ impl List {
             let first_visible = signal(false);
             let list = virtual_list(
                 move || c.page.with(|p| p.rows.len()),
-                move |at| dynamic(move || self.cell(at.index(), first_visible)),
+                move |at| {
+                    let cell = computed(move || self.cell_of(at.index()));
+                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                },
             )
             .element_ref(&self.element)
             .native_id(&self.tag.get())

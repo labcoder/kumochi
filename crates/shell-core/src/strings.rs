@@ -131,6 +131,7 @@ texts! {
     ChatOpenLink => "chat-open-link",
     ChatCopyLink => "chat-copy-link",
     ChatLinkRefused => "chat-link-refused",
+    ChatOpenFailed => "chat-open-failed",
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     AnotherTaskWorking => "another-task-working",

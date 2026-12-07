@@ -100,6 +100,7 @@ chat-copy-failed = Couldn't copy
 chat-open-link = Open link
 chat-copy-link = Copy link
 chat-link-refused = Only web and email links open from here.
+chat-open-failed = Couldn't open the link.
 chat-picture = Picture
 chat-picture-described = Picture: { $description }
 turn-busy = Still answering earlier messages. Try again in a moment.

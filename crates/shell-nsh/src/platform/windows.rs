@@ -800,9 +800,9 @@ pub(super) fn app_capabilities() -> Capabilities {
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
-    // Answers' links: the same three schemes Chat's opener checks first.
+    // Answers' links: the schemes Chat's opener checks first.
     let mut links = OpenUrlGrant::default();
-    links.schemes = ["https", "http", "mailto"].map(String::from).to_vec();
+    links.schemes = super::chat_view::LINK_SCHEMES.map(String::from).to_vec();
     capabilities.open_url = Some(links);
     capabilities.windows = Some(windows);
     capabilities
