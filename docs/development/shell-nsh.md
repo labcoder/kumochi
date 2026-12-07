@@ -772,7 +772,18 @@ to check the current time. Only the explicit typing route can take the foregroun
 Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
 with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
 that stays on the band or corridor within six logical pixels. Each system's input surface finds
-the target and feeds it.
+the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
+
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and on Windows a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin them.
+- `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
+
+The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
+system.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
