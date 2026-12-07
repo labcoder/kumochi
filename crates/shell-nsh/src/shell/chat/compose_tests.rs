@@ -501,4 +501,16 @@ fn the_draw_fixture_asks_once_its_pair_admits_turns() {
     );
     let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
     assert_eq!(typed(&sent), [], "asked once");
+    for phase in [Phase::Thinking, Phase::Done] {
+        let _ = shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(5),
+            thread: ThreadId(1),
+            phase,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
+    }
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(typed(&sent), [], "asked once, even once its run has ended");
 }

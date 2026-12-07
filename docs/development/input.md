@@ -786,8 +786,9 @@ field is zero with the current presenter; authored entrances and delays still co
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
 
-The automatic submit requires the Gate identity, the explicit draw mode and observer,
-and the release replay feature or a Debug Gate build. An explicit unsupported replay
+The automatic submit requires the Gate identity, the explicit draw mode (the GPUI
+shell's observer, or NativeShell's `--draw-timing`), and the release replay feature or a
+Debug Gate build. An explicit unsupported replay
 refuses rather than using an account engine. The Brain requires the one-run budget,
 the fixed release replay model, and a create-new receipt. The extra rows contain
 identifiers, clocks, durations and a bit for nonblank `say`, not scene or user content.
