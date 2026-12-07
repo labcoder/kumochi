@@ -596,9 +596,10 @@ somewhere else:
   checked before it's opened. Its ACL is checked after. A placeholder is refused only as that
   look sees it, so the anchor must be outside file providers.
 - **Exclusive partials, sealed finals.** A partial is created only with `O_EXCL` at 0600 and
-  locked. `seal_and_publish` seals it (0400 for a model, 0500 for a staged native library),
-  then renames it with `RENAME_EXCL`, so an arrival at the final name is kept. It then flushes
-  the folder and the file. A failed rename puts the partial back at 0600 only when its name still
+  locked; one that a umask or a race leaves failing its checks once made is removed while its
+  name still gives it. `seal_and_publish` seals it (0400 for a model, 0500 for a staged native
+  library) and flushes it, so its bytes and seal are durable before it's visible, then renames it
+  with `RENAME_EXCL`, so an arrival at the final name is kept, and flushes the folder. A failed rename puts the partial back at 0600 only when its name still
   gives it with one link and the final name is shown not to; otherwise it stays sealed. Every
   partial's name ends `.part` and no sealed file's does, in any ASCII case, since APFS compares
   names that way. So `open_private_write` opens a sealed `.part` file, a publish stopped

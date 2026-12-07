@@ -91,7 +91,8 @@ pub fn create_private_dir(support: &Path, path: &Path) -> Result<Vec<File>, Untr
 }
 
 /// Creates the file `path` exclusively at mode 0600 in its held private folder, locks it and
-/// flushes the folder. It never opens an existing file.
+/// flushes the folder. It never opens an existing file, and removes the one it made when a check
+/// after the create refuses, while the name still gives it.
 ///
 /// # Errors
 /// `Io` when anything is already at the name or the lock is held; `Unsafe` for a name that doesn't
@@ -108,11 +109,18 @@ pub fn create_private_file(support: &Path, path: &Path) -> Result<File, Untruste
         PARTIAL,
     )
     .map_err(untrusted)?;
-    let checked = inspect_private(&file, held.user(), ObjectKind::Exact(PARTIAL))?;
-    named(folder, &name, &checked)?;
-    lock(&file)?;
-    sync(folder)?;
-    held.check().map_err(untrusted)?;
+    let admitted = inspect_private(&file, held.user(), ObjectKind::Exact(PARTIAL))
+        .and_then(|checked| named(folder, &name, &checked))
+        .and_then(|()| lock(&file))
+        .and_then(|()| sync(folder))
+        .and_then(|()| held.check().map_err(untrusted));
+    if let Err(error) = admitted {
+        let made = stat(file.as_raw_fd())?;
+        if made.st_nlink == 1 && named(folder, &name, &made).is_ok() {
+            unlink(folder, &name, 0)?;
+        }
+        return Err(error);
+    }
     Ok(file)
 }
 
@@ -242,16 +250,17 @@ pub fn keep_sealed(support: &Path, file: &File, path: &Path, seal: Seal) -> Resu
     file.sync_all().map_err(|_| Untrusted::Io)
 }
 
-/// Seals the partial `file`, named `from`, at `seal`'s mode, renames it to its sibling `to`
-/// without replacing anything there, then flushes the folder and the file. `parent` must be the
-/// held folder they're in. A rename that fails puts the partial back at mode 0600 only once its
+/// Seals the partial `file`, named `from`, at `seal`'s mode and flushes it, so its bytes and seal
+/// are durable before it's visible, then renames it to its sibling `to` without replacing anything
+/// there and flushes the folder. `parent` must be the held folder they're in. A rename that fails puts the partial back at mode 0600 only once its
 /// name is shown to still give it with one link and `to` is shown not to; otherwise it stays sealed.
 ///
 /// # Errors
 /// `Unsafe` for names that aren't siblings, a `from` that doesn't end `.part` or no longer names
 /// `file`, or a `to` that does end `.part`; `Reparse` when
-/// `parent` isn't their folder; `Io` when something is already at `to`, and when a flush fails, which
-/// leaves the file published but its durability unproved.
+/// `parent` isn't their folder; `Io` when something is already at `to` or the file's flush fails,
+/// which both leave it unpublished, and when the folder's flush fails, which leaves it published
+/// but its name's durability unproved.
 pub fn seal_and_publish(
     support: &Path,
     file: File,
@@ -276,6 +285,7 @@ pub fn seal_and_publish(
     chmod(&file, seal.mode())?;
     let renamed = inspect_private(&file, held.user(), ObjectKind::Exact(seal.mode()))
         .and_then(|sealed| named(folder, &source, &sealed).map(|()| sealed))
+        .and_then(|sealed| file.sync_all().map(|()| sealed).map_err(|_| Untrusted::Io))
         .and_then(|sealed| rename(folder, &source, &target).map(|()| sealed));
     if let Err(error) = renamed {
         // Unsealed only while it's still the partial, so a final is never made writable again.
@@ -291,7 +301,6 @@ pub fn seal_and_publish(
         return Err(error);
     }
     sync(folder)?;
-    file.sync_all().map_err(|_| Untrusted::Io)?;
     let published = inspect_private(&file, held.user(), ObjectKind::Exact(seal.mode()))?;
     named(folder, &target, &published)?;
     drop(file);
