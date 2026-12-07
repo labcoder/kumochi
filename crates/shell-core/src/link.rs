@@ -2029,9 +2029,9 @@ pub fn prepare(
     prepare_with(events, audio, narration, Relaunch::Ordinary, None)
 }
 
-/// Prepares first light's link: `at_ready` runs at the child's READY, before the instance item
-/// is read, and the first failure or loss ends the link with its [`Refusal`] instead of
-/// relaunching or waiting for Retry.
+/// Prepares first light's link in the caller's `audio` session: `at_ready` runs at the child's
+/// READY, before the instance item is read, and the first failure or loss ends the link with its
+/// [`Refusal`] instead of relaunching or waiting for Retry.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this is the Dev edition on a platform whose pair runs
@@ -2039,11 +2039,12 @@ pub fn prepare(
 #[cfg(feature = "first-light")]
 pub fn prepare_first_light(
     events: Sender<LinkEvent>,
+    audio: AudioSession,
     at_ready: AtReady,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     prepare_with(
         events,
-        AudioSession::Legacy,
+        audio,
         Narration::Plain,
         Relaunch::Never,
         Some(at_ready),

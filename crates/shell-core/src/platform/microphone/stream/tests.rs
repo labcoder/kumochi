@@ -382,3 +382,25 @@ fn a_stream_that_never_opened_releases_empty_only_when_revoked_by_release() {
         assert!(queue.is_empty());
     }
 }
+
+#[test]
+fn an_open_whose_teardown_failed_is_an_error_and_never_a_receipt() {
+    for released in [false, true] {
+        let gate = CollectionGate::default();
+        let token = gate.arm(GESTURE).unwrap();
+        if released {
+            gate.release(GESTURE);
+        }
+        let (output, queue) = async_channel::bounded(2);
+        let result = run::<Fake>(
+            &token,
+            &AtomicBool::new(true),
+            &output,
+            &mut PacketBoundary::default(),
+            Err(MicError::Unconfirmed),
+            |_, _, _| panic!("a stream that never opened has nothing to collect"),
+        );
+        assert_eq!(result, Err(MicError::Unconfirmed), "released: {released}");
+        assert!(queue.is_empty());
+    }
+}

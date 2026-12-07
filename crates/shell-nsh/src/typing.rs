@@ -1,20 +1,25 @@
-//! The transparent Chat content above the dock's glass. Its composer reports committed edits
-//! only; the owner keeps the draft across window lifetimes. Enter never submits it.
+//! The transparent Chat content above the dock's glass. Its message box reports committed edits
+//! and asks the pump to send; the owner keeps the draft across window lifetimes, and only an
+//! accepted send of exactly its words clears it.
 
+use crate::platform::settings_view;
+use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
     motion::ComposerFrame,
     theme::{Size, Tone, text_input},
 };
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, ParentElement, Signal, Styled, color, computed, px, text, view, when,
+    IntoElements, ParentElement, Signal, Styled, color, computed, effect, element_ref, px,
+    request_animation_frame, stored, text, view, when,
 };
-use nsh_core::{LiveRegion, PressEvent};
+use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
 pub(crate) fn panel_window_attributes() -> WindowAttributes {
@@ -207,16 +212,73 @@ pub(crate) fn tasks() -> impl IntoElement {
     )
 }
 
-/// The composer takes its own space below the conversation, including while the list scrolls.
+/// The message box's state: the draft both hosts share, the pump's projection and the one
+/// refusal the core picked for the last send.
+#[derive(Clone, Copy)]
+pub(crate) struct BoxState {
+    pub(crate) draft: Signal<String>,
+    pub(crate) admitted: Signal<bool>,
+    pub(crate) composer: Signal<Composer>,
+    pub(crate) refusal: Signal<Option<Text>>,
+    pub(crate) replay: Signal<Option<String>>,
+}
+
+#[cfg(test)]
+impl BoxState {
+    /// An online box with no question or refusal.
+    pub(crate) fn fixture(draft: Signal<String>, admitted: Signal<bool>) -> Self {
+        Self {
+            draft,
+            admitted,
+            composer: nsh_core::element::signal(Composer {
+                online: true,
+                ..Composer::default()
+            }),
+            refusal: nsh_core::element::signal(None),
+            replay: nsh_core::element::signal(None),
+        }
+    }
+}
+
+/// What the box reports: committed edits, the field's focus, Esc, and the sends it asks for.
+pub(crate) struct BoxEvents<C, F, D, S> {
+    pub(crate) changed: C,
+    pub(crate) focused: F,
+    pub(crate) dismiss: D,
+    pub(crate) compose: S,
+}
+
+/// Six lines of 20 and the field's padding: past that the text scrolls inside.
+const FIELD_MAX: f32 = 6.0 * 20.0 + 2.0 * 12.0;
+
+/// The box takes its own space below the conversation, including while the list scrolls. Enter
+/// asks the pump to send; during a composition the input method keeps Enter and Esc (the pin's
+/// editor reports neither), and Shift + Enter makes a new line.
 pub(crate) fn field(
     field: ElementRef,
-    (draft, admitted): (Signal<String>, Signal<bool>),
+    state: BoxState,
     wide: impl Fn() -> bool + Copy + 'static,
     conversation: impl IntoElements,
-    changed: impl Fn(&str) + 'static,
-    focused: impl Fn() + 'static,
-    dismiss: impl Fn() + 'static,
+    events: BoxEvents<
+        impl Fn(&str) + 'static,
+        impl Fn() + 'static,
+        impl Fn() + 'static,
+        impl Fn(compose::Input) + Clone + 'static,
+    >,
 ) -> impl IntoElement {
+    let BoxState {
+        draft,
+        admitted,
+        composer,
+        refusal,
+        replay,
+    } = state;
+    let BoxEvents {
+        changed,
+        focused,
+        dismiss,
+        compose,
+    } = events;
     let inset = move || {
         px(if wide() {
             28.0
@@ -224,7 +286,10 @@ pub(crate) fn field(
             theme().number(Size::PadPanel.token()).unwrap_or(16.0)
         })
     };
-    let hint = Strings::english().get(Text::ChatEmpty);
+    let strings = Strings::english();
+    let hint = strings.get(Text::MessageHint);
+    let submit = compose.clone();
+    resend_held(replay, admitted, compose.clone());
     view()
         .size_full()
         .flex_col()
@@ -234,38 +299,254 @@ pub(crate) fn field(
                 .min_h(px(0.0))
                 .children(conversation.into_elements()),
         )
+        .child(question(state, field, inset, compose.clone()))
         .child(
-            text_input()
-                .element_ref(&field)
-                // The name a screen reader says as Chat opens and focuses it.
-                .label(hint.clone())
-                .placeholder(hint)
-                .value(draft)
-                .readonly(move || !admitted.get())
-                .on_change(changed)
-                .on_focus(focused)
-                .on_key_press(move |key: &str| {
-                    if key == "Escape" {
-                        dismiss();
-                    }
-                })
+            text(move || {
+                composer
+                    .with(|c| notice(refusal.get(), c))
+                    .map_or_default(|t| strings.get(t))
+            })
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .mx(inset)
+            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
+            .text_color(|| theme().destructive),
+        )
+        .child(
+            view()
                 .mx(inset)
                 .mb(inset)
                 .flex_shrink_0()
-                .min_h(px(44.0))
-                .p(px(12.0))
+                .flex_col()
+                .rounded(px(16.0))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .child(
+                    text_input()
+                        .element_ref(&field)
+                        // The name a screen reader says as Chat opens and focuses it.
+                        .label(hint.clone())
+                        .placeholder(hint)
+                        .value(draft)
+                        .readonly(move || !admitted.get())
+                        .multiline(true)
+                        .submit_behavior(SubmitBehavior::Submit)
+                        .on_change(changed)
+                        .on_focus(focused)
+                        .on_submit(move |words: &str| {
+                            if admitted.get_untracked() {
+                                submit(compose::Input::Send(words.to_owned()));
+                            }
+                        })
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape" {
+                                // An Esc that stops keeps the panel, but navigation still takes the
+                                // focus from the field, so the field takes it back.
+                                let stops = composer.with_untracked(|c| c.stops);
+                                dismiss();
+                                if stops {
+                                    drop(request_animation_frame(move |_| field.focus()));
+                                }
+                            }
+                        })
+                        .min_h(px(44.0))
+                        .max_h(px(FIELD_MAX))
+                        .p(px(12.0))
+                        .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+                        .line_height(|| {
+                            px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0))
+                        })
+                        // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
+                        .placeholder_color(|| color(theme().foreground.opacity(0.75)))
+                        .rounded(px(16.0))
+                        .focus(|s| {
+                            s.outline(px(2.0))
+                                .outline_offset(px(2.0))
+                                .outline_color(|| theme().primary)
+                        }),
+                )
+                .child(send_row(state, field, compose)),
+        )
+}
+
+/// The pair opened while the box still held the words an Enter sent: the shown box sends them,
+/// at once or as soon as it is admitted, so a box hidden as they arrived never drops them.
+fn resend_held(
+    replay: Signal<Option<String>>,
+    admitted: Signal<bool>,
+    compose: impl Fn(compose::Input) + 'static,
+) {
+    effect(move || {
+        if replay.with(Option::is_some)
+            && admitted.get()
+            && let Some(words) = replay.get_untracked()
+        {
+            replay.set(None);
+            compose(compose::Input::Send(words));
+        }
+    });
+}
+
+/// The one line above the box: the core's refusal, else why Send can't be pressed.
+fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
+    match typing::notice(refusal, None::<()>) {
+        Notice::Refusal(text) => Some(text),
+        Notice::Recovery(()) | Notice::Fallback => {
+            (!composer.online).then_some(Text::MessageOffline)
+        }
+    }
+}
+
+/// Row two: Send, or Stop while Kumo works. Send is pressable only with words, a pair and no
+/// open question, and its name says why it can't be. A press hands the focus back to the field,
+/// since the pressed button leaves as Kumo starts or stops.
+fn send_row(
+    state: BoxState,
+    field: ElementRef,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        draft,
+        admitted,
+        composer,
+        ..
+    } = state;
+    let strings = Strings::english();
+    let working = move || composer.with(|c| c.working);
+    let sendable = move || {
+        admitted.get()
+            && composer.with(|c| c.online && c.asking.is_none())
+            && draft.with(|d| !d.trim().is_empty())
+    };
+    let (send, stop) = (compose.clone(), compose);
+    let (named, offline) = (
+        strings.get(Text::MessageSend),
+        strings.get(Text::MessageSendOffline),
+    );
+    view()
+        .flex_row()
+        .h(px(28.0))
+        .mx(px(8.0))
+        .mb(px(8.0))
+        .items_center()
+        .justify_end()
+        .child(when(
+            move || !working(),
+            move || {
+                let (named, offline) = (named.clone(), offline.clone());
+                let send = send.clone();
+                settings_view::action_button(
+                    Strings::english().get(Text::MessageSend),
+                    settings_view::Kind::Primary,
+                    move || !sendable(),
+                )
+                .py(px(4.0))
+                .accessibility_label(move || {
+                    Some(
+                        if composer.with(|c| c.online) {
+                            &named
+                        } else {
+                            &offline
+                        }
+                        .clone()
+                        .into(),
+                    )
+                })
+                .on_press(move || {
+                    if sendable() {
+                        send(compose::Input::Send(draft.get_untracked()));
+                    }
+                    field.focus();
+                })
+            },
+        ))
+        .child(when(working, move || {
+            let stop = stop.clone();
+            settings_view::action_button(
+                Strings::english().get(Text::MessageStop),
+                settings_view::Kind::Plain,
+                move || !admitted.get(),
+            )
+            .py(px(4.0))
+            .on_press(move || {
+                stop(compose::Input::Stop);
+                field.focus();
+            })
+        }))
+}
+
+/// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
+/// opens, and the field takes it back as it closes; neither answer touches the words.
+fn question(
+    state: BoxState,
+    field: ElementRef,
+    inset: impl Fn() -> nsh_core::Points + Copy + 'static,
+    compose: impl Fn(compose::Input) + Clone + 'static,
+) -> impl IntoElement {
+    let BoxState {
+        draft,
+        admitted,
+        composer,
+        ..
+    } = state;
+    let asking = computed(move || composer.with(|c| c.asking.is_some()));
+    let not_now = element_ref();
+    let was = stored(false);
+    effect(move || {
+        let open = asking.get();
+        if was.replace(open) != open {
+            drop(request_animation_frame(move |_| {
+                if open {
+                    not_now.focus();
+                } else if admitted.get_untracked() {
+                    field.focus();
+                }
+            }));
+        }
+    });
+    when(asking, move || {
+        let strings = Strings::english();
+        let (declined, confirmed) = (compose.clone(), compose.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .mx(inset)
+            .mb(px(8.0))
+            .child(
+                text(move || {
+                    composer.with(|c| match &c.asking {
+                        Some(Asking { task: Some(task) }) => {
+                            strings.with_task(Text::TaskReplaceAsk, task)
+                        }
+                        _ => strings.get(Text::TaskReplaceAskUnnamed),
+                    })
+                })
+                .accessibility_live_region(|| LiveRegion::Assertive)
+                .flex_1()
                 .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
                 .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-                // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
-                .placeholder_color(|| color(theme().foreground.opacity(0.75)))
-                .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
-                .bg(|| theme().muted)
-                .focus(|s| {
-                    s.outline(px(2.0))
-                        .outline_offset(px(2.0))
-                        .outline_color(|| theme().primary)
-                }),
-        )
+                .text_color(|| theme().foreground),
+            )
+            .child(
+                settings_view::action_button(
+                    Strings::english().get(Text::TaskReplaceNotNow),
+                    settings_view::Kind::Plain,
+                    move || !admitted.get(),
+                )
+                .element_ref(&not_now)
+                .on_press(move || declined(compose::Input::NotNow)),
+            )
+            .child(
+                settings_view::action_button(
+                    Strings::english().get(Text::TaskReplaceConfirm),
+                    settings_view::Kind::Destructive,
+                    move || !admitted.get(),
+                )
+                .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),
+            )
+    })
 }
 
 #[cfg(test)]
@@ -280,6 +561,16 @@ mod tests {
     struct Composer;
 
     struct Header;
+
+    /// Events that report nowhere.
+    fn quiet() -> BoxEvents<impl Fn(&str), impl Fn(), impl Fn(), impl Fn(compose::Input) + Clone> {
+        BoxEvents {
+            changed: |_: &str| {},
+            focused: || {},
+            dismiss: || {},
+            compose: |_| {},
+        }
+    }
 
     impl Component for Header {
         type Props = ();
@@ -345,12 +636,10 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    (signal(String::new()), signal(true)),
+                    BoxState::fixture(signal(String::new()), signal(true)),
                     || false,
                     (),
-                    |_| {},
-                    || {},
-                    || {},
+                    quiet(),
                 ),
             ))
         }
@@ -402,7 +691,7 @@ mod tests {
         }
         assert_eq!(
             origin,
-            nsh_core::Point::new(Points(20.0), Points(536.0)),
+            nsh_core::Point::new(Points(21.0), Points(499.0)),
             "the editor does not travel with the mask"
         );
         assert_eq!(
@@ -432,12 +721,10 @@ mod tests {
                 },
                 field(
                     element_ref(),
-                    (signal("Ag".into()), signal(true)),
+                    BoxState::fixture(signal("Ag".into()), signal(true)),
                     || false,
                     (),
-                    |_| {},
-                    || {},
-                    || {},
+                    quiet(),
                 ),
             )
         }
@@ -465,7 +752,7 @@ mod tests {
         });
         assert_eq!(
             label.as_deref(),
-            Some("Start a conversation."),
+            Some("Message Kumo"),
             "Narrator says only \"Edit\" for a field without a name"
         );
     }
@@ -492,11 +779,20 @@ mod tests {
             panic!("the composer should be the only input");
         };
         let input = *input;
+        let send = initial.items.iter().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Send") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        });
+        assert!(send.is_some(), "the box has its Send button");
         assert!(
             !initial.items.iter().any(|item| {
                 let id = match item {
                     MountItem::ViewProps { id, .. } | MountItem::Events { id, .. }
-                        if *id != input =>
+                        if *id != input && Some(*id) != send =>
                     {
                         id
                     }
@@ -611,5 +907,204 @@ mod tests {
                 );
             }
         }
+    }
+
+    thread_local! {
+        static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        static SHOWN: std::cell::Cell<compose::Composer> = std::cell::Cell::default();
+        static REPLAY: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+    }
+
+    struct Sending;
+
+    impl Component for Sending {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let state = BoxState {
+                composer: signal(SHOWN.take()),
+                replay: signal(REPLAY.take()),
+                ..BoxState::fixture(signal("hello".into()), signal(true))
+            };
+            field(
+                element_ref(),
+                state,
+                || false,
+                (),
+                BoxEvents {
+                    changed: |_: &str| {},
+                    focused: || {},
+                    dismiss: || {},
+                    compose: |input| {
+                        let asked = match input {
+                            compose::Input::Send(words) => format!("Send({words})"),
+                            other => format!("{other:?}"),
+                        };
+                        ASKED.with_borrow_mut(|all| all.push(asked));
+                    },
+                },
+            )
+        }
+    }
+
+    /// The box mounted with `shown`: its editor and the names and texts it mounted.
+    fn sending(shown: compose::Composer) -> (Core<TextEngine>, nsh_core::NodeId, Vec<String>) {
+        ASKED.with_borrow_mut(Vec::clear);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        SHOWN.set(shown);
+        core.mount_root(&Root::new::<Sending>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("one editor");
+        let said = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { props, .. } => {
+                    props.accessibility.label.as_deref().map(str::to_owned)
+                }
+                MountItem::Text { text, .. } if !text.text.is_empty() => Some(text.text.clone()),
+                MountItem::InputValue { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        (core, input, said)
+    }
+
+    #[test]
+    fn offline_the_words_stay_and_send_says_why_it_cannot_be_pressed() {
+        let (_, _, said) = sending(compose::Composer::default());
+        assert!(
+            said.iter()
+                .any(|s| s == &Strings::english().get(Text::MessageSendOffline)),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .any(|s| s == &Strings::english().get(Text::MessageOffline)),
+            "{said:?}"
+        );
+        assert!(
+            said.iter().any(|s| s == "hello"),
+            "the words stay: {said:?}"
+        );
+    }
+
+    #[test]
+    fn a_question_names_the_task_and_offers_not_now_and_send_and_stop_it() {
+        let (_, _, said) = sending(compose::Composer {
+            online: true,
+            working: false,
+            stops: false,
+            asking: Some(Asking {
+                task: Some("Pricing notes".into()),
+            }),
+        });
+        for expected in [
+            "Pricing notes is working. Sending this stops it.",
+            "Not now",
+            "Send and stop it",
+        ] {
+            assert!(
+                said.iter().any(|s| s == expected),
+                "{expected:?} in {said:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_asks_to_send_the_words_and_a_line_break_asks_nothing() {
+        use nsh_core::{EventKind, EventPayload, PayloadValue};
+
+        let (mut core, input, _) = sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        });
+        // A line break (Shift + Enter) is reported as a key press of Enter, and no submit.
+        let key = EventPayload::Map(vec![("key", PayloadValue::Str("Enter".into()))]);
+        core.component_event(input, EventKind::KeyPress, &key);
+        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
+        let submit = EventPayload::Text {
+            text: "hello".into(),
+            count: 1,
+        };
+        core.component_event(input, EventKind::SubmitEditing, &submit);
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    #[test]
+    fn words_held_for_the_pair_go_once_it_opens() {
+        REPLAY.set(Some("hello".into()));
+        drop(sending(compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        }));
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
+    }
+
+    struct Gated;
+
+    impl Component for Gated {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let admitted = signal(false);
+            let state = BoxState {
+                replay: signal(Some("hello".into())),
+                ..BoxState::fixture(signal("hello".into()), admitted)
+            };
+            field(
+                element_ref(),
+                state,
+                || false,
+                (),
+                BoxEvents {
+                    changed: |_: &str| {},
+                    // The test admits the box through its field, the one way in from outside.
+                    focused: move || admitted.set(true),
+                    dismiss: || {},
+                    compose: |input| {
+                        if let compose::Input::Send(words) = input {
+                            ASKED.with_borrow_mut(|all| all.push(format!("Send({words})")));
+                        }
+                    },
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn words_held_while_the_box_is_not_admitted_go_once_it_is() {
+        use nsh_core::{EventKind, EventPayload};
+
+        ASKED.with_borrow_mut(Vec::clear);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Gated>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("one editor");
+        assert_eq!(ASKED.with_borrow(Clone::clone), Vec::<String>::new());
+        core.component_event(input, EventKind::Focus, &EventPayload::None);
+        drop(core.commit().expect("the box admitted"));
+        assert_eq!(ASKED.with_borrow(Clone::clone), ["Send(hello)"]);
     }
 }

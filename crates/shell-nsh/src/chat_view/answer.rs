@@ -1,0 +1,314 @@
+//! A settled answer drawn as rich text: the pin's Markdown view over the stored text, with every way
+//! that text could reach outside the app closed or routed through Kumochi's own checks.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::text_view::{
+    Image, Inline, MarkdownPlugin, MarkdownPlugins, ParseContext, Parser, mdast,
+};
+use nsh_base::{
+    MarkdownOptions, TextViewCodeAction, TextViewCodeActionEvent, TextViewImageContext,
+    TextViewLinkPressEvent, TextViewLinks, TextViewMenuItem, TextViewPart, TextViewParts,
+    text_view, theme,
+};
+use nsh_core::LiveRegion;
+use nsh_core::element::{
+    Accessible, ClipboardWrite, InContext, IntoElement, Memo, ParentElement, SharedString, Signal,
+    Styled, open_url, provide_context, px, set_clipboard, set_timeout, signal, spawn, text, view,
+};
+use nsh_core::geometry::Length;
+
+use super::row::caption;
+use crate::platform::settings_view::length;
+use crate::ui::theme::Size;
+
+/// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
+pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
+const COPY_CODE: &str = "copy-code";
+/// The longest picture address shown: a `data:` address can run to megabytes.
+const ADDRESS_CHARS: usize = 80;
+const NOTE_FOR: Duration = Duration::from_secs(3);
+
+/// What an answer says about the last press in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    Copied,
+    CopyFailed,
+    LinkRefused,
+    OpenFailed,
+}
+
+/// An answer's note and how many it has shown, so an older note's timer can't clear a newer one.
+#[derive(Clone, Copy)]
+struct Notes(Signal<(u64, Option<Note>)>);
+
+impl Notes {
+    fn show(self, note: Note) {
+        let mut shown = 0;
+        self.0.update(|(n, current)| {
+            *n = n.wrapping_add(1);
+            shown = *n;
+            *current = Some(note);
+        });
+        drop(set_timeout(NOTE_FOR, move || {
+            if self.0.with_untracked(|(n, _)| *n == shown) {
+                self.0.update(|(_, current)| *current = None);
+            }
+        }));
+    }
+
+    /// The note under the answer. Its text stays mounted, empty and folded away between notes,
+    /// because a screen reader hears a live region's text change, not a text that appears.
+    fn caption(self, strings: Rc<Strings>) -> impl IntoElement {
+        let note = self.0;
+        let shown = move || note.with(|(_, n)| n.is_some());
+        view()
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .overflow_hidden()
+            .h(move || {
+                if shown() {
+                    Length::Auto
+                } else {
+                    px(0.0).into()
+                }
+            })
+            .pt(move || {
+                px(if shown() {
+                    length(Size::GapCard, 6.0)
+                } else {
+                    0.0
+                })
+            })
+            .child(caption(move || {
+                note.with(|(_, n)| {
+                    n.map_or_default(|n| {
+                        SharedString::from(strings.get(match n {
+                            Note::Copied => Text::ChatCopied,
+                            Note::CopyFailed => Text::ChatCopyFailed,
+                            Note::LinkRefused => Text::ChatLinkRefused,
+                            Note::OpenFailed => Text::ChatOpenFailed,
+                        }))
+                    })
+                })
+            }))
+    }
+}
+
+/// Keeps an answer's single line breaks, as its plain text showed them while it streamed;
+/// standard Markdown would join the lines of a paragraph with spaces.
+struct LineBreaks;
+
+impl MarkdownPlugin for LineBreaks {
+    fn name(&self) -> &'static str {
+        "line-breaks"
+    }
+
+    fn inline(&self, node: &mdast::Node, _: &mut ParseContext<'_>) -> Option<Inline> {
+        let mdast::Node::Text(text) = node else {
+            return None;
+        };
+        if !text.value.contains('\n') {
+            return None;
+        }
+        let mut content = Vec::new();
+        for (i, line) in text.value.split('\n').enumerate() {
+            if i > 0 {
+                content.push(Inline::Break);
+            }
+            if !line.is_empty() {
+                content.push(Inline::text(line));
+            }
+        }
+        Some(Inline::TextStyle {
+            content,
+            color: None,
+        })
+    }
+}
+
+fn options() -> MarkdownOptions {
+    MarkdownOptions {
+        html: false,
+        math: false,
+        ..MarkdownOptions::default()
+    }
+}
+
+/// The answer's text as a reader hears it: what the view shows, without the Markdown's marks.
+pub(super) fn plain(markdown: &str) -> String {
+    Parser::new()
+        .options(options())
+        .plugin(LineBreaks)
+        .markdown(markdown)
+        .plain_text()
+}
+
+/// The stored Markdown as one text view, with the note under it. Raw HTML shows as its text, a
+/// picture as a line of text, and a link or picture press only reports, to Kumochi's opener.
+pub(super) fn rich(
+    body: Memo<(SharedString, bool)>,
+    strings: &Rc<Strings>,
+) -> impl IntoElement + use<> {
+    let notes = Notes(signal((0, None)));
+    provide_context(MarkdownPlugins::new().with(LineBreaks));
+    provide_context(
+        TextViewParts::new()
+            .part(TextViewPart::CodeBlock, |style| {
+                let t = theme();
+                style
+                    .rounded(px(length(Size::RadiusCard, 10.0)))
+                    .bg(t.card)
+                    .text_size(px(length(Size::TextCode, 13.0)))
+                    .line_height(px(length(Size::LeadingCode, 20.0)))
+            })
+            // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
+            // other ascent and descent would make that line taller.
+            .part(TextViewPart::Code, |style| {
+                style.line_height(px(length(Size::LeadingCaption, 16.0)))
+            }),
+    );
+    let pictures = Rc::clone(strings);
+    view()
+        .child(
+            text_view()
+                .markdown(move || Some(body.with(|(s, _)| s.clone())))
+                .options(options())
+                .selectable(true)
+                .links(TextViewLinks::Report)
+                .context_menu(vec![
+                    TextViewMenuItem::new(TextViewMenuItem::OPEN_LINK)
+                        .with_label(strings.get(Text::ChatOpenLink)),
+                    TextViewMenuItem::new(TextViewMenuItem::COPY_LINK)
+                        .with_label(strings.get(Text::ChatCopyLink)),
+                ])
+                .code_block_actions(vec![
+                    TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
+                ])
+                .render_image(
+                    move |InContext(image, around): &InContext<Image, TextViewImageContext>| {
+                        let address = around.link.as_ref().map_or(image.src.as_str(), |l| &l.url);
+                        text("")
+                            .text_color(|| theme().muted_foreground)
+                            .child(text(format!("{} ", pictures.picture(&image.alt))))
+                            .child(text(shown_address(address)).underline())
+                    },
+                )
+                .on_link_press(move |press: &TextViewLinkPressEvent| open(&press.url, notes))
+                .on_image_press(move |image: &Image| open(&image.src, notes))
+                .on_code_block_action(move |action: &TextViewCodeActionEvent| {
+                    if action.id == COPY_CODE {
+                        copy(action.code.code.clone(), notes);
+                    }
+                })
+                .gap(|| px(length(Size::LeadingBody, 20.0)))
+                .text_size(|| px(length(Size::TextBody, 14.0)))
+                .line_height(|| px(length(Size::LeadingBody, 20.0)))
+                .text_color(|| theme().foreground),
+        )
+        .child(notes.caption(Rc::clone(strings)))
+}
+
+/// Whether Kumochi opens `url`: a web or mail address the platform's opener also takes, never a
+/// file, a path, a share or another app's scheme.
+fn opens(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        LINK_SCHEMES
+            .iter()
+            .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+    }) && nsh_core::open_url::check_url(url).is_ok()
+}
+
+fn open(url: &str, notes: Notes) {
+    // shortcut: an in-document anchor (a heading, a footnote) opens nothing yet; scroll to it when asked.
+    if url.starts_with('#') {
+        return;
+    }
+    if !opens(url) {
+        notes.show(Note::LinkRefused);
+        return;
+    }
+    let opened = open_url(url);
+    drop(spawn(async move {
+        if !opened.await {
+            notes.show(Note::OpenFailed);
+        }
+    }));
+}
+
+fn copy(code: String, notes: Notes) {
+    let written = set_clipboard(code);
+    drop(spawn(async move {
+        notes.show(match written.await {
+            ClipboardWrite::Failed => Note::CopyFailed,
+            // shortcut: Requested is a platform that can't say (not Windows); revisit with the Mac shell.
+            ClipboardWrite::Written | ClipboardWrite::Requested => Note::Copied,
+        });
+    }));
+}
+
+fn shown_address(address: &str) -> String {
+    match address.char_indices().nth(ADDRESS_CHARS) {
+        Some((cut, _)) => format!("{}…", &address[..cut]),
+        None => address.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_opener_takes_web_and_mail_addresses_only() {
+        for url in [
+            "https://a.example",
+            "HTTP://a.example/x",
+            "mailto:a@b.example",
+        ] {
+            assert!(opens(url), "{url}");
+        }
+        for url in [
+            "",
+            "https:",
+            "file:///C:/x",
+            "FILE:///C:/x",
+            "docs/a.md",
+            r"\\server\share",
+            "//a.example/x",
+            "C:/Windows/notepad.exe",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "ms-settings:privacy",
+            "httpss://a.example",
+            " https://a.example",
+            "https://a.example/a b",
+        ] {
+            assert!(!opens(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_picture_address_shows_at_most_eighty_characters() {
+        let exact = "é".repeat(80);
+        assert_eq!(shown_address(&exact), exact);
+        assert_eq!(shown_address(&"é".repeat(81)), format!("{exact}…"));
+        assert_eq!(shown_address(""), "");
+        let strings = Strings::english();
+        assert_eq!(strings.picture(""), "Picture");
+        assert_eq!(strings.picture(" "), "Picture");
+        assert_eq!(strings.picture("a cat"), "Picture: a cat");
+    }
+
+    #[test]
+    fn a_reader_hears_the_text_without_its_marks_and_with_its_line_breaks() {
+        assert_eq!(
+            plain(
+                "# Plan\n\nName: **Kumo**\nRole: `helper` [docs](https://x.example)\n\n- one\n- two"
+            ),
+            "Plan\n\nName: Kumo\nRole: helper docs\n\none\ntwo"
+        );
+        assert_eq!(plain("<b>raw</b>"), "<b>raw</b>");
+        assert_eq!(plain(""), "");
+    }
+}

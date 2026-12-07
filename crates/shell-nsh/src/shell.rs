@@ -129,6 +129,8 @@ pub(crate) use peek::{DockGeometry, Presentation};
 /// window's end, and the quit.
 pub(crate) enum NativeEvent {
     Chat(chat::Visit, chat::Input),
+    /// The message box on the Chat tab of `Visit`'s host.
+    Compose(chat::Visit, chat::compose::Input),
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
     /// A confirmed placement pass of the dock, whose window the drawing host sits behind.
@@ -241,6 +243,7 @@ impl fmt::Debug for NativeEvent {
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
+            Self::Compose(_, _) => "Compose",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
             Self::TrayMenu(_) => "TrayMenu",
@@ -409,6 +412,10 @@ pub(crate) struct Post {
 #[derive(Debug)]
 pub(crate) enum Next {
     ChatChanged,
+    /// The message box's answer to one of its sends, or words to give back.
+    Compose(chat::compose::Told),
+    /// What the message box shows from the pump changed.
+    Composer(chat::compose::Composer),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),
@@ -757,6 +764,10 @@ impl Shell {
         let next = match event {
             NativeEvent::Chat(visit, input) => {
                 self.chat_input(visit, input);
+                None
+            }
+            NativeEvent::Compose(visit, input) => {
+                self.compose(visit, input);
                 None
             }
             NativeEvent::Erase(press) => {
@@ -1480,6 +1491,7 @@ impl Shell {
         }
         self.connections_heard(&event);
         self.chat_heard(&event);
+        self.compose_heard(&event);
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         let stopped_link = matches!(
@@ -1631,14 +1643,15 @@ impl Shell {
             | LinkEvent::RunState { .. }
             | LinkEvent::ThreadsChanged
             | LinkEvent::TaskAttention { .. }
-            // The rest answer flows this shell never starts: turns, holds, queued audio, requests.
             | LinkEvent::TurnRefused { .. }
+            | LinkEvent::TextReady { .. }
+            // Focus and drawing notices wait for this shell's drawing (N-4).
             | LinkEvent::Focus { .. }
             | LinkEvent::DrawingNotice { .. }
+            // The rest answer flows this shell never starts: holds, queued audio, requests.
             | LinkEvent::NarrationReady(_)
             | LinkEvent::VoiceHold { .. }
             | LinkEvent::HoldScreen { .. }
-            | LinkEvent::TextReady { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }
             | LinkEvent::ModelChoice { .. }

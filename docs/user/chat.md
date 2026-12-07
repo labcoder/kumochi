@@ -57,14 +57,37 @@ the top. End, or **Latest ↓**, returns to the newest message. You can select a
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
 If messages can't load, **Try again** reads them again; it never resends a message.
 
+Once an answer is complete it shows its formatting: headings, lists, links, `inline code`, code
+blocks and tables, which scroll sideways when they're wider than the chat. While it's still
+being written you see its plain text. **Copy code** at a code block's top right copies the code
+and tells you if the clipboard refused it. Only web and email links open, in your browser or
+mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
+Pictures in an answer are never downloaded: you see their description and address instead, and
+pressing one opens that address in your browser, like a link. Line breaks show as they were
+written.
+
 When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
 small line inside the reply, at the point where it happened. While a tool runs, the line says
 what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an
 error". Select it, or press Enter or Space on it, to see the notes Kumo wrote while fixing a
 problem and each call with how it ended. Those notes are never spoken. If an answer stops or
-breaks off while Kumo is working, the line opens by itself so you can see how far it got. Sending
-and stopping from NativeShell aren't available yet.
+breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. If the
 voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
 arrives.
+
+Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
+While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
+go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
+switching tabs, opening it as a window or losing the connection keeps them. If a message can't
+be sent, a line above the box says why and your words stay. While Kumochi isn't connected,
+**Send** is unavailable and the line says so.
+
+While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
+panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
+the question instead and stops nothing.
+
+If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
+stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops
+that task. If the task finishes while you decide, the question goes away and nothing is stopped.

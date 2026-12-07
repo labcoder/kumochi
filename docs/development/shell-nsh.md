@@ -818,6 +818,15 @@ nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates reach every mounted view without moving the foreground.
 
+The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
+system only through `platform::Panels`, on the UI thread: the dock's confirmed geometry and
+whether the dock is mid-turn, the opening's frame, its input shape, whether its field lays out
+inside it, the one foreground claim, the field check, where the foreground went, the hide and
+whether the panel is shown. The Windows half
+(`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
+and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
+placed, so every opening ends `TypingEvent::Refused`.
+
 ### Open as window
 
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
@@ -837,6 +846,12 @@ the dock at rest, and the shortcut, peek or tray open restores the existing wind
 tab. A shortcut restore rechecks the paired session and binding at the native focus boundary.
 Only confirmed native focus grants its tab request; a refusal leaves later manual focus alone.
 An OS restore keeps its current tab and shows its contents even without foreground focus.
+
+The pop-out (`popout.rs`) is shared code. It reaches the system only through `platform::Panels`.
+`popout_hidden` confirms a hide, and `popout_restore` confirms a shortcut restore that is shown and
+in front. On Windows both read the window that `WINDOW_MARKER` binds. Where no backend runs, both
+answer `false`. A hide that's never confirmed takes the close path, and a restore that's never
+confirmed grants no tab.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
 minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
@@ -898,6 +913,107 @@ the list stays within one point of the newest end. Page Up and Page Down request
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps.
 
+#### Answers as rich text
+
+A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
+Markdown, which stays the source. The answer being written stays on the plain `append_text`
+path: the pin's view rebuilds its whole last block every frame, so streaming through it would
+lay out the growing block again on each frame. The live answer turns into rich text in the same
+row once it settles (the handoff keeps the key); live formatting waits on an append path in the
+pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
+gets a shorter leading, so its monospace face can't make its line taller), and a
+`MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
+switch only adds what formatting adds. A row's accessible name is its plain text, without the
+Markdown's marks. Each list cell is drawn from a memo of its own row's inputs, so a publish that
+leaves a row alone doesn't rebuild its text view.
+
+```mermaid
+flowchart LR
+  md[stored Markdown] --> tv[TextView]
+  tv -->|raw HTML| lit[shown as its text]
+  tv -->|picture| hook[render_image: a line of text]
+  tv -->|link or picture press| opener{Kumochi's opener}
+  opener -->|https, http, mailto| core[core openUrl grant: same three schemes]
+  opener -->|anything else| note[note: only web and email links]
+  tv -->|Copy code| clip[set_clipboard] --> result[Copied / Couldn't copy]
+```
+
+Untrusted Markdown makes no request of its own: HTML and math are off, the image hook returns
+before the pin creates or sizes an image, and links only report (`TextViewLinks::Report`). The
+opener refuses a file, a relative path, a share, a protocol-relative address and every other
+scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
+`LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
+An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
+what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
+Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
+A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
+shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
+the Windows backend announces a changed text, not a new one. Links inside text are spans, which
+this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
+follow-up); pictures and Copy code are their own elements.
+
+### The message box
+
+The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
+growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
+turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
+both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
+never clears itself.
+
+```mermaid
+sequenceDiagram
+    participant Box as Message box (UI)
+    participant Pump as Shell pump
+    participant Core as shell-core typing
+    Box->>Pump: Compose(visit, Send(words))
+    Pump->>Core: decide(runs, admit(link, pair), words)
+    alt Now
+        Pump->>Core: submit
+        Pump-->>Box: Answered { sent, Sent }
+    else Ask (a task works)
+        Pump-->>Box: Composer { asking }
+        Box->>Pump: Replace(words) or NotNow
+    else Refused
+        Pump-->>Box: Answered { sent, Refused(text) }
+    else Wait
+        Note over Pump: held until TextReady on that pair
+    end
+    Note over Box: settle clears only if the box still holds exactly sent
+```
+
+- **One decision.** `presence::typing::decide` reads the pair's admission, the draft and the runs
+  and answers `Now`, `Ask`, `Wait`, `Refused` or `Ignore`. A task's box (N-4.3) asks the same
+  function. `Ask` carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
+- **The question closes by itself.** After every pump event `compose_settle` drops it unless its
+  visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
+  run of the task or a dropped pair closes it with nothing stopped. Leaving the Chat tab, closing
+  the panel or popping out ends the visit, so it closes then too. Not now takes the focus as it
+  opens; the field takes it back as it closes.
+- **Custody.** The pump answers each send with the words it was sent with.
+  `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
+  refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
+  keeping comes back through `typing::restore`, into an empty box only. An Enter before the pair
+  opens to turns (`Wait`) is held; at `TextReady` the pump hands its words back (`Told::Ready`) and
+  the box sends them only if it still holds exactly them, so an edit meanwhile cancels it.
+- **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
+  can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
+- **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
+  input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
+  the pump in one order: an open question closes as Not now does, stopping nothing; else a working
+  run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
+  dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order, since the
+  root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
+  Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
+- **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
+  visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
+
+shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
+which needs the chat's committed choice; + has nothing to offer before "Include my screen"
+(N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
+have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
@@ -953,7 +1069,7 @@ from the peek (from the pill on a direct open), while Kumo moves to the header. 
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
 The field installs the shape of the placement the dock confirms when that step runs, and takes the
-foreground only while that placement is still current. One owner per opening (`typing/fit.rs`)
+foreground only while that placement is still current. One owner per opening (`panel/fit.rs`)
 keeps the newest confirmed placement, the one whose region is installed, and the single shaping
 step allowed out. A placement confirmed before the frame answer is where the panel opens; a step
 that finds a newer placement shapes again instead of refusing; the opening is activated at most
@@ -1395,6 +1511,14 @@ a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. 
 upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
+
+The Windows backend's patch keeps the process's multithreaded apartment alive
+(`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
+such as the spell checker for the whole process; without that hold, when the last apartment
+ends COM unloads their DLLs while msftedit still uses them. The backend's three SVG image
+tests run only with the `svg` feature, which Kumochi's build leaves off. CI doesn't run the
+vendored tests: `cargo test -p nsh-platform-windows --lib` does, with NativeShell's
+`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a

@@ -193,16 +193,16 @@ is the host clock that `AudioTimeStamp.mHostTime` uses, read two ticks on,
 because a cycle at the adjacent tick is ambiguous across threads. A kept
 cycle's sample time must be whole, finite, below 2^53 and moving forward. A
 fractional, repeated or backward position fails the hold, and a forward gap
-counts as missing frames. Nothing calls these yet: Mac capture adopts them in
-its own change.
+counts as missing frames. Only the dormant capture worker below calls these
+yet.
 
 ## macOS capture ring
 
 On macOS, CoreAudio hands each input cycle to an IO block on its real-time thread.
 `platform::macos::ring` is where that block copies it: slots preallocated from the
 pinned configuration (140 ms of cycles, at most 256 slots and 256 KiB), filled in
-place by the shared `copy_batch` and drained in place, in order, by the one capture
-worker, which zeroizes each slot as it frees it. A fill or read that unwinds still
+place by the shared `copy_batch` and drained in order by the one capture worker,
+which zeroizes each slot as it frees it. A fill or read that unwinds still
 scrubs and frees its slot. The block never allocates, locks or waits.
 
 ```mermaid
@@ -211,7 +211,7 @@ stateDiagram-v2
     WRITING --> FULL: whole cycle copied while collecting
     WRITING --> FREE: revoked mid-copy, zeroized by the block
     FULL --> READING: capture worker
-    READING --> FREE: packetized, then zeroized
+    READING --> FREE: staged or wiped, then zeroized
 ```
 
 One atomic producer claim (open, in a cycle, closed) admits a single IO cycle at a
@@ -230,8 +230,50 @@ while collecting is it copied, under both of the batch copy's authorization
 checks, and only then does a full ring set a sticky `Overflow` fault. A filled
 slot has already passed admission: normal key-up bars new copies, but does not
 by itself discard slots committed before it. The block is reachable only as a
-raw pointer for the device's IO-proc registration, which
-the HAL capture change adds; until then nothing registers it.
+raw pointer for the device's IO-proc registration.
+
+`platform::macos::microphone::source` owns one hold's device behind a narrow
+`Hal` seam over the Core Audio calls it makes, so every failure path runs
+against a scripted fake.
+
+- **Open.** It reads the permission first, and anything but granted refuses
+  before any Core Audio call. It then pins the system default input: alive,
+  not hogged by another process, exactly one active input stream in the
+  accepted format, and a fixed cycle. Loss or hog is `Unavailable`; any other
+  shape is `Format`. It checks the generation before registering the block,
+  then limits the registration to that one input stream. A failure after
+  registering tears it down before returning.
+- **Check.** It runs between drains and again after stop. It requires the
+  permission still granted, the same stream, format and cycle, and no fault
+  from the block.
+- **Teardown.** It stops a started registration and destroys it, each at most
+  once, and a failed stop still destroys. Collection closes the ring and drains
+  it before stopping, so what is still published at stop is wiped. Either call
+  failing, or a cycle that never lets go of the ring within 2 s, ends the hold
+  `Unconfirmed` for good: nothing touches the registration again, and the gate
+  stays unavailable.
+
+`platform::macos::microphone::collect` runs one hold through the shared stream
+sequence. It starts IO and reports Running only once a valid cycle has arrived,
+so Running means input flows. The generation's start deadline bounds that wait.
+Accepting Running takes the acceptance edge from the host clock, as Windows
+takes its QPC edge. Once Running is sent the worker drains every 20 ms poll and
+checks the device. Input that stops advancing for two cycles plus 100 ms is
+`Unavailable`. At key-up it closes the ring and drains it once more, so every
+cycle committed before key-up is kept. The shared sequence then stops the
+source and checks it again, so a permission revoked before the receipt still
+discards the whole hold.
+
+Nothing builds a `Source` outside tests yet: `MicOwner::start_reserved` still
+refuses on macOS.
+
+The capture worker drains the ring in order. Each published cycle must carry a
+host time and a whole, forward sample time, or the hold fails and later cycles
+stay for teardown's scrub. A kept cycle passes the shared acceptance edge, is
+staged in one cycle's scratch, converted and packetized frame by frame, and the
+scratch is zeroized after every cycle, failures included. Key-up keeps what the
+block already committed: the worker's cutoff survives release, while a cancel,
+session loss or deadline wipes those cycles unread. Nothing runs the worker yet.
 
 ## Evidence
 

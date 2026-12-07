@@ -1,0 +1,476 @@
+//! The message box's wiring through the pump: what each ask sends, what the box is told, and when
+//! the question closes. The send decision and draft custody are shell-core's tests.
+
+use async_channel::Receiver;
+use kumochi_protocol::message::{
+    ControlToBrain, DataToBrain, DockPosition, Phase, RunId, RunOrigin, ScreenChoice, ThreadId,
+    WorkingTask,
+};
+use kumochi_shell_core::presence::typing::Submission;
+use kumochi_shell_core::strings::Text;
+
+use super::*;
+use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told};
+use crate::platform::shell::chat::{self, Host, Visit};
+
+struct Opened {
+    shell: Shell,
+    sent: Receiver<DataToBrain>,
+    controls: Receiver<ControlToBrain>,
+    visit: Visit,
+}
+
+/// A placed shell on pair 1 with Kumo's chat (thread 1) open on panel opening 1's Chat tab.
+fn chat_open() -> Opened {
+    let (mut link, sent) = LinkHandle::recording();
+    let controls = link.record_controls();
+    let (mut shell, _) = placed(link, Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let visit = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let mut opened = Opened {
+        shell,
+        sent,
+        controls,
+        visit,
+    };
+    opened.step();
+    drop(opened.turns());
+    drop(controls_of(&opened.controls));
+    opened
+}
+
+fn controls_of(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
+    std::iter::from_fn(|| heard.try_recv().ok()).collect()
+}
+
+fn run_state(thread: u64, run: u64, phase: Phase) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(thread),
+        phase,
+        error: None,
+        origin: None,
+    }
+}
+
+const TASK: WorkingTask = WorkingTask {
+    thread: ThreadId(8),
+    run: RunId(2),
+};
+
+impl Opened {
+    fn ask(&mut self, input: Input) {
+        let next = self.shell.native(
+            NativeEvent::Compose(self.visit.clone(), input),
+            Instant::now(),
+        );
+        assert!(next.is_none());
+    }
+
+    /// Settles the pump as its loop does: the box's projection when it changed, and what it was told.
+    fn step(&mut self) -> (Option<Composer>, Vec<Told>) {
+        self.shell.chat_settle(Instant::now());
+        let mut composer = None;
+        let mut told = Vec::new();
+        for owed in self.shell.owed.drain(..) {
+            match owed {
+                Owed::Next(Next::Composer(shown)) => composer = Some(shown),
+                Owed::Next(Next::Compose(answer)) => told.push(answer),
+                _ => {}
+            }
+        }
+        (composer, told)
+    }
+
+    /// The typed turns sent so far; page reads are left out.
+    fn turns(&self) -> Vec<DataToBrain> {
+        std::iter::from_fn(|| self.sent.try_recv().ok())
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                )
+            })
+            .collect()
+    }
+
+    /// Task 8's run 2 works, then a send of `words` asks.
+    fn asked(&mut self, words: &str) {
+        let _ = self
+            .shell
+            .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+        self.ask(Input::Send(words.into()));
+        let (composer, told) = self.step();
+        assert_eq!(
+            composer.and_then(|c| c.asking).map(|a| a.task),
+            Some(None),
+            "the question is up, unnamed while no page names the run"
+        );
+        assert!(told.is_empty());
+        assert_eq!(self.turns(), []);
+    }
+}
+
+fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
+    told.iter()
+        .filter_map(|told| match told {
+            Told::Answered { sent, submission } => Some((sent.as_str(), *submission)),
+            Told::Restore(_) | Told::Ready(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_open_chat_shows_an_online_box_with_nothing_working() {
+    let (mut link, _sent) = LinkHandle::recording();
+    let _controls = link.record_controls();
+    let (mut shell, _) = placed(link, Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.chat_settle(Instant::now());
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Composer(_)))),
+        "no box is shown before a visit"
+    );
+    let _ = shell.native(
+        NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.chat_settle(Instant::now());
+    let shown = shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::Composer(shown)) => Some(shown),
+        _ => None,
+    });
+    assert_eq!(
+        shown,
+        Some(Composer {
+            online: true,
+            working: false,
+            stops: false,
+            asking: None,
+        })
+    );
+}
+
+#[test]
+fn an_accepted_send_goes_once_and_tells_the_box_which_words_went() {
+    let mut chat = chat_open();
+    chat.ask(Input::Send("hello, café ✓".into()));
+    let (_, told) = chat.step();
+    assert_eq!(answers(&told), [("hello, café ✓", Submission::Sent)]);
+    assert_eq!(
+        chat.turns(),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(1)),
+            text: "hello, café ✓".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_refused_send_keeps_the_words_and_carries_the_core_refusal() {
+    let mut chat = chat_open();
+    let long = "x".repeat(kumochi_protocol::frame::Pipe::Data.max_payload());
+    chat.ask(Input::Send(long.clone()));
+    let (_, told) = chat.step();
+    assert_eq!(
+        answers(&told),
+        [(long.as_str(), Submission::Refused(Text::TurnTooLong))]
+    );
+    chat.ask(Input::Send(" \n ".into()));
+    assert!(chat.step().1.is_empty(), "a blank send changes nothing");
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn offline_the_box_stays_and_a_send_goes_nowhere() {
+    let mut chat = chat_open();
+    let _ = chat.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let (composer, _) = chat.step();
+    assert_eq!(composer.map(|c| c.online), Some(false));
+    chat.ask(Input::Send("kept".into()));
+    let (_, told) = chat.step();
+    assert_eq!(
+        answers(&told),
+        [("kept", Submission::Refused(Text::TurnOffline))]
+    );
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn not_now_closes_the_question_and_stops_nothing() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    chat.ask(Input::Send("again".into()));
+    assert!(
+        chat.step().1.is_empty(),
+        "a send while the question is up waits for it"
+    );
+    chat.ask(Input::NotNow);
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert!(told.is_empty());
+    assert_eq!(chat.turns(), []);
+    assert_eq!(controls_of(&chat.controls), []);
+    chat.ask(Input::Replace("my words".into()));
+    assert_eq!(chat.turns(), [], "an answer after Not now is spent");
+}
+
+#[test]
+fn the_question_closes_with_nothing_stopped_when_the_task_ends_first() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Done));
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert!(told.is_empty());
+    chat.ask(Input::Replace("my words".into()));
+    assert!(chat.step().1.is_empty());
+    assert_eq!(chat.turns(), []);
+    assert_eq!(controls_of(&chat.controls), []);
+}
+
+#[test]
+fn leaving_the_chat_tab_closes_the_question() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    let _ = chat.shell.native(
+        NativeEvent::Chat(chat.visit.clone(), chat::Input::Leave),
+        Instant::now(),
+    );
+    chat.step();
+    let back = Visit::new(Host::Panel(1));
+    let _ = chat.shell.native(
+        NativeEvent::Chat(back.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let (composer, _) = chat.step();
+    assert_eq!(composer.and_then(|c| c.asking), None);
+    chat.visit = back;
+    chat.ask(Input::Replace("my words".into()));
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn send_and_stop_it_sends_the_words_and_names_only_the_task_asked_about() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    chat.ask(Input::Replace("my words".into()));
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert_eq!(answers(&told), [("my words", Submission::Sent)]);
+    assert_eq!(
+        chat.turns(),
+        [DataToBrain::ReplaceTask {
+            turn: 1,
+            target: Some(ThreadId(1)),
+            working: TASK,
+            text: "my words".into(),
+        }]
+    );
+}
+
+#[test]
+fn an_answer_with_edited_words_sends_nothing_and_keeps_them() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    chat.ask(Input::Replace("my words, edited".into()));
+    let (_, told) = chat.step();
+    assert_eq!(
+        answers(&told),
+        [("my words, edited", Submission::Refused(Text::TurnBusy))]
+    );
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn a_replacement_the_brain_refuses_gives_its_words_back() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    chat.ask(Input::Replace("my words".into()));
+    chat.step();
+    let _ = chat.shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(1)),
+    });
+    let (_, told) = chat.step();
+    let [Told::Restore(words)] = told.as_slice() else {
+        panic!("the words come back once");
+    };
+    assert_eq!(words.as_str(), "my words");
+}
+
+#[test]
+fn stop_stops_the_moving_run_and_the_box_shows_it_working_until_then() {
+    let mut chat = chat_open();
+    chat.ask(Input::Stop);
+    assert_eq!(controls_of(&chat.controls), [], "nothing works yet");
+    let _ = chat.shell.apply(run_state(1, 5, Phase::Answering));
+    let (composer, _) = chat.step();
+    assert_eq!(composer.map(|c| c.working), Some(true));
+    chat.ask(Input::Stop);
+    assert!(matches!(
+        controls_of(&chat.controls).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.working), Some(false));
+    assert!(told.is_empty(), "the box keeps what was written");
+}
+
+#[test]
+fn a_stale_visit_asks_nothing() {
+    let mut chat = chat_open();
+    chat.visit = Visit::new(Host::Panel(1));
+    chat.ask(Input::Send("hello".into()));
+    assert!(chat.step().1.is_empty());
+    assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn esc_closes_the_question_first_and_stops_only_on_the_next_press() {
+    let mut chat = chat_open();
+    chat.asked("my words");
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        controls_of(&chat.controls),
+        [],
+        "the question's task keeps working"
+    );
+    let (composer, told) = chat.step();
+    assert_eq!(composer.map(|c| c.asking), Some(None));
+    assert!(told.is_empty(), "the words stay");
+    chat.ask(Input::Replace("my words".into()));
+    assert_eq!(chat.turns(), [], "the closed question can't be answered");
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert!(matches!(
+        controls_of(&chat.controls).as_slice(),
+        [ControlToBrain::Stop { run: RunId(2), .. }]
+    ));
+}
+
+#[test]
+fn another_tasks_run_keeps_send_so_a_send_can_ask() {
+    let mut chat = chat_open();
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    let (composer, _) = chat.step();
+    assert_eq!(
+        composer,
+        Some(Composer {
+            online: true,
+            working: false,
+            stops: true,
+            asking: None,
+        }),
+        "the box still shows Send, and Esc would stop the task"
+    );
+}
+
+#[test]
+fn esc_before_a_sent_turns_run_starts_stops_that_run_when_it_arrives() {
+    let mut chat = chat_open();
+    chat.ask(Input::Send("hello".into()));
+    let (composer, told) = chat.step();
+    assert_eq!(answers(&told), [("hello", Submission::Sent)]);
+    assert_eq!(composer.map(|c| c.working), Some(true));
+    assert_eq!(chat.turns().len(), 1);
+    assert_eq!(
+        typed(&mut chat.shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new()
+    );
+    assert_eq!(controls_of(&chat.controls), [], "no run to stop yet");
+    let _ = chat.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    chat.step();
+    assert!(matches!(
+        controls_of(&chat.controls).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+}
+
+#[test]
+fn what_the_box_is_told_never_prints_its_words() {
+    const MARK: &str = "sentinel-7f3a";
+    let carried = [
+        Next::Compose(Told::Answered {
+            sent: MARK.into(),
+            submission: Submission::Sent,
+        }),
+        Next::Compose(Told::Restore(MARK.into())),
+        Next::Compose(Told::Ready(MARK.into())),
+        Next::Composer(Composer {
+            online: true,
+            working: false,
+            stops: false,
+            asking: Some(Asking {
+                task: Some(MARK.into()),
+            }),
+        }),
+    ];
+    for next in carried {
+        let shown = format!("{next:?}");
+        assert!(!shown.contains(MARK), "{shown}");
+        assert!(
+            !shown
+                .as_bytes()
+                .windows(MARK.len())
+                .any(|w| w == MARK.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn a_held_send_comes_back_to_the_box_when_its_pair_opens_and_sends_nothing_itself() {
+    let mut chat = chat_open();
+    let visit = chat.visit.clone();
+    chat.shell.hold_send(visit.clone(), 1, "hello");
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 2 });
+    assert!(
+        chat.step().1.is_empty(),
+        "another pair's TextReady gives nothing back"
+    );
+    chat.shell.hold_send(visit, 1, "hello");
+    let _ = chat.shell.apply(LinkEvent::TextReady { generation: 1 });
+    let (_, told) = chat.step();
+    let [Told::Ready(words)] = told.as_slice() else {
+        panic!("the held words come back once: {told:?}");
+    };
+    assert_eq!(words, "hello");
+    assert_eq!(
+        chat.turns(),
+        [],
+        "only the box sends them, if it still holds them"
+    );
+}

@@ -150,10 +150,27 @@ texts! {
     WorkDone => "work-done",
     WorkError => "work-error",
     WorkCallStopped => "work-call-stopped",
+    ChatCopyCode => "chat-copy-code",
+    ChatCopied => "chat-copied",
+    ChatCopyFailed => "chat-copy-failed",
+    ChatOpenLink => "chat-open-link",
+    ChatCopyLink => "chat-copy-link",
+    ChatLinkRefused => "chat-link-refused",
+    ChatOpenFailed => "chat-open-failed",
+    ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
+    MessageSend => "message-send",
+    MessageSendOffline => "message-send-offline",
+    MessageStop => "message-stop",
+    MessageOffline => "message-offline",
+    MessageHint => "message-hint",
+    TaskReplaceAsk => "task-replace-ask",
+    TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
+    TaskReplaceNotNow => "task-replace-not-now",
+    TaskReplaceConfirm => "task-replace-confirm",
 
     // Tasks
     Threads => "threads-title",
@@ -876,6 +893,16 @@ impl Strings {
         self.format("chat-message", Some(&args))
     }
 
+    /// A picture in an answer, drawn as its description instead of being loaded.
+    pub fn picture(&self, description: &str) -> String {
+        if description.trim().is_empty() {
+            return self.get(Text::ChatPicture);
+        }
+        let mut args = FluentArgs::new();
+        args.set("description", description);
+        self.format("chat-picture-described", Some(&args))
+    }
+
     /// A model row whose name another connection's model shares, with its connection's name.
     pub fn model_on(&self, model: &str, connection: &str) -> String {
         let mut args = FluentArgs::new();
@@ -955,6 +982,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("assistant", assistant);
         self.format(Text::BackToKumo.id(), Some(&args))
+    }
+
+    /// A line that names a task by its title.
+    pub fn with_task(&self, text: Text, task: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("task", task);
+        self.format(text.id(), Some(&args))
     }
 
     /// A screen-hold line that names the model the window goes to, as the picker shows it.

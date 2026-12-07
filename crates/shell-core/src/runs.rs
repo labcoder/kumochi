@@ -608,6 +608,20 @@ impl Runs {
         }))
     }
 
+    /// Whether the question `offer` asks still applies: the same pair, target and working run,
+    /// and its draft would still go as the turn it was offered as. A host closes the question,
+    /// stopping nothing, once this is false.
+    pub fn replacement_stands(&self, offer: &TaskReplacement) -> bool {
+        self.replacement_matches(offer) && self.next_turn(&offer.draft) == Ok(offer.turn)
+    }
+
+    fn replacement_matches(&self, offer: &TaskReplacement) -> bool {
+        offer.connection == self.connection
+            && offer.revision == self.revision
+            && offer.target == self.thread()
+            && Some(offer.working) == self.hold_warning()
+    }
+
     /// Consumes a confirmation even if its draft, target, pair or working run no longer matches.
     ///
     /// # Errors
@@ -619,10 +633,7 @@ impl Runs {
         audio: AudioSession,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        if offer.connection != self.connection
-            || offer.revision != self.revision
-            || offer.target != self.thread()
-            || Some(offer.working) != self.hold_warning()
+        if !self.replacement_matches(&offer)
             || offer.draft.as_str() != draft
             || self.next_turn(draft)? != offer.turn
         {

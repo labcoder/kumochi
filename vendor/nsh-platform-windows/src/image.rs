@@ -1960,8 +1960,10 @@ mod tests {
         assert_eq!(small.cost(), (w * h * 4) as usize);
     }
 
+    #[cfg(feature = "svg")]
     const SVG_LOGO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><rect width="24" height="24" fill="#f00"/><rect x="24" width="24" height="24" fill="#00f" fill-opacity="0.5"/></svg>"##;
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_decodes_at_the_size_shown() {
         let picture = decoded(SVG_LOGO, 192).unwrap();
@@ -1985,6 +1987,7 @@ mod tests {
         assert!(decoded(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 64).is_err());
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_size_is_in_points() {
         let source = ImageSource {
@@ -2003,6 +2006,7 @@ mod tests {
         assert_eq!(natural(odd.natural, None), (10.5, 10.0));
     }
 
+    #[cfg(feature = "svg")]
     #[test]
     fn svg_tints_through_alpha() {
         // `tintColor` is a color matrix over the premultiplied pixels: the

@@ -31,18 +31,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+pub(super) use crate::platform::ADOPTED;
 use crate::platform::shell::NativeEvent;
+use crate::platform::{PANEL_MARKER, WINDOW_MARKER};
 
 /// The marker's component name, which the root mounts.
 pub(super) const MARKER: &str = "shell/marker";
 
-/// The typing panel's marker, which its content mounts.
-pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
-pub(super) const WINDOW_MARKER: &str = "shell/window-marker";
 pub(super) const QUIT_MARKER: &str = "shell/quit-marker";
-
-/// The panel marker's one prop: `true` once its parent is the panel.
-pub(super) const ADOPTED: &str = "adopted";
 
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");

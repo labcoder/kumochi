@@ -12,6 +12,11 @@ use objc2_core_audio_types::{
 use crate::platform::microphone::{Format, MicError, Sample};
 
 mod block;
+mod collect;
+mod drain;
+#[cfg(test)]
+mod fake;
+mod source;
 
 /// The longest IO cycle admitted, so a stalled device is noticed within a few drain polls.
 const MAX_CYCLE: Duration = Duration::from_millis(100);

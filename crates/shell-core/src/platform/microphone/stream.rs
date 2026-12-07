@@ -85,6 +85,7 @@ pub(in crate::platform) fn run<S: Stream>(
 ) -> Result<Finalization, MicError> {
     let mut source = match opened {
         Ok(source) => source,
+        Err(MicError::Unconfirmed) => return Err(MicError::Unconfirmed),
         Err(error) => {
             return Ok(match (error, token.mode(session, Instant::now())) {
                 (MicError::Cancelled | MicError::Stale, Ok(Mode::Release)) => {
