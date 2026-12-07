@@ -1282,6 +1282,25 @@ mod tests {
                 Some("https://example.com/icon".to_owned())
             ]
         );
+        // A view inside the text follows its links, and going back from it
+        // reaches a link of that text.
+        let title = find(&all, 4);
+        let pic = view(24, ViewKind::Image, labelled("pic"));
+        pic.insert_before(&title, None);
+        let link = |node| uia::Kid::Link(title.clone(), node);
+        let kids = uia::kids(&title, false);
+        assert_eq!(
+            kids,
+            [link(40), link(41), link(43), uia::Kid::View(pic.clone())]
+        );
+        assert_eq!(
+            uia::sibling(
+                &kids,
+                &uia::Kid::View(pic),
+                windows::Win32::UI::Accessibility::NavigateDirection_PreviousSibling,
+            ),
+            Some(link(43))
+        );
         linked(10, &links);
         assert_eq!(link_elements(&find(&all, 10)), []);
     }

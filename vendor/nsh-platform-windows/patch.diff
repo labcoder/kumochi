@@ -50,7 +50,7 @@ index ea8bd2a..db5c9df 100644
  features = ["agent"]
  optional = true
 diff --git a/src/access.rs b/src/access.rs
-index 86d04d4..3c4a3ca 100644
+index 86d04d4..5a27123 100644
 --- a/src/access.rs
 +++ b/src/access.rs
 @@ -53,7 +53,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -172,7 +172,7 @@ index 86d04d4..3c4a3ca 100644
  /// The element with the accessibility focus.
  pub(crate) fn focused(surface: &Surface) -> Option<NshView> {
      if let Some(field) = crate::text_input::focused(surface) {
-@@ -1176,6 +1229,63 @@ mod tests {
+@@ -1176,6 +1229,82 @@ mod tests {
          assert_eq!(exposed(&lone), Err(()));
      }
  
@@ -229,6 +229,25 @@ index 86d04d4..3c4a3ca 100644
 +                Some("https://example.com/icon".to_owned())
 +            ]
 +        );
++        // A view inside the text follows its links, and going back from it
++        // reaches a link of that text.
++        let title = find(&all, 4);
++        let pic = view(24, ViewKind::Image, labelled("pic"));
++        pic.insert_before(&title, None);
++        let link = |node| uia::Kid::Link(title.clone(), node);
++        let kids = uia::kids(&title, false);
++        assert_eq!(
++            kids,
++            [link(40), link(41), link(43), uia::Kid::View(pic.clone())]
++        );
++        assert_eq!(
++            uia::sibling(
++                &kids,
++                &uia::Kid::View(pic),
++                windows::Win32::UI::Accessibility::NavigateDirection_PreviousSibling,
++            ),
++            Some(link(43))
++        );
 +        linked(10, &links);
 +        assert_eq!(link_elements(&find(&all, 10)), []);
 +    }
@@ -237,7 +256,7 @@ index 86d04d4..3c4a3ca 100644
      /// as a browser does, and showing it again brings them back.
      #[test]
 diff --git a/src/access/uia.rs b/src/access/uia.rs
-index 285629d..fad1b48 100644
+index 285629d..676fdea 100644
 --- a/src/access/uia.rs
 +++ b/src/access/uia.rs
 @@ -16,9 +16,12 @@
@@ -297,7 +316,37 @@ index 285629d..fad1b48 100644
  // --- Geometry --------------------------------------------------------------
  
  /// Where `child` goes in `parent`'s coordinates.
-@@ -490,6 +528,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
+@@ -233,6 +271,13 @@ fn intersect(a: Area, b: Area) -> Area {
+ /// The view's bounds in root points, and whether any of it shows (inside
+ /// the window and the views that clip it).
+ fn placement(view: &NshView) -> Option<(Area, bool)> {
++    let (bounds, clip, opacity) = clipped(view)?;
++    Some((bounds, shows(bounds, clip, opacity)))
++}
++
++/// The view's bounds in root points, the window's area its ancestors' clips
++/// leave and its opacity.
++fn clipped(view: &NshView) -> Option<(Area, Area, f32)> {
+     let mut chain = vec![view.clone()];
+     while let Some(p) = chain.last().and_then(NshView::parent_view) {
+         chain.push(p);
+@@ -255,8 +300,13 @@ fn placement(view: &NshView) -> Option<(Area, bool)> {
+     }
+     let s = view.try_state()?;
+     let bounds = m.bounds(0.0, 0.0, s.frame.size.width.0, s.frame.size.height.0)?;
+-    let shown = intersect(bounds, clip);
+-    Some((bounds, shown.2 > 0.0 && shown.3 > 0.0 && s.opacity() > 0.0))
++    Some((bounds, clip, s.opacity()))
++}
++
++/// Whether `area` (root points) shows through `clip` at `opacity`.
++fn shows(area: Area, clip: Area, opacity: f32) -> bool {
++    let shown = intersect(area, clip);
++    shown.2 > 0.0 && shown.3 > 0.0 && opacity > 0.0
+ }
+ 
+ /// The client area's origin on the screen (pixels).
+@@ -490,6 +540,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str,
      };
  }
  
@@ -316,7 +365,7 @@ index 285629d..fad1b48 100644
  /// The focus moved to `view`.
  pub(super) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
      let p = simple(surface.key(), Some(view));
-@@ -629,6 +679,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+@@ -629,6 +691,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
          let (px, py) = (p.x as f32 / scale, p.y as f32 / scale);
          let found =
              hit(&root, &Mat4::new(), px, py).and_then(|v| super::exposed(&v).ok().flatten());
@@ -328,7 +377,7 @@ index 285629d..fad1b48 100644
          Ok(match found {
              Some(v) => element(self.key, &v),
              None => self.this(),
-@@ -638,6 +693,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
+@@ -638,6 +705,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
      fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
          let (surface, _, _) = self.window()?;
          // Each window keeps its own keyboard focus; a field's is shared.
@@ -340,7 +389,7 @@ index 285629d..fad1b48 100644
          let focused =
              crate::keyboard::focused_in(&surface, self.window).or_else(|| super::focused(&surface));
          match focused.filter(|v| window_of(&surface, v) == self.window) {
-@@ -829,9 +889,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
+@@ -829,9 +901,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                  control.focusable() || view.state().events.contains(nsh_core::EventKind::Press),
              ),
              UIA_HasKeyboardFocusPropertyId => {
@@ -357,7 +406,7 @@ index 285629d..fad1b48 100644
              }
              UIA_IsOffscreenPropertyId => {
                  Var::bool(!placement(view).is_some_and(|(_, shown)| shown))
-@@ -903,67 +968,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
+@@ -903,67 +980,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
                      .into(),
                  });
              }
@@ -388,7 +437,7 @@ index 285629d..fad1b48 100644
          };
          match found {
 -            Some(v) => Ok(element(self.key, &v)),
-+            Some(k) => Ok(kid(self.key, view, k)),
++            Some(k) => Ok(kid(self.key, k)),
              None => none(),
          }
      }
@@ -435,7 +484,7 @@ index 285629d..fad1b48 100644
          })
      }
  
-@@ -1292,6 +1325,235 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
+@@ -1292,6 +1337,240 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
      }
  }
  
@@ -444,13 +493,14 @@ index 285629d..fad1b48 100644
 +/// A child of an element: a link of its text ([`super::link_elements`]),
 +/// which come first, or an element inside it.
 +#[derive(Debug, Clone, PartialEq)]
-+enum Kid {
-+    Link(NodeId),
++pub(super) enum Kid {
++    /// A link of the text view's text, by its span's node.
++    Link(NshView, NodeId),
 +    View(NshView),
 +}
 +
 +/// The children of the element `view` is (`root`: the window's root).
-+fn kids(view: &NshView, root: bool) -> Vec<Kid> {
++pub(super) fn kids(view: &NshView, root: bool) -> Vec<Kid> {
 +    let links = if root {
 +        Vec::new()
 +    } else {
@@ -458,7 +508,7 @@ index 285629d..fad1b48 100644
 +    };
 +    links
 +        .into_iter()
-+        .map(|link| Kid::Link(link.node))
++        .map(|link| Kid::Link(view.clone(), link.node))
 +        .chain(
 +            super::element_children(view, root)
 +                .into_iter()
@@ -468,7 +518,7 @@ index 285629d..fad1b48 100644
 +}
 +
 +/// The child before or after `me` in `siblings`.
-+fn sibling(siblings: &[Kid], me: &Kid, direction: NavigateDirection) -> Option<Kid> {
++pub(super) fn sibling(siblings: &[Kid], me: &Kid, direction: NavigateDirection) -> Option<Kid> {
 +    let i = siblings.iter().position(|k| k == me)?;
 +    if direction == NavigateDirection_NextSibling {
 +        siblings.get(i + 1).cloned()
@@ -477,11 +527,10 @@ index 285629d..fad1b48 100644
 +    }
 +}
 +
-+/// The provider of `k`, a child of the element `parent` is (a link is one
-+/// of `parent`'s text).
-+fn kid(key: u64, parent: &NshView, k: Kid) -> IRawElementProviderFragment {
++/// The provider of `k`.
++fn kid(key: u64, k: Kid) -> IRawElementProviderFragment {
 +    match k {
-+        Kid::Link(node) => Link::of(key, parent, node),
++        Kid::Link(text, node) => Link::of(key, &text, node),
 +        Kid::View(view) => element(key, &view),
 +    }
 +}
@@ -579,9 +628,11 @@ index 285629d..fad1b48 100644
 +                crate::keyboard::focused_link(&t.surface, window)
 +                    .is_some_and(|(view, l)| view == t.view && l.node == self.node),
 +            ),
-+            UIA_IsOffscreenPropertyId => {
-+                Var::bool(!placement(&t.view).is_some_and(|(_, shown)| shown))
-+            }
++            UIA_IsOffscreenPropertyId => Var::bool(
++                !(clipped(&t.view).zip(link_area(&t.view, &link))).is_some_and(
++                    |((bounds, clip, opacity), area)| shows(area, intersect(bounds, clip), opacity),
++                ),
++            ),
 +            UIA_FrameworkIdPropertyId | UIA_ProviderDescriptionPropertyId => Var::str("nsh"),
 +            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => Var::bool(true),
 +            _ => Var::empty(),
@@ -594,18 +645,30 @@ index 285629d..fad1b48 100644
 +    }
 +}
 +
++/// The box around `link`'s characters in text view `view`, in root points.
++fn link_area(view: &NshView, link: &TextLink) -> Option<Area> {
++    let a = {
++        let s = view.try_state()?;
++        crate::text::range_bounds(&s, link.start, link.end)?
++    };
++    view.to_root()?
++        .bounds(a.origin.x.0, a.origin.y.0, a.size.width.0, a.size.height.0)
++}
++
 +impl IRawElementProviderFragment_Impl for Link_Impl {
 +    fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
 +        let (t, _, _) = self.target()?;
 +        let found = match direction {
 +            NavigateDirection_Parent => return Ok(element(self.key, &t.view)),
-+            NavigateDirection_NextSibling | NavigateDirection_PreviousSibling => {
-+                sibling(&kids(&t.view, false), &Kid::Link(self.node), direction)
-+            }
++            NavigateDirection_NextSibling | NavigateDirection_PreviousSibling => sibling(
++                &kids(&t.view, false),
++                &Kid::Link(t.view.clone(), self.node),
++                direction,
++            ),
 +            _ => None,
 +        };
 +        match found {
-+            Some(k) => Ok(kid(self.key, &t.view, k)),
++            Some(k) => Ok(kid(self.key, k)),
 +            None => none(),
 +        }
 +    }
@@ -616,16 +679,7 @@ index 285629d..fad1b48 100644
 +
 +    fn BoundingRectangle(&self) -> Result<UiaRect> {
 +        let (t, _, link) = self.target()?;
-+        let area = {
-+            let s = t.view.state();
-+            crate::text::range_bounds(&s, link.start, link.end)
-+        };
-+        let area = area.and_then(|a| {
-+            t.view
-+                .to_root()?
-+                .bounds(a.origin.x.0, a.origin.y.0, a.size.width.0, a.size.height.0)
-+        });
-+        Ok(area.map_or_else(UiaRect::default, |area| on_screen(&t, area)))
++        Ok(link_area(&t.view, &link).map_or_else(UiaRect::default, |area| on_screen(&t, area)))
 +    }
 +
 +    fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
