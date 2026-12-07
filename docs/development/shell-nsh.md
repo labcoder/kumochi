@@ -857,9 +857,8 @@ when it rewraps.
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling
-inside), then a 28-point row with Send, or Stop while this chat's own turn works (another task's run
-leaves Send, which asks first). The draft is the root's, shared by
+growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
+turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself.
 
