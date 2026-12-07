@@ -83,9 +83,9 @@ visible bounds and does not cross this boundary.
 Shell Core's `presence/desktop.rs` holds the geometry a Mac presence will place with. Its Mac
 reader, `platform/macos/desktop.rs`, lists the active displays from Quartz and reads the first
 `NSScreen`'s `visibleFrame` on the main thread; nothing calls it yet. Quartz is live while
-AppKit's screens change only when its run loop delivers the screen-parameters notification, so
-the dock re-reads on that notification. The mapping takes Quartz displays (top-left global points, each mode's pixel size and
-whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
+AppKit's screens change only when its run loop delivers the screen-parameters notification, so a
+placer has to read again on that notification; nothing does yet. The mapping takes Quartz
+displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
 same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
 or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
 arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
