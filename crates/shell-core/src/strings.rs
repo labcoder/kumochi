@@ -504,7 +504,6 @@ texts! {
     EraseFailed => "erase-failed",
     EraseOldHelp => "erase-old-help",
     EraseOldGuide => "erase-old-guide",
-    EraseRestarting => "erase-restarting",
     EraseClose => "erase-close",
     EraseErasing => "erase-erasing",
     EraseOwed => "erase-owed",

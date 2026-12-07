@@ -1295,3 +1295,145 @@ fn an_opening_without_a_frame_is_refused_once() {
     panel.finish(1, TypingEvent::Activated(1), Instant::now());
     assert!(reports.is_empty(), "a refused opening reports nothing more");
 }
+
+/// Settings in the asking shell's last frame, as the brain's `Restarting` ends it.
+struct DeletingSettings;
+
+impl Component for DeletingSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view;
+        use kumochi_shell_core::runs::EraseStatus;
+        let settings = Settings {
+            screen: signal(Screen {
+                status: EraseStatus::Requesting,
+                link: kumochi_shell_core::link::LinkState::Restarting,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::Privacy,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// The fresh shell's window while a retry erases (`true`), or after an attempt left something.
+struct MaintenanceWindow<const ERASING: bool>;
+
+impl<const ERASING: bool> Component for MaintenanceWindow<ERASING> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{Page, Screen};
+        use kumochi_protocol::message::{Category, Remaining};
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance};
+        let mut remaining = Remaining::default();
+        remaining.add(Category::ClaudeSignIn);
+        let settings = Settings {
+            screen: signal(Screen {
+                window: 1,
+                page: Page::Maintenance,
+                status: EraseStatus::Maintenance(if ERASING {
+                    Maintenance::Erasing
+                } else {
+                    Maintenance::Incomplete {
+                        remaining,
+                        retry: Some(2),
+                    }
+                }),
+                link: kumochi_shell_core::link::LinkState::Connected,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, || {}, |_| {})
+    }
+}
+
+#[test]
+fn the_deleting_row_reads_the_same_on_both_sides_of_the_restart() {
+    let texts = |items: &[MountItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let disabled = |items: &[MountItem], label: &str| {
+        let node = labelled(items, label);
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        })
+    };
+    let row = |items: &[MountItem], line: &str| {
+        let texts = texts(items);
+        ["Your data", "Delete everything", line].map(|text| texts.iter().any(|t| t == text))
+    };
+    let (_settings, settings) = mount::<DeletingSettings>();
+    let (_window, window) = mount::<MaintenanceWindow<true>>();
+    for (side, items) in [
+        ("the asking shell", &settings),
+        ("the window during a retry", &window),
+    ] {
+        assert_eq!(row(items, "Deleting…"), [true; 3], "{side}");
+        assert_eq!(
+            disabled(items, "Delete everything, Delete…"),
+            Some(true),
+            "{side}"
+        );
+    }
+    let (_window, incomplete) = mount::<MaintenanceWindow<false>>();
+    assert_eq!(
+        row(&incomplete, "Couldn’t finish deleting this profile."),
+        [true; 3]
+    );
+    let try_again = items_text(&incomplete, "Try again");
+    let button = path_from_root(&incomplete, try_again)
+        .into_iter()
+        .rev()
+        .find_map(|node| {
+            incomplete.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if *id == node && props.accessibility.role == AccessibilityRole::Button =>
+                {
+                    Some(props.accessibility.state.disabled)
+                }
+                _ => None,
+            })
+        });
+    assert_eq!(button, Some(false), "Try again, in Delete…'s place");
+    assert!(
+        !incomplete.iter().any(|item| matches!(
+            item,
+            MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("Delete everything, Delete…")
+        )),
+        "no Delete… beside Try again"
+    );
+}
+
+fn items_text(items: &[MountItem], text: &str) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text: t, .. } if t.text == text => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text {text}"))
+}
