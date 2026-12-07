@@ -518,7 +518,22 @@ fn the_draw_fixture_asks_once_its_pair_admits_turns() {
 }
 
 #[test]
-fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed() {
+fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed_or_stopped() {
+    for (report, why) in [
+        (StageReport::Warmed, "the warm's report asks it"),
+        (
+            StageReport::Stopped {
+                host: None,
+                gone: true,
+            },
+            "a stopped stage has no warm left to wait for",
+        ),
+    ] {
+        asks_the_draw_fixture_after(report, why);
+    }
+}
+
+fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
     let (link, sent) = LinkHandle::recording();
     let (painter, stage) = stage::painter();
     let now = Instant::now();
@@ -541,7 +556,7 @@ fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed() {
         [],
         "turns are admitted, but the device isn't made"
     );
-    shell.stage(stage.report(StageReport::Warmed));
+    shell.stage(stage.report(report));
     assert_eq!(
         typed(&sent),
         [DataToBrain::TextSubmit {
@@ -550,6 +565,6 @@ fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed() {
             thread: Some(ThreadId(1)),
             text: "Draw the timing fixture.".into(),
         }],
-        "the warm's report asks it"
+        "{why}"
     );
 }

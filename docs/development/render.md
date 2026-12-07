@@ -568,15 +568,17 @@ stage thread that reads them is "The stage thread" below.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
   restore or retire receipt; a
-  host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
-  answers each control it takes with exactly one report, one that changes nothing included.
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; and the warm done
+  (`Warmed`), which answers no control. The stage answers each control it takes with exactly
+  one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  twelve at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire, restack
-  and tick, an `Ended`, a `Stopped`, and two kept for the capture cover's receipts.
+  thirteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
+  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture cover's
+  receipts.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -613,8 +615,8 @@ nothing settles.
   them for the renderer's life, past the last host; the warm also starts the thread, so a
   replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
   is a flag the stage reads at the top of each turn, not a control, so it takes no control slot;
-  once the device and the raster are made, the stage reports `Warmed`, once, so an owner can
-  hold work that shouldn't wait on them until then. A device the warm can't make, or one lost
+  once it has made the device and the raster, or left one it couldn't make to the next open, the
+  stage reports `Warmed`, once, so an owner can hold work that shouldn't wait on them until then. A device the warm can't make, or one lost
   later, is left to the next open, which makes a new one or reports why.
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue

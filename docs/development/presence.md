@@ -248,8 +248,8 @@ set or peak memory. `--duration 1..60` shortens a harness smoke check, not an ac
 open; a gate launch is otherwise onboarded.
 The task checks that the same shell, brain and both workers survive the sample and waits for all
 four to exit. Run only in an agreed quiet window; the benchmark sends no input.
-`--baseline <checkout>` builds and samples older Gate source with the same counters; both quit
-through `--quit-after-ms`. `--panel` and `--paint-check` pass a GPUI shell's flags, so they
+`--baseline <checkout>` builds and samples older Gate source with the same counters; the checkout
+must have NativeShell, and both quit through `--quit-after-ms`. `--panel` and `--paint-check` pass a GPUI shell's flags, so they
 take only `--prebuilt` GPUI images.
 `--panel` opens the shell's panel programmatically before settling, so the sample
 includes the panel's steady-state resources rather than only the dock before any panel opens.

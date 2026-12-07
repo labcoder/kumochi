@@ -673,8 +673,8 @@ flowchart LR
   - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
     this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
-  `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed`, so
-  step 0 times first ink in a session already up, through `typing::submit` as a typed send
+  `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed` (or
+  stopped, so a refusal still shows), so step 0 times first ink in a session already up, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
