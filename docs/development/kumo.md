@@ -243,8 +243,10 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 ## Expressions
 
 `Presenter::present` takes what the surface was told (`Told`: the current facts, and what follows a
-completion's hop and when), monotonic time, motion preference and voice level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
+completion's hop or a reply's Done window, and when), monotonic time, motion preference and voice level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
 a request for a paced frame, a single absolute wake deadline, or no wake until the facts change.
+The deadline is the earliest of a blink, a still Done's end and what was told to follow, so a
+change no event marks still lands without a frame loop.
 Renderers can read the body, eyes, light (sRGB), opacity, saturation, mouth and rain directly;
 they don't have to infer a state from a color or sample a rendered image.
 

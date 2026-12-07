@@ -644,8 +644,8 @@ input: the proxy's rows are the card's and the corridor's, as before. The pump t
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
-completion's hop hides the expression; since `Told` carries one change, it shows again only on
-a later event. Before the first `Connected` the root holds
+completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
+at it ([kumo.md](kumo.md#expressions)). Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its

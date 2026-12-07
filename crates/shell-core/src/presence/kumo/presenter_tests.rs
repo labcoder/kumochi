@@ -807,3 +807,43 @@ fn presenting_a_reply_mood_frame_allocates_nothing() {
     });
     assert_eq!((allocations, shown.next_wake), (0, Wake::Frame));
 }
+
+#[test]
+fn what_was_told_to_follow_wakes_a_presenter_with_nothing_else_to_wake_for() {
+    let at = Instant::now();
+    let end = at + DONE;
+    let happy = Told {
+        facts: reply(ReplyMood::Happy),
+        then: Some((end, Facts::READY)),
+    };
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    let shown = presenter.present(happy, at, Motion::Reduced, 0.0);
+    assert_eq!((smile(&shown.pose), shown.next_wake), (1.0, Wake::At(end)));
+    let ended = presenter.present(happy, end, Motion::Reduced, 0.0);
+    assert_eq!((smile(&ended.pose), ended.next_wake), (0.0, Wake::None));
+
+    let quiet = Facts {
+        voice: Voice::Off,
+        ..Facts::READY
+    };
+    let later = at + Duration::from_secs(3);
+    let sad = Told {
+        facts: Facts {
+            reply_expression: Some(ReplyMood::Sad),
+            ..quiet
+        },
+        then: Some((later, quiet)),
+    };
+    let mut presenter = Presenter::new(Mood::Quiet, 1);
+    let mut last = presenter.present(sad, at, Motion::Full, 0.0);
+    for frame in 1..=67_u32 {
+        last = presenter.present(sad, at + FRAME_48 * frame, Motion::Full, 0.0);
+    }
+    assert_eq!((droop(&last.pose), last.next_wake), (1.0, Wake::At(later)));
+    let ended = presenter.present(sad, later, Motion::Full, 0.0);
+    assert_eq!(
+        ended.next_wake,
+        Wake::Frame,
+        "the eyes ease back from the told end"
+    );
+}

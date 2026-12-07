@@ -5,6 +5,9 @@ The peek doesn't take the keyboard. Click the card or the strip between it and t
 line to open the Chat field. Clicking the line itself does nothing; a touch or pen tap
 on the line shows the peek. If the background connection fails, **Retry** on the
 card and the first item in the tray menu retry the same connection.
+While Kumo answers in Chat, its eyes can show the reply's mood: happy, sad or excited.
+The mood fades 1.5 seconds after the reply finishes, and at once if the reply is interrupted,
+a new reply starts or the connection drops.
 On Windows the peek announces its status when it opens, and announces new completions
 and failures while it stays open. It doesn't announce task titles.
 

@@ -1023,9 +1023,9 @@ impl Shell {
         post
     }
 
-    /// Tells the root Kumo's facts when what it holds changes. A completion's hop ends with no
-    /// event, so its facts go with what follows them and when: the view's presenter keeps that
-    /// deadline with the pose's own, and the pump arms nothing for Kumo.
+    /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
+    /// Done window ends with no event, so its facts go with what follows them and when: the view's
+    /// presenter wakes for that deadline, and the pump arms nothing for Kumo.
     fn tell_kumo(&mut self, now: Instant) {
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
         let live = match self.linked {
@@ -1051,15 +1051,11 @@ impl Shell {
         let runs = self.chat.runs();
         // No reply speaker plays here, so no run is `playing`.
         let facts = runs.kumo_reply_expression(view.facts, None, now);
-        let then = match view.hop_ends {
-            // shortcut: a hop hides the reply's expression and Told carries one change, so the
-            // expression shows again only on a later event; give Told a second step if that shows.
-            Some(end) => Some((end, self.attention.project(live, end, wall).facts)),
-            None => runs.reply_expression_ends(&facts).map(|end| {
-                let facts = self.attention.project(live, end, wall).facts;
-                (end, runs.kumo_reply_expression(facts, None, end))
-            }),
-        };
+        // A hop hides the reply's expression, so at most one of the two ends is ahead.
+        let then = view
+            .hop_ends
+            .or_else(|| runs.reply_expression_ends(&facts))
+            .map(|end| (end, self.attention.project(live, end, wall).facts));
         drop(runs);
         let told = Told { facts, then };
         if self.kumo.settled(now) != told {

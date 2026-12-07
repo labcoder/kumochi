@@ -2632,6 +2632,7 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
 
     shell.apply(state(9, Phase::Answering));
     shell.apply(hint(9, ReplyMood::Excited));
+    assert_eq!(shown(&shell), Some(ReplyMood::Excited));
     shell.apply(state(9, Phase::Failed));
     assert_eq!(shown(&shell), None);
 
@@ -2645,4 +2646,7 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         7 * 17,
         "every hint on the pair was credited once"
     );
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(shown(&shell), None, "the old pair's mood doesn't come back");
 }
