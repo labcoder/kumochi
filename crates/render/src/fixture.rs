@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::WindowRef;
+use kumochi_protocol::message::LeaseGeneration;
 
 use crate::{
     Event, HostId, Opened, Outcome, Painter, Renderer, Report, RequestId, Tick,
@@ -22,6 +23,8 @@ pub enum Asked {
         request: RequestId,
         /// The window it opens behind.
         behind: Option<WindowRef>,
+        /// The lease it is kept out of capture under before it shows.
+        lease: Option<LeaseGeneration>,
     },
     /// Place the host behind another window.
     Restack {
@@ -46,8 +49,24 @@ pub enum Asked {
     },
     /// One tick at the next refresh.
     Tick,
-    /// An exclude or restore.
-    Other,
+    /// Keep the host out of capture under a lease.
+    Exclude {
+        /// The host to cover.
+        host: HostId,
+        /// The request its answer quotes.
+        request: RequestId,
+        /// The lease the cover is under.
+        lease: LeaseGeneration,
+    },
+    /// Put back what the host's cover under a lease replaced.
+    Restore {
+        /// The host to uncover.
+        host: HostId,
+        /// The request its answer quotes.
+        request: RequestId,
+        /// The lease the cover was under.
+        lease: LeaseGeneration,
+    },
 }
 
 /// The stage's end of one painter's queues.
@@ -84,6 +103,7 @@ impl Stage {
                 host,
                 request,
                 behind: open.behind,
+                lease: open.lease,
             },
             Control::Restack { host, request, to } => Asked::Restack {
                 host,
@@ -93,7 +113,24 @@ impl Stage {
             Control::Retire { request, host } => Asked::Retire { host, request },
             Control::Barrier { request, .. } => Asked::Barrier { request },
             Control::Tick => Asked::Tick,
-            Control::Exclude { .. } | Control::Restore { .. } => Asked::Other,
+            Control::Exclude {
+                request,
+                host,
+                lease,
+            } => Asked::Exclude {
+                host,
+                request,
+                lease,
+            },
+            Control::Restore {
+                request,
+                host,
+                lease,
+            } => Asked::Restore {
+                host,
+                request,
+                lease,
+            },
         });
         asked.collect()
     }

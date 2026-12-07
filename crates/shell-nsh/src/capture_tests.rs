@@ -4,8 +4,11 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{CaptureFailure, Incarnation, LeaseGeneration};
+use kumochi_render::fixture::{self, Asked};
+use kumochi_render::{HostEnd, HostFailure, HostId, OpenFailure, Report as StageReport, RequestId};
 
 use super::*;
+use crate::drawing::tests::staged;
 use crate::platform::capture::{Op, Reply, Stand};
 
 const HOLD: CaptureFor = CaptureFor::Gesture(GestureId(7));
@@ -90,7 +93,11 @@ fn land(shell: &mut Shell, outs: Vec<Out>, now: Instant) {
 fn excluding(shell: &mut Shell, base: u64, now: Instant) -> Vec<Out> {
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
     let snapshots = asks(shell);
-    assert_eq!(ops(&snapshots).len(), 8, "every slot's snapshot");
+    assert_eq!(
+        ops(&snapshots).len(),
+        7,
+        "every window slot's snapshot; the drawing slot's is answered in place"
+    );
     read(shell, snapshots, base, now);
     let excludes = asks(shell);
     assert_eq!(ops(&excludes), each(Op::Exclude, &COVERED));
@@ -918,6 +925,343 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
             .owed
             .iter()
             .any(|owed| matches!(owed, Owed::Act(Act::End(..))))
+    );
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// `connected`'s shell with the drawing owner over a fake stage in place of the refuser.
+fn drawing(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = connected(now);
+    let (painter, stage) = fixture::painter();
+    let spawn: crate::drawing::Spawn = Box::new(|_| {});
+    shell.scenes = Scenes::Drawn(Box::new(Drawings::new(staged(), painter, spawn)));
+    (shell, stage, heard)
+}
+
+fn drawings(shell: &mut Shell) -> &mut Drawings {
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        panic!("the drawing owner is in place");
+    };
+    drawings
+}
+
+/// The excludes and restores the stage was sent since it was last read; anything else is dropped.
+fn covers(stage: &fixture::Stage) -> Vec<Asked> {
+    let asked = stage.controls().into_iter();
+    asked
+        .filter(|asked| matches!(asked, Asked::Exclude { .. } | Asked::Restore { .. }))
+        .collect()
+}
+
+/// Opens the host as a visible sample would, with the lease it was opened under, at the end of a
+/// pump turn; its receipt is left to the test.
+fn open_host(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> (HostId, RequestId) {
+    drawings(shell).open();
+    let asked = stage.controls();
+    let [Asked::Open { host, request, .. }] = asked[..] else {
+        panic!("one open: {asked:?}");
+    };
+    shell.exclusion_turn(now);
+    (host, request)
+}
+
+/// The host open and shown, its receipt landed; the lease it opened under.
+fn shown(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> HostId {
+    let (host, request) = open_host(shell, stage, now);
+    report(shell, stage.opened(host, request), now);
+    host
+}
+
+/// One of the stage's reports, then the pump's end of turn.
+fn report(shell: &mut Shell, event: kumochi_render::Event, now: Instant) {
+    shell.stage(event);
+    shell.exclusion_turn(now);
+}
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the host reads as covered, as the stage's receipt reports it"
+)]
+fn excluded(stage: &fixture::Stage, asked: Asked, ok: bool) -> kumochi_render::Event {
+    let Asked::Exclude {
+        host,
+        request,
+        lease,
+    } = asked
+    else {
+        panic!("an exclude: {asked:?}");
+    };
+    stage.report(StageReport::Excluded {
+        request,
+        host,
+        lease,
+        ok,
+    })
+}
+
+fn restored(stage: &fixture::Stage, asked: Asked) -> kumochi_render::Event {
+    let Asked::Restore {
+        host,
+        request,
+        lease,
+    } = asked
+    else {
+        panic!("a restore: {asked:?}");
+    };
+    stage.report(StageReport::Restored {
+        request,
+        host,
+        lease,
+        ok: true,
+    })
+}
+
+/// Revokes the lease and lands every window's restore.
+fn revoke(shell: &mut Shell, now: Instant) {
+    shell.capture.revoke();
+    shell.excluding(now);
+    let restores = asks(shell);
+    land(shell, restores, now);
+}
+
+#[test]
+fn a_lease_over_an_open_host_is_granted_only_once_the_stage_confirms_its_cover() {
+    for ok in [true, false] {
+        let now = Instant::now();
+        let (mut shell, stage, heard) = drawing(now);
+        let host = shown(&mut shell, &stage, now);
+        let excludes = excluding(&mut shell, 0, now);
+        land(&mut shell, excludes, now);
+        assert_eq!(
+            shell.capture.stand(),
+            Stand::Acquiring,
+            "the host's cover is still out"
+        );
+        let asked = covers(&stage);
+        let [exclude] = asked[..] else {
+            panic!("one exclude: {asked:?}");
+        };
+        assert!(matches!(
+            exclude,
+            Asked::Exclude { host: covered, lease: LeaseGeneration(1), .. } if covered == host
+        ));
+        report(&mut shell, excluded(&stage, exclude, ok), now);
+        if ok {
+            assert_eq!(shell.capture.stand(), Stand::Granted);
+        } else {
+            assert_eq!(shell.capture.stand(), Stand::Restoring);
+            let asked = covers(&stage);
+            assert!(
+                matches!(
+                    asked[..],
+                    [Asked::Restore { host: covered, lease: LeaseGeneration(1), .. }]
+                        if covered == host
+                ),
+                "the failed cover is put back: {asked:?}"
+            );
+        }
+        assert_eq!(sent(&heard).len(), 0);
+    }
+}
+
+#[test]
+fn a_host_opened_under_an_acquiring_lease_holds_the_grant_until_its_own_cover_lands() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = drawing(now);
+    let excludes = excluding(&mut shell, 0, now);
+    let (host, _) = open_host(&mut shell, &stage, now);
+    land(&mut shell, excludes, now);
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Acquiring,
+        "the host opened under the lease is bound to its slot"
+    );
+    let asked = covers(&stage);
+    let [exclude] = asked[..] else {
+        panic!("one exclude: {asked:?}");
+    };
+    assert!(matches!(
+        exclude,
+        Asked::Exclude { host: covered, lease: LeaseGeneration(1), .. } if covered == host
+    ));
+    report(&mut shell, excluded(&stage, exclude, true), now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn the_host_opens_covered_under_the_lease_in_force() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    let _excludes = excluding(&mut shell, 0, now);
+    drawings(&mut shell).open();
+    let asked = stage.controls();
+    assert!(
+        matches!(
+            asked[..],
+            [Asked::Open {
+                lease: Some(LeaseGeneration(1)),
+                ..
+            }]
+        ),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_stale_cover_receipt_never_answers_a_later_lease_s_exclude() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = drawing(now);
+    let host = shown(&mut shell, &stage, now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
+    let [old] = covers(&stage)[..] else {
+        panic!("one exclude");
+    };
+    report(&mut shell, excluded(&stage, old, true), now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    revoke(&mut shell, now);
+    let [back] = covers(&stage)[..] else {
+        panic!("one restore");
+    };
+    report(&mut shell, restored(&stage, back), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    let excludes = excluding(&mut shell, 10, now);
+    land(&mut shell, excludes, now);
+    let asked = covers(&stage);
+    assert!(
+        matches!(
+            asked[..],
+            [Asked::Exclude { host: covered, lease: LeaseGeneration(2), .. }] if covered == host
+        ),
+        "{asked:?}"
+    );
+    report(&mut shell, excluded(&stage, old, true), now);
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Acquiring,
+        "the first lease's receipt answers nothing of the second's"
+    );
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn a_cover_the_stage_won_t_take_fails_its_lease_in_the_same_turn() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = drawing(now);
+    let host = shown(&mut shell, &stage, now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
+    revoke(&mut shell, now);
+    let [Asked::Exclude { .. }, back] = covers(&stage)[..] else {
+        panic!("the unanswered exclude, then its restore");
+    };
+    report(&mut shell, restored(&stage, back), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let snapshots = asks(&mut shell);
+    read(&mut shell, snapshots, 10, now);
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Restoring,
+        "the renderer refused a second exclude, so the lease fails at once"
+    );
+    let asked = covers(&stage);
+    assert!(
+        matches!(
+            asked[..],
+            [Asked::Restore { host: covered, lease: LeaseGeneration(2), .. }] if covered == host
+        ),
+        "{asked:?}"
+    );
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+#[test]
+fn a_host_proved_gone_frees_its_slot_and_an_unproved_one_is_restored() {
+    for gone in [true, false] {
+        let now = Instant::now();
+        let (mut shell, stage, heard) = drawing(now);
+        let host = shown(&mut shell, &stage, now);
+        let excludes = excluding(&mut shell, 0, now);
+        land(&mut shell, excludes, now);
+        let [exclude] = covers(&stage)[..] else {
+            panic!("one exclude");
+        };
+        report(&mut shell, excluded(&stage, exclude, true), now);
+        let ended = StageReport::Ended {
+            host,
+            why: HostEnd::Window,
+        };
+        report(&mut shell, stage.report(ended), now);
+        let request = stage
+            .controls()
+            .into_iter()
+            .find_map(|asked| match asked {
+                Asked::Retire {
+                    host: retired,
+                    request,
+                } if retired == host => Some(request),
+                _ => None,
+            })
+            .expect("the ended host is retired");
+        let retired = StageReport::Retired {
+            request,
+            host,
+            gone,
+        };
+        report(&mut shell, stage.report(retired), now);
+        revoke(&mut shell, now);
+        let asked = covers(&stage);
+        if gone {
+            assert_eq!(asked, [], "a host proved gone has nothing to put back");
+            assert_eq!(shell.capture.stand(), Stand::Idle);
+        } else {
+            assert!(
+                matches!(
+                    asked[..],
+                    [Asked::Restore { host: covered, lease: LeaseGeneration(1), .. }]
+                        if covered == host
+                ),
+                "{asked:?}"
+            );
+            assert_eq!(shell.capture.stand(), Stand::Restoring);
+        }
+        assert_eq!(sent(&heard).len(), 0);
+    }
+}
+
+#[test]
+fn an_open_that_fails_after_its_lease_ended_revokes_no_later_lease() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = drawing(now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    let (host, request) = open_host(&mut shell, &stage, now);
+    revoke(&mut shell, now);
+    let [exclude, back] = covers(&stage)[..] else {
+        panic!("the bound host's exclude, then its restore");
+    };
+    report(&mut shell, excluded(&stage, exclude, true), now);
+    report(&mut shell, restored(&stage, back), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    let excludes = excluding(&mut shell, 10, now);
+    land(&mut shell, excludes, now);
+    assert_eq!(shell.capture.stand(), Stand::Acquiring);
+    let failed = StageReport::Opened {
+        request,
+        host,
+        result: Err(OpenFailure {
+            kind: HostFailure::Window,
+            gone: false,
+        }),
+    };
+    report(&mut shell, stage.report(failed), now);
+    assert_eq!(
+        shell.capture.stand(),
+        Stand::Acquiring,
+        "the open asked under the first lease revokes only that one"
     );
     assert_eq!(sent(&heard).len(), 0);
 }

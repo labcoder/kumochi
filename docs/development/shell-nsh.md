@@ -521,12 +521,13 @@ flowchart LR
   and asks for another only while the drawing moves and the painter is open; a barrier's report asks
   after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
   Any other data frame credits its bytes only on its own connection.
-- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
-  anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
+- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped`, `Excluded` and the
+  current anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
   machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
   drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
-  host opens with no lease until the drawing slot is bound to it (OSC-1378).
+  host opens under the capture lease in force, which binds it to the drawing slot
+  ([capture exclusion](#capture-exclusion)).
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
@@ -586,8 +587,8 @@ flowchart LR
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
-    admits no screen hold.
+  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
+    this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
   `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
@@ -1298,6 +1299,33 @@ receipt. Every other slot answers that it has no window.
 - The pump wakes once for each instant, the bound and then the deadline, and again for one whose
   tick came early.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
+
+The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
+snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
+restore goes to the stage as the painter's request. Each receipt answers only the ask its own
+request was sent for, so a stale `Excluded` never answers a later lease; a send the painter
+refuses, with one of its kind still out, fails the ask at once. The host opens covered under the
+lease in force, and that open binds the slot, so the lease isn't granted again until the stage
+confirms the host's cover. An open that fails revokes only the lease it was asked under, and a
+host proved gone frees its slot with nothing to restore. Each pump turn ends with that exchange
+(`Shell::exclusion_turn`), in at most four passes, after the drawing's settle.
+
+```mermaid
+sequenceDiagram
+    participant C as Capture (lease)
+    participant S as Shell::exclusion_turn
+    participant D as Drawings
+    participant R as Stage
+    C->>S: Route::Drawing(Snapshot)
+    S->>D: unproved()
+    D-->>C: Read(host)
+    C->>S: Route::Drawing(Exclude)
+    S->>D: cover(ask, host, lease)
+    D->>R: Exclude { request }
+    R-->>D: Excluded { request, ok }
+    D-->>S: Bound::Answered(ask, Done)
+    S->>C: drawing_answered: Granted
+```
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
 

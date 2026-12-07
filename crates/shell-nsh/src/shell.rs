@@ -44,8 +44,10 @@ use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 
 use super::backstop::{Backstop, Order};
-use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
-use crate::drawing::{Anchor, Drawings, Driver, Events};
+use super::capture::{
+    Answer, Ask, Capture, Held, Op as CaptureOp, Refusal, Reply, Route as Toward, Stand,
+};
+use crate::drawing::{Anchor, Bound, Drawings, Driver, Events};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
@@ -1406,18 +1408,34 @@ impl Shell {
         }
     }
 
-    /// Hands the root the capture exclusion's asks and its next wake, and tells the brain, once,
-    /// of a published lease that stopped protecting capture before its capture ended.
+    /// Hands the root the capture exclusion's window asks and its next wake, answers the drawing
+    /// slot's in place, and tells the brain, once, of a published lease that stopped protecting
+    /// capture before its capture ended.
     fn excluding(&mut self, now: Instant) {
         self.advance_watch(now);
-        while let Some((ask, held)) = self.capture.next() {
-            self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
+        let lapse = self.exclusion_turn(now);
+        self.advance_tray(now);
+        self.tell_lapse(lapse);
+    }
+
+    /// The exclusion's end of every pump turn, after the drawing's settle: the drawing slot and
+    /// the capture owner trade what moved until nothing does, then the asks and wake go out. Says
+    /// which published lease lapsed, once.
+    fn exclusion_turn(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
+        // Each pass settles what the last one moved; the drawing slot's few steps fit in four.
+        for _ in 0..4 {
+            if !self.exclusion_pass(now) {
+                break;
+            }
         }
         let lapse = self.capture.lapsed(now);
         if let Some(at) = self.capture.wake() {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
-        self.advance_tray(now);
+        lapse
+    }
+
+    fn tell_lapse(&mut self, lapse: Option<(u64, LeaseGeneration)>) {
         let Some((generation, lease)) = lapse else {
             return;
         };
@@ -1438,6 +1456,52 @@ impl Shell {
         if let Some(end) = self.end_session() {
             self.owed.push(Owed::Act(end));
         }
+    }
+
+    /// One pass between the capture owner and the drawing host: what the host owes the drawing
+    /// slot, the lease the host is counted under, then the asks. Says whether anything moved.
+    fn exclusion_pass(&mut self, now: Instant) -> bool {
+        let mut moved = false;
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            for bound in drawings.take_bound() {
+                moved = true;
+                match bound {
+                    Bound::Bind(lease) => self.capture.bound(lease),
+                    Bound::Revoke(lease) => self.capture.revoked(lease),
+                    Bound::Gone(host) => self.capture.host_gone(host, now),
+                    Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),
+                }
+            }
+            drawings.set_lease(self.capture.lease(), now);
+        }
+        while let Some(route) = self.capture.next() {
+            moved = true;
+            let (ask, host, lease) = match route {
+                Toward::Window(ask, held) => {
+                    self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
+                    continue;
+                }
+                Toward::Drawing(ask, host, lease) => (ask, host, lease),
+            };
+            let drawings = match &mut self.scenes {
+                Scenes::Drawn(drawings) => Some(drawings),
+                Scenes::Refused(_) => None,
+            };
+            let reply = match (ask.op, drawings, host) {
+                (CaptureOp::Snapshot, drawings, _) => {
+                    Reply::Read(drawings.and_then(|drawings| drawings.unproved()))
+                }
+                (_, Some(drawings), Some(host)) => {
+                    if drawings.cover(ask, host, lease) {
+                        continue;
+                    }
+                    Reply::Failed
+                }
+                _ => Reply::Failed,
+            };
+            self.capture.drawing_answered(ask, reply, now);
+        }
+        moved
     }
 
     /// The request for the UI thread, with its deadline; a placement, which can make the dock's
@@ -1965,6 +2029,8 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     shell.erase_screen();
     let now = Instant::now();
+    let lapse = shell.exclusion_turn(now);
+    shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
     for owed in shell.owed.drain(..) {
