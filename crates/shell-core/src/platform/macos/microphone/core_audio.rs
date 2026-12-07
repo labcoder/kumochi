@@ -424,17 +424,24 @@ mod tests {
             super::super::capture,
         )
         .unwrap();
-        let running = within(Duration::from_secs(5), || owner.running.try_recv().ok());
+        let running = owner
+            .running
+            .recv_blocking()
+            .expect("the worker reports Running or ends");
         owner.accept_running(running).unwrap();
         let mut packets = Vec::new();
         let until = Instant::now() + Duration::from_secs(1);
         while Instant::now() < until {
-            packets.extend(std::iter::from_fn(|| owner.pcm.try_recv().ok()));
-            thread::sleep(Duration::from_millis(5));
+            packets.push(
+                owner
+                    .pcm
+                    .recv_blocking()
+                    .expect("a live hold keeps sending"),
+            );
         }
         owner.stop(StopReason::Release);
+        packets.extend(std::iter::from_fn(|| owner.pcm.recv_blocking().ok()));
         let receipt = within(Duration::from_secs(3), || owner.try_receipt()).unwrap();
-        packets.extend(std::iter::from_fn(|| owner.pcm.try_recv().ok()));
         let count = u32::try_from(packets.len()).unwrap();
         assert_eq!(
             receipt,
