@@ -14,9 +14,9 @@ use nsh_core::element::{
 use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
-use crate::ui::button::{Kind, action_button};
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::ui::button::{Kind, action_button};
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
