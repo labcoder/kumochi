@@ -1,7 +1,9 @@
 //! A screen hold's pointer line: where the pointer goes while the keys are down, sampled on
 //! every frame. The brain paints the same path on the hold's image
 //! (`crates/brain/src/screen/ink.rs`) as one capsule per segment, pink inside a white edge. The
-//! colours and widths here are that painter's, and a test on each side pins the same numbers.
+//! colours and widths here are that painter's. The brain's test and the shell's stroke test
+//! (through `strokes`) pin the same literals; a core-side pin comes with the first shell-nsh
+//! consumer.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -47,9 +49,8 @@ fn narrow(value: f64) -> f32 {
     value as f32
 }
 
-/// One screen hold's sampling: its recorder and the line as the overlay strokes it. The hold's
-/// frames feed it (`Presence::line_frame`). It has no `Debug`: where the user pointed is
-/// theirs.
+/// One screen hold's sampling: its recorder and the line as the overlay strokes it. The host's
+/// frames feed it while the hold runs. It has no `Debug`: where the user pointed is theirs.
 pub struct Sampler {
     gesture: GestureId,
     recorder: PathRecorder,
