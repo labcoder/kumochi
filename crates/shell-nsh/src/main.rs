@@ -87,7 +87,7 @@ fn main() -> ExitCode {
     );
     // NativeShell usually ends the process itself, so the lock is held until it does.
     let _lock = lock;
-    Os::run(deadline, backstop)
+    platform::app::run(&launch, deadline, backstop)
 }
 
 #[cfg(test)]
