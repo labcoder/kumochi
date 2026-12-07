@@ -61,8 +61,9 @@ flowchart LR
   opens. Stored order can differ from live order around a drawing's steps, and live rows don't
   count steps, which the shell draws apart from the chat.
 - **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the
-  stored row in its place, newest first, while text meets text and work meets work; text stored
-  in several events hands its live part to the newest. The view keeps the live keys for those
+  stored row in its place, newest first, text with text and work with work. A text row facing
+  work has nothing on its side, such as a stopped turn's status-only part, and is passed over;
+  text stored in several events hands its live part to the newest. The view keeps the live keys for those
   rows in the list and moves the message cursor and open rows to the stored keys.
 - While the preview shows, it hides its run's saved text and work alike.
 

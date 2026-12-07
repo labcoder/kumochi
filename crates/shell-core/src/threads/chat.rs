@@ -391,10 +391,10 @@ fn previewed(event: &PageEvent, run: RunId) -> bool {
     event.run == Some(run) && (event.kind == PageEventKind::AssistantText || is_work(event.kind))
 }
 
-/// Pairs the run's live rows with the stored rows that replace them, newest first, while each
-/// pair is text for text or work for work. The newest rows hold the list's end; stored
-/// grouping can differ from live, so pairing stops at the first row that doesn't line up, and
-/// text stored in several events hands each live part to its newest.
+/// Pairs the run's live rows with the stored rows that replace them, newest first, text with
+/// text and work with work. The newest rows hold the list's end. A text row facing work has no
+/// counterpart on its side (a live status-only or cut part, or a stored segment no live part
+/// kept) and is passed over; text stored in several events hands each live part to its newest.
 fn handoff(
     threads: &Threads,
     run: RunId,
@@ -412,18 +412,29 @@ fn handoff(
         (RowKey::Event(_), Row::Work(work)) => work.run == run,
         _ => false,
     });
-    let keys: Arc<[_]> = live
-        .rev()
-        .zip(stored.rev())
-        .take_while(|((_, live), (_, stored))| {
-            matches!(
-                (live, stored),
-                (Row::Kumo(_), Row::Kumo(_)) | (Row::Work(_), Row::Work(_))
-            )
-        })
-        .map(|((live, _), (stored, _))| (*live, *stored))
-        .collect();
-    (!keys.is_empty()).then_some(AnswerHandoff { run, keys })
+    let (mut live, mut stored) = (live.rev().peekable(), stored.rev().peekable());
+    let mut keys = Vec::new();
+    while let (Some((live_key, live_row)), Some((stored_key, stored_row))) =
+        (live.peek(), stored.peek())
+    {
+        match (live_row, stored_row) {
+            (Row::Kumo(_), Row::Work(_)) => {
+                live.next();
+            }
+            (Row::Work(_), Row::Kumo(_)) => {
+                stored.next();
+            }
+            _ => {
+                keys.push((*live_key, *stored_key));
+                live.next();
+                stored.next();
+            }
+        }
+    }
+    (!keys.is_empty()).then(|| AnswerHandoff {
+        run,
+        keys: keys.into(),
+    })
 }
 
 /// A stored work row's entries, oldest first.

@@ -1063,14 +1063,14 @@ fn drawn(call: u32, outcome: CallOutcome) -> PageEventKind {
     }
 }
 
-#[test]
-fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
+/// Hands the background turn, ended as `answer`, over to its stored rows.
+fn handed_off(answer: Answer, closing: Option<&str>) -> AnswerHandoff {
     let mut threads = open();
     let mut chat = ChatRows::default();
     let (id, _) = request(&mut threads);
     page(&mut threads, id, events(1..=1), None);
     let run = RunId(9);
-    let shown = background_turn(Some(CLOSING));
+    let shown = background_turn(closing);
     let preview = |answer: Option<Answer>| RunPreview {
         answer: answer.map(|answer| LiveAnswer {
             thread: MAIN,
@@ -1085,27 +1085,32 @@ fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
     threads.run_state(MAIN);
     let (early, _) = request(&mut threads);
     assert_eq!(
-        chat.update(&threads, preview(Some(Answer::Done)), day, facts),
+        chat.update(&threads, preview(Some(answer)), day, facts),
         None
     );
     // The first text was stored in two events, so its live part goes to the newer.
     let text = PageEventKind::AssistantText;
-    let stored = vec![
-        of_run(run, 7, text),
+    let mut stored: Vec<_> = closing.map(|_| of_run(run, 7, text)).into_iter().collect();
+    stored.extend([
         of_run(run, 6, drawn(1, CallOutcome::Done)),
         of_run(run, 5, PageEventKind::Note),
         of_run(run, 4, drawn(0, CallOutcome::Error)),
         of_run(run, 3, text),
         of_run(run, 2, text),
-    ];
+    ]);
     threads.settled(MAIN, run);
     page(&mut threads, early, stored.clone(), None);
     threads.run_state(MAIN);
     let (proving, _) = request(&mut threads);
     page(&mut threads, proving, stored, None);
-    let handoff = chat
-        .update(&threads, preview(None), day, facts)
-        .expect("the proven run hands over");
+    chat.update(&threads, preview(None), day, facts)
+        .expect("the proven run hands over")
+}
+
+#[test]
+fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
+    let run = RunId(9);
+    let handoff = handed_off(Answer::Done, Some(CLOSING));
     assert_eq!(
         *handoff.keys,
         [
@@ -1126,6 +1131,16 @@ fn a_handed_off_turn_rekeys_each_live_row_to_the_stored_row_in_its_place() {
             RowKey::Event(EventId(2))
         )
     );
+    for ended in [Answer::Stopped, Answer::BrokeOff] {
+        assert_eq!(
+            *handed_off(ended, None).keys,
+            [
+                (RowKey::Work(run, 0), RowKey::Event(EventId(6))),
+                (RowKey::Answer(run), RowKey::Event(EventId(3))),
+            ],
+            "the status-only part stored nothing, and the work behind it still hands over"
+        );
+    }
 }
 
 #[test]

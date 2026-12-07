@@ -307,6 +307,16 @@ impl Chat {
         });
         m.refresh();
     }
+
+    /// Ends the live answer as the brain's terminal phase would.
+    #[cfg(test)]
+    pub(crate) fn fixture_ended(&self, answer: Answer) {
+        let mut m = self.0.borrow_mut();
+        if let Some(live) = &mut m.phase {
+            live.answer = answer;
+        }
+        m.refresh();
+    }
 }
 
 #[cfg(test)]
