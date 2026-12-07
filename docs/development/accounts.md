@@ -1202,16 +1202,16 @@ erased. A missing database or a matching path stamp alone is not enough.
 
 ### Host ID for fresh profiles
 
-Fresh Windows authorities use schema v6. They generate a random ChatGPT host
+Fresh Windows and macOS authorities use schema v6. They generate a random ChatGPT host
 UUID before the first sign-in and keep it in the profile's SQLite database. The ID doesn't
 authenticate requests, so storing it here doesn't make an exception to the credential-store
 rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
 store. Deleting the profile removes its inline host ID without leaving a host entry behind.
 Existing v1–v5 authorities keep their credential-store host and readable sign-ins. Ordinary
-opens never assign custody to an existing row. New generation rows record the held Windows
+opens never assign custody to an existing row. New generation rows record the held native
 file custody when available; only matching rows can be swept, including GitHub's per-kind
 sweep. A copy can drop or replace its own references without deleting the source's names.
-Without native proof (including on macOS), local retirement still works.
+Without native proof, local retirement still works.
 
 A new OS-store generation doesn't make an inherited OAuth token safe to revoke. V5 ChatGPT
 cleanup drops local references, leaves revocation unconfirmed, and never starts a provider
@@ -1222,9 +1222,17 @@ rotating tokens. Fresh v6 profiles have the separate host and quarantine rules b
 One random non-secret anchor per user and product edition is stored in a local folder
 outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
 the credential store's visibility. Windows uses the same trusted-owner check as other protected
-folders, while only the current user and SYSTEM may read the anchor. The authority binds the UUID
+folders, while only the current user and SYSTEM may read the anchor. macOS keeps the anchor
+folder in Application Support, admits it and the profile folder only through private folders
+(this user's, mode 0700, no ACL) on Application Support's volume, and seals the anchor at 0400.
+Its custody is the volume UUID, inode and birth time of the anchor folder and the database file;
+a database with a second hard link, a dataless placeholder, another owner or another volume
+has none. The authority binds the UUID
 to that anchor and to the actual database file. Only the random host ID goes to ChatGPT; the
 anchor, file information and digests stay on the device.
+Test builds, including other crates' debug fixtures through the brain's `test-support` feature,
+never resolve the installed anchor: they get a fixed fixture custody, so they neither touch nor
+depend on the developer's own anchor. The native adapter tests use scratch folders instead.
 
 A profile copied from machine A to B gets a fresh UUID and starts disconnected. Copy it from
 B back to A as another file and it gets another UUID, even though A's anchor is familiar. The

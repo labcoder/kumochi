@@ -477,7 +477,7 @@ impl Authority {
         })
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn open_with_native_fixture(
         session: &SessionLock,
         machine: impl FnOnce() -> Option<Machine>,
