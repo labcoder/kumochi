@@ -41,6 +41,7 @@ async fn offline_sse_replay_dispatches_all_step_receipts() {
     use crate::engines::responses::replay::{MODEL, Replay};
     use crate::runtime::Selected;
     use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::ControlToBrain;
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
 
@@ -109,6 +110,7 @@ async fn offline_sse_replay_dispatches_all_step_receipts() {
                 } = frame
                 {
                     assert_eq!(owner, run);
+                    super::controls::mark_shown(&ControlToBrain::StepShown { run, scene, index });
                     let narrated = step
                         .say
                         .as_ref()
@@ -158,14 +160,14 @@ fn assert_draw_receipt(rows: &[String], run: kumochi_protocol::message::RunId, s
     let mut call = None;
     for (index, row) in rows[1..5].iter().enumerate() {
         let step = numeric(row, "draw ");
-        assert_eq!(step.len(), 10);
+        assert_eq!(step.len(), 11);
         assert_eq!(
             &step[..4],
             &[pid, run.0, scene.0, u64::try_from(index).unwrap()]
         );
         assert!(step[4] > 0);
         assert_eq!(*call.get_or_insert(step[5]), step[5]);
-        assert!(ready[2] <= step[5] && step[5..].is_sorted() && step[9] <= final_row[3]);
+        assert!(ready[2] <= step[5] && step[5..].is_sorted() && step[10] <= final_row[3]);
     }
 }
 
