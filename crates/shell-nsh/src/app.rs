@@ -1,6 +1,7 @@
-//! The root's helpers that name no system: the windows it opens and what it may do, the UI
-//! thread's asks, and the host of the shortcut section. The root, the typing panel and the pop-out
-//! use them on every system.
+//! The app's root, shared by every system: the link and its pump, the one quit, the app window,
+//! and each `Next` dispatched to `Os`. Beside it, its helpers that name no system: the windows it
+//! opens and what it may do, the UI thread's asks, and the host of the shortcut section, which the
+//! typing panel and the pop-out use too.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -182,7 +183,7 @@ static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
 static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 
 /// The Kumo a Gate build's launch asked the peek to show.
-pub(crate) static KUMO: OnceLock<Preset> = OnceLock::new();
+static KUMO: OnceLock<Preset> = OnceLock::new();
 
 /// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
 /// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
@@ -642,9 +643,14 @@ fn bar_status(
     mood
 }
 
+/// Whether a Gate launch's preset holds the peek open: any preset that doesn't name the bar.
+pub(super) fn holds_peek() -> bool {
+    KUMO.get().is_some_and(|preset| !preset.bar)
+}
+
 /// Unless it names the bar, a preset holds the peek open at each placement.
 fn hold_peek(placed: Option<DockGeometry>, natives: &Sender<NativeEvent>) {
-    if placed.is_some() && KUMO.get().is_some_and(|preset| !preset.bar) {
+    if placed.is_some() && holds_peek() {
         natives
             .try_send(NativeEvent::Pointer(PeekEvent::HoverEntered))
             .ok();

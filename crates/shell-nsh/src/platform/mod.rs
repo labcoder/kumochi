@@ -202,6 +202,11 @@ pub(crate) trait Log: Send + 'static {
     fn log(self);
 }
 
+/// Nothing to report, for a backend with nothing to clean up or watch.
+impl Log for () {
+    fn log(self) {}
+}
+
 /// The windows the pump binds and places, and their capture exclusion, on the UI thread.
 pub(crate) trait Surfaces {
     /// Keeps where the bound marker's end is told; queued before the first bind.

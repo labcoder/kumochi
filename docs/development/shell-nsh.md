@@ -66,8 +66,8 @@ On Windows, `main` goes in this order:
 6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
-it only through `Host::start`, and the root through the traits [below](#platform-contract). Off Windows, the Mac included, `Os` is `Unsupported`, whose
-`start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
+it only through `Host::start`, and the root through the traits [below](#platform-contract). Off
+Windows, the Mac included, `Os` is `Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
 no NativeShell backend here for other systems yet.
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -105,7 +105,7 @@ The root is shared code in `app.rs`, with the helpers that name no system: the d
 window's attributes, the capability grant, `ask` (the root's, panel's and pop-out's way to the UI
 thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
 `typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
-compile and run on every system, and their headless tests run on Windows and macOS with
+compile on every system, though only Windows runs them yet, and their headless tests run on Windows and macOS with
 `platform::TextEngine`. The root reads what a Gate launch asked for (the typing opener, a Kumo
 preset) from the `Launch` that `main` hands `app::run`.
 
@@ -508,9 +508,9 @@ flowchart LR
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers one native component on
-`AppOptions::components`, the
-marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
+as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
+question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
 The bind resolves the marker element's window after the mount batch and reparents the marker
 from that host to the dock if needed, without waiting for paint. It refuses the host as a dock.

@@ -33,7 +33,7 @@ enum Status {
 }
 
 /// The question's frame: fixed in size, its close press and Escape answered as Cancel.
-pub(crate) fn attributes() -> WindowAttributes {
+pub(super) fn attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
     attributes.resizable = Some(false);
@@ -43,7 +43,7 @@ pub(crate) fn attributes() -> WindowAttributes {
     attributes
 }
 
-pub(crate) struct QuitQuestion {
+pub(super) struct QuitQuestion {
     root: Owner,
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
@@ -52,7 +52,7 @@ pub(crate) struct QuitQuestion {
 }
 
 impl QuitQuestion {
-    pub(crate) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
+    pub(super) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
         Rc::new(Self {
             root,
             natives,
@@ -62,7 +62,7 @@ impl QuitQuestion {
         })
     }
 
-    pub(crate) fn ask(self: &Rc<Self>, ask: Ask) {
+    pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
             Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
             Ask::Question(ticket) => self.open(ticket),

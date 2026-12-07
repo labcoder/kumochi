@@ -44,11 +44,6 @@ impl Host for Unsupported {
     }
 }
 
-/// Nothing to report: nothing here is ever cleaned up or watched.
-impl Log for () {
-    fn log(self) {}
-}
-
 /// The system's transparency setting isn't followed here: the dock stays Solid.
 pub(crate) struct Unwatched;
 
@@ -236,7 +231,7 @@ mod tests {
     use kumochi_protocol::message::LeaseGeneration;
     use kumochi_shell_core::input::TalkHeld;
     use kumochi_shell_core::platform::screen_watch::Changed;
-    use kumochi_shell_core::presence::role::Role;
+    use kumochi_shell_core::presence::role::{Capability, Reason, Role};
     use kumochi_shell_core::presence::surface::Binding;
 
     use super::*;
@@ -300,7 +295,19 @@ mod tests {
 
     #[test]
     fn no_role_is_wired() {
-        assert_eq!(Unsupported::REPORT, Report::wired(&[]));
+        for role in [
+            Role::Surfaces,
+            Role::Pointer,
+            Role::Dock,
+            Role::Tray,
+            Role::Keys,
+        ] {
+            assert_eq!(
+                Unsupported::REPORT.get(role),
+                Capability::Unavailable(Reason::NoBackend),
+                "{role:?}"
+            );
+        }
     }
 
     #[test]
@@ -351,7 +358,7 @@ mod tests {
         ));
         assert!(heard.is_empty(), "a stop is answered by nobody");
         assert_eq!(Unsupported::fullscreen_stop(), None);
-        assert!(Unsupported::backdrop_start(route).is_err());
+        assert!(matches!(Unsupported::backdrop_start(route), Err(Unwatched)));
     }
 
     #[test]

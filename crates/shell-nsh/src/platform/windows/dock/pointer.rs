@@ -115,10 +115,7 @@ impl Pointer {
     )]
     fn hover(&self, inside: bool) {
         // A Gate preset holds its peek open, so a pointer that leaves it tells nothing.
-        let held = !inside
-            && crate::platform::app::KUMO
-                .get()
-                .is_some_and(|preset| !preset.bar);
+        let held = !inside && crate::platform::app::holds_peek();
         if self.hovered.replace(inside) != inside && !held {
             binding::tell(NativeEvent::Pointer(if inside {
                 PeekEvent::HoverEntered
