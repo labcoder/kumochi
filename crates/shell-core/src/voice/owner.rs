@@ -52,6 +52,7 @@ pub enum Step {
 
 /// One call's steps, with no allocation.
 #[derive(Default)]
+#[must_use]
 pub struct Steps {
     steps: [Option<Step>; STEPS],
     len: usize,
@@ -59,7 +60,12 @@ pub struct Steps {
 
 impl Steps {
     fn push(&mut self, step: Step) {
-        self.steps[self.len] = Some(step);
+        let Some(slot) = self.steps.get_mut(self.len) else {
+            debug_assert!(false, "hold owner step cap");
+            tracing::error!("hold owner step cap exceeded");
+            return;
+        };
+        *slot = Some(step);
         self.len += 1;
     }
 }
@@ -73,7 +79,10 @@ impl IntoIterator for Steps {
     }
 }
 
-/// A recognition waiting on the host. No `Debug`: it carries where the pointer was.
+/// A recognition waiting on the host. No `Debug`: it carries where the pointer was. Staleness
+/// is caught by the admission checks (the stamp, the input, the mode, the runs' high-water
+/// mark), not by the ticket, which is enough only while the host answers synchronously.
+#[must_use]
 pub struct Ticket {
     pub gesture: GestureId,
     token: Generation,
@@ -176,10 +185,10 @@ impl Owner<'_> {
             }
             return steps;
         };
-        if cx.runs.hold_warning().is_some() {
+        if let Some(notice) = cx.runs.task_replacement_notice() {
             unused(self.gates, cx.link, &token, None);
             cx.link.clear_input(gesture);
-            steps.push(self.notice(Text::AnotherTaskWorking));
+            steps.push(self.notice(notice));
             return steps;
         }
         let audio = cx.link.audio_session();

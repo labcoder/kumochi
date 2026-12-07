@@ -589,6 +589,12 @@ impl Runs {
         self.turns_sent.checked_add(1).ok_or(Refused::Busy)
     }
 
+    /// The notice for a hold or message that would replace a working task.
+    pub fn task_replacement_notice(&self) -> Option<crate::strings::Text> {
+        self.hold_warning()
+            .map(|_| crate::strings::Text::AnotherTaskWorking)
+    }
+
     /// The working task a hold at the current target would stop. A host must warn about this
     /// exact task before opting in to a replacement hold.
     pub fn hold_warning(&self) -> Option<WorkingTask> {

@@ -1507,9 +1507,10 @@ Key-down, recognition, the brain's status and a hold's end go through shell-core
 decides and writes to the link in today's order, and returns at most eight `Step`s the shell
 applies in order: notices, view refreshes, the line and marks. What needs the whole shell comes
 back as a `Ticket`: the shell hides the panels and calls `dismissed`, fences a spoken run and
-calls `fenced`, or reads the screen offer and calls `begin`. So a replaced hold's notice,
-line and marks now apply after the call, in the same update, while its link writes still come
-before the new recognition's.
+calls `fenced`, or reads the screen offer and calls `begin`. So the steps now apply after the
+call's own writes, in the same update: an end's cancel and drain come before its line stops and
+its marks drop, and `begin`'s queued-speech check and `State::begin` before its marks change and
+its line starts. Nothing observes either order.
 
 ```mermaid
 flowchart LR
