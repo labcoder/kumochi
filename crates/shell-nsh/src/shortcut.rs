@@ -382,70 +382,93 @@ mod tests {
         }
     }
 
-    const CANDIDATE: Section = Section {
-        route: Route {
-            serial: 5,
-            target: Target::Off,
-        },
-        saved: Some(ShortcutView::Default),
-        candidate: Some(ShortcutChord::DEFAULT),
-        saving: false,
-        feedback: None,
-    };
+    thread_local! {
+        static START: RefCell<Option<Section>> = const { RefCell::new(None) };
+        static PRESSES: RefCell<Vec<(u64, Action)>> = const { RefCell::new(Vec::new()) };
+    }
 
-    struct Candidate;
+    struct Writes;
 
-    impl Component for Candidate {
+    impl Component for Writes {
         type Props = ();
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let model = signal(CANDIDATE);
-            section(model, element_ref(), move |_, action| {
-                ACTIONS.with_borrow_mut(|actions| actions.push(action));
-                // The binding's answer to Save: its Check route, saving.
-                if action == Action::Save {
+            let start = START.take().expect("a starting section");
+            let model = signal(start);
+            section(model, element_ref(), move |serial, action| {
+                PRESSES.with_borrow_mut(|presses| presses.push((serial, action)));
+                // The binding's answer to a write: its Check route, saving.
+                if matches!(action, Action::Save | Action::Restore) {
                     model.set(Section {
                         route: Route {
-                            serial: 6,
+                            serial: start.route.serial + 1,
                             target: Target::Check(1, ShortcutChord::DEFAULT),
                         },
                         candidate: None,
                         saving: true,
-                        ..CANDIDATE
+                        ..start
                     });
                 }
             })
         }
     }
 
-    #[test]
-    fn saving_from_the_focused_save_button_does_not_leave_the_section() {
-        ACTIONS.take();
+    /// Focuses the control labelled `label`, presses it and lets the binding answer.
+    fn press_focused(start: Section, label: &str) -> Vec<(u64, Action)> {
+        START.set(Some(start));
+        PRESSES.take();
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
-        core.mount_root(&Root::new::<Candidate>(|| ()));
+        core.mount_root(&Root::new::<Writes>(|| ()));
         let mounted = core.commit().expect("section mounted");
-        let label = mounted
+        let text = mounted
             .items
             .iter()
             .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == "Save shortcut" => Some(*id),
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
                 _ => None,
             })
-            .expect("save label");
-        let save = mounted
+            .expect("control label");
+        let control = mounted
             .items
             .iter()
             .find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *child == label => Some(*parent),
+                MountItem::Insert { parent, child, .. } if *child == text => Some(*parent),
                 _ => None,
             })
-            .expect("save control");
-        core.set_states(save, FOCUSED);
+            .expect("control");
+        core.set_states(control, FOCUSED);
         core.commit();
-        assert!(core.component_event(save, EventKind::Press, &EventPayload::None));
+        assert!(core.component_event(control, EventKind::Press, &EventPayload::None));
         core.commit();
-        assert_eq!(ACTIONS.take(), [Action::Save]);
+        PRESSES.take()
+    }
+
+    #[test]
+    fn a_focused_write_neither_leaves_the_section_nor_loses_its_route() {
+        let candidate = Section {
+            route: Route {
+                serial: 5,
+                target: Target::Off,
+            },
+            saved: Some(ShortcutView::Default),
+            candidate: Some(ShortcutChord::DEFAULT),
+            saving: false,
+            feedback: None,
+        };
+        assert_eq!(
+            press_focused(candidate, "Save shortcut"),
+            [(5, Action::Save)]
+        );
+        let custom = Section {
+            saved: Some(ShortcutView::Custom(ShortcutChord::DEFAULT)),
+            candidate: None,
+            ..candidate
+        };
+        assert_eq!(
+            press_focused(custom, "Restore default"),
+            [(5, Action::Restore)]
+        );
     }
 
     #[test]

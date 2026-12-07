@@ -1774,7 +1774,8 @@ only hiding it. The app-wide projection lets separately opened windows read Sett
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
 editing attempt. Save and Restore read the route when pressed and stay mounted across a route
-change: a remounted, focused Save would leave the section and retire the attempt its own check needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+change: a remounted, focused Save would leave the section and retire the attempt its own check
+needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the
