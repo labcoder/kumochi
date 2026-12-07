@@ -693,6 +693,9 @@ struct Line {
     info: TextLine,
     /// Its runs in its segment's runs ([`WinLayout::runs`] or a [`Segment`]'s).
     runs: std::ops::Range<usize>,
+    /// How far its ink reaches past its box, above and below: its fonts' extents and the
+    /// marks raised or lowered off the baseline.
+    reach: (f32, f32),
 }
 
 /// Lines laid out for good at one width, shared by every later layout of an append chain.
@@ -2454,11 +2457,16 @@ impl DWriteTextEngine {
             let mut right = f32::NEG_INFINITY;
             let mut em = 0.0f32;
             let mut cap_x = None;
+            let mut reach = (0.0f32, 0.0f32);
             while let Some((_, run, ink)) = runs.next_if(|(line, _, _)| *line == k) {
                 if let Some((a, b)) = ink {
                     left = left.min(a);
                     right = right.max(b);
                 }
+                let lift = run.offsets.iter().map(|o| o.ascenderOffset);
+                let (up, down) = run.font.extents;
+                reach.0 = reach.0.max(up + lift.clone().fold(0.0, f32::max) - ascent);
+                reach.1 = reach.1.max(down - lift.fold(0.0, f32::min) - descent);
                 if run.font.size > em {
                     em = run.font.size;
                     cap_x = Some(run.font.cap_x);
@@ -2499,6 +2507,7 @@ impl DWriteTextEngine {
                     x_height: Points(x_height),
                 },
                 runs: first..out.runs.len(),
+                reach,
             });
         }
         out
@@ -3005,10 +3014,12 @@ impl Painter<'_> {
                 .get(span_at(&text.spans, index))
                 .map_or(&default, |s| &s.style)
         };
-        // A line's ink can reach past its box, so a line height either side still draws.
+        // Past a line's ink (`reach`) a glyph can still rise above its font's ascent, so a
+        // line height more draws.
         let near = |l: &Line| {
-            let (y, h) = (l.info.y.0, l.info.height.0);
-            shown.is_none_or(|(top, bottom)| y + 2.0 * h >= top && y - h <= bottom)
+            let (y, h) = (oy + l.info.y.0, l.info.height.0);
+            let (up, down) = l.reach;
+            shown.is_none_or(|(top, bottom)| y + h + down + h >= top && y - up - h <= bottom)
         };
         let runs = layout
             .rows()
@@ -3269,19 +3280,18 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         scale,
         px: 1.0 / scale,
     };
-    let shown = shown_rows(cx.visible(), &painter.transform, oy);
+    let shown = shown_rows(cx.visible(), &painter.transform);
     if let Some(shadow) = drawn.text.shadow
         && !shadow.color.is_transparent()
     {
         if shadow.radius <= Points::ZERO {
-            let dy = shadow.offset_y.0;
             painter.paint(
                 &drawn.text,
                 layout,
                 ox + shadow.offset_x.0,
-                oy + dy,
+                oy + shadow.offset_y.0,
                 Some(shadow.color),
-                shown.map(|(top, bottom)| (top - dy, bottom - dy)),
+                shown,
             );
         } else {
             draw_shadow(cx, &res, drawn, layout, shadow);
@@ -3296,18 +3306,14 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
     painter.paint(&drawn.text, layout, ox, oy, color, shown);
 }
 
-/// The rows (layout coordinates) of a layout drawn at `oy` under `t` that `visible` (target
-/// DIPs) leaves on screen: unknown off the window's pass or under a transform that isn't upright.
+/// The rows (view coordinates) of a view drawn under `t` that `visible` (target DIPs) leaves
+/// on screen: unknown off the window's pass or under a transform that isn't upright.
 fn shown_rows(
     visible: Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>,
     t: &Matrix3x2,
-    oy: f32,
 ) -> Option<(f32, f32)> {
     let v = visible.filter(|_| t.M12 == 0.0 && t.M22 > 0.0)?;
-    Some((
-        (v.top - t.M32) / t.M22 - oy,
-        (v.bottom - t.M32) / t.M22 - oy,
-    ))
+    Some(((v.top - t.M32) / t.M22, (v.bottom - t.M32) / t.M22))
 }
 
 /// Draws a blurred text shadow from a cached glyph recording through
@@ -5544,18 +5550,18 @@ pub(crate) mod tests {
             M31: 5.0,
             M32: 40.0,
         };
-        assert_eq!(shown_rows(visible, &upright, -10.0), Some((40.0, 140.0)));
-        assert_eq!(shown_rows(None, &upright, -10.0), None);
+        assert_eq!(shown_rows(visible, &upright), Some((30.0, 130.0)));
+        assert_eq!(shown_rows(None, &upright), None);
         let turned = Matrix3x2 {
             M12: 0.5,
             ..upright
         };
-        assert_eq!(shown_rows(visible, &turned, -10.0), None);
+        assert_eq!(shown_rows(visible, &turned), None);
         let flipped = Matrix3x2 {
             M22: -2.0,
             ..upright
         };
-        assert_eq!(shown_rows(visible, &flipped, -10.0), None);
+        assert_eq!(shown_rows(visible, &flipped), None);
     }
 
     #[test]
@@ -5570,9 +5576,6 @@ pub(crate) mod tests {
         let body: String = (0..40)
             .map(|i| format!("Row {i} of a long reply: gyp, Åbc.\n"))
             .collect();
-        let t = Arc::new(text(&[(&body, plain(14.0))]));
-        let (_, layout) = layout_of(&engine, &t, Some(280.0));
-        let l = layout.downcast::<WinLayout>().unwrap();
         // SAFETY: COM call on the live context.
         let brush = unsafe {
             gfx.dc
@@ -5587,33 +5590,44 @@ pub(crate) mod tests {
             scale: 1.0,
             px: 1.0,
         };
-        // Scrolled by a fraction of a line, so a line straddles each edge.
-        let (size, scrolled) = ((280, 90), 300.5);
-        let draw = |scroll: f32, shown| {
-            let back = crate::render::tests::target(&gfx, size);
-            // SAFETY: COM calls on the live context; `EndDraw` follows `BeginDraw`.
-            unsafe {
-                gfx.dc.SetTarget(&back);
-                gfx.dc.BeginDraw();
-                gfx.dc.SetTransform(&Matrix3x2::identity());
-                gfx.dc.Clear(None);
-                painter.paint(&t, l, 0.0, -scroll, None, shown);
-                gfx.dc.EndDraw(None, None).unwrap();
-                gfx.dc.SetTarget(None);
-            }
-            crate::render::tests::read(&gfx, &back, size)
+        let (size, window) = ((280, 90), Some((0.0, 90.0)));
+        // Lines closer than their font's ink is tall: a line's ink reaches past its neighbors.
+        let tight = ResolvedTextStyle {
+            line_height: px(4.0),
+            ..plain(14.0)
         };
-        let shown = Some((scrolled, scrolled + 90.0));
-        let full = draw(scrolled, None);
-        assert!(full.iter().any(|&b| b != 0), "the window shows text");
-        assert!(
-            draw(scrolled, shown) == full,
-            "painting only the shown rows changes no pixel"
-        );
-        assert!(
-            draw(0.0, shown).iter().all(|&b| b == 0),
-            "the rows outside the shown ones aren't drawn"
-        );
+        for style in [plain(14.0), tight] {
+            let t = Arc::new(text(&[(&body, style)]));
+            let (laid, layout) = layout_of(&engine, &t, Some(280.0));
+            let l = layout.downcast::<WinLayout>().unwrap();
+            let end = laid.height.0;
+            // Scrolled by a fraction of a line, so a line straddles each edge.
+            let scrolled = ((end - 90.0) / 2.0).floor() + 0.5;
+            let draw = |shown| {
+                let back = crate::render::tests::target(&gfx, size);
+                // SAFETY: COM calls on the live context; `EndDraw` follows `BeginDraw`.
+                unsafe {
+                    gfx.dc.SetTarget(&back);
+                    gfx.dc.BeginDraw();
+                    gfx.dc.SetTransform(&Matrix3x2::identity());
+                    gfx.dc.Clear(None);
+                    painter.paint(&t, l, 0.0, -scrolled, None, shown);
+                    gfx.dc.EndDraw(None, None).unwrap();
+                    gfx.dc.SetTarget(None);
+                }
+                crate::render::tests::read(&gfx, &back, size)
+            };
+            let full = draw(None);
+            assert!(full.iter().any(|&b| b != 0), "the window shows text");
+            assert!(
+                draw(window) == full,
+                "painting only the shown rows changes no pixel"
+            );
+            assert!(
+                draw(Some((end, end + 90.0))).iter().all(|&b| b == 0),
+                "the rows away from the shown ones aren't drawn"
+            );
+        }
     }
 
     #[test]
