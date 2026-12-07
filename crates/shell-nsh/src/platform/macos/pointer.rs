@@ -1,14 +1,19 @@
 //! The dock's pointer on the Mac, on the UI thread: borderless panels over the rectangles that
 //! hold the rows the confirmed dock owns, which take the pointer there and nowhere else, and tell
-//! the pump the hover and clicks shell-core's peek rules find in them. The rest of the dock passes
-//! the pointer through.
+//! the pump the hover and clicks shell-core's peek rules find in them, and the bar's drag. The rest
+//! of the dock passes the pointer through.
 
 use std::cell::RefCell;
 use std::sync::Weak;
 
+use kumochi_shell_core::platform::input::{Button, Input, input};
+use kumochi_shell_core::presence::drag::Event;
+use kumochi_shell_core::presence::drag::bar::{Action, BarDrag};
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Press, Visibility};
 use nsh_platform_macos::objc2_foundation::NSPoint;
 
+use super::{binding, dock};
 use crate::platform::shell::pointer::PeekPointer;
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
@@ -20,13 +25,26 @@ enum Contact {
     Dragged([i32; 2]),
     Up([i32; 2]),
     Left,
+    /// Another button went down.
+    Other,
 }
 
-/// The confirmed dock the pointer acts on, the shared rules' press and hover, and the Retry offer.
+/// What a contact asks of the dock once the pointer is let go.
+enum Heard {
+    Told(NativeEvent),
+    /// The bar's preview moved or ended.
+    Moved,
+    /// The bar was let go at a new place, under this stamp.
+    Dropped(NativeEvent, u64),
+}
+
+/// The confirmed dock the pointer acts on, the shared rules' press and hover, the bar's drag and
+/// the Retry offer.
 #[derive(Default)]
 struct Pointer {
     geometry: Option<DockGeometry>,
     rules: PeekPointer,
+    drag: BarDrag,
     retry: Weak<u64>,
 }
 
@@ -59,11 +77,19 @@ impl Pointer {
         holds_peek: fn() -> bool,
     ) -> Option<NativeEvent> {
         let geometry = geometry.filter(|g| g.visibility.is_some());
+        if geometry.is_none() {
+            self.drag.cancel();
+        }
         if std::mem::replace(&mut self.geometry, geometry) != geometry {
             self.rules.drop_press();
         }
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
             self.retry = Weak::new();
+        }
+        // The bar moves under the pointer while it previews; the drop's next move enters again.
+        if geometry.is_some_and(|g| g.preview.is_some()) {
+            self.rules.forget_hover();
+            return None;
         }
         let inside = at.and_then(|at| self.target(at)).is_some();
         self.rules.hover(inside, holds_peek)
@@ -87,8 +113,15 @@ impl Pointer {
         })
     }
 
-    fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<NativeEvent> {
-        match contact {
+    /// Acts on `contact`; a drop waiting for its replay ignores the pointer.
+    fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
+        if self.drag.awaiting_replay().is_some() {
+            return None;
+        }
+        if self.drag.held_stamp().is_some() {
+            return self.dragging(contact);
+        }
+        let told = match contact {
             Contact::Moved(at) => {
                 self.rules.drop_press();
                 self.rules.hover(self.target(at).is_some(), holds_peek)
@@ -98,9 +131,13 @@ impl Pointer {
                 self.rules.hover(false, holds_peek)
             }
             Contact::Down(at) => {
+                let target = self.target(at);
                 let corridor = |g: DockGeometry| g.shapes.bar_or_corridor(at);
                 let start = self.geometry.is_some_and(corridor).then_some(at);
-                self.rules.press(self.target(at), start);
+                self.rules.press(target, start);
+                if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start) {
+                    self.drag.press(at, g.area, g.scale, input(Input::stamp));
+                }
                 None
             }
             Contact::Dragged(at) => {
@@ -112,6 +149,64 @@ impl Pointer {
                 let target = self.target(at);
                 self.retain_tap(target, at);
                 self.rules.release(target)
+            }
+            Contact::Other => {
+                self.rules.drop_press();
+                None
+            }
+        };
+        told.map(Heard::Told)
+    }
+
+    /// Acts on `contact` while the bar is pressed. `AppKit` sends the pressing panel the drag and
+    /// its release wherever the pointer goes, so no capture is needed.
+    // shortcut: no Esc during a drag, since the panels never take the keyboard; a local key
+    // monitor while it's held could add it, if first light wants it.
+    fn dragging(&mut self, contact: Contact) -> Option<Heard> {
+        let (event, at) = match contact {
+            Contact::Dragged(at) => (
+                Event::Move {
+                    at,
+                    pressed: Some(Button::Left),
+                },
+                at,
+            ),
+            Contact::Up(at) => (
+                Event::Up {
+                    at,
+                    button: Button::Left,
+                },
+                at,
+            ),
+            // Passing from one panel into another or out of them is no move of the bar.
+            Contact::Moved(_) | Contact::Left => return None,
+            // Another button, or a press whose release went unseen.
+            Contact::Down(_) | Contact::Other => {
+                self.rules.drop_press();
+                return self.drag.cancel().then_some(Heard::Moved);
+            }
+        };
+        let target = self.target(at);
+        self.retain_tap(target, at);
+        match self.drag.handle(event) {
+            Action::None => None,
+            Action::Click => self.rules.release(target).map(Heard::Told),
+            Action::Preview | Action::Lost => {
+                self.rules.drop_press();
+                Some(Heard::Moved)
+            }
+            Action::Save { stamp, position } => {
+                self.rules.drop_press();
+                let Some(g) = self.geometry else {
+                    self.drag.cancel();
+                    return Some(Heard::Moved);
+                };
+                let released = NativeEvent::BarReleased {
+                    from: g.position,
+                    position,
+                    stamp,
+                };
+                Some(Heard::Dropped(released, stamp))
             }
         }
     }
@@ -149,6 +244,51 @@ pub(super) fn set(g: Option<DockGeometry>) -> Option<NativeEvent> {
     POINTER.with_borrow_mut(|pointer| pointer.set(g, at, crate::platform::app::holds_peek))
 }
 
+/// Does what `heard` asks: a release the pump can't hear is never replayed, so its preview ends.
+fn act(heard: Heard) {
+    match heard {
+        Heard::Told(event) => binding::tell(event),
+        Heard::Moved => dock::moved(),
+        Heard::Dropped(event, stamp) => {
+            if !binding::try_tell(event) && settle(stamp) {
+                dock::moved();
+            }
+        }
+    }
+}
+
+/// Where the bar's drag shows the dock, until its release is replayed.
+pub(super) fn preview() -> Option<Position> {
+    POINTER.with_borrow(|pointer| pointer.drag.preview())
+}
+
+/// Ends the preview of the release `stamp`; whether it did.
+pub(super) fn settle(stamp: u64) -> bool {
+    POINTER.with_borrow_mut(|pointer| pointer.drag.settle(stamp))
+}
+
+/// Presses the bar at `from` and drags it to `to`, as the panels would hear it, for the dock's
+/// tests.
+#[cfg(test)]
+pub(super) fn drag(from: [i32; 2], to: [i32; 2]) {
+    hear(Contact::Down(from));
+    hear(Contact::Dragged(to));
+}
+
+/// Lets the bar go at `at`, as the panels would hear it, for the dock's tests.
+#[cfg(test)]
+pub(super) fn let_go(at: [i32; 2]) {
+    hear(Contact::Up(at));
+}
+
+#[cfg(test)]
+fn hear(contact: Contact) {
+    let heard = POINTER.with_borrow_mut(|pointer| pointer.on(contact, || false));
+    if let Some(heard) = heard {
+        act(heard);
+    }
+}
+
 /// The confirmed dock the pointer acts on now.
 #[cfg(test)]
 pub(super) fn acts_on() -> Option<DockGeometry> {
@@ -176,15 +316,14 @@ mod native {
         AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     };
     use nsh_platform_macos::objc2_app_kit::{
-        NSBackingStoreType, NSColor, NSEvent, NSPanel, NSResponder, NSScreen, NSStatusWindowLevel,
+        NSBackingStoreType, NSColor, NSEvent, NSPanel, NSResponder, NSStatusWindowLevel,
         NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
         NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{NSObject, NSPoint, NSRect};
 
-    use super::super::binding;
     use super::super::dock;
-    use super::{Contact, DockGeometry, POINTER, owned, physical};
+    use super::{Contact, DockGeometry, POINTER, act, owned, physical};
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
@@ -225,6 +364,16 @@ mod native {
             #[unsafe(method(mouseUp:))]
             fn mouse_up(&self, event: &NSEvent) {
                 heard(self, Contact::Up, event);
+            }
+
+            #[unsafe(method(rightMouseDown:))]
+            fn right_mouse_down(&self, event: &NSEvent) {
+                heard(self, |_| Contact::Other, event);
+            }
+
+            #[unsafe(method(otherMouseDown:))]
+            fn other_mouse_down(&self, event: &NSEvent) {
+                heard(self, |_| Contact::Other, event);
             }
 
             #[unsafe(method(mouseMoved:))]
@@ -298,15 +447,11 @@ mod native {
         panel
     }
 
-    fn primary(mtm: MainThreadMarker) -> Option<f64> {
-        Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
-    }
-
     /// Frames a panel over each rectangle `g` owns and shows it, and orders the rest out; where
     /// the pointer is now, in physical pixels.
     pub(super) fn show(g: Option<DockGeometry>) -> Option<[i32; 2]> {
         let mtm = MainThreadMarker::new()?;
-        let primary = primary(mtm);
+        let primary = dock::primary(mtm);
         if let Some(height) = primary {
             PRIMARY.set(height);
         }
@@ -342,13 +487,13 @@ mod native {
         };
         let primary = PRIMARY.get();
         let at: NSPoint = window.convertPointToScreen(event.locationInWindow());
-        let told = POINTER.with_borrow_mut(|pointer| {
+        let heard = POINTER.with_borrow_mut(|pointer| {
             let g = pointer.geometry?;
             let contact = physical(at, g.scale, primary).map_or(Contact::Left, contact);
             pointer.on(contact, crate::platform::app::holds_peek)
         });
-        if let Some(event) = told {
-            binding::tell(event);
+        if let Some(heard) = heard {
+            act(heard);
         }
     }
 }
@@ -373,6 +518,7 @@ pub(super) mod native {
 mod tests {
     use std::sync::Arc;
 
+    use kumochi_protocol::message::{DockEdge, DockPosition};
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::Hit;
     use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -385,6 +531,9 @@ mod tests {
     const ENTERED: Option<Told> = Some(Told::Entered);
     const LEFT: Option<Told> = Some(Told::Left);
     const CLICKED: Option<Told> = Some(Told::Clicked);
+    const MOVED: Option<Told> = Some(Told::Moved);
+    /// On the left side, halfway down.
+    const SIDE: [i32; 2] = [5, 450];
 
     /// What the pump is told, for comparing.
     #[derive(Debug, PartialEq, Eq)]
@@ -393,21 +542,54 @@ mod tests {
         Left,
         Clicked,
         Retry(u64),
+        Tapped,
+        /// The bar's preview moved or ended.
+        Moved,
+        Dropped {
+            from: Position,
+            position: DockPosition,
+            stamp: u64,
+        },
     }
 
     fn told(event: Option<NativeEvent>) -> Option<Told> {
         event.map(|event| match event {
             NativeEvent::Pointer(PeekEvent::HoverEntered) => Told::Entered,
             NativeEvent::Pointer(PeekEvent::HoverLeft) => Told::Left,
+            NativeEvent::Pointer(PeekEvent::BarTapped) => Told::Tapped,
             NativeEvent::PeekClicked => Told::Clicked,
             NativeEvent::Picked(Pick::Retry(id)) => Told::Retry(id),
-            _ => panic!("only hover and clicks are told"),
+            NativeEvent::BarReleased {
+                from,
+                position,
+                stamp,
+            } => Told::Dropped {
+                from,
+                position,
+                stamp,
+            },
+            _ => panic!("only hover, clicks and drops are told"),
         })
+    }
+
+    fn heard(heard: Option<Heard>) -> Option<Told> {
+        match heard? {
+            Heard::Told(event) => told(Some(event)),
+            Heard::Moved => Some(Told::Moved),
+            Heard::Dropped(event, stamp) => {
+                let dropped = told(Some(event));
+                assert!(
+                    matches!(dropped, Some(Told::Dropped { stamp: told, .. }) if told == stamp),
+                    "a drop carries its own stamp"
+                );
+                dropped
+            }
+        }
     }
 
     impl Pointer {
         fn at(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Told> {
-            told(self.on(contact, holds_peek))
+            heard(self.on(contact, holds_peek))
         }
 
         fn to(&mut self, g: Option<DockGeometry>, at: Option<[i32; 2]>) -> Option<Told> {
@@ -440,6 +622,24 @@ mod tests {
         let mut pointer = Pointer::default();
         assert_eq!(pointer.to(Some(placed(visibility)), None), None);
         pointer
+    }
+
+    /// The top-centre bar let go where it stays, under `stamp`.
+    fn dropped(stamp: u64) -> Told {
+        Told::Dropped {
+            from: Position::TopCenter,
+            position: DockPosition::TopCenter,
+            stamp,
+        }
+    }
+
+    /// The pump replays the drop the pointer waits on.
+    fn replayed(pointer: &mut Pointer) {
+        let stamp = pointer
+            .drag
+            .awaiting_replay()
+            .expect("a drop awaits replay");
+        assert!(pointer.drag.settle(stamp));
     }
 
     fn click(pointer: &mut Pointer, down: [i32; 2], up: [i32; 2]) -> Option<Told> {
@@ -553,13 +753,19 @@ mod tests {
         );
         open.at(Contact::Down(CORRIDOR), AWAY);
         open.at(Contact::Dragged([706, 40]), AWAY);
-        assert_eq!(open.at(Contact::Up([700, 40]), AWAY), None, "past a tap");
+        assert_eq!(
+            open.at(Contact::Up([700, 40]), AWAY),
+            Some(dropped(1)),
+            "past a tap, the bar drags"
+        );
+        replayed(&mut open);
         open.at(Contact::Down(CORRIDOR), AWAY);
         assert_eq!(
             open.at(Contact::Up([707, 40]), AWAY),
-            None,
+            Some(dropped(2)),
             "released past a tap"
         );
+        replayed(&mut open);
         open.at(Contact::Down(CARD), AWAY);
         open.at(Contact::Moved(CARD), AWAY);
         assert_eq!(
@@ -634,9 +840,10 @@ mod tests {
         );
         assert_eq!(
             click(&mut open, [1400, 80], [1412, 80]),
-            None,
+            Some(dropped(2)),
             "12 px is not"
         );
+        replayed(&mut open);
         let offer = Arc::new(4);
         open.retry = Arc::downgrade(&offer);
         let retried = Some(Told::Retry(4));
@@ -672,6 +879,110 @@ mod tests {
         open.retry = Arc::downgrade(&offer);
         drop(offer);
         assert_eq!(click(&mut open, link, link), CLICKED);
+    }
+
+    #[test]
+    fn a_bar_dragged_past_six_logical_pixels_previews_and_drops_where_it_is_let_go() {
+        let mut rest = pointer(Visibility::Rest);
+        assert_eq!(rest.at(Contact::Moved(BAND), AWAY), ENTERED);
+        assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
+        assert_eq!(rest.at(Contact::Dragged([705, 10]), AWAY), None, "a tap");
+        assert_eq!(rest.drag.preview(), None);
+        assert_eq!(rest.at(Contact::Dragged([706, 10]), AWAY), MOVED);
+        assert_eq!(
+            rest.drag.preview(),
+            Some(Position::Along {
+                edge: DockEdge::Top,
+                permille: 489
+            })
+        );
+        assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
+        assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), None, "a panel left");
+        assert_eq!(rest.at(Contact::Left, AWAY), None);
+        let dropped = Some(Told::Dropped {
+            from: Position::TopCenter,
+            position: DockPosition::MiddleLeft,
+            stamp: 1,
+        });
+        assert_eq!(rest.at(Contact::Up(SIDE), AWAY), dropped);
+        assert_eq!(rest.at(Contact::Down(BAND), AWAY), None);
+        assert_eq!(rest.drag.held_stamp(), None, "no press before the replay");
+        assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), None, "nor hover");
+        assert!(!rest.drag.settle(2), "another drop's replay");
+        assert!(rest.drag.settle(1));
+        assert_eq!(rest.drag.preview(), None);
+        assert_eq!(rest.at(Contact::Moved(BESIDE), AWAY), LEFT);
+    }
+
+    #[test]
+    fn another_button_or_an_unseen_release_cancels_the_drag_and_its_tap() {
+        let mut open = pointer(Visibility::Open);
+        open.at(Contact::Down(CORRIDOR), AWAY);
+        assert_eq!(open.at(Contact::Other, AWAY), None, "nothing previewed");
+        assert_eq!(open.drag.held_stamp(), None);
+        assert_eq!(open.at(Contact::Up(CORRIDOR), AWAY), None, "no click");
+        open.at(Contact::Down(CORRIDOR), AWAY);
+        open.at(Contact::Dragged(SIDE), AWAY);
+        assert_eq!(open.at(Contact::Other, AWAY), MOVED);
+        assert_eq!(open.drag.preview(), None);
+        assert_eq!(open.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+        open.at(Contact::Down(CORRIDOR), AWAY);
+        open.at(Contact::Dragged(SIDE), AWAY);
+        assert_eq!(
+            open.at(Contact::Down(BAND), AWAY),
+            MOVED,
+            "an unseen release"
+        );
+        assert_eq!((open.drag.held_stamp(), open.drag.preview()), (None, None));
+        open.at(Contact::Down(CARD), AWAY);
+        assert_eq!(open.at(Contact::Other, AWAY), None);
+        assert_eq!(open.at(Contact::Up(CARD), AWAY), None, "nor a card click");
+    }
+
+    #[test]
+    fn its_own_preview_keeps_the_drag_and_forgets_the_hover_and_no_dock_ends_it() {
+        let mut rest = Pointer::default();
+        assert_eq!(rest.to(Some(placed(Visibility::Rest)), Some(BAND)), ENTERED);
+        rest.at(Contact::Down(BAND), AWAY);
+        rest.at(Contact::Dragged(SIDE), AWAY);
+        let previewing = DockGeometry {
+            preview: rest.drag.preview(),
+            ..placed(Visibility::Rest)
+        };
+        let [x, y, ..] = owned(&previewing)[0].expect("the previewed band");
+        assert_eq!(rest.to(Some(previewing), Some([x, y])), None, "no hover");
+        assert_eq!(rest.to(Some(previewing), Some(BESIDE)), None, "no leave");
+        assert_eq!(rest.drag.held_stamp(), Some(1));
+        assert_eq!(rest.to(None, None), None);
+        assert_eq!((rest.drag.held_stamp(), rest.drag.preview()), (None, None));
+        assert_eq!(
+            rest.to(Some(placed(Visibility::Rest)), Some(BAND)),
+            ENTERED,
+            "entered again"
+        );
+    }
+
+    #[test]
+    fn a_drop_the_pump_cannot_hear_ends_its_preview_and_one_it_hears_waits() {
+        POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+        drag(BAND, SIDE);
+        let_go(SIDE);
+        assert_eq!(preview(), None, "never replayed");
+        let (notices, heard) = async_channel::unbounded();
+        binding::watch(notices);
+        drag(BAND, SIDE);
+        let previewed = preview();
+        let_go(SIDE);
+        assert!(previewed.is_some());
+        assert_eq!(preview(), previewed);
+        assert_eq!(
+            told(heard.try_recv().ok()),
+            Some(Told::Dropped {
+                from: Position::TopCenter,
+                position: DockPosition::MiddleLeft,
+                stamp: 2,
+            })
+        );
     }
 
     #[test]

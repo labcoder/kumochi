@@ -24,6 +24,8 @@ thread_local! {
     static PLACING: Cell<bool> = const { Cell::new(false) };
     /// What the pump wants drawn, and the panel it admitted.
     static PICTURE: Cell<DockPicture> = Cell::new(DockPicture::default());
+    /// The surface the dock was last placed for, whose window a bar preview moves.
+    static SURFACE: Cell<Option<SurfaceId>> = const { Cell::new(None) };
 }
 
 // shortcut: a display change doesn't place the dock again, so the dock and its peek keep the old
@@ -43,6 +45,7 @@ pub(super) fn place(
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
+    SURFACE.set(Some(surface));
     let outer = PLACING.replace(true);
     window.setFrame_display(frame, true);
     PLACING.set(outer);
@@ -56,6 +59,7 @@ pub(super) fn place(
     window.orderFrontRegardless();
     super::tray::placed(geometry.position.standard_index());
     draw(geometry);
+    moved();
     Outcome::Done
 }
 
@@ -81,7 +85,7 @@ pub(super) fn present(want: Presentation) {
 /// Admits the typing panel's opening `ticket` into the dock placed at `position`, and gives the
 /// geometry the dock confirms for it; none for another opening or place.
 pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometry> {
-    if PLACED.get().is_some_and(|g| g.position == position) {
+    if PLACED.get().is_some_and(|g| g.position == position) && pointer::preview().is_none() {
         let mut picture = PICTURE.get();
         picture.admit(ticket);
         PICTURE.set(picture);
@@ -104,6 +108,64 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
     let ran = run();
     PLACING.set(outer);
     ran
+}
+
+/// The dock placed as `g` where it shows now: at the bar's preview, keeping its place.
+fn shown(g: DockGeometry) -> Option<DockGeometry> {
+    let preview = pointer::preview();
+    let mut shown = DockGeometry::new(preview.unwrap_or(g.position), g.area, g.scale, None)?;
+    shown.position = g.position;
+    shown.preview = preview;
+    Some(shown)
+}
+
+/// Moves the placed dock in its window to where the bar's preview shows it, or back to its
+/// place; a Place running now does it as it ends. Moving the window lays the root out, as a Place
+/// does, so a Hide or newer Place inside it supersedes the move.
+pub(super) fn moved() {
+    while let Some(placed) = PLACED.get().filter(|_| !busy())
+        && let Some(g) = shown(placed).filter(|g| g.preview != placed.preview)
+    {
+        let turn = begin();
+        let outer = PLACING.replace(true);
+        let framed = reframe(g);
+        PLACING.set(outer);
+        if !framed {
+            return;
+        }
+        if current(turn) {
+            draw(g);
+        } else {
+            redraw();
+        }
+    }
+}
+
+/// Ends the bar's preview of the release `stamp`, so the dock shows at its place.
+pub(super) fn settle(stamp: u64) {
+    if pointer::settle(stamp) {
+        moved();
+    }
+}
+
+/// Frames the placed dock's window over `g`'s envelope; whether it could.
+#[cfg(not(test))]
+fn reframe(g: DockGeometry) -> bool {
+    let window = SURFACE.get().and_then(binding::window);
+    let frame = MainThreadMarker::new()
+        .and_then(primary)
+        .and_then(|primary| frame(g.envelope, g.scale, primary));
+    let (Some(window), Some(frame)) = (window, frame) else {
+        return false;
+    };
+    window.setFrame_display(frame, true);
+    true
+}
+
+/// Without `AppKit`: the window goes where it's framed.
+#[cfg(test)]
+fn reframe(_g: DockGeometry) -> bool {
+    true
 }
 
 /// Confirms the dock shows at `g` as the pump wants it drawn.
@@ -185,12 +247,21 @@ pub(super) fn retire(window: &NSWindow) {
     hide(window);
 }
 
-/// The dock's geometry at `position` on the desktop now, and its frame in `AppKit`'s points.
+/// The dock's geometry at `position` on the desktop now, where it shows, and its frame in
+/// `AppKit`'s points.
 fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, NSRect)> {
     let (area, scale) = desktop::primary_work_area(mtm).ok()?;
-    let geometry = DockGeometry::new(position, area, f32::from(u16::try_from(scale).ok()?), None)?;
-    let primary = NSScreen::screens(mtm).firstObject()?.frame().size.height;
-    Some((geometry, frame(geometry.envelope, geometry.scale, primary)?))
+    let placed = DockGeometry::new(position, area, f32::from(u16::try_from(scale).ok()?), None)?;
+    let geometry = shown(placed)?;
+    Some((
+        geometry,
+        frame(geometry.envelope, geometry.scale, primary(mtm)?)?,
+    ))
+}
+
+/// The primary display's height in points.
+pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
+    Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
 }
 
 /// `envelope` (`[x, y, width, height]`, top-left physical pixels) as a bottom-left frame in points
@@ -213,6 +284,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use async_channel::Receiver;
+    use kumochi_protocol::message::DockEdge;
     use kumochi_shell_core::presence::geometry::peek::Visibility;
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
@@ -315,6 +387,49 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(admitted)]);
         assert_eq!(panel_geometry(5), Some(admitted));
         assert_eq!(panel_geometry(6), None);
+    }
+
+    #[test]
+    fn the_bar_previews_in_place_refusing_the_panel_and_settles_only_its_own_drop() {
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        pointer::drag([1280, 10], [5, 700]);
+        let preview = pointer::preview();
+        assert!(matches!(
+            preview,
+            Some(Position::Along {
+                edge: DockEdge::Left,
+                ..
+            })
+        ));
+        let at = DockGeometry::new(
+            preview.expect("a preview"),
+            placed.area,
+            placed.scale,
+            Some(Visibility::Rest),
+        )
+        .expect("a geometry");
+        let previewing = DockGeometry {
+            position: Position::TopCenter,
+            preview,
+            ..at
+        };
+        assert_eq!(heard_placements(&heard), [Some(previewing)]);
+        assert_eq!(admit_panel(5, Position::TopCenter), None);
+        assert_eq!(heard_placements(&heard), []);
+        pointer::let_go([5, 700]);
+        let Ok(NativeEvent::BarReleased { stamp, .. }) = heard.try_recv() else {
+            panic!("the drop is told");
+        };
+        settle(stamp + 1);
+        assert_eq!(heard_placements(&heard), []);
+        assert_eq!(pointer::preview(), preview);
+        settle(stamp);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
     }
 
     #[test]
