@@ -193,8 +193,8 @@ is the host clock that `AudioTimeStamp.mHostTime` uses, read two ticks on,
 because a cycle at the adjacent tick is ambiguous across threads. A kept
 cycle's sample time must be whole, finite, below 2^53 and moving forward. A
 fractional, repeated or backward position fails the hold, and a forward gap
-counts as missing frames. Nothing calls these yet: Mac capture adopts them in
-its own change.
+counts as missing frames. Only the dormant capture worker below calls these
+yet.
 
 ## macOS capture ring
 
@@ -232,6 +232,14 @@ slot has already passed admission: normal key-up bars new copies, but does not
 by itself discard slots committed before it. The block is reachable only as a
 raw pointer for the device's IO-proc registration, which
 the HAL capture change adds; until then nothing registers it.
+
+The capture worker drains the ring in order. Each published cycle must carry a
+host time and a whole, forward sample time, or the hold fails and later cycles
+stay for teardown's scrub. A kept cycle passes the shared acceptance edge, is
+staged in one cycle's scratch, converted and packetized frame by frame, and the
+scratch is zeroized after every cycle, failures included. Key-up keeps what the
+block already committed: the worker's cutoff survives release, while a cancel,
+session loss or deadline wipes those cycles unread. Nothing runs the worker yet.
 
 ## Evidence
 

@@ -484,6 +484,21 @@ impl Generation {
             .then(|| self.startup.accepted_edge.load(Ordering::Relaxed))
     }
 
+    /// The acceptance edge for cycles a native ring committed while collecting. Unlike
+    /// [`Self::capture_cutoff`] it survives key-up, which bars new copies but keeps those; a
+    /// cancel, session loss or deadline ends it.
+    #[cfg_attr(
+        any(not(test), not(target_os = "macos")),
+        expect(dead_code, reason = "only the Mac drain keeps committed cycles")
+    )]
+    pub(super) fn committed_cutoff(&self, session: &AtomicBool) -> Option<u64> {
+        matches!(
+            self.mode(session, Instant::now()),
+            Ok(Mode::Collecting | Mode::Release)
+        )
+        .then(|| self.startup.accepted_edge.load(Ordering::Relaxed))
+    }
+
     pub fn mode(&self, session: &AtomicBool, now: Instant) -> Result<Mode, MicError> {
         let state = self.gate.load(Ordering::Acquire);
         if state >> 3 != u64::from(self.gesture.0) {
