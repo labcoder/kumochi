@@ -12,6 +12,7 @@ use objc2_core_audio_types::{
 use crate::platform::microphone::{Format, MicError, Sample};
 
 mod block;
+mod collect;
 mod drain;
 #[cfg(test)]
 mod fake;

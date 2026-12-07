@@ -177,17 +177,23 @@ impl<'h, H: Hal> Source<'h, H> {
         self.hal.start(self.device, proc)
     }
 
-    /// Closes the ring to the IO block, waiting out a cycle in progress, then wipes every slot.
-    fn scrub(&self) -> Result<(), MicError> {
-        let ring = self.context.ring();
+    /// Closes the ring to the IO block for good, waiting out a cycle in progress; what it
+    /// already published stays for one last drain.
+    pub(super) fn close(&self) -> Result<(), MicError> {
         let end = Instant::now() + CLOSE_WAIT;
-        while !ring.close() {
+        while !self.context.ring().close() {
             if Instant::now() >= end {
                 return Err(MicError::Unconfirmed);
             }
             thread::sleep(POLL);
         }
-        if ring.scrub() {
+        Ok(())
+    }
+
+    /// Closes the ring, then wipes every slot.
+    fn scrub(&self) -> Result<(), MicError> {
+        self.close()?;
+        if self.context.ring().scrub() {
             Ok(())
         } else {
             Err(MicError::Unconfirmed)
