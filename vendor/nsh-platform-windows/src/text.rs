@@ -2997,6 +2997,7 @@ impl Painter<'_> {
         ox: f32,
         oy: f32,
         over: Option<Color>,
+        shown: Option<(f32, f32)>,
     ) {
         let default = ResolvedTextStyle::default();
         let style = |index: u32| {
@@ -3004,7 +3005,16 @@ impl Painter<'_> {
                 .get(span_at(&text.spans, index))
                 .map_or(&default, |s| &s.style)
         };
-        for run in layout.runs() {
+        // A line's ink can reach past its box, so a line height either side still draws.
+        let near = |l: &Line| {
+            let (y, h) = (l.info.y.0, l.info.height.0);
+            shown.is_none_or(|(top, bottom)| y + 2.0 * h >= top && y - h <= bottom)
+        };
+        let runs = layout
+            .rows()
+            .filter(|(line, _)| near(line))
+            .flat_map(|(_, runs)| runs);
+        for run in runs {
             let baseline = self.snap_y(oy + run.baseline);
             let rtl = run.rtl();
             let n = run.glyphs.len();
@@ -3259,16 +3269,19 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         scale,
         px: 1.0 / scale,
     };
+    let shown = shown_rows(cx.visible(), &painter.transform, oy);
     if let Some(shadow) = drawn.text.shadow
         && !shadow.color.is_transparent()
     {
         if shadow.radius <= Points::ZERO {
+            let dy = shadow.offset_y.0;
             painter.paint(
                 &drawn.text,
                 layout,
                 ox + shadow.offset_x.0,
-                oy + shadow.offset_y.0,
+                oy + dy,
                 Some(shadow.color),
+                shown.map(|(top, bottom)| (top - dy, bottom - dy)),
             );
         } else {
             draw_shadow(cx, &res, drawn, layout, shadow);
@@ -3280,7 +3293,21 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         .anim
         .color
         .or_else(|| state.live.as_ref()?.text_color());
-    painter.paint(&drawn.text, layout, ox, oy, color);
+    painter.paint(&drawn.text, layout, ox, oy, color, shown);
+}
+
+/// The rows (layout coordinates) of a layout drawn at `oy` under `t` that `visible` (target
+/// DIPs) leaves on screen: unknown off the window's pass or under a transform that isn't upright.
+fn shown_rows(
+    visible: Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>,
+    t: &Matrix3x2,
+    oy: f32,
+) -> Option<(f32, f32)> {
+    let v = visible.filter(|_| t.M12 == 0.0 && t.M22 > 0.0)?;
+    Some((
+        (v.top - t.M32) / t.M22 - oy,
+        (v.bottom - t.M32) / t.M22 - oy,
+    ))
 }
 
 /// Draws a blurred text shadow from a cached glyph recording through
@@ -3323,6 +3350,7 @@ fn draw_shadow(
                     drawn.content.origin.x.0,
                     drawn.content.origin.y.0,
                     Some(Color::BLACK),
+                    None,
                 );
                 let ended = res.recorder.EndDraw(None, None);
                 res.recorder.SetTarget(None);
@@ -5506,6 +5534,89 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shown_rows_follow_an_upright_transform_only() {
+        let visible = Some(crate::render::rect_f(0.0, 100.0, 50.0, 200.0));
+        let upright = Matrix3x2 {
+            M11: 2.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 2.0,
+            M31: 5.0,
+            M32: 40.0,
+        };
+        assert_eq!(shown_rows(visible, &upright, -10.0), Some((40.0, 140.0)));
+        assert_eq!(shown_rows(None, &upright, -10.0), None);
+        let turned = Matrix3x2 {
+            M12: 0.5,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &turned, -10.0), None);
+        let flipped = Matrix3x2 {
+            M22: -2.0,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &flipped, -10.0), None);
+    }
+
+    #[test]
+    fn painting_only_the_shown_rows_draws_the_same_pixels() {
+        let Ok(gfx) = crate::gfx::get() else {
+            return;
+        };
+        let Some(res) = resources(&gfx) else {
+            return;
+        };
+        let engine = engine();
+        let body: String = (0..40)
+            .map(|i| format!("Row {i} of a long reply: gyp, Åbc.\n"))
+            .collect();
+        let t = Arc::new(text(&[(&body, plain(14.0))]));
+        let (_, layout) = layout_of(&engine, &t, Some(280.0));
+        let l = layout.downcast::<WinLayout>().unwrap();
+        // SAFETY: COM call on the live context.
+        let brush = unsafe {
+            gfx.dc
+                .CreateSolidColorBrush(&crate::render::color_f(Color::BLACK), None)
+        }
+        .unwrap();
+        let painter = Painter {
+            dc: &gfx.dc,
+            brush: &brush,
+            res: &res,
+            transform: Matrix3x2::identity(),
+            scale: 1.0,
+            px: 1.0,
+        };
+        // Scrolled by a fraction of a line, so a line straddles each edge.
+        let (size, scrolled) = ((280, 90), 300.5);
+        let draw = |scroll: f32, shown| {
+            let back = crate::render::tests::target(&gfx, size);
+            // SAFETY: COM calls on the live context; `EndDraw` follows `BeginDraw`.
+            unsafe {
+                gfx.dc.SetTarget(&back);
+                gfx.dc.BeginDraw();
+                gfx.dc.SetTransform(&Matrix3x2::identity());
+                gfx.dc.Clear(None);
+                painter.paint(&t, l, 0.0, -scroll, None, shown);
+                gfx.dc.EndDraw(None, None).unwrap();
+                gfx.dc.SetTarget(None);
+            }
+            crate::render::tests::read(&gfx, &back, size)
+        };
+        let shown = Some((scrolled, scrolled + 90.0));
+        let full = draw(scrolled, None);
+        assert!(full.iter().any(|&b| b != 0), "the window shows text");
+        assert!(
+            draw(scrolled, shown) == full,
+            "painting only the shown rows changes no pixel"
+        );
+        assert!(
+            draw(0.0, shown).iter().all(|&b| b == 0),
+            "the rows outside the shown ones aren't drawn"
+        );
+    }
+
+    #[test]
     fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
         let Ok(gfx) = crate::gfx::get() else {
             return;
@@ -5628,7 +5739,7 @@ pub(crate) mod tests {
                         scale,
                         px: 1.0 / scale,
                     };
-                    painter.paint(&t, l, 0.0, 0.0, None);
+                    painter.paint(&t, l, 0.0, 0.0, None, None);
                     gfx.dc.EndDraw(None, None).unwrap();
                     gfx.dc.SetTarget(None);
                     let read = gfx
