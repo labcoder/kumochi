@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_protocol::message::MicPcm;
@@ -69,7 +69,7 @@ fn collect<H: Hal>(
             rate: format.rate,
         })
         .map_err(|_| MicError::Unavailable)?;
-    let mut progress = (source.context().valid_cycles(), Instant::now());
+    let mut progress = Progress::new(source.context().valid_cycles(), Instant::now());
     loop {
         let now = Instant::now();
         let mode = token.mode(session, now)?;
@@ -81,13 +81,30 @@ fn collect<H: Hal>(
         }
         drain.run(ring, token, session, boundary, packets, output)?;
         source.check()?;
-        let cycles = source.context().valid_cycles();
-        if cycles != progress.0 {
-            progress = (cycles, now);
-        } else if now.saturating_duration_since(progress.1) > stall {
+        progress.observe(source.context().valid_cycles(), now, stall)?;
+        thread::park_timeout(POLL);
+    }
+}
+
+/// The valid-cycle count and when it last moved.
+struct Progress {
+    cycles: u64,
+    at: Instant,
+}
+
+impl Progress {
+    const fn new(cycles: u64, at: Instant) -> Self {
+        Self { cycles, at }
+    }
+
+    /// Records the count seen at `now`; one unchanged for longer than `stall` is a stalled input.
+    fn observe(&mut self, cycles: u64, now: Instant, stall: Duration) -> Result<(), MicError> {
+        if cycles != self.cycles {
+            *self = Self::new(cycles, now);
+        } else if now.saturating_duration_since(self.at) > stall {
             return Err(MicError::Unavailable);
         }
-        thread::park_timeout(POLL);
+        Ok(())
     }
 }
 

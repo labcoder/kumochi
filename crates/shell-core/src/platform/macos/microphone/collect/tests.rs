@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{GestureId, MicPcm};
 
-use super::capture_with;
+use super::{Progress, capture_with};
 use crate::platform::macos::microphone::fake::{FRAMES, Fake};
 use crate::platform::microphone::{
     CollectionGate, Finalization, MicError, MicOwner, Running, StopReason, StopReceipt,
@@ -173,30 +173,25 @@ fn an_unconfirmed_teardown_while_opening_keeps_the_gate_unavailable() {
 }
 
 #[test]
-fn input_that_keeps_arriving_never_reads_as_stalled() {
-    let gate = CollectionGate::default();
-    let (fake, mut owner) = collecting(&gate);
-    let frames = f64::from(FRAMES);
-    let until = Instant::now() + Duration::from_millis(400);
-    let (mut cycles, mut forwarded) = (0_u32, 0_u32);
-    while Instant::now() < until {
-        cycles += 1;
-        assert!(fake.cycle(f64::from(cycles) * frames, LATER, 0.5));
-        while owner.pcm.try_recv().is_ok() {
-            forwarded += 1;
-        }
-        // Longer than a poll, so some polls see no new cycle; far enough under the stall bound
-        // that a busy runner's scheduling delay doesn't read as one.
-        thread::sleep(Duration::from_millis(25));
-    }
-    owner.stop(StopReason::Release);
-    let packets = (cycles * FRAMES).div_ceil(960);
+fn only_a_count_unchanged_past_the_bound_reads_as_stalled() {
+    let start = Instant::now();
+    let stall = Duration::from_millis(100);
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut progress = Progress::new(1, start);
     assert_eq!(
-        receipt(&mut owner),
-        Ok(finalized(Finalization::Released { packets }))
+        progress.observe(1, at(60), stall),
+        Ok(()),
+        "a poll with no new cycle"
     );
-    while owner.pcm.try_recv().is_ok() {
-        forwarded += 1;
-    }
-    assert_eq!(forwarded, packets);
+    assert_eq!(progress.observe(2, at(90), stall), Ok(()), "a new cycle");
+    assert_eq!(
+        progress.observe(2, at(190), stall),
+        Ok(()),
+        "exactly the bound since it"
+    );
+    assert_eq!(
+        progress.observe(2, at(191), stall),
+        Err(MicError::Unavailable),
+        "past the bound since the last new cycle"
+    );
 }
