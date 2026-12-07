@@ -7,12 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
-use kumochi_protocol::message::DockPosition;
-use kumochi_shell_core::platform::presence::{
-    TrayIcon, TrayMenu, TrayMessage, TrayPick, WindowError,
-};
-use kumochi_shell_core::presence::wanted::Tab;
-use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::platform::presence::{TrayIcon, TrayMenu, TrayMessage, WindowError};
 use nsh_core::element::Owner;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_NCDESTROY, WM_TIMER};
@@ -20,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer, WM_NCDESTROY,
 use super::binding;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::shell::{NativeEvent, Pick};
+use crate::platform::tray_menu::{Labels, picked};
 
 const MENU_TIMER: usize = usize::MAX;
 
@@ -68,31 +64,12 @@ pub(super) struct TrayState {
     lost: Cell<bool>,
 }
 
-struct Labels {
-    open: String,
-    open_window: String,
-    settings: String,
-    position_menu: String,
-    positions: [String; 9],
-    retry: String,
-    quit: String,
-}
-
 impl TrayState {
     /// The tray's labels, and no icon until `install`.
     pub(super) fn new() -> Self {
-        let strings = Strings::english();
         Self {
             tray: OnceCell::new(),
-            labels: Labels {
-                open: strings.with_app(Text::OpenApp),
-                open_window: strings.get(Text::OpenAsWindow),
-                settings: strings.get(Text::Settings),
-                position_menu: strings.get(Text::DockPosition),
-                positions: Text::POSITIONS.map(|text| strings.get(text)),
-                retry: strings.get(Text::Retry),
-                quit: strings.with_app(Text::QuitApp),
-            },
+            labels: Labels::english(),
             position: Cell::new(usize::MAX),
             retry: Cell::default(),
             pending: Cell::default(),
@@ -201,17 +178,7 @@ impl TrayState {
     }
 
     fn menu(&self) -> TrayMenu<'_> {
-        TrayMenu {
-            open: Some(&self.labels.open),
-            open_window: Some(&self.labels.open_window),
-            settings: Some(&self.labels.settings),
-            position_menu: &self.labels.position_menu,
-            positions: &self.labels.positions,
-            retry: self.retry.get().map(|_| self.labels.retry.as_str()),
-            quit: &self.labels.quit,
-            position: self.position.get(),
-            retry_enabled: self.retry.get().is_some(),
-        }
+        self.labels.menu(self.position.get(), self.retry.get())
     }
 
     fn lose(&self, note: &'static str) {
@@ -223,17 +190,6 @@ impl TrayState {
 fn stop_timer(proxy: HWND) {
     // SAFETY: the live proxy and the timer both belong to this UI thread.
     let _stopped = unsafe { KillTimer(Some(proxy), MENU_TIMER) };
-}
-
-fn picked(pick: TrayPick, offer: Option<u64>) -> Option<Pick> {
-    Some(match pick {
-        TrayPick::Open => Pick::Open,
-        TrayPick::OpenWindow => Pick::Window(Tab::Chat),
-        TrayPick::Settings => Pick::Window(Tab::Settings),
-        TrayPick::Position(index) => Pick::Position(*DockPosition::ALL.get(index)?),
-        TrayPick::Retry => Pick::Retry(offer?),
-        TrayPick::Quit => Pick::Quit,
-    })
 }
 
 #[cfg(not(test))]
@@ -268,46 +224,6 @@ pub(super) mod tests {
     thread_local! {
         /// The tests' notification area, in place of the shell's.
         pub(in crate::platform::windows) static NOTIFY: Cell<Notify> = const { Cell::new(takes_everything) };
-    }
-
-    #[test]
-    fn tray_picks_map_to_the_shells_picks() {
-        let positions = [
-            DockPosition::TopLeft,
-            DockPosition::TopCenter,
-            DockPosition::TopRight,
-            DockPosition::MiddleLeft,
-            DockPosition::Center,
-            DockPosition::MiddleRight,
-            DockPosition::BottomLeft,
-            DockPosition::BottomCenter,
-            DockPosition::BottomRight,
-        ];
-        for (index, position) in positions.into_iter().enumerate() {
-            assert!(matches!(
-                picked(TrayPick::Position(index), None),
-                Some(Pick::Position(p)) if p == position
-            ));
-        }
-        assert!(
-            picked(TrayPick::Position(9), None).is_none(),
-            "no tenth position"
-        );
-        assert!(matches!(
-            picked(TrayPick::Retry, Some(7)),
-            Some(Pick::Retry(7))
-        ));
-        assert!(picked(TrayPick::Retry, None).is_none());
-        assert!(matches!(picked(TrayPick::Quit, None), Some(Pick::Quit)));
-        assert!(matches!(picked(TrayPick::Open, None), Some(Pick::Open)));
-        assert!(matches!(
-            picked(TrayPick::Settings, None),
-            Some(Pick::Window(Tab::Settings))
-        ));
-        assert!(matches!(
-            picked(TrayPick::OpenWindow, None),
-            Some(Pick::Window(Tab::Chat))
-        ));
     }
 
     #[test]

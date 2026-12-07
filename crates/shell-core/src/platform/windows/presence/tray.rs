@@ -23,6 +23,7 @@ use windows::core::{HSTRING, w};
 
 use super::super::os_code;
 use super::{WindowError, focus, struct_size};
+pub use crate::presence::tray::{TrayMenu, TrayPick};
 
 #[path = "tray_window.rs"]
 mod tray_window;
@@ -42,43 +43,6 @@ const OPEN_WINDOW_COMMAND: usize = 14;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
-
-/// What one menu shows, borrowed from the owner for as long as the menu is open.
-#[derive(Debug)]
-pub struct TrayMenu<'a> {
-    /// The Open item, if this shell offers it.
-    pub open: Option<&'a str>,
-    /// The Open as window item, if this shell offers it.
-    pub open_window: Option<&'a str>,
-    /// The Settings item, if this shell offers it.
-    pub settings: Option<&'a str>,
-    /// The title of the submenu that holds `positions`.
-    pub position_menu: &'a str,
-    /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
-    pub positions: &'a [String; 9],
-    /// The Retry item, if this shell offers it.
-    pub retry: Option<&'a str>,
-    /// The Quit item.
-    pub quit: &'a str,
-    /// The position to check, `0..9`.
-    pub position: usize,
-    /// Retry is greyed out, and refused, unless this is set.
-    pub retry_enabled: bool,
-}
-
-/// What the user picked from the menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayPick {
-    Open,
-    OpenWindow,
-    Settings,
-    /// One of the nine positions, `0..9`.
-    Position(usize),
-    /// Retry, only while it was enabled.
-    Retry,
-    /// Quit.
-    Quit,
-}
 
 /// What [`TrayIcon::on_message`] made of one of the owner window's messages.
 #[derive(Debug)]

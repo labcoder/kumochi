@@ -45,6 +45,7 @@ pub(super) fn place(
         return Outcome::Failed(Failure::Os);
     }
     window.orderFrontRegardless();
+    super::tray::placed(geometry.position.standard_index());
     told(PLACED.replace(Some(geometry)), Some(geometry));
     Outcome::Done
 }

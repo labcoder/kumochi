@@ -25,6 +25,7 @@ use crate::launch::{Launch, LaunchError};
 
 mod binding;
 mod dock;
+mod tray;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
