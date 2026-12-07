@@ -61,6 +61,15 @@ impl Turn {
         turn
     }
 
+    /// A turn that delivered `bytes` of reply and then ended.
+    #[cfg(test)]
+    #[must_use]
+    pub fn ended(bytes: usize) -> Self {
+        let mut turn = Self::replied(bytes);
+        turn.end();
+        turn
+    }
+
     /// Reply text of `bytes` arrived; it ends any note.
     pub fn text(&mut self, bytes: usize) {
         if bytes > 0 {
