@@ -209,13 +209,6 @@ pub(crate) enum NativeEvent {
     /// effects on.
     Drawable(Backdrop),
     /// A drawing's preparation finished off the engine thread.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing builds the drawing owner until the switch"
-        )
-    )]
     Prepared(Box<Completion>),
 }
 
@@ -493,14 +486,7 @@ pub(crate) struct Verdict {
 enum Scenes {
     /// No drawing surface: each frame's credit, and a refusal of the scene a call draws on.
     Refused(Refuser),
-    /// The drawing owner, which only tests build until drawings are switched on.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "nothing builds the drawing owner until the switch"
-        )
-    )]
+    /// The drawing owner, which only a Gate build starts until drawings are switched on.
     Drawn(Box<Drawings>),
 }
 
@@ -1773,6 +1759,7 @@ pub(crate) async fn pump(
         chat::Chat::default(),
         events,
         natives,
+        None::<(Drawings, NoStage)>,
         Report::wired(&[]),
         act,
         |_| {},
@@ -1787,7 +1774,7 @@ pub(crate) struct Stage<T> {
     pub(crate) timer: T,
 }
 
-/// The production pump has no stage route, and so no drawing timer.
+/// A pump that doesn't draw has no stage route, and so no drawing timer.
 type NoStage = Stage<fn(Instant) -> Pending<()>>;
 
 /// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
@@ -1795,12 +1782,18 @@ type NoStage = Stage<fn(Instant) -> Pending<()>>;
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
 /// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
 /// whatever the native route holds; the native route's end only stops its reads. `link` is
-/// `None` when it never started.
-pub(crate) async fn serve(
+/// `None` when it never started. With `drawing`, the shell draws scenes and its stage route
+/// is the pump's third; without it, every scene is refused.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the root hands over each route the pump drains"
+)]
+pub(crate) async fn serve<F: Future<Output = ()>>(
     link: Option<LinkHandle>,
     chat: chat::Chat,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
+    drawing: Option<(Drawings, Stage<impl Fn(Instant) -> F>)>,
     report: Report,
     mut act: impl FnMut(Act),
     post: impl FnMut(Next),
@@ -1809,16 +1802,12 @@ pub(crate) async fn serve(
         act(Act::Quit);
         return;
     };
-    run(
-        Shell::with_chat(link, chat),
-        links,
-        natives,
-        None::<NoStage>,
-        report,
-        act,
-        post,
-    )
-    .await;
+    let mut shell = Shell::with_chat(link, chat);
+    let Some((drawings, stage)) = drawing else {
+        return run(shell, links, natives, None::<NoStage>, report, act, post).await;
+    };
+    shell.scenes = Scenes::Drawn(Box::new(drawings));
+    run(shell, links, natives, Some(stage), report, act, post).await;
 }
 
 /// [`serve`] on `shell`, with the drawing's stage route as a third route when it has one:
@@ -2108,15 +2097,26 @@ pub(crate) async fn retired<B: Future>(
     let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
-/// Starts the scene dropper, then the backend's link with the ordinary queued speaker.
-/// `None` when either can't start, and the pump asks for quit;
+/// Starts the scene dropper, then the backend's link with the ordinary queued speaker, which
+/// samples the drawing font on each attempt with `profiles` when the shell draws, and sends none
+/// when it doesn't. `None` when either can't start, and the pump asks for quit;
 /// nothing then holds the sender, so no clone of it outlives the link.
-pub(crate) fn started() -> (Option<LinkHandle>, Receiver<LinkEvent>) {
+pub(crate) fn started(
+    profiles: Option<impl FnMut(Instant) -> DrawingText + Send + 'static>,
+) -> (Option<LinkHandle>, Receiver<LinkEvent>) {
     // Unbounded and always drained: a stopped link can't strand the pump behind its own events.
     let (sender, events) = async_channel::unbounded();
     let link = kumochi_scene::deferred::start()
         .and_then(|()| Os::link(sender))
-        .and_then(|(link, start)| start.spawn(|_| DrawingText::default()).map(|()| link))
+        .and_then(|(link, start)| {
+            let mut profiles = profiles;
+            let sample = move |now| {
+                profiles
+                    .as_mut()
+                    .map_or_else(DrawingText::default, |p| p(now))
+            };
+            start.spawn(sample).map(|()| link)
+        })
         .ok();
     (link, events)
 }

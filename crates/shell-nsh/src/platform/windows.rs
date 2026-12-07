@@ -73,8 +73,10 @@ use crate::launch::{Launch, LaunchError};
 pub(crate) struct Windows;
 
 impl super::Host for Windows {
-    /// The binding of its own windows, the dock's keys and the pointer's screen watch.
-    const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    /// The binding of its own windows, the dock's keys, the pointer's screen watch and the
+    /// renderer's drawing stage.
+    const REPORT: Report =
+        Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer, Role::Drawing]);
 
     /// The session's lock, taken before the app runs, with the log open.
     type Held = InstanceLock;

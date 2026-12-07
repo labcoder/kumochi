@@ -1156,5 +1156,19 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
 }
 
+#[test]
+fn only_a_gate_build_whose_platform_wires_the_stage_draws() {
+    let staged = Roles::wired(&[Role::Surfaces, Role::Drawing]);
+    let unstaged = Roles::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    assert!(draws::<true>(staged));
+    assert!(!draws::<true>(unstaged), "no stage, no drawings");
+    assert!(!draws::<false>(staged), "not a Gate build");
+    let (natives, _heard) = async_channel::unbounded();
+    assert!(
+        Drawings::started(staged, &natives).is_none(),
+        "the tests build without the Gate identity"
+    );
+}
+
 #[path = "drawing_place_tests.rs"]
 mod place;

@@ -35,7 +35,8 @@ pub(crate) struct Mac;
 impl Dormant for Mac {}
 
 impl Host for Mac {
-    /// The dock's window only: the pump fails the keys and the screen watch.
+    /// The dock's window only: the pump fails the keys and the screen watch, and render has no
+    /// macOS stage, so drawings stay refused.
     const REPORT: Report = Report::wired(&[Role::Surfaces]);
 
     /// The slot, which first touch fills later.
