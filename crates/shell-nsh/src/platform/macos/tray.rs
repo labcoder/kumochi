@@ -177,7 +177,9 @@ impl crate::platform::Dock for super::Mac {
         super::dock::present(want);
     }
 
-    fn settle(_id: u64) {}
+    fn settle(id: u64) {
+        super::dock::settle(id);
+    }
 
     fn offer(id: Option<u64>) -> Option<bool> {
         Some(offer(id))

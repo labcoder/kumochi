@@ -11,7 +11,7 @@ use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_STAMPS_FILE;
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
-use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, Observation, milliseconds};
+use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, milliseconds};
 
 const RECEIPT_CAP: u64 = 2048;
 
@@ -24,6 +24,7 @@ struct BrainStep {
     close: i64,
     durable: i64,
     pipe: i64,
+    shown: i64,
 }
 
 fn read(file: File) -> Result<String> {
@@ -64,6 +65,56 @@ fn header(line: Option<&str>, pid: u32) -> Result<i64> {
     Ok(qpc)
 }
 
+/// Step `expected`'s row, its clocks in order from the brain's `ready` stamp.
+fn step(line: Option<&str>, pid: u32, ready: i64, expected: usize) -> Result<BrainStep> {
+    let [
+        owner,
+        run,
+        scene,
+        index,
+        bytes,
+        call,
+        first,
+        close,
+        durable,
+        pipe,
+        shown,
+    ] = fields(line, "draw")?;
+    let sample = BrainStep {
+        key: DrawKey {
+            run: run.parse()?,
+            scene: scene.parse()?,
+            index: index.parse()?,
+        },
+        bytes: bytes.parse()?,
+        call: call.parse()?,
+        first: first.parse()?,
+        close: close.parse()?,
+        durable: durable.parse()?,
+        pipe: pipe.parse()?,
+        shown: shown.parse()?,
+    };
+    ensure!(
+        owner.parse::<u32>()? == pid
+            && sample.key.run > 0
+            && sample.key.scene > 0
+            && sample.key.index == expected
+            && sample.bytes > 0
+            && [
+                ready,
+                sample.call,
+                sample.first,
+                sample.close,
+                sample.durable,
+                sample.pipe,
+                sample.shown
+            ]
+            .is_sorted(),
+        "invalid brain draw step identity or clock order"
+    );
+    Ok(sample)
+}
+
 /// The brain's draw steps, its speech rows in segment order, and the final-audio marks it lost.
 fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
     ensure!(text.ends_with('\n'), "truncated brain draw receipt");
@@ -71,48 +122,7 @@ fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
     let ready = header(lines.next(), pid)?;
     let mut samples: Vec<BrainStep> = Vec::with_capacity(DRAW_STEPS);
     for expected in 0..DRAW_STEPS {
-        let [
-            owner,
-            run,
-            scene,
-            index,
-            bytes,
-            call,
-            first,
-            close,
-            durable,
-            pipe,
-        ] = fields(lines.next(), "draw")?;
-        let sample = BrainStep {
-            key: DrawKey {
-                run: run.parse()?,
-                scene: scene.parse()?,
-                index: index.parse()?,
-            },
-            bytes: bytes.parse()?,
-            call: call.parse()?,
-            first: first.parse()?,
-            close: close.parse()?,
-            durable: durable.parse()?,
-            pipe: pipe.parse()?,
-        };
-        ensure!(
-            owner.parse::<u32>()? == pid
-                && sample.key.run > 0
-                && sample.key.scene > 0
-                && sample.key.index == expected
-                && sample.bytes > 0
-                && [
-                    ready,
-                    sample.call,
-                    sample.first,
-                    sample.close,
-                    sample.durable,
-                    sample.pipe
-                ]
-                .is_sorted(),
-            "invalid brain draw step identity or clock order"
-        );
+        let sample = step(lines.next(), pid, ready, expected)?;
         if let Some(previous) = samples.last() {
             ensure!(
                 sample.key.run == previous.key.run
@@ -121,7 +131,8 @@ fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
                     && previous.first <= sample.first
                     && previous.close <= sample.close
                     && previous.durable <= sample.durable
-                    && previous.pipe <= sample.pipe,
+                    && previous.pipe <= sample.pipe
+                    && previous.shown <= sample.shown,
                 "brain draw steps changed owner, call, or clock order"
             );
         }
@@ -161,11 +172,20 @@ fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
         owner.parse::<u32>()? == pid
             && model == "0"
             && aux == "0"
-            && qpc.parse::<i64>()? >= samples.last().context("no brain draw steps")?.pipe
+            && qpc.parse::<i64>()? >= samples.last().context("no brain draw steps")?.shown
             && lines.next().is_none(),
         "invalid or nonterminal brain draw final stamp"
     );
     Ok((samples, spoken, lost))
+}
+
+/// What the trial saw of the shell.
+#[derive(Clone, Copy)]
+pub(super) enum Shell<'a> {
+    /// The GPUI shell's observer: its readiness, activation and paint join the brain's steps.
+    Observed(&'a Observation),
+    /// A shell with no observer, timed by the brain's receipt alone at this QPC `frequency`.
+    Unobserved { frequency: i64 },
 }
 
 /// `display` is set for a narrated trial, which adds its speech steps' skew rows.
@@ -173,20 +193,27 @@ pub(super) fn report(
     output: &Path,
     stamps: &Path,
     brain_pid: u32,
-    observed: &Observation,
+    shell: Shell<'_>,
     display: Option<Display>,
 ) -> Result<()> {
     let text = read(File::open(stamps).context("missing brain draw receipt")?)?;
     let (samples, spoken, lost) = parse(&text, brain_pid)?;
-    let frequency = observed
-        .startup
-        .context("missing draw observer startup")?
-        .frequency;
+    let (observed, frequency) = match shell {
+        Shell::Observed(observed) => {
+            let startup = observed.startup.context("missing draw observer startup")?;
+            (Some(observed), startup.frequency)
+        }
+        Shell::Unobserved { frequency } => (None, frequency),
+    };
     let ms = |ticks| milliseconds(ticks, frequency);
     let mut report = String::from(
         "Offline Responses drawing: step 0 uses the checked-in capture; steps 1–3 are synthetic in the same call and scene.\n\
-         The timing of record is first step byte to accepted paint, the first paint record for that step; present not matched.\n",
+         The timing of record is first step byte to the brain's arrival stamp of the shell's StepShown, which every shell sends at its counted paint; present not matched.\n",
     );
+    if observed.is_some() {
+        report
+            .push_str("Accepted paint is the shell observer's first paint record for that step.\n");
+    }
     // Only the Plain recipe authors that delay; the narrated recipe's steps follow their speech.
     if display.is_none() {
         report.push_str("Step 3 has an authored after-delay of 200 ms.\n");
@@ -200,15 +227,7 @@ pub(super) fn report(
         ms(samples[0].first - samples[0].call)?
     )?;
     let mut previous: Option<(i64, Active, i64)> = None;
-    for (brain, shell) in samples.iter().zip(&observed.draw_steps) {
-        ensure!(
-            shell.key == Some(brain.key),
-            "brain and shell draw identifiers differ or are missing"
-        );
-        let ready = shell.ready.context("missing draw ready stamp")?;
-        let active = shell.active.context("missing draw active stamp")?;
-        let paint = shell.paint.context("missing draw paint stamp")?;
-        ensure!(brain.pipe <= ready, "shell ready precedes its pipe commit");
+    for (at, brain) in samples.iter().enumerate() {
         let source = if brain.key.index == 0 {
             "recorded"
         } else {
@@ -216,57 +235,43 @@ pub(super) fn report(
         };
         write!(
             report,
-            "step={} source={source} argument_bytes={} segment_ms={} independent_entrance_ms={} narrated={} accepted_paint_qpc={paint}",
-            brain.key.index,
-            brain.bytes,
-            active.segment_ms,
-            active.entrance_ms,
-            u8::from(active.narrated)
+            "step={} source={source} argument_bytes={}",
+            brain.key.index, brain.bytes,
         )?;
         for (name, ticks) in [
             ("first_argument_to_close", brain.close - brain.first),
             ("close_to_durable", brain.durable - brain.close),
             ("durable_to_pipe_queue", brain.pipe - brain.durable),
-            ("pipe_queue_to_ready", ready - brain.pipe),
-            ("ready_to_active", active.qpc - ready),
-            ("active_to_paint", paint - active.qpc),
-            ("first_step_byte_to_accepted_paint", paint - brain.first),
+            ("pipe_queue_to_shown", brain.shown - brain.pipe),
+            ("first_step_byte_to_shown", brain.shown - brain.first),
         ] {
             write!(report, " {name}_ms={}", ms(ticks)?)?;
         }
-        if let Some((prior_ready, prior, prior_paint)) = previous {
-            ensure!(
-                prior_ready <= ready && prior.qpc <= active.qpc && prior_paint <= paint,
-                "shell draw step timestamps reordered"
-            );
-            if prior.narrated && prior.segment_ms > prior.entrance_ms {
-                let overlap = narration_overlap(
-                    prior_paint,
-                    prior.entrance_ms,
-                    prior.segment_ms,
-                    ready,
-                    active.qpc,
-                    frequency,
-                )?;
-                let share = narration_share(overlap, active.qpc - ready);
-                write!(
-                    report,
-                    " estimated_narration_overlap_ms={} estimated_narration_share_pct={share}",
-                    ms(overlap)?
-                )?;
-            }
-        } else {
+        if at == 0 {
             write!(
                 report,
-                " call_to_first_paint_ms={}",
-                ms(paint - brain.call)?
+                " call_to_first_shown_ms={}",
+                ms(brain.shown - brain.call)?
             )?;
         }
+        if let Some(observed) = observed {
+            let joined = paint_joins(
+                &mut report,
+                brain,
+                &observed.draw_steps[at],
+                previous,
+                frequency,
+            )?;
+            previous = Some(joined);
+        }
         writeln!(report)?;
-        previous = Some((ready, active, paint));
     }
-    writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
+    writeln!(report, "shown={DRAW_STEPS}/{DRAW_STEPS}")?;
+    if observed.is_some() {
+        writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
+    }
     if let Some(display) = display {
+        let observed = observed.context("a narrated trial needs the shell observer")?;
         writeln!(report, "speech_rows={} speech_lost={lost}", spoken.len())?;
         let (call, steps) = (samples[0].call, &observed.draw_steps);
         report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
@@ -275,6 +280,70 @@ pub(super) fn report(
     fs::write(output.join("draw-timing.txt"), &report)?;
     print!("{report}");
     Ok(())
+}
+
+/// The shell observer's joins for `brain`'s step after the step `previous` joined: its
+/// readiness, activation and accepted paint, which it returns.
+fn paint_joins(
+    report: &mut String,
+    brain: &BrainStep,
+    shell: &DrawStep,
+    previous: Option<(i64, Active, i64)>,
+    frequency: i64,
+) -> Result<(i64, Active, i64)> {
+    let ms = |ticks| milliseconds(ticks, frequency);
+    ensure!(
+        shell.key == Some(brain.key),
+        "brain and shell draw identifiers differ or are missing"
+    );
+    let ready = shell.ready.context("missing draw ready stamp")?;
+    let active = shell.active.context("missing draw active stamp")?;
+    let paint = shell.paint.context("missing draw paint stamp")?;
+    ensure!(brain.pipe <= ready, "shell ready precedes its pipe commit");
+    write!(
+        report,
+        " segment_ms={} independent_entrance_ms={} narrated={} accepted_paint_qpc={paint}",
+        active.segment_ms,
+        active.entrance_ms,
+        u8::from(active.narrated)
+    )?;
+    for (name, ticks) in [
+        ("pipe_queue_to_ready", ready - brain.pipe),
+        ("ready_to_active", active.qpc - ready),
+        ("active_to_paint", paint - active.qpc),
+        ("first_step_byte_to_accepted_paint", paint - brain.first),
+    ] {
+        write!(report, " {name}_ms={}", ms(ticks)?)?;
+    }
+    let Some((prior_ready, prior, prior_paint)) = previous else {
+        write!(
+            report,
+            " call_to_first_paint_ms={}",
+            ms(paint - brain.call)?
+        )?;
+        return Ok((ready, active, paint));
+    };
+    ensure!(
+        prior_ready <= ready && prior.qpc <= active.qpc && prior_paint <= paint,
+        "shell draw step timestamps reordered"
+    );
+    if prior.narrated && prior.segment_ms > prior.entrance_ms {
+        let overlap = narration_overlap(
+            prior_paint,
+            prior.entrance_ms,
+            prior.segment_ms,
+            ready,
+            active.qpc,
+            frequency,
+        )?;
+        let share = narration_share(overlap, active.qpc - ready);
+        write!(
+            report,
+            " estimated_narration_overlap_ms={} estimated_narration_share_pct={share}",
+            ms(overlap)?
+        )?;
+    }
+    Ok((ready, active, paint))
 }
 
 fn narration_overlap(

@@ -37,6 +37,7 @@ use nsh_core::element::{
     spawn, timer, timer_until,
 };
 
+use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
@@ -188,6 +189,12 @@ static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 /// The Kumo a Gate build's launch asked the peek to show.
 static KUMO: OnceLock<Preset> = OnceLock::new();
 
+/// Set when a Gate launch asked to time a drawing ([`Launch::draw_timing`]).
+static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.
+const DRAW_FIXTURE: &str = "Draw the timing fixture.";
+
 /// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
 /// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
 /// commit later.
@@ -215,8 +222,30 @@ impl Component for EmptyApp {
         // The quit task belongs to the root, not to the handler that asked: a close press runs in
         // an effect whose next run would cancel what it spawned.
         let root = Owner::current();
-        let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
+        let started = Drawings::started(Os::REPORT, &natives).and_then(|started| {
+            // The engine thread writes no log; a refused thread is noted from the blocking pool.
+            started
+                .inspect_err(|_| {
+                    drop(blocking(|| {
+                        tracing::warn!("a preparation thread didn't start; drawings are refused");
+                    }));
+                })
+                .ok()
+        });
+        let drawing = started.map(|(drawings, events)| {
+            let stage = shell::Stage {
+                events,
+                timer: timer_until,
+            };
+            let fixture = DRAW_TIMING.get().map(|()| DRAW_FIXTURE);
+            shell::Drawing {
+                drawings,
+                stage,
+                fixture,
+            }
+        });
+        let (link, events) = shell::started(drawing.is_some().then(text_profiles));
         let cleanups = watch_platform(link.clone(), natives.clone());
         let shortcut = global::<ShortcutSection>();
         let geometry = signal(None);
@@ -300,6 +329,7 @@ impl Component for EmptyApp {
             chat,
             events,
             heard,
+            drawing,
             Os::REPORT,
             acts,
             move |next| match next {
@@ -810,6 +840,9 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
     }
     if let Some(preset) = launch.kumo {
         KUMO.set(preset).ok();
+    }
+    if launch.draw_timing {
+        DRAW_TIMING.set(()).ok();
     }
     // The engine makes the props as it mounts the root, which can come late: only what's left then,
     // so the quit can trail the deadline by the one commit before the view's timer starts.

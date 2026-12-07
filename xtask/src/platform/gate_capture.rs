@@ -50,6 +50,14 @@ pub(crate) fn foreground() -> usize {
     unsafe { GetForegroundWindow() }.0.addr()
 }
 
+/// The performance counter's ticks per second, which every process on this boot shares.
+pub(crate) fn qpc_frequency() -> Result<i64> {
+    let mut frequency = 0;
+    // SAFETY: frequency is a writable counter-frequency output.
+    unsafe { QueryPerformanceFrequency(&raw mut frequency) }?;
+    Ok(frequency)
+}
+
 pub(crate) fn creation_clock(process: &super::Process) -> Result<CreationClock> {
     let mut frequency = 0;
     // SAFETY: frequency is a writable counter-frequency output.

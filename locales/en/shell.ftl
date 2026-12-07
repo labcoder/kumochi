@@ -521,6 +521,7 @@ erase-in-use = Wait for the current operation to finish before deleting this pro
 erase-local-busy = The request wasn’t sent. Wait for the current operation to finish.
 erase-unsent = Couldn’t send the request to the background process.
 erase-requesting = Requesting deletion…
+erase-close = Close
 erase-busy = This profile is in use. Nothing was deleted. When the current work has finished, reopen { $app } to request deletion again.
 erase-failed = Couldn’t start deleting this profile. Nothing was deleted.
 erase-too-old = This profile was made by an older version of { $app } and can't be erased, so nothing was deleted. Start a fresh profile instead.

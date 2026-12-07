@@ -30,6 +30,11 @@ pub(crate) enum DrawStage<'a> {
         index: u32,
         step: &'a str,
     },
+    /// The shell's `StepShown` for the step, as the control pipe delivered it.
+    Shown {
+        scene: SceneId,
+        index: u32,
+    },
 }
 
 #[derive(Default)]
@@ -47,6 +52,7 @@ struct Step {
     closed: Option<(u64, usize)>,
     durable: Option<(SceneId, u64)>,
     pipe: Option<u64>,
+    shown: Option<u64>,
 }
 
 impl Observation {
@@ -104,6 +110,12 @@ impl DrawReceipt {
                         .is_some_and(|(stored, _)| scene == stored)
                     && self.steps[index].pipe.replace(at).is_none()
             }),
+            DrawStage::Shown { scene, index } => usize::try_from(index).is_ok_and(|index| {
+                self.steps.get_mut(index).is_some_and(|step| {
+                    step.durable.is_some_and(|(stored, _)| scene == stored)
+                        && step.shown.replace(at).is_none()
+                })
+            }),
         }
     }
 
@@ -127,12 +139,13 @@ impl DrawReceipt {
             let (close, bytes) = step.closed.ok_or_else(invalid)?;
             let (stored, ack) = step.durable.ok_or_else(invalid)?;
             let pipe = step.pipe.ok_or_else(invalid)?;
-            if scene != stored || ![call, first, close, ack, pipe].is_sorted() {
+            let shown = step.shown.ok_or_else(invalid)?;
+            if scene != stored || ![call, first, close, ack, pipe, shown].is_sorted() {
                 return Err(invalid());
             }
             writeln!(
                 out,
-                "draw {pid} {} {} {index} {bytes} {call} {first} {close} {ack} {pipe}",
+                "draw {pid} {} {} {index} {bytes} {call} {first} {close} {ack} {pipe} {shown}",
                 run.0, scene.0
             )?;
         }
@@ -186,6 +199,7 @@ mod tests {
             observation.mark_draw(run, Some(140), DrawStage::Durable { scene, step });
             let index = u32::try_from(index).unwrap();
             observation.mark_draw(run, Some(155), DrawStage::Pipe { scene, index, step });
+            observation.mark_draw(run, Some(170), DrawStage::Shown { scene, index });
         }
         for (at, &(owner, segment, samples, rate)) in speech.iter().enumerate() {
             let held =
@@ -256,7 +270,14 @@ mod tests {
     fn receipt_contains_only_key_size_and_ordered_clocks() {
         let (run, scene) = (RunId(9), SceneId(11));
         let pid = std::process::id();
-        for pipe_missing in [false, true] {
+        // Step 2's pipe or shown mark is missing, names another scene, or comes before its pipe.
+        for gap in [
+            None,
+            Some("pipe"),
+            Some("shown"),
+            Some("scene"),
+            Some("early"),
+        ] {
             let out = Arc::new(Mutex::new(Vec::new()));
             let capture = Arc::clone(&out);
             let observation =
@@ -275,33 +296,35 @@ mod tests {
                     },
                 );
                 observation.mark_draw(run, Some(140), DrawStage::Durable { scene, step });
-                if !pipe_missing || index != 2 {
-                    observation.mark_draw(
-                        run,
-                        Some(155),
-                        DrawStage::Pipe {
-                            scene,
-                            index: u32::try_from(index).unwrap(),
-                            step,
-                        },
-                    );
+                let at = |name| (index == 2 && gap == Some(name)).then_some(());
+                let index = u32::try_from(index).unwrap();
+                if at("pipe").is_none() {
+                    observation.mark_draw(run, Some(155), DrawStage::Pipe { scene, index, step });
+                }
+                if at("shown").is_none() {
+                    let scene = at("scene").map_or(scene, |()| SceneId(12));
+                    let shown = at("early").map_or(170, |()| 150);
+                    observation.mark_draw(run, Some(shown), DrawStage::Shown { scene, index });
                 }
             }
             observation.finish();
             let rows = out.lock().unwrap();
             assert!(rows[0].starts_with(&format!("ready {pid} 1 ")));
-            if pipe_missing {
-                assert!(!rows.iter().any(|line| line.starts_with("final ")));
+            if gap.is_some() {
+                assert!(
+                    !rows.iter().any(|line| line.starts_with("final ")),
+                    "{gap:?}"
+                );
             } else {
                 assert_eq!(rows.len(), 6);
                 assert!(rows[5].starts_with(&format!("final {pid} 0 0 ")));
                 assert_eq!(
                     rows[1..5],
                     [
-                        format!("draw {pid} 9 11 0 15 100 120 130 140 155"),
-                        format!("draw {pid} 9 11 1 15 100 120 130 140 155"),
-                        format!("draw {pid} 9 11 2 15 100 120 130 140 155"),
-                        format!("draw {pid} 9 11 3 15 100 120 130 140 155"),
+                        format!("draw {pid} 9 11 0 15 100 120 130 140 155 170"),
+                        format!("draw {pid} 9 11 1 15 100 120 130 140 155 170"),
+                        format!("draw {pid} 9 11 2 15 100 120 130 140 155 170"),
+                        format!("draw {pid} 9 11 3 15 100 120 130 140 155 170"),
                     ]
                 );
             }

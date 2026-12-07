@@ -1,7 +1,7 @@
 //! The drawing owner for this shell: shell-core's sequences over the link, its session and
 //! settings as the reducer holds them, the presenter and the renderer's painter beside them, and
-//! what the pump owes them after each event. Dormant: only tests build it until drawings are
-//! switched on, so production still refuses every drawing (docs/development/shell-nsh.md).
+//! what the pump owes them after each event. Only a Gate build starts it until drawings are
+//! switched on, so every other build still refuses every drawing (docs/development/shell-nsh.md).
 
 use std::convert::Infallible;
 use std::fmt;
@@ -14,6 +14,7 @@ use std::task::{Context, Poll};
 use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
+use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
     ControlToBrain, DataToShell, LeaseGeneration, MAX_VISIBLE_SCENES, MaxFrameRate,
@@ -35,14 +36,17 @@ use kumochi_shell_core::presence::drawing_host::machine::{
 };
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presence::geometry::Layout;
+use kumochi_shell_core::presence::role::{Capability, Report as Roles, Role};
 use kumochi_shell_core::presence::stage::machine::{Placed, settle};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::settings::Settings;
 
-use crate::platform::shell::{Act, DockGeometry};
+use crate::platform::shell::{Act, DockGeometry, NativeEvent};
 
 mod prepare;
+
+pub(crate) use prepare::text_profiles;
 
 /// A preparation to run off the engine thread with a text measure.
 pub(crate) type Work = Box<dyn FnOnce(&mut dyn TextMeasure) -> Completion + Send>;
@@ -62,6 +66,13 @@ pub(crate) struct Watchdog {
 // shortcut: a margin over a display change's dock pass and host reopen, neither measured; measure
 // both before drawings are switched on (OSC-1359).
 const SCALE_WAIT: Duration = Duration::from_secs(2);
+
+/// Whether a build draws: its platform wires the drawing stage, and it is a `GATE` build.
+// shortcut: Gate builds only, so the stage can be timed before every build draws; the switch
+// drops `GATE` (OSC-956).
+fn draws<const GATE: bool>(report: Roles) -> bool {
+    GATE && report.get(Role::Drawing) == Capability::Available
+}
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
 /// stage never has more unsettled than, and the pump's waker. The queue never waits, locks or
@@ -236,19 +247,31 @@ impl Drawings {
         }
     }
 
-    /// What the switch builds: a presenter on the overlay surface staged by the renderer's
-    /// `Stager`, a painter that shapes labels in the measure's family and posts to the returned
-    /// route, and the preparation threads, whose completions go to `done`.
+    /// The drawing owner and its stage route when a build with `report` draws ([`draws`]), its
+    /// preparations' completions posted to `natives`; none when it doesn't.
+    ///
+    /// # Errors
+    /// The OS refused a preparation thread, so drawings are refused.
+    pub(crate) fn started(
+        report: Roles,
+        natives: &Sender<NativeEvent>,
+    ) -> Option<io::Result<(Self, Events)>> {
+        if !draws::<GATE_IDENTITY>(report) {
+            return None;
+        }
+        let natives = natives.clone();
+        // A closed route means the pump has ended, and nothing is left to settle the completion.
+        Some(Self::start(move |done| {
+            drop(natives.try_send(NativeEvent::Prepared(Box::new(done))));
+        }))
+    }
+
+    /// A presenter on the overlay surface staged by the renderer's `Stager`, a painter that shapes
+    /// labels in the measure's family and posts to the returned route, and the preparation
+    /// threads, whose completions go to `done`.
     ///
     /// # Errors
     /// The OS refused a preparation thread.
-    #[cfg_attr(
-        not(all(test, windows)),
-        expect(
-            dead_code,
-            reason = "nothing builds the drawing owner until the switch; its test needs Windows' UI font until the macOS root (OSC-1400)"
-        )
-    )]
     pub(crate) fn start(
         done: impl Fn(Completion) + Clone + Send + 'static,
     ) -> io::Result<(Self, Events)> {

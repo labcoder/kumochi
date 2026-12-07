@@ -563,7 +563,7 @@ fn pick(shell: &mut Shell, pick: Pick) {
 /// The final button of a confirmation made under `opening`, as every Settings host hands it on.
 #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
 fn confirm(shell: &mut Shell, opening: u64, remove_models: bool) {
-    shell.confirm_erase(opening, remove_models, Instant::now());
+    shell.confirm_erase(opening, remove_models);
     shell.erase_screen();
 }
 
@@ -753,7 +753,9 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.owed.clear();
-    let opening = shell.opening.expect("an open profile has an erase opening");
+    let before = shell
+        .opening
+        .expect("an open profile keeps an erase opening with the app window closed");
     let delete = |opening| SettingsPress::ConfirmErase {
         opening,
         remove_models: true,
@@ -767,10 +769,13 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
         shell.erase_screen();
     };
     panel_press(&mut shell, 1, appearance);
-    panel_press(&mut shell, 1, delete(opening));
+    panel_press(&mut shell, 1, delete(before));
     assert_eq!(sent(&heard), [], "shown but not yet activated");
 
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let opening = shell.opening.expect("the visit's opening");
+    panel_press(&mut shell, 1, delete(before));
+    assert_eq!(sent(&heard), [], "an opening from before the visit");
     panel_press(&mut shell, 2, appearance);
     panel_press(&mut shell, 2, delete(opening));
     assert_eq!(sent(&heard), [], "another panel's opening");
@@ -786,13 +791,9 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [erase(1, true)]);
     assert!(
-        shell
-            .owed
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
-        "the panel withdraws"
+        shell.panel().is_some_and(|panel| panel.activated),
+        "the panel shows the request's progress"
     );
-    assert!(shell.panel().is_none());
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [], "one press per opening");
 }
@@ -839,7 +840,106 @@ fn a_departed_panel_s_confirmation_erases_nothing() {
         )),
         now,
     );
+    assert_eq!(sent(&heard), [], "panel 1's opening ended with its visit");
+    let visit = shell.opening.expect("panel 2's own opening");
+    assert_ne!(visit, opening);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            2,
+            SettingsPress::ConfirmErase {
+                opening: visit,
+                remove_models: false,
+            },
+        )),
+        now,
+    );
     assert_eq!(sent(&heard), [erase(1, false)]);
+}
+
+fn refused(generation: u64) -> LinkEvent {
+    LinkEvent::ProfileErase {
+        generation,
+        request: Some(1),
+        state: EraseState::Busy,
+        maintenance: false,
+    }
+}
+
+/// Panel 1, shown and activated, confirms under its visit's opening.
+fn confirmed_in_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = placed_with_settings(now);
+    close(&mut shell);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let opening = shell.opening.expect("the visit's opening");
+    let confirm = SettingsPress::ConfirmErase {
+        opening,
+        remove_models: false,
+    };
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, confirm)), now);
+    shell.erase_screen();
+    assert_eq!(sent(&heard), [erase(1, false)]);
+    assert_eq!(shell.erase_status(), EraseStatus::Requesting);
+    (shell, heard)
+}
+
+/// The brain's refusal reads in the row of the host that asked, which stayed up: no app window.
+#[test]
+fn a_refusal_reads_in_the_host_that_asked() {
+    let now = Instant::now();
+    let (mut shell, _heard) = confirmed_in_panel(now);
+    shell.apply(refused(1));
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.status,
+        EraseStatus::Refused(kumochi_shell_core::runs::Refusal::Busy)
+    );
+    assert!(shell.panel().is_some(), "the panel stays");
+    assert_eq!(shell.page, Page::Hidden, "no app window opens for it");
+}
+
+/// A refusal is never lost: once the host that asked has closed, the app window shows it until
+/// its Close, once.
+#[test]
+fn a_refusal_after_the_host_closed_shows_in_the_app_window() {
+    let now = Instant::now();
+    let (mut shell, _heard) = confirmed_in_panel(now);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+    assert!(shell.panel().is_none(), "the user left the panel");
+    shell.erase_screen();
+    assert_eq!(shell.page, Page::Hidden, "nothing shows while it's asked");
+    shell.apply(refused(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Refused);
+    assert_eq!(
+        shell.screen.status,
+        EraseStatus::Refused(kumochi_shell_core::runs::Refusal::Busy)
+    );
+    close(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden, "shown once");
+
+    let (mut shell, _heard) = confirmed_in_panel(now);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    shell.apply(refused(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Refused);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.page,
+        Page::Hidden,
+        "the page leaves once the status moves on"
+    );
 }
 
 /// The pop-out window confirms in place too, and only while the pump admits it.
@@ -853,31 +953,43 @@ fn the_popout_confirms_where_delete_was_pressed() {
     shell.apply(settings_at(1, DockPosition::Center));
     shell.surface(Event::OpenWindow(Tab::Settings), now);
     let window = shell.popout().expect("window opening").generation;
-    let opening = shell
+    let before = shell
         .opening
         .expect("an open profile has an erase opening though no app window ever showed");
-    let delete = super::WindowEvent::Settings(
-        window,
-        SettingsPress::ConfirmErase {
-            opening,
-            remove_models: false,
-        },
-    );
-    shell.native(NativeEvent::Window(delete), now);
+    let delete = |opening| {
+        super::WindowEvent::Settings(
+            window,
+            SettingsPress::ConfirmErase {
+                opening,
+                remove_models: false,
+            },
+        )
+    };
+    shell.native(NativeEvent::Window(delete(before)), now);
     assert_eq!(sent(&heard), [], "not shown yet");
     shell.window_event(super::WindowEvent::Report(window, WindowReport::Shown), now);
+    let opening = shell.opening.expect("the visit's opening");
+    shell.native(NativeEvent::Window(delete(before)), now);
+    assert_eq!(sent(&heard), [], "an opening from before the visit");
     shell.owed.clear();
-    shell.native(NativeEvent::Window(delete), now);
+    shell.native(NativeEvent::Window(delete(opening)), now);
     assert_eq!(sent(&heard), [erase(1, false)]);
     assert!(shell.inert());
-    assert!(
-        shell.owed.iter().any(|owed| matches!(
-            owed,
-            Owed::Next(Next::Window(super::WindowAsk::Hide(hidden))) if *hidden == window
-        )),
-        "the pop-out withdraws"
-    );
+    let hides = |shell: &Shell| {
+        shell.owed.iter().any(|owed| {
+            matches!(
+                owed,
+                Owed::Next(Next::Window(super::WindowAsk::Hide(hidden))) if *hidden == window
+            )
+        })
+    };
+    shell.erase_screen();
+    assert!(!hides(&shell), "the pop-out shows the request's progress");
     assert_eq!(shell.page, Page::Hidden, "no app window opens for it");
+    shell.apply(erased(1, Some(1), EraseState::Erasing));
+    shell.erase_screen();
+    assert!(hides(&shell), "maintenance withdraws the pop-out");
+    assert_eq!(shell.page, Page::Maintenance);
 }
 
 #[test]
@@ -1004,10 +1116,10 @@ fn a_stopped_link_offers_retry_without_opening_peek_over_welcome() {
     }
 }
 
-/// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is
-/// dismissed, and hovering or tapping the dock opens no peek.
+/// Once an erase is asked, the profile's surfaces stop answering: hovering or tapping the dock
+/// opens no peek, and an open typing panel stays, shown or asked, until maintenance withdraws it.
 #[test]
-fn an_erase_request_withdraws_the_profile_s_surfaces() {
+fn an_erase_request_quiets_the_profile_and_maintenance_withdraws_it() {
     let now = Instant::now();
     let (mut ordinary, _) = placed_with_settings(now);
     ordinary.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
@@ -1029,12 +1141,18 @@ fn an_erase_request_withdraws_the_profile_s_surfaces() {
             .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
             .collect();
         assert_eq!(erases, [erase(1, false)]);
-        assert!(
+        let hides = |shell: &Shell| {
             shell
                 .owed
                 .iter()
-                .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
-            "the panel is withdrawn, shown or not"
+                .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. }))))
+        };
+        assert!(!hides(&shell), "the request alone withdraws nothing");
+        shell.apply(erased(1, Some(1), EraseState::Erasing));
+        shell.erase_screen();
+        assert!(
+            hides(&shell),
+            "maintenance withdraws the panel, shown or not"
         );
         shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
         assert!(shell.panel().is_none(), "a late Shown brings nothing back");
