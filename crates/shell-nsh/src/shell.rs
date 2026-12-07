@@ -115,19 +115,11 @@ pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
 #[path = "shell/peek.rs"]
-mod peek;
+pub(crate) mod peek;
 #[path = "shell/voice_settings.rs"]
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-#[cfg_attr(
-    not(windows),
-    expect(
-        unused_imports,
-        reason = "only the Windows dock paints it until the macOS root (OSC-1400)"
-    )
-)]
-pub(crate) use peek::DockPicture;
 pub(crate) use peek::{DockGeometry, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
