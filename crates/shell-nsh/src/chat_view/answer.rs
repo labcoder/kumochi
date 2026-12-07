@@ -20,8 +20,7 @@ use nsh_core::element::{
 use nsh_core::geometry::Length;
 
 use super::row::caption;
-use crate::platform::settings_view::length;
-use crate::ui::theme::Size;
+use crate::ui::theme::{Size, Tone, length};
 
 /// The schemes an answer's link may open; the app's `openUrl` grant holds the same.
 pub(crate) const LINK_SCHEMES: [&str; 3] = ["https", "http", "mailto"];
@@ -173,12 +172,16 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                     .line_height(px(length(Size::LeadingCode, 20.0)))
             })
             // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
-            // other ascent and descent would make that line taller.
-            // On `secondary`: the pin's chip is barely darker than Day's ground.
+            // other ascent and descent would make that line taller. Its own fill and side room
+            // make it a chip in either look; the pin's faint tint barely shows.
             .part(TextViewPart::Code, |style| {
                 style
                     .line_height(px(length(Size::LeadingCaption, 16.0)))
-                    .bg(|| theme().secondary)
+                    .px(px(4.0))
+                    .bg(|| {
+                        let t = theme();
+                        t.color(Tone::Code.token()).unwrap_or(t.secondary)
+                    })
             })
             // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
             .part(TextViewPart::Table, |style| {
@@ -201,11 +204,17 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .document(move || Some(document.with(Clone::clone)))
                 .selectable(true)
                 .links(TextViewLinks::Report)
-                // A link Tab reached shows it: a part's styles have no focus state, its classes do.
+                // A part's styles have no hover or focus state, its classes do. A link tints under
+                // the pointer, deepens while pressed and fills when Tab reaches it. Copy code floats
+                // in only under the pointer, so it also shows while the keyboard is on it.
+                // shortcut: the pinned Copy code button draws no focus ring of its own, so Tab shows
+                // it unringed until the fork styles the action's keyboard focus.
                 .classes(TextViewClasses {
                     link: Some(
-                        "focus-visible:bg-primary focus-visible:text-primary-foreground".into(),
+                        "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-primary focus-visible:text-primary-foreground"
+                            .into(),
                     ),
+                    code_block_header: Some("focus-within:opacity-100".into()),
                     ..TextViewClasses::default()
                 })
                 .context_menu(vec![

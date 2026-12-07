@@ -2,9 +2,10 @@
 //! and asks the pump to send; the owner keeps the draft across window lifetimes, and only an
 //! accepted send of exactly its words clears it.
 
-use crate::platform::settings_view;
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
+    button::{Kind, action_button},
+    control::{Pressable, clear},
     motion::ComposerFrame,
     theme::{Size, Tone, text_input},
 };
@@ -105,8 +106,14 @@ pub(crate) fn header(
                         .element_ref(&control)
                         .selected(selected)
                         .focusable(move || selected() && admitted.get())
-                        .focus_visible(crate::platform::settings_view::focus_ring)
                         .rounded(px(9.0))
+                        .pressable(clear, move || {
+                            if selected() {
+                                clear()
+                            } else {
+                                theme().foreground
+                            }
+                        })
                         .disabled(move || !admitted.get())
                         .accessibility_label(move || {
                             Some(if marked() { &attention } else { &ordinary }.clone().into())
@@ -437,9 +444,9 @@ fn send_row(
             move || {
                 let (named, offline) = (named.clone(), offline.clone());
                 let send = send.clone();
-                settings_view::action_button(
+                action_button(
                     Strings::english().get(Text::MessageSend),
-                    settings_view::Kind::Primary,
+                    Kind::Primary,
                     move || !sendable(),
                 )
                 .py(px(4.0))
@@ -464,9 +471,9 @@ fn send_row(
         ))
         .child(when(working, move || {
             let stop = stop.clone();
-            settings_view::action_button(
+            action_button(
                 Strings::english().get(Text::MessageStop),
-                settings_view::Kind::Plain,
+                Kind::Plain,
                 move || !admitted.get(),
             )
             .py(px(4.0))
@@ -531,18 +538,18 @@ fn question(
                 .text_color(|| theme().foreground),
             )
             .child(
-                settings_view::action_button(
+                action_button(
                     Strings::english().get(Text::TaskReplaceNotNow),
-                    settings_view::Kind::Plain,
+                    Kind::Plain,
                     move || !admitted.get(),
                 )
                 .element_ref(&not_now)
                 .on_press(move || declined(compose::Input::NotNow)),
             )
             .child(
-                settings_view::action_button(
+                action_button(
                     Strings::english().get(Text::TaskReplaceConfirm),
-                    settings_view::Kind::Destructive,
+                    Kind::Destructive,
                     move || !admitted.get(),
                 )
                 .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),

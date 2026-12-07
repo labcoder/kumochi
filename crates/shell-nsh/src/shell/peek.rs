@@ -1,10 +1,10 @@
+use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
     Surfaces, WindowReport, WindowStatus,
@@ -22,6 +22,12 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
+    /// Whether it ends the bar's drag, as every Place and hidden dock does: a dock wanted hidden
+    /// draws no preview.
+    pub(crate) fn ends_drag(self) -> bool {
+        self.peek.is_none()
+    }
+
     pub(crate) fn place(self, mut g: DockGeometry) -> DockGeometry {
         (g.panel, g.visibility) = if g.preview.is_some() {
             (None, Some(Visibility::Rest))
@@ -33,7 +39,7 @@ impl Presentation {
 }
 
 /// Asking for Chat does not grant its pixels until the live arrival takes the dock.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct DockPicture {
     wanted: Presentation,
     admitted: Option<u64>,
@@ -57,6 +63,11 @@ impl DockPicture {
             peek: self.wanted.peek,
         }
     }
+}
+
+thread_local! {
+    /// The UI thread's last peek opening.
+    static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Physical geometry and input ownership accepted together by the UI thread.
@@ -100,9 +111,39 @@ impl DockGeometry {
         })
     }
 
+    /// The dock placed at `position`, shown at the bar's `preview` if there is one while keeping its
+    /// place.
+    pub(crate) fn shown(
+        position: Position,
+        preview: Option<Position>,
+        area: [i32; 4],
+        scale: f32,
+        visibility: Option<Visibility>,
+    ) -> Option<Self> {
+        let mut shown = Self::new(preview.unwrap_or(position), area, scale, visibility)?;
+        shown.position = position;
+        shown.preview = preview;
+        Some(shown)
+    }
+
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
     pub(crate) fn peek_open(&self) -> bool {
         self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
+    }
+
+    /// This geometry as the UI thread confirms it after `old`: an open peek keeps the opening it
+    /// had, or takes the next one; a closed peek has none.
+    pub(crate) fn confirmed_after(mut self, old: Option<Self>) -> Self {
+        self.peek_opening = if self.peek_open() {
+            old.and_then(|old| old.peek_opening).or_else(|| {
+                let next = LAST_PEEK_OPENING.get().checked_add(1)?;
+                LAST_PEEK_OPENING.set(next);
+                NonZeroU64::new(next)
+            })
+        } else {
+            None
+        };
+        self
     }
 
     #[expect(
@@ -272,7 +313,12 @@ impl Shell {
                 {
                     peek.window_hiding = None;
                 }
-                Event::Window(generation, report)
+                let shown = report == WindowReport::Shown;
+                self.surface(Event::Window(generation, report), now);
+                if shown && self.window_admitted(generation) {
+                    self.host_visited();
+                }
+                return;
             }
             _ => return,
         };
@@ -421,8 +467,16 @@ impl Shell {
                 return;
             }
         };
+        let activated = matches!(report, PanelReport::Activated);
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);
+            if activated
+                && self
+                    .panel()
+                    .is_some_and(|p| p.activated && p.opening.id() == id)
+            {
+                self.host_visited();
+            }
         }
     }
 
@@ -434,9 +488,10 @@ impl Shell {
             SettingsPress::Voice { generation, press } => {
                 self.voice_settings_pressed(host, generation, press);
             }
-            SettingsPress::OpenPrivacy => {
-                self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
-            }
+            SettingsPress::ConfirmErase {
+                opening,
+                remove_models,
+            } => self.confirm_erase(opening, remove_models),
         }
     }
 
@@ -480,6 +535,54 @@ mod tests {
     use kumochi_shell_core::presence::wanted::Tab;
 
     use super::*;
+
+    #[test]
+    fn a_dock_shows_at_its_bar_preview_and_keeps_its_place() {
+        let area = [0, 0, 1440, 900];
+        let left_half = Position::Along {
+            edge: kumochi_protocol::message::DockEdge::Left,
+            permille: 500,
+        };
+        let there =
+            DockGeometry::new(left_half, area, 1.0, Some(Visibility::Rest)).expect("a geometry");
+        assert_eq!(
+            DockGeometry::shown(
+                Position::TopCenter,
+                Some(left_half),
+                area,
+                1.0,
+                Some(Visibility::Rest)
+            ),
+            Some(DockGeometry {
+                position: Position::TopCenter,
+                preview: Some(left_half),
+                ..there
+            })
+        );
+        assert_eq!(
+            DockGeometry::shown(Position::TopCenter, None, area, 1.0, None),
+            DockGeometry::new(Position::TopCenter, area, 1.0, None)
+        );
+    }
+
+    #[test]
+    fn an_open_peek_keeps_its_opening_and_a_reopen_takes_the_next() {
+        let rest = DockGeometry::new(Position::TopCenter, [0, 0, 2560, 1392], 1.0, None)
+            .expect("a geometry");
+        let open = DockGeometry {
+            visibility: Some(Visibility::Open),
+            ..rest
+        };
+        let opening = |g: DockGeometry| g.peek_opening.map(NonZeroU64::get);
+        let first = open.confirmed_after(Some(rest));
+        assert_eq!(opening(first), Some(1));
+        assert_eq!(opening(open.confirmed_after(Some(first))), Some(1));
+        let closed = rest.confirmed_after(Some(first));
+        assert_eq!(opening(closed), None);
+        assert_eq!(opening(open.confirmed_after(Some(closed))), Some(2));
+        LAST_PEEK_OPENING.set(u64::MAX);
+        assert_eq!(opening(open.confirmed_after(None)), None);
+    }
 
     #[test]
     fn opening_a_window_does_not_hide_the_panel_until_native_arrival() {

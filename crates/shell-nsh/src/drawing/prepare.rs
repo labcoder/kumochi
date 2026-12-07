@@ -80,13 +80,6 @@ impl TextMeasure for Unmeasured {
 
 /// The link's text snapshot for each connection attempt: the profile sampled with `Measure` in
 /// `FAMILY`, and always the family.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the link sends no profile until drawings switch on"
-    )
-)]
 pub(crate) fn text_profiles() -> impl FnMut(Instant) -> DrawingText + Send + 'static {
     profiles(FAMILY, probe)
 }

@@ -79,7 +79,6 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Preview>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
-    static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
     static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
@@ -182,16 +181,8 @@ impl DockUi {
         shown
     }
 
-    fn confirm(&mut self, mut g: DockGeometry) {
-        g.peek_opening = if g.peek_open() {
-            self.confirmed.and_then(|old| old.peek_opening).or_else(|| {
-                let next = LAST_PEEK_OPENING.get().checked_add(1)?;
-                LAST_PEEK_OPENING.set(next);
-                NonZeroU64::new(next)
-            })
-        } else {
-            None
-        };
+    fn confirm(&mut self, g: DockGeometry) {
+        let g = g.confirmed_after(self.confirmed);
         self.confirmed = Some(g);
         self.pointer.set(Some(g));
     }
@@ -400,7 +391,7 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             }
             Change::Present(want) => {
                 ui.picture.request(want);
-                if want.peek.is_none() {
+                if want.ends_drag() {
                     ui.pointer.cancel();
                 }
             }
@@ -416,17 +407,15 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
-            let preview = ui.pointer.preview();
-            let Some(mut g) = DockGeometry::new(
-                preview.unwrap_or(position),
+            let Some(g) = DockGeometry::shown(
+                position,
+                ui.pointer.preview(),
                 old.area,
                 old.scale,
                 ui.picture.current().peek,
             ) else {
                 return ui.failed(window);
             };
-            g.position = position;
-            g.preview = preview;
             let mut g = ui.picture.current().place(g);
             g.peek_opening = old.peek_opening.filter(|_| g.peek_open());
             if shown && old == g && !matches!(change, Change::Present(_)) {

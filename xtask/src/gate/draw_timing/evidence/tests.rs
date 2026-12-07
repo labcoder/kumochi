@@ -3,17 +3,17 @@ use std::path::Path;
 
 use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_STAMPS_FILE;
 
-use super::{BrainStep, DrawKey, Spoken, parse, report};
+use super::{BrainStep, DrawKey, Shell, Spoken, parse, report};
 use crate::gate::draw_timing::skew::{Display, FILE};
 use crate::gate::observation;
 use crate::scratch;
 
 const RECEIPT: &str = concat!(
     "ready 17 1 20\n",
-    "draw 17 9 11 0 150 100 110 130 140 155\n",
-    "draw 17 9 11 1 15 100 120 135 145 160\n",
-    "draw 17 9 11 2 23 100 122 136 146 170\n",
-    "draw 17 9 11 3 31 100 124 138 147 180\n",
+    "draw 17 9 11 0 150 100 110 130 140 155 158\n",
+    "draw 17 9 11 1 15 100 120 135 145 160 165\n",
+    "draw 17 9 11 2 23 100 122 136 146 170 175\n",
+    "draw 17 9 11 3 31 100 124 138 147 180 185\n",
     "final 17 0 0 190\n",
 );
 
@@ -37,6 +37,7 @@ fn brain_receipt_joins_the_exact_one_call_and_four_keys() {
             close: 130,
             durable: 140,
             pipe: 155,
+            shown: 158,
         }
     );
     assert_eq!(
@@ -48,6 +49,7 @@ fn brain_receipt_joins_the_exact_one_call_and_four_keys() {
         }
     );
     assert_eq!(steps[3].pipe, 180);
+    assert_eq!(steps[3].shown, 185);
     assert_eq!(
         parse(RECEIPT, 18).unwrap_err().to_string(),
         "invalid brain draw ready stamp"
@@ -94,12 +96,43 @@ fn brain_receipt_joins_the_exact_one_call_and_four_keys() {
     );
 }
 
+#[test]
+fn each_step_is_shown_after_its_pipe_commit_and_before_the_next_step_and_the_end() {
+    assert_eq!(parse(RECEIPT, 17).unwrap().0[2].shown, 175);
+    for (from, to, expected) in [
+        (
+            "170 175",
+            "170 169",
+            "invalid brain draw step identity or clock order",
+        ),
+        (
+            "170 175",
+            "170 186",
+            "brain draw steps changed owner, call, or clock order",
+        ),
+        (
+            "final 17 0 0 190",
+            "final 17 0 0 184",
+            "invalid or nonterminal brain draw final stamp",
+        ),
+        (" 180 185", " 180", "invalid brain draw row fields"),
+    ] {
+        assert_eq!(
+            parse(&RECEIPT.replace(from, to), 17)
+                .unwrap_err()
+                .to_string(),
+            expected,
+            "{to}"
+        );
+    }
+}
+
 const SPOKEN_RECEIPT: &str = concat!(
     "ready 17 1 20\n",
-    "draw 17 9 11 0 150 100 110 130 140 155\n",
-    "draw 17 9 11 1 15 100 120 135 145 160\n",
-    "draw 17 9 11 2 23 100 122 136 146 170\n",
-    "draw 17 9 11 3 31 100 124 138 147 180\n",
+    "draw 17 9 11 0 150 100 110 130 140 155 158\n",
+    "draw 17 9 11 1 15 100 120 135 145 160 165\n",
+    "draw 17 9 11 2 23 100 122 136 146 170 175\n",
+    "draw 17 9 11 3 31 100 124 138 147 180 185\n",
     "speech 17 9 0 2400 48000\n",
     "speech 17 9 1 0 48000\n",
     "speech 17 9 2 960 48000\n",
@@ -318,7 +351,7 @@ fn a_narrated_trial_adds_the_speech_steps_skew_rows_and_summary() {
         refresh_hz: 60,
         max_frame_rate: 60,
     };
-    report(&dir, &source, 17, &observed, Some(display)).unwrap();
+    report(&dir, &source, 17, Shell::Observed(&observed), Some(display)).unwrap();
     let skew = fs::read_to_string(dir.join(FILE)).unwrap();
     assert_eq!(
         skew,
@@ -343,7 +376,7 @@ fn draw_trial_refuses_to_copy_a_receipt_from_another_brain() {
     let dir = scratch::dir("draw-wrong-brain");
     let source = dir.join("source.stamps");
     fs::write(&source, RECEIPT).unwrap();
-    let error = report(&dir, &source, 18, &observed(&dir), None).unwrap_err();
+    let error = report(&dir, &source, 18, Shell::Observed(&observed(&dir)), None).unwrap_err();
     assert_eq!(error.to_string(), "invalid brain draw ready stamp");
     assert!(!dir.join(LIVE_CHATGPT_TEXT_STAMPS_FILE).exists());
     assert!(!dir.join("draw-timing.txt").exists());
@@ -360,7 +393,7 @@ fn draw_trial_does_not_estimate_zero_narration_time() {
     let path = dir.join("observer.log");
     fs::write(&path, trace).unwrap();
     let observed = observation::read(&path, 42).unwrap();
-    report(&dir, &source, 17, &observed, None).unwrap();
+    report(&dir, &source, 17, Shell::Observed(&observed), None).unwrap();
     let report = fs::read_to_string(dir.join("draw-timing.txt")).unwrap();
     assert!(report.contains("segment_ms=0 independent_entrance_ms=150 narrated=1"));
     assert!(
@@ -383,7 +416,7 @@ fn draw_trial_reads_paint_without_overlay_frames_or_completion() {
         observed.draw_steps.map(|step| step.paint),
         [Some(165), Some(210), Some(910), Some(1210)]
     );
-    report(&dir, &source, 17, &observed, None).unwrap();
+    report(&dir, &source, 17, Shell::Observed(&observed), None).unwrap();
     assert_eq!(
         fs::read_to_string(dir.join(LIVE_CHATGPT_TEXT_STAMPS_FILE)).unwrap(),
         RECEIPT
@@ -442,4 +475,53 @@ fn draw_trial_reads_paint_without_overlay_frames_or_completion() {
             expected
         );
     }
+}
+
+#[test]
+fn a_shell_without_an_observer_is_timed_to_each_step_shown() {
+    let dir = scratch::dir("draw-unobserved");
+    let source = dir.join("source.stamps");
+    fs::write(&source, RECEIPT).unwrap();
+    report(
+        &dir,
+        &source,
+        17,
+        Shell::Unobserved { frequency: 1000 },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join(LIVE_CHATGPT_TEXT_STAMPS_FILE)).unwrap(),
+        RECEIPT
+    );
+    let report = fs::read_to_string(dir.join("draw-timing.txt")).unwrap();
+    let steps: Vec<_> = report
+        .lines()
+        .filter(|line| line.starts_with("step="))
+        .collect();
+    assert_eq!(
+        steps[0],
+        "step=0 source=recorded argument_bytes=150 first_argument_to_close_ms=20.000000 \
+         close_to_durable_ms=10.000000 durable_to_pipe_queue_ms=15.000000 \
+         pipe_queue_to_shown_ms=3.000000 first_step_byte_to_shown_ms=48.000000 \
+         call_to_first_shown_ms=58.000000"
+    );
+    let shown: Vec<_> = steps
+        .iter()
+        .map(|step| {
+            step.split_whitespace()
+                .find_map(|field| field.strip_prefix("first_step_byte_to_shown_ms="))
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            Some("48.000000"),
+            Some("45.000000"),
+            Some("53.000000"),
+            Some("61.000000")
+        ]
+    );
+    assert!(!report.contains("accepted_paint"));
+    assert!(report.ends_with("shown=4/4\n"), "no paint is claimed");
 }
