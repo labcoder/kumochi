@@ -75,6 +75,7 @@ fn settings_modes() -> (SettingsView, SettingsView) {
         shortcut: kumochi_protocol::message::ShortcutView::Default,
         appearance: kumochi_protocol::message::AppearanceSettings::default(),
         microphone: None,
+        warn_on_working_quit: true,
     };
     let on = SettingsView {
         talk_back: true,

@@ -458,11 +458,11 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
 
 #[cfg(test)]
 mod tests {
+    use crate::platform::TextEngine;
     use kumochi_shell_core::presence::navigation::Section;
     use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
     use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, create_root, size};
     use nsh_core::{Core, EventKind, EventPayload, MountItem};
-    use nsh_platform_windows::DWriteTextEngine;
     use std::time::Instant;
 
     use super::*;
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn each_mounted_composer_observes_the_others_edits_and_clear() {
-        let mut core = Core::new(DWriteTextEngine::default(), size(px(520.0), px(600.0)));
+        let mut core = Core::new(TextEngine::default(), size(px(520.0), px(600.0)));
         core.mount_root(&Root::new::<TwoMounts>(|| ()));
         let [panel, window]: [_; 2] = core
             .commit()

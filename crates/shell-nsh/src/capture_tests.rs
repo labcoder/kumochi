@@ -464,7 +464,7 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
 fn a_shown_app_window_refuses_a_capture_until_it_closes() {
     let now = Instant::now();
     let (mut shell, _) = connected(now);
-    shell.native(NativeEvent::Picked(Pick::Settings), now);
+    shell.open_settings(None);
     assert_eq!(shell.page, Page::Settings);
     assert_eq!(
         shell.request_capture(HOLD, ADMITTED, now),
@@ -746,6 +746,108 @@ fn a_lapsed_capture_must_end_before_it_can_show_a_new_window() {
     land(&mut shell, restores, now);
     shell.surface(SurfaceEvent::OpenWindow(Tab::Chat), now);
     assert!(shell.popout().is_some_and(|window| !window.shown));
+}
+
+#[test]
+fn the_tray_menu_revokes_capture_and_waits_for_its_matching_end() {
+    use crate::platform::shell::tray::{Ask as TrayAsk, Reply as TrayReply};
+
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+
+    let at = [1900, 1030];
+    shell.native(NativeEvent::TrayMenu(at), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1)
+        }]
+    );
+    let menu = |shell: &Shell| {
+        shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::Tray(TrayAsk::Menu(ticket, at))) => Some((*ticket, *at)),
+            _ => None,
+        })
+    };
+    assert_eq!(menu(&shell), None, "lapse is not capture retirement");
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.apply(done(1, CaptureFor::Gesture(GestureId(9))));
+    assert_eq!(menu(&shell), None, "an unrelated capture is not retirement");
+    shell.apply(done(1, HOLD));
+    let (old, found) = menu(&shell).expect("the retired capture lets the menu open");
+    assert_eq!(found, at);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.native(NativeEvent::Tray(TrayReply::MenuClosed(old, None)), now);
+    let restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    land(&mut shell, restores, now);
+
+    shell.native(NativeEvent::TrayMenu(at), now);
+    let (current, _) = menu(&shell).expect("a fresh menu");
+    assert_ne!(current, old);
+    shell.native(NativeEvent::Tray(TrayReply::MenuClosed(old, None)), now);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.native(NativeEvent::Tray(TrayReply::MenuClosed(current, None)), now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+}
+
+#[test]
+fn the_quit_question_fences_capture_through_cancel_and_native_hide() {
+    use crate::platform::shell::tray::{Ask as TrayAsk, Decision, Reply as TrayReply};
+
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    super::tray_tests::working(&mut shell);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    let question = |shell: &Shell| {
+        shell.owed.iter().find_map(|owed| match owed {
+            Owed::Next(Next::Tray(TrayAsk::Question(ticket))) => Some(*ticket),
+            _ => None,
+        })
+    };
+    shell.native(NativeEvent::Picked(Pick::Quit), now);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1)
+        }]
+    );
+    assert_eq!(question(&shell), None);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.apply(done(1, HOLD));
+    let ticket = question(&shell).expect("the retired capture lets the question show");
+    let restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    land(&mut shell, restores, now);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.native(
+        NativeEvent::Tray(TrayReply::Answer(ticket, Decision::Cancel)),
+        now,
+    );
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    shell.native(NativeEvent::Tray(TrayReply::QuestionClosed(ticket)), now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }
 
 #[test]

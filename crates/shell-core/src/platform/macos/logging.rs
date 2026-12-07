@@ -2,8 +2,8 @@
 
 use std::io;
 
+use crate::instance::InstanceLock;
 use kumochi_protocol::constants;
-use kumochi_shell_core::instance::InstanceLock;
 use kumochi_storage::{AcquisitionError, AdmittedLog, ShellStorage};
 use time::Date;
 
@@ -12,7 +12,7 @@ use crate::platform::logging::{self, Error, Log, Retention, Store};
 
 /// Startup admission: the logger and the lock whose storage it writes to.
 /// Field order is drop order, so the logger closes and joins before the lock is released.
-pub(crate) struct Admitted {
+pub struct Admitted {
     _logging: Logging<Backend>,
     _instance: InstanceLock,
 }
@@ -20,7 +20,10 @@ pub(crate) struct Admitted {
 impl Admitted {
     /// Starts and installs the shell logger in the lock's admitted storage, or hands the lock
     /// back when it can't, so a refusal still holds it.
-    pub(crate) fn start(instance: InstanceLock) -> Result<Self, InstanceLock> {
+    ///
+    /// # Errors
+    /// Hands the lock back when the log can't start in its storage.
+    pub fn start(instance: InstanceLock) -> Result<Self, InstanceLock> {
         let Some(storage) = instance.storage().cloned() else {
             return Err(instance);
         };
@@ -93,8 +96,8 @@ mod tests {
     use std::path::Path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use crate::instance::{FirstTouchError, InstanceLock};
     use kumochi_protocol::constants;
-    use kumochi_shell_core::instance::{FirstTouchError, InstanceLock};
 
     use super::Admitted;
 

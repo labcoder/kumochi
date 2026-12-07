@@ -44,6 +44,7 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
     "bitflags",
     "objc2",
 ] }
+time = "0.3.55"
 
 [target.'cfg(windows)'.dependencies]
 keyring.workspace = true

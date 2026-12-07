@@ -96,9 +96,10 @@ pub(crate) enum Act {
 /// What the user picked from the tray.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
+    Open,
     Position(DockPosition),
     Retry(u64),
-    Settings,
+    Window(Tab),
     Quit,
 }
 
@@ -115,12 +116,14 @@ pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
 #[path = "shell/peek.rs"]
-mod peek;
+pub(crate) mod peek;
+#[path = "shell/tray.rs"]
+pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
+pub(crate) use peek::{DockGeometry, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -178,7 +181,8 @@ pub(crate) enum NativeEvent {
         input: WelcomeInput,
     },
     TrayClicked,
-    TrayOpen,
+    TrayMenu([i32; 2]),
+    Tray(tray::Reply),
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
     Window(WindowEvent),
@@ -242,7 +246,8 @@ impl fmt::Debug for NativeEvent {
             Self::Compose(_, _) => "Compose",
             Self::Welcome { .. } => "Welcome",
             Self::TrayClicked => "TrayClicked",
-            Self::TrayOpen => "TrayOpen",
+            Self::TrayMenu(_) => "TrayMenu",
+            Self::Tray(_) => "Tray",
             Self::Typing(_) => "Typing",
             Self::Window(_) => "Window",
             Self::Keys { .. } => "Keys",
@@ -425,6 +430,7 @@ pub(crate) enum Next {
     Destroyed,
     /// Offer the tray's Retry, with the id its answer carries, or withdraw it (`None`).
     Offer(Option<u64>),
+    Tray(tray::Ask),
     /// A request for the typing panel.
     Typing(TypingAsk),
     Window(WindowAsk),
@@ -543,6 +549,7 @@ pub(crate) struct Shell {
     /// Kumo's facts as the root last heard them.
     kumo: Told,
     offer: Offer,
+    tray: tray::Tray,
     /// The last offer's id.
     offers: u64,
     keys: KeysRole,
@@ -602,6 +609,7 @@ impl Shell {
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             offer: Offer::None,
+            tray: tray::Tray::default(),
             offers: 0,
             keys: KeysRole::default(),
             capture: Capture::default(),
@@ -740,7 +748,6 @@ impl Shell {
                 event,
                 NativeEvent::OpenTyping
                     | NativeEvent::TrayClicked
-                    | NativeEvent::TrayOpen
                     | NativeEvent::PeekClicked
                     | NativeEvent::Pointer(PeekEvent::HoverEntered | PeekEvent::BarTapped)
                     | NativeEvent::Keys {
@@ -921,17 +928,15 @@ impl Shell {
                 self.surface(SurfaceEvent::DoubleTap, now);
                 None
             }
-            NativeEvent::TrayClicked | NativeEvent::TrayOpen => {
-                self.surface(
-                    if matches!(event, NativeEvent::TrayOpen) {
-                        SurfaceEvent::TrayOpen
-                    } else {
-                        SurfaceEvent::TrayClicked
-                    },
-                    now,
-                );
+            NativeEvent::TrayClicked => {
+                self.surface(SurfaceEvent::TrayClicked, now);
                 None
             }
+            NativeEvent::TrayMenu(at) => {
+                self.ask_tray_menu(at);
+                None
+            }
+            NativeEvent::Tray(reply) => self.tray_reply(reply, now),
             NativeEvent::Typing(event) => {
                 self.typed(event, now);
                 None
@@ -1034,9 +1039,9 @@ impl Shell {
         post
     }
 
-    /// Tells the root Kumo's facts when what it holds changes. A completion's hop ends with no
-    /// event, so its facts go with what follows them and when: the view's presenter keeps that
-    /// deadline with the pose's own, and the pump arms nothing for Kumo.
+    /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
+    /// Done window ends with no event, so its facts go with what follows them and when: the view's
+    /// presenter wakes for that deadline, and the pump arms nothing for Kumo.
     fn tell_kumo(&mut self, now: Instant) {
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
         let live = match self.linked {
@@ -1059,11 +1064,16 @@ impl Shell {
         };
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);
-        let after = |end| (end, self.attention.project(live, end, wall).facts);
-        let told = Told {
-            facts: view.facts,
-            then: view.hop_ends.map(after),
-        };
+        let runs = self.chat.runs();
+        // No reply speaker plays here, so no run is `playing`.
+        let facts = runs.kumo_reply_expression(view.facts, None, now);
+        // A hop hides the reply's expression, so at most one of the two ends is ahead.
+        let then = view
+            .hop_ends
+            .or_else(|| runs.reply_expression_ends(&facts))
+            .map(|end| (end, self.attention.project(live, end, wall).facts));
+        drop(runs);
+        let told = Told { facts, then };
         if self.kumo.settled(now) != told {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
@@ -1116,8 +1126,16 @@ impl Shell {
         }
         match pick {
             Pick::Position(_) if self.inert() => None,
-            Pick::Settings => {
-                self.open_settings(None);
+            Pick::Open => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::TrayOpen, now);
+                }
+                None
+            }
+            Pick::Window(tab) => {
+                if !self.inert() && !matches!(self.page, Page::Welcome(_)) {
+                    self.surface(SurfaceEvent::OpenWindow(tab), now);
+                }
                 None
             }
             Pick::Position(position) => {
@@ -1137,8 +1155,7 @@ impl Shell {
             }
             Pick::Retry(_) => None,
             Pick::Quit => {
-                let quit = self.ask_quit();
-                self.owed.extend(quit.map(Owed::Act));
+                self.ask_tray_quit();
                 None
             }
         }
@@ -1280,7 +1297,11 @@ impl Shell {
             if let (Some(view), Some(pair)) = (self.prefs.view(), self.session.as_ref()) {
                 self.chat.settings(view, pair);
             }
-            self.sync_welcome(Instant::now());
+            let now = Instant::now();
+            self.sync_welcome(now);
+            if let Some(answer) = self.prefs.take_quit_warning_answer() {
+                self.quit_warning_answered(generation, answer, now);
+            }
         }
     }
 
@@ -1307,7 +1328,7 @@ impl Shell {
         }
         // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
         // while it shows; cover it before screen holds are admitted.
-        if self.page != Page::Hidden {
+        if self.page != Page::Hidden || self.tray.blocks_capture() {
             return Err(Refusal::Busy);
         }
         if self.panel_hiding()
@@ -1406,6 +1427,7 @@ impl Shell {
         if let Some(at) = self.capture.wake() {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
+        self.advance_tray(now);
         let Some((generation, lease)) = lapse else {
             return;
         };
@@ -2163,6 +2185,10 @@ mod capture_tests;
 #[cfg(test)]
 #[path = "shell_native_tests.rs"]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "shell_tray_tests.rs"]
+mod tray_tests;
 
 #[cfg(test)]
 #[path = "shell_drawing_tests.rs"]

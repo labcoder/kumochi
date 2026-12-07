@@ -5,6 +5,9 @@ The peek doesn't take the keyboard. Click the card or the strip between it and t
 line to open the Chat field. Clicking the line itself does nothing; a touch or pen tap
 on the line shows the peek. If the background connection fails, **Retry** on the
 card and the first item in the tray menu retry the same connection.
+While Kumo answers in Chat, its eyes can show the reply's mood: happy, sad or excited.
+The mood fades 1.5 seconds after the reply finishes, and at once if the reply is interrupted,
+a new reply starts or the connection drops.
 On Windows the peek announces its status when it opens, and announces new completions
 and failures while it stays open. It doesn't announce task titles.
 
@@ -45,8 +48,14 @@ saving an active edit as if you had left the field.
 If the taskbar or display work area changes, choose the position again to realign the dock.
 Display-scale changes currently require restarting the shell.
 
-If the background process can't be reached, the peek and tray offer Retry. Quit in the tray
-shuts down both processes. Closing a panel alone doesn't quit.
+In NativeShell, right-click the icon for the tray menu. **Open as window** opens Chat in a
+separate window, and **Settings** opens Settings there. **Retry** appears for a failed
+background connection after automatic retries end.
+
+**Quit Kumochi** shuts down the app and its background process. If a task is Working,
+NativeShell asks first; a chat reply by itself doesn't prompt. Choose **Cancel** or press Esc
+to keep working. **Don't show this again** is saved only when you choose Quit. Closing a panel
+alone doesn't quit.
 
 While you hold [the shortcut](shortcut.md), the line turns the accent colour to show it's
 listening. A double tap opens a small

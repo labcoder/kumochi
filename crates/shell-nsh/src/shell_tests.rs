@@ -537,6 +537,7 @@ pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent 
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
+            warn_on_working_quit: true,
         },
         answer: false,
     }
@@ -669,6 +670,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
@@ -1794,7 +1796,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     );
     assert!(shell.panel().is_none(), "the dock has no typing panel");
     shell.owed.clear();
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
         Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Chat })) if *current == generation
@@ -1856,10 +1858,10 @@ fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     assert_eq!(owed(&mut absent).len(), 0);
 
     let (mut shell, _) = placed(LinkHandle::detached(), now);
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
     active(&mut shell, 1);
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(
         owed(&mut shell).is_empty(),
         "menu Open is not the icon toggle"
@@ -2576,4 +2578,92 @@ fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wak
         ..Facts::READY
     });
     assert_eq!(told(&mut shell), (vec![down], vec![]));
+}
+
+#[test]
+fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() {
+    use kumochi_protocol::message::ReplyMood;
+    use kumochi_shell_core::presence::kumo::DONE;
+
+    let pair = session(1);
+    let mut shell = Shell::new(LinkHandle::detached());
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let state = |run, phase| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(run),
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: None,
+    };
+    let hint = |run, mood| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyMood {
+            run: RunId(run),
+            mood,
+        },
+        bytes: 17,
+    };
+    let shown = |shell: &Shell| shell.kumo.facts.reply_expression;
+
+    shell.apply(state(7, Phase::Answering));
+    shell.apply(hint(7, ReplyMood::Happy));
+    assert_eq!(shown(&shell), Some(ReplyMood::Happy));
+    assert_eq!(pair.granted(), 17, "a hint is credited once");
+    assert_eq!(shell.kumo.then, None, "an answering reply has no deadline");
+    let before = Instant::now();
+    shell.apply(state(7, Phase::Done));
+    let after = Instant::now();
+    assert_eq!(shown(&shell), Some(ReplyMood::Happy));
+    let (end, next) = shell.kumo.then.expect("the Done window ends with no event");
+    assert!((before + DONE..=after + DONE).contains(&end));
+    assert_eq!(
+        next,
+        Facts {
+            reply_expression: None,
+            ..shell.kumo.facts
+        }
+    );
+
+    shell.apply(state(8, Phase::Answering));
+    assert_eq!(
+        shown(&shell),
+        None,
+        "a newer run ends the last reply's mood"
+    );
+    shell.apply(hint(8, ReplyMood::Sad));
+    assert_eq!(shown(&shell), Some(ReplyMood::Sad));
+    shell.apply(hint(8, ReplyMood::Neutral));
+    assert_eq!(
+        shown(&shell),
+        None,
+        "a withdrawn mood leaves the eyes plain"
+    );
+    shell.apply(hint(8, ReplyMood::Excited));
+    assert_eq!(shown(&shell), Some(ReplyMood::Excited));
+    shell.apply(state(8, Phase::Interrupted));
+    assert_eq!(shown(&shell), None, "a stopped reply's mood goes");
+    shell.apply(hint(8, ReplyMood::Happy));
+    assert_eq!(shown(&shell), None, "and no late hint brings it back");
+
+    shell.apply(state(9, Phase::Answering));
+    shell.apply(hint(9, ReplyMood::Excited));
+    assert_eq!(shown(&shell), Some(ReplyMood::Excited));
+    shell.apply(state(9, Phase::Failed));
+    assert_eq!(shown(&shell), None);
+
+    shell.apply(state(10, Phase::Answering));
+    shell.apply(hint(10, ReplyMood::Sad));
+    assert_eq!(shown(&shell), Some(ReplyMood::Sad));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(shown(&shell), None);
+    assert_eq!(
+        pair.granted(),
+        7 * 17,
+        "every hint on the pair was credited once"
+    );
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(shown(&shell), None, "the old pair's mood doesn't come back");
 }

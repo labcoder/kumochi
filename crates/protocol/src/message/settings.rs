@@ -324,6 +324,8 @@ pub enum SettingsOp {
     SetKumoRate(KumoRate),
     /// Choose a profile-local capture endpoint, or follow the system default.
     SetMicrophone(Option<MicrophoneId>),
+    /// Save whether quitting while work is active requires a warning.
+    SetWarnOnWorkingQuit(bool),
 }
 
 /// The initial held-speech choice, also used by older settings files without the key.
@@ -335,6 +337,9 @@ pub const DEFAULT_SCREEN_HOLDS: bool = true;
 /// The initial show-screen choice, also used by settings files without the key, unless they
 /// store a refusal of the older screen-hold choice.
 pub const DEFAULT_SHOW_SCREEN: bool = true;
+
+/// The working-quit warning is enabled until the user opts out.
+pub const DEFAULT_WARN_ON_WORKING_QUIT: bool = true;
 
 /// When an idle speech-input model is unloaded to free its memory.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,6 +396,8 @@ pub struct SettingsView {
     pub appearance: AppearanceSettings,
     /// The saved capture endpoint, independently of its current availability.
     pub microphone: Option<MicrophoneId>,
+    /// Whether the shell warns before quitting while work is active.
+    pub warn_on_working_quit: bool,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -503,6 +510,7 @@ mod tests {
             shortcut: crate::message::ShortcutView::Default,
             appearance: crate::message::AppearanceSettings::default(),
             microphone: None,
+            warn_on_working_quit: super::DEFAULT_WARN_ON_WORKING_QUIT,
         }
     }
 
@@ -554,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_and_notices_append_microphone_after_appearance_before_the_reply_flag() {
+    fn settings_and_notices_keep_field_order_before_the_reply_flag() {
         use super::{ShortcutChord, ShortcutView};
         use crate::frame::{self, Pipe};
         use crate::message::ControlToShell;
@@ -564,7 +572,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 0, 0, 0][..],
+                &[0, 0, 0, 0, 0, 1][..],
             ),
             (
                 SettingsView {
@@ -578,10 +586,11 @@ mod tests {
                         kumo_rate: super::KumoRate::Uncapped,
                     },
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
+                    warn_on_working_quit: false,
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
-                &[1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}'],
+                &[1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0],
             ),
             (
                 SettingsView {
@@ -598,7 +607,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0],
+                &[2, 2, 0, 0, 0, 1],
             ),
             (
                 SettingsView {
@@ -606,7 +615,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 0, 0, 0],
+                &[3, 0, 0, 0, 0, 1],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -672,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_operations_append_without_renumbering_existing_operations() {
+    fn appearance_and_quit_warning_operations_keep_their_tags() {
         for (op, expected) in [
             (SettingsOp::SetLook(super::Look::MatchSystem), [18, 0]),
             (SettingsOp::SetLook(super::Look::Dusk), [18, 1]),
@@ -681,10 +690,14 @@ mod tests {
             (SettingsOp::SetBackdrop(super::Backdrop::Solid), [19, 1]),
             (SettingsOp::SetKumoRate(super::KumoRate::Balanced), [20, 0]),
             (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
+            (SettingsOp::SetWarnOnWorkingQuit(false), [22, 0]),
+            (SettingsOp::SetWarnOnWorkingQuit(true), [22, 1]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);
         }
+        assert!(postcard::from_bytes::<SettingsOp>(&[22]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[22, 2]).is_err());
     }
 
     #[test]

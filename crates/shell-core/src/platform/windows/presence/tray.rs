@@ -13,11 +13,11 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
-    RegisterWindowMessageW, SM_SWAPBUTTON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL,
-    WM_RBUTTONDOWN,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, EndMenu, GetCursorPos,
+    GetSystemMetrics, HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    PostMessageW, RegisterWindowMessageW, SM_SWAPBUTTON, SetForegroundWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY,
+    WM_NULL, WM_RBUTTONDOWN,
 };
 use windows::core::{HSTRING, w};
 
@@ -38,6 +38,7 @@ const RETRY_COMMAND: usize = 10;
 const QUIT_COMMAND: usize = 11;
 const OPEN_COMMAND: usize = 12;
 const SETTINGS_COMMAND: usize = 13;
+const OPEN_WINDOW_COMMAND: usize = 14;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -47,14 +48,16 @@ type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
 pub struct TrayMenu<'a> {
     /// The Open item, if this shell offers it.
     pub open: Option<&'a str>,
+    /// The Open as window item, if this shell offers it.
+    pub open_window: Option<&'a str>,
     /// The Settings item, if this shell offers it.
     pub settings: Option<&'a str>,
     /// The title of the submenu that holds `positions`.
     pub position_menu: &'a str,
     /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
     pub positions: &'a [String; 9],
-    /// The Retry item.
-    pub retry: &'a str,
+    /// The Retry item, if this shell offers it.
+    pub retry: Option<&'a str>,
     /// The Quit item.
     pub quit: &'a str,
     /// The position to check, `0..9`.
@@ -67,6 +70,7 @@ pub struct TrayMenu<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayPick {
     Open,
+    OpenWindow,
     Settings,
     /// One of the nine positions, `0..9`.
     Position(usize),
@@ -321,7 +325,14 @@ impl TrayIcon {
     /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
     /// touches the handle again.
     pub fn forget(&self) {
-        if self.added.replace(false) && !(self.notify)(NIM_DELETE, &self.data) {
+        if !self.added.replace(false) {
+            return;
+        }
+        if self.menu_open.get() {
+            // SAFETY: the icon is owned by this thread, whose modal loop is tracking its menu.
+            let _ended = unsafe { EndMenu() };
+        }
+        if !(self.notify)(NIM_DELETE, &self.data) {
             tracing::debug!("the tray icon was already gone");
         }
     }
@@ -512,11 +523,14 @@ fn pick(
         // SAFETY: the submenu owns command IDs 1 through 9, and flag 0 selects by command ID.
         unsafe { CheckMenuRadioItem(positions.0, 1, 9, selected, 0) }?;
     }
-    if labels.retry_enabled {
-        menu.append(MF_STRING, RETRY_COMMAND, labels.retry)?;
+    if let Some(retry) = labels.retry.filter(|_| labels.retry_enabled) {
+        menu.append(MF_STRING, RETRY_COMMAND, retry)?;
     }
     if let Some(open) = labels.open {
         menu.append(MF_STRING, OPEN_COMMAND, open)?;
+    }
+    if let Some(open_window) = labels.open_window {
+        menu.append(MF_STRING, OPEN_WINDOW_COMMAND, open_window)?;
     }
     if let Some(settings) = labels.settings {
         menu.append(MF_STRING, SETTINGS_COMMAND, settings)?;
@@ -529,8 +543,8 @@ fn pick(
     // The parent menu destroys the submenu from here on.
     std::mem::forget(positions);
     menu.append(MF_SEPARATOR, 0, "")?;
-    if !labels.retry_enabled {
-        menu.append(retry_flags(labels), RETRY_COMMAND, labels.retry)?;
+    if let Some(retry) = labels.retry.filter(|_| !labels.retry_enabled) {
+        menu.append(retry_flags(labels), RETRY_COMMAND, retry)?;
     }
     menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
 
@@ -576,9 +590,10 @@ fn menu_foreground(
 fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
     match command {
         OPEN_COMMAND if menu.open.is_some() => Some(TrayPick::Open),
+        OPEN_WINDOW_COMMAND if menu.open_window.is_some() => Some(TrayPick::OpenWindow),
         SETTINGS_COMMAND if menu.settings.is_some() => Some(TrayPick::Settings),
         position @ 1..=9 => Some(TrayPick::Position(position - 1)),
-        RETRY_COMMAND if menu.retry_enabled => Some(TrayPick::Retry),
+        RETRY_COMMAND if menu.retry.is_some() && menu.retry_enabled => Some(TrayPick::Retry),
         QUIT_COMMAND => Some(TrayPick::Quit),
         _ => None,
     }

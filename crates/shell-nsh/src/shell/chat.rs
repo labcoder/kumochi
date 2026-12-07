@@ -325,6 +325,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
         message,
         DataToShell::AssistantText { .. }
             | DataToShell::RunEnd { .. }
+            | DataToShell::ReplyMood { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }
@@ -481,7 +482,9 @@ impl Shell {
             return;
         }
         let credit = match message {
-            DataToShell::AssistantText { .. } | DataToShell::RunEnd { .. } => {
+            DataToShell::AssistantText { .. }
+            | DataToShell::RunEnd { .. }
+            | DataToShell::ReplyMood { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len(), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);

@@ -55,7 +55,7 @@ On Windows, `main` goes in this order:
 
 1. The release identity exits 69, as above.
 2. It reads the flags and keeps the result.
-3. `platform::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
+3. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
@@ -63,10 +63,12 @@ On Windows, `main` goes in this order:
    in this session` and exits 0.
 4. It arms the backstop (below), before anything else can block.
 5. It logs `shell started` with the build, the identity and the edition.
-6. `platform::run` runs the app, whose root starts the link.
+6. `Os::run` runs the app, whose root starts the link.
 
-Off Windows, `platform::start` exits 69 (unsupported) at step 3, before anything is admitted,
-opened or logged: there's no NativeShell backend here for other systems yet.
+`Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
+it only through the `Host` trait there. Off Windows, the Mac included, `Os` is `Unsupported`, whose
+`start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
+no NativeShell backend here for other systems yet.
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -87,10 +89,10 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
-The root grants NativeShell app lifecycle and four windows, including the overlay capability
+The root grants NativeShell app lifecycle and five windows, including the overlay capability
 required for the dock's click-through. The other windows are the typing panel,
-the [pop-out](#open-as-window), and the setup and maintenance host
-([Delete everything](#delete-everything)).
+the [pop-out](#open-as-window), the setup and maintenance host
+([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
@@ -98,6 +100,12 @@ image cache is off. The root runs on NativeShell's engine thread and does everyt
 own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
+
+The root's helpers that name no system live in `app.rs`: the dock's and app window's attributes,
+the capability grant, `ask` (the root's, panel's and pop-out's way to the UI thread) and the
+shortcut section's host. `clipboard.rs`, `surface_view.rs` and the `typing.rs` view are shared
+modules too. All of them compile on every system, though only the Windows root uses them yet, and
+their headless tests run on Windows and macOS with `platform::TextEngine`.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
@@ -118,7 +126,7 @@ written on the blocking pool, as is `a retry is already pending`, since the Retr
 
 The theme is `crates/shell-nsh/theme.json`, compiled in, in the shadcn `cssVars` form NativeShell
 reads: `theme` holds what both looks share, `dark` is Dusk and `light` is Day. On the main
-thread, before `run_app`, `platform::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
+thread, before `run_app`, `Os::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
 (`ui::theme::tokens`) and gives the root its tokens and the appearance of `Look::default()`,
 Match system. If the file isn't JSON, the root keeps NativeShell's default tokens and the shell
 logs `can't read the theme; drawing with NativeShell's default`.
@@ -462,7 +470,7 @@ flowchart LR
 
 ## The hidden window's binding
 
-Before `run_app`, `platform::run` fixes the roles' `Report`
+Before `run_app`, `Os::run` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
 as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
@@ -642,7 +650,10 @@ While the peek is open, Kumo sits on the card's top edge with its state's word i
 it, drawn by a shader in the same overlay ([kumo.md](kumo.md#the-shader-kumo)). Neither takes
 input: the proxy's rows are the card's and the corridor's, as before. The pump tells the root
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
-hop with what follows it, and the standing notice. Before the first `Connected` the root holds
+hop with what follows it, the standing notice, and the main chat reply's
+[expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
+completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
+at it ([kumo.md](kumo.md#expressions)). Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its
@@ -708,19 +719,27 @@ at medium priority.
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
-activation toggles the panel; secondary activation opens the menu. Its **Settings…** opens the app window's Settings ([Delete everything](#delete-everything)). Its
+activation toggles the panel. The surface reducer joins a tray click and the panel's departure
+within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
+opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
+**Open as window** opens Chat in the pop-out; **Settings** opens the pop-out on Settings. Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
-Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
-labels come from the English catalog once per proxy, its check follows the last placement Windows
-read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
+Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is
+told to the pump. Its position check follows the last placement Windows read back. Retry is absent
+unless the pump offered it for a permanent link failure. An available Retry is the
 first item and has the same offer ID as the link on the card; an old press or menu can never
 retry a newer failure. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
-asks the one quit. The proxy's callback reads only the tray's own state, never the dock, since the
+goes through the working-task question below. The proxy's callback reads only the tray's own state,
+never the dock, since the
 pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,
-so a tray message inside a turn still reaches the pump. The dock's drop removes the icon before the
+so a tray message inside a turn still reaches the pump. The pump fences capture before asking for
+the menu. The framework's UI task only arms one proxy timer; its procedure runs the modal loop
+outside the framework's batch drain and outside a dock turn. Retiring the icon cancels its active
+menu and returns any ticket that was still queued.
+The dock's drop removes the icon before the
 proxy's window goes, and `WM_NCDESTROY` removes it if the window goes first. After Explorer
 restarts, the icon is added again; a refused re-add marks the tray lost. An icon refused at its
 first add isn't recovered by `TaskbarCreated`, so that session has no tray menu, and the link's
@@ -731,8 +750,8 @@ waits up to `ANSWER` for its answer. Only a tray that answers it shows Retry, wi
 and its icon not lost, makes the shell wait: the backstop's attempt limit is suspended until the
 user picks. Anything else quits as before: an unplaced dock, no answer in time, a stale answer, a
 lost tray, the dock's end or a refused placement, while asked or waiting. A Retry pick counts once:
-the link tries again on the blocking pool, the attempt limit is armed again and Retry is greyed
-out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
+the link tries again on the blocking pool, the attempt limit is armed again and Retry is removed;
+the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
 `TaskbarCreated` can quit a shell whose icon is still there.
 
 ### Fullscreen on the primary display
@@ -829,7 +848,8 @@ space drags it too.
 ### Chat
 
 Both hosts render one transcript projection from `Threads::bounded_pair()` and the bounded
-answer prefix from `Runs`. Each admission to the Chat tab starts its own visit, identified by
+answer prefix from `Runs`, which also takes the reply's mood hints (`ReplyMood`) and credits them
+like its text. Each admission to the Chat tab starts its own visit, identified by
 the panel opening or window generation and a fresh token. The pump accepts history actions
 only from the current confirmed host and visit, and credits replies to their own session.
 Outbox contention defers admission without reserving a request. A hidden or replaced host
@@ -1131,6 +1151,17 @@ sequenceDiagram
 
 ## Quit
 
+The tray asks for confirmation only when the current brain says a task is Working and the
+confirmed warning preference is enabled. An ordinary reply is not a task. The separate question
+opens centered on the primary display with Cancel focused; Escape and the close button cancel.
+**Don't show this again** starts unchecked and is saved only when the user presses Quit. For a
+checked Quit, the pump waits up to two seconds for the current connection's authoritative settings
+answer; if it cannot confirm the save, the question stays open and the user can quit without
+saving. Cancel during a save stops the quit, not a preference write the brain has already accepted.
+The question blocks capture until the adapter reads back a native hide or destruction of that
+exact window. A queued question revokes capture before it opens. If both proofs fail, capture
+stays fenced until restart, but the tray remains usable. Other exits do not open this question.
+
 There is one way out, owned by the root: a quit, or the restart an erase asks for (below).
 There is one quit, owned by the root. Every way out asks it: the dock window's close press (the
 window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
@@ -1185,16 +1216,15 @@ process first. The shell's own code uses no Tokio API; NativeShell runs its own 
 ## Delete everything
 
 The app-window host opens a normal, resizable window with a taskbar entry. Its Settings and
-maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The tray's **Settings…**
-opens the app's Settings. The panel and app share Appearance and Privacy's "Your data" group.
+maintenance routes (`erase.rs`, id `app`) have a 520 by 480 minimum. The panel and app share
+Appearance and Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
 onboarding. Erase remains disabled.
 
 ```mermaid
 stateDiagram-v2
-    Hidden --> Settings: tray Settings…
-    Hidden --> Settings: panel Delete… opens Privacy
+    Hidden --> Settings: Delete… opens Privacy
     Settings --> Hidden: close press
     Hidden --> Maintenance: maintenance status
     Settings --> Maintenance: maintenance status
@@ -1230,8 +1260,8 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never visited Settings. Nothing then reveals Settings: tray Settings…, the close press
-and Escape do nothing there.
+launch that never visited Settings. Nothing then reveals Settings: the close press and Escape
+do nothing there.
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
@@ -1362,6 +1392,13 @@ That isn't the same as no network code in the binary. `nsh-core` still compiles 
 networking module (`runtime/net.rs`, on Tokio's `net`), but this root doesn't call it.
 `nsh-updater` is now optional and isn't in this graph.
 
+The root's capabilities grant no network or web view host, so NativeShell's shared core refuses
+a remote image, video or web view source before any backend sees it. `app.rs`'s tests mount all
+three under `app_capabilities()` on Windows and macOS and expect no source, beside a root that
+declares nothing and loads them. On the Mac that refusal is the only guard (the macOS backend has
+no features to turn the loading code off; see the pin below), so a change that grants a host turns
+that test red.
+
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
@@ -1370,6 +1407,15 @@ kept. The pin is written in three `[workspace.dependencies]` entries in the root
 `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
+
+A fourth entry, the macOS backend `nsh-platform-macos`, is at the same revision with its default
+features off and `shader` on. It's a macOS dev-dependency only, so the Mac's tests lay out text
+with Core Text (`platform::TextEngine`, the platform's engine in headless tests on Windows and
+macOS) while the refused Mac binary links nothing from it. `deny.toml` bans its `updater`,
+`websocket`, `dev`, `js`, `zlib` and `crypto`. Unlike the Windows backend, it has no `net`,
+`webview` or `media` features: its URL-loading, web view and media code is always compiled. A
+remote image or web view is refused only by the capabilities the root declares, which grant no
+network host, so keep them that way. It's used from the git source, not carried under `vendor/`.
 
 The backend enables `dx12-shader-recovery` for Kumo. It implies `shader` and requires the
 removal-safe wgpu-core used by the drawing renderer (see [render.md](render.md#the-carried-wgpu-core)).
@@ -1423,13 +1469,15 @@ or second loss refuses shaders until restart. A fresh window cannot reset that a
 Restoring availability waits for the surface to apply the fallback and for the new device
 to return the expected bytes from a GPU copy.
 
-Move all three together in a dedicated change. This app embeds NativeShell directly; it
+Move all four together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.
 
 ## Shared shortcut section
 
 The Settings sidebar and Welcome mount the same `platform::shortcut_section`. Each mount
-gets its own opening. Leaving panel Settings unmounts the editor rather than
+gets its own opening. Its host, in `app.rs`, hands each press to the system's `Keys::press` on the
+UI thread; off Windows no key listener is wired, so a press is dropped, as it is on Windows before
+wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the

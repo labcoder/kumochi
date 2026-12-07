@@ -238,6 +238,6 @@ impl Mounted {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[path = "connections_tests.rs"]
 mod tests;
