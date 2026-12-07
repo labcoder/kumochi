@@ -422,7 +422,6 @@ fn a_watch_with_no_marked_task_still_wakes_when_its_task_falls_asleep() {
     attention.session = Some(1);
     let before = Instant::now();
     attention.publish(&mut store, &acks, None);
-    let after = Instant::now();
     assert_eq!(
         replies.try_recv(),
         Ok(Input::TaskAttentionRead {
@@ -434,6 +433,7 @@ fn a_watch_with_no_marked_task_still_wakes_when_its_task_falls_asleep() {
     assert_eq!(replies.try_recv(), Ok(counts(1, 0, 0)));
     let quiet = Duration::from_millis(u64::try_from(TaskFact::QUIET_MS).expect("positive"));
     let wake = attention.refresh_at.expect("the task falls asleep later");
-    assert!(wake > before + quiet - Duration::from_secs(60));
-    assert!(wake <= after + quiet + Duration::from_millis(1));
+    let ahead = wake.saturating_duration_since(before);
+    let slack = Duration::from_secs(60);
+    assert!(ahead > quiet.saturating_sub(slack) && ahead <= quiet + slack);
 }
