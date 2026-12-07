@@ -923,7 +923,8 @@ sequenceDiagram
   the pump in one order: an open question closes as Not now does, stopping nothing; else a working
   run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
   dismisses. The pop-out's Esc never dismisses. Buttons are nsh-base buttons, which Enter and Space
-  press; a press on Send or Stop hands the focus back to the field, since that button leaves.
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
+  Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

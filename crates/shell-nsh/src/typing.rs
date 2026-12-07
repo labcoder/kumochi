@@ -337,7 +337,13 @@ pub(crate) fn field(
                         })
                         .on_key_press(move |key: &str| {
                             if key == "Escape" {
+                                // An Esc that stops keeps the panel, but navigation still takes the
+                                // focus from the field, so the field takes it back.
+                                let stops = composer.with_untracked(|c| c.working);
                                 dismiss();
+                                if stops {
+                                    drop(request_animation_frame(move |_| field.focus()));
+                                }
                             }
                         })
                         .min_h(px(44.0))
