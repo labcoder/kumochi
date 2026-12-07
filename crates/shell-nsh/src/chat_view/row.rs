@@ -8,11 +8,13 @@ use kumochi_shell_core::threads::chat::{Answer, Delivery, Notice, Row, RowKey};
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, AccessibilityState, Accessible, Element, ElementRef, Interactive,
-    IntoElement, IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate, View,
-    append_text, cleanup, computed, effect, element_ref, px, relative, signal, text, view, when,
+    AccessibilityRole, AccessibilityState, Accessible, AnyElement, Element, ElementRef,
+    Interactive, IntoElement, IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate,
+    View, append_text, cleanup, computed, effect, element_ref, px, relative, signal, text, view,
+    when,
 };
 
+use super::answer::{self, Notes};
 use super::{Conversation, Input, List};
 use crate::platform::settings_view::{Kind, action, length};
 use crate::ui::theme::{Size, Tone};
@@ -125,7 +127,8 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             list.active_message.set(None);
         }
     });
-    let words = message_text(writing, body, strings, speaker, current, target, row);
+    let notes = (matches!(row, Row::Kumo(_)) && writing.is_none()).then(Notes::new);
+    let words = message_text(writing, body, strings, speaker, current, target, row, notes);
     let mut bubble = view().style_with(move |style| {
         if current.get() {
             style
@@ -176,7 +179,12 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     view().child(content)
 }
 
-/// The message's own text: its stored body, or the live answer while it writes.
+/// The message's own text: the live answer while it writes as plain appended text, a settled answer
+/// as rich text, and the person's own words as they typed them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's parts, each read once where the text is made"
+)]
 fn message_text(
     writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
@@ -185,9 +193,42 @@ fn message_text(
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
-) -> impl IntoElement {
+    notes: Option<Notes>,
+) -> AnyElement {
     let mine = matches!(row, Row::Mine(_));
     let focus = signal(0_u64);
+    let name = {
+        let strings = Rc::clone(&strings);
+        move || {
+            if let Some(live) = writing {
+                live.c.life.get();
+                live.c.spoken.get();
+                focus.get();
+                current.get();
+                live.read(|shown| {
+                    shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
+                })
+            } else {
+                body.map_or_else(String::new, |body| {
+                    body.with(|(s, _)| strings.chat_message(&speaker, s))
+                })
+            }
+        }
+    };
+    let state = move || AccessibilityState {
+        selected: current.get(),
+        ..Default::default()
+    };
+    if let (Some(notes), Some(body)) = (notes, body) {
+        // Labelled but not one element, so its links and Copy code stay reachable.
+        return view()
+            .element_ref(&target)
+            .label(name)
+            .accessibility_state(state)
+            .child(answer::rich(body, &strings, notes))
+            .child(notes.caption(strings))
+            .into_element();
+    }
     let mut words = writing
         .map_or_else(
             || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
@@ -202,25 +243,8 @@ fn message_text(
         .select_text()
         .accessible(true)
         .role(AccessibilityRole::Text)
-        .label(move || {
-            if let Some(live) = writing {
-                live.c.life.get();
-                live.c.spoken.get();
-                focus.get();
-                current.get();
-                live.read(|shown| {
-                    shown.map_or_else(String::new, |s| strings.chat_message(&speaker, &s.text))
-                })
-            } else {
-                body.map_or_else(String::new, |body| {
-                    body.with(|(s, _)| strings.chat_message(&speaker, s))
-                })
-            }
-        })
-        .accessibility_state(move || AccessibilityState {
-            selected: current.get(),
-            ..Default::default()
-        })
+        .label(name)
+        .accessibility_state(state)
         .text_size(|| px(length(Size::TextBody, 14.0)))
         .line_height(|| px(length(Size::LeadingBody, 20.0)))
         .text_color(move || {
@@ -250,7 +274,7 @@ fn message_text(
                 .bg(|| theme().primary),
         );
     }
-    words
+    words.into_element()
 }
 
 fn delivery(fact: Delivery) -> Option<Text> {
@@ -317,7 +341,7 @@ mod append_tests {
     }
 }
 
-fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {
+pub(super) fn caption(line: impl IntoReactive<SharedString>) -> impl IntoElement {
     text(line)
         .text_size(|| px(length(Size::TextCaption, 12.0)))
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))

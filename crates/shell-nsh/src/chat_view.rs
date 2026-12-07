@@ -27,6 +27,8 @@ use time::{Date, UtcDateTime, macros::format_description};
 use super::settings_view::{Kind, action, focus_ring};
 use super::shell::chat::{Chat, Input, Visit};
 
+#[path = "chat_view/answer.rs"]
+mod answer;
 #[path = "chat_view/reading.rs"]
 mod reading;
 #[path = "chat_view/row.rs"]
@@ -36,6 +38,9 @@ mod row;
 #[path = "chat_view/publication_tests.rs"]
 mod publication_tests;
 
+#[cfg(all(test, windows))]
+#[path = "chat_view/answer_tests.rs"]
+mod answer_tests;
 #[cfg(all(test, windows))]
 #[path = "chat_view/tests.rs"]
 mod tests;

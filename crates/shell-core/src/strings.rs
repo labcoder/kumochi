@@ -125,6 +125,13 @@ texts! {
     ChatStopped => "chat-stopped",
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
+    ChatCopyCode => "chat-copy-code",
+    ChatCopied => "chat-copied",
+    ChatCopyFailed => "chat-copy-failed",
+    ChatOpenLink => "chat-open-link",
+    ChatCopyLink => "chat-copy-link",
+    ChatLinkRefused => "chat-link-refused",
+    ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
@@ -798,6 +805,16 @@ impl Strings {
         args.set("speaker", speaker);
         args.set("body", body);
         self.format("chat-message", Some(&args))
+    }
+
+    /// A picture in an answer, drawn as its description instead of being loaded.
+    pub fn picture(&self, description: &str) -> String {
+        if description.trim().is_empty() {
+            return self.get(Text::ChatPicture);
+        }
+        let mut args = FluentArgs::new();
+        args.set("description", description);
+        self.format("chat-picture-described", Some(&args))
     }
 
     /// A model row whose name another connection's model shares, with its connection's name.

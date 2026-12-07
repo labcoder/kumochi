@@ -81,7 +81,7 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
-use nsh_core::access::{Capabilities, WindowsGrant};
+use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
 };
@@ -800,6 +800,10 @@ pub(super) fn app_capabilities() -> Capabilities {
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
+    // Answers' links: the same three schemes Chat's opener checks first.
+    let mut links = OpenUrlGrant::default();
+    links.schemes = ["https", "http", "mailto"].map(String::from).to_vec();
+    capabilities.open_url = Some(links);
     capabilities.windows = Some(windows);
     capabilities
 }

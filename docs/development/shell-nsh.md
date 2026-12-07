@@ -854,6 +854,37 @@ the list stays within one point of the newest end. Page Up and Page Down request
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps.
 
+#### Answers as rich text
+
+A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
+Markdown, which stays the source. The answer being written stays on the plain `append_text`
+path: the pin's view rebuilds its whole last block every frame, so streaming through it would
+lay out the growing block again on each frame. The live answer turns into rich text in the same
+row once it settles (the handoff keeps the key); live formatting waits on an append path in the
+pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing, so the
+switch only adds what formatting adds.
+
+```mermaid
+flowchart LR
+  md[stored Markdown] --> tv[TextView]
+  tv -->|raw HTML| lit[shown as its text]
+  tv -->|picture| hook[render_image: a line of text]
+  tv -->|link or picture press| opener{Kumochi's opener}
+  opener -->|https, http, mailto| core[core openUrl grant: same three schemes]
+  opener -->|anything else| note[note: only web and email links]
+  tv -->|Copy code| clip[set_clipboard] --> result[Copied / Couldn't copy]
+```
+
+Untrusted Markdown makes no request of its own: HTML and math are off, the image hook returns
+before the pin creates or sizes an image, and links only report (`TextViewLinks::Report`). The
+opener refuses a file, a relative path, a share, a protocol-relative address and every other
+scheme, and the root's `openUrl` grant holds the same three schemes, so the core refuses them too.
+An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
+what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
+Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
+A note under the answer says Copied, Couldn't copy or why a link stayed shut, in a polite live
+region, for three seconds.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
