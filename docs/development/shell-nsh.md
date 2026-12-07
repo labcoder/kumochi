@@ -919,6 +919,68 @@ the Windows backend announces a changed text, not a new one. Links inside text a
 this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
 follow-up); pictures and Copy code are their own elements.
 
+### The message box
+
+The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
+growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
+turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
+both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
+never clears itself.
+
+```mermaid
+sequenceDiagram
+    participant Box as Message box (UI)
+    participant Pump as Shell pump
+    participant Core as shell-core typing
+    Box->>Pump: Compose(visit, Send(words))
+    Pump->>Core: decide(runs, admit(link, pair), words)
+    alt Now
+        Pump->>Core: submit
+        Pump-->>Box: Answered { sent, Sent }
+    else Ask (a task works)
+        Pump-->>Box: Composer { asking }
+        Box->>Pump: Replace(words) or NotNow
+    else Refused
+        Pump-->>Box: Answered { sent, Refused(text) }
+    else Wait
+        Note over Pump: held until TextReady on that pair
+    end
+    Note over Box: settle clears only if the box still holds exactly sent
+```
+
+- **One decision.** `presence::typing::decide` reads the pair's admission, the draft and the runs
+  and answers `Now`, `Ask`, `Wait`, `Refused` or `Ignore`. A task's box (N-4.3) asks the same
+  function. `Ask` carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
+- **The question closes by itself.** After every pump event `compose_settle` drops it unless its
+  visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
+  run of the task or a dropped pair closes it with nothing stopped. Leaving the Chat tab, closing
+  the panel or popping out ends the visit, so it closes then too. Not now takes the focus as it
+  opens; the field takes it back as it closes.
+- **Custody.** The pump answers each send with the words it was sent with.
+  `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
+  refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
+  keeping comes back through `typing::restore`, into an empty box only. An Enter before the pair
+  opens to turns (`Wait`) is held; at `TextReady` the pump hands its words back (`Told::Ready`) and
+  the box sends them only if it still holds exactly them, so an edit meanwhile cancels it.
+- **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
+  can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
+- **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
+  input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
+  the pump in one order: an open question closes as Not now does, stopping nothing; else a working
+  run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
+  dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order, since the
+  root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
+  Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
+- **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
+  visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
+
+shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
+which needs the chat's committed choice; + has nothing to offer before "Include my screen"
+(N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
+have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
