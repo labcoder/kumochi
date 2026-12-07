@@ -1,23 +1,9 @@
-//! What differs by platform: how the shell starts and the app it runs. The backstop and the
-//! link's reducer are shared code, declared here because only the Windows app uses all of them
-//! yet, and the OS conditions that say so belong here.
+//! What differs by platform: the backend each system's `Os` names and the contract it answers.
+//! The root and the modules it shows are shared code, declared here because some of what they
+//! receive is reported only by Windows' backend yet, and the OS conditions that say so belong here.
 
-#[cfg_attr(
-    not(windows),
-    expect(
-        dead_code,
-        reason = "only the Windows app opens its windows and asks the UI thread"
-    )
-)]
 #[path = "../app.rs"]
 pub(crate) mod app;
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(
-        dead_code,
-        reason = "only the Windows app tells the backstop of a connection or a quit"
-    )
-)]
 #[path = "../backstop.rs"]
 pub(crate) mod backstop;
 #[cfg(windows)]
@@ -29,16 +15,15 @@ pub(crate) mod backstop;
 mod calendar;
 #[cfg_attr(
     all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows app follows the link yet")
+    expect(
+        dead_code,
+        reason = "only Windows' backend sees an excluded window destroyed until the Mac's (C7)"
+    )
 )]
 #[path = "../capture.rs"]
 pub(crate) mod capture;
 #[cfg(windows)]
 use calendar::local_date;
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows app copies a connection code")
-)]
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
@@ -48,10 +33,6 @@ fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     Some(utc.checked_to_offset(offset)?.date())
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows shell mounts Chat")
-)]
 #[path = "../chat_view.rs"]
 pub(crate) mod chat_view;
 #[cfg(all(test, windows))]
@@ -62,35 +43,29 @@ pub(crate) mod chat_view;
 pub(crate) mod counting;
 #[path = "../dock.rs"]
 pub(crate) mod dock_view;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the app window")
-)]
 #[path = "../erase.rs"]
 pub(crate) mod erase;
 #[cfg_attr(
     not(windows),
-    expect(dead_code, reason = "only the Windows app opens the typing panel")
+    expect(
+        dead_code,
+        reason = "only Windows' backend shapes the panel or follows its foreground until B6"
+    )
 )]
 #[path = "../panel.rs"]
 pub(crate) mod panel;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the pop-out")
-)]
 #[path = "../popout.rs"]
 pub(crate) mod popout;
 #[path = "../quit_question.rs"]
 pub(crate) mod quit_question;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows shell mounts Settings")
-)]
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
     not(windows),
-    expect(dead_code, reason = "only the Windows app follows the link yet")
+    expect(
+        dead_code,
+        reason = "only Windows' backend reports some of its events (shell-nsh.md) until B and C"
+    )
 )]
 #[path = "../shell.rs"]
 pub(crate) mod shell;
@@ -99,28 +74,16 @@ pub(crate) mod shell;
     not(windows),
     expect(
         dead_code,
-        reason = "the focused adapter and view host are Windows-only"
+        reason = "only Windows' shortcut listener reports its events until the Mac's (C1)"
     )
 )]
 pub(crate) mod shortcut;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app shows the shared views")
-)]
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app shows the shared views")
-)]
 #[path = "../typing.rs"]
 pub(crate) mod typing_view;
 #[cfg(not(windows))]
 mod unsupported;
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows app opens the app window")
-)]
 #[path = "../welcome_view.rs"]
 pub(crate) mod welcome_view;
 #[cfg(windows)]
