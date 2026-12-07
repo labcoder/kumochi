@@ -415,6 +415,15 @@ impl Session {
         presented(&self.io.speaking)
     }
 
+    /// How far playback of the run this pair speaks has got; None before it binds a run.
+    pub fn frontier(&self) -> Option<crate::speaker::Frontier> {
+        self.io
+            .speaking
+            .load()
+            .as_deref()
+            .map(|(run, speech)| speech.frontier(*run))
+    }
+
     /// A read-only handle on the same evidence, for code that holds no session.
     pub fn presentation(&self) -> Presentation {
         Presentation {

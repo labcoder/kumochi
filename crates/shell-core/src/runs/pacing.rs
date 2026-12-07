@@ -16,7 +16,7 @@ const STALLED: Duration = Duration::from_secs(3);
 const STUCK: Duration = Duration::from_secs(32);
 
 /// How much of one live run's delivered reply may show.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pacing {
     state: State,
     /// Bytes of the run's reply received.
@@ -48,12 +48,21 @@ enum State {
 }
 
 impl Pacing {
-    /// `ReplySpeech`: a spoken run says so before its first text; `false` means no more segments.
-    pub fn speech(&mut self, spoken: bool) {
-        match (self.state, spoken) {
-            (State::Start, true) => self.state = State::Paced,
-            (State::Open, _) => {}
-            _ => self.open(),
+    /// An unpaced run that received `bytes`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn replied(bytes: usize) -> Self {
+        let mut pacing = Self::default();
+        pacing.text(bytes, Instant::now());
+        pacing
+    }
+
+    /// `ReplySpeech { spoken: true }`: a spoken run says so once, before its first text.
+    pub fn spoken(&mut self) {
+        match self.state {
+            State::Start => self.state = State::Paced,
+            State::Paced => self.open(),
+            State::Open => {}
         }
     }
 
@@ -118,7 +127,7 @@ impl Pacing {
         }
     }
 
-    /// `RunEnd`: the run's data ended.
+    /// `RunEnd`, or `ReplySpeech { spoken: false }`: no more text, or no more segments.
     pub fn ended(&mut self) {
         self.open();
     }

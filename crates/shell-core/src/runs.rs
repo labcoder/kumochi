@@ -35,6 +35,7 @@ use kumochi_protocol::message::{
 #[cfg(any(test, feature = "test-support"))]
 use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
+use crate::speaker::Frontier;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
 const TEXT_KEPT: usize = 4096;
@@ -143,9 +144,22 @@ pub struct Shown {
     pub done: bool,
     /// The turn's delivered reply length and its work, in delivered bytes.
     pub turn: turn::Turn,
+    /// How much of the delivered reply may show while Kumo speaks it.
+    pub pacing: pacing::Pacing,
 }
 
 impl Shown {
+    /// An unpaced run that delivered `bytes` of reply and no work.
+    #[cfg(test)]
+    #[must_use]
+    pub fn replied(bytes: usize) -> Self {
+        Self {
+            turn: turn::Turn::replied(bytes),
+            pacing: pacing::Pacing::replied(bytes),
+            ..Self::default()
+        }
+    }
+
     /// Nothing of the turn has arrived: no text and no work.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -157,7 +171,7 @@ impl Shown {
     #[must_use]
     pub fn part(&self, part: usize) -> (&str, bool) {
         let range = self.turn.part(part);
-        let end = range.end.min(self.text.len());
+        let end = range.end.min(self.text.len()).min(self.pacing.revealed());
         let text = self.text.get(range.start.min(end)..end).unwrap_or_default();
         (text, self.cut && range.end > self.text.len())
     }
@@ -169,6 +183,7 @@ impl fmt::Debug for Shown {
             .field("run", &self.run)
             .field("thread", &self.thread)
             .field("text_len", &self.text.len())
+            .field("pacing", &self.pacing)
             .field("cut", &self.cut)
             .field("done", &self.done)
             .field("turn", &self.turn)
@@ -789,6 +804,32 @@ impl Runs {
         self.submit(&text, send)
     }
 
+    /// The playback frontier of the run it names: text shows as speech reaches it.
+    pub fn frontier(&mut self, level: Frontier, now: Instant) {
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == level.run) {
+            shown.pacing.frontier(level, now);
+        }
+    }
+
+    /// The shown run's pacing deadline fired, or may have.
+    pub fn pace(&mut self, now: Instant) {
+        if let Some(shown) = &mut self.shown {
+            shown.pacing.tick(now);
+        }
+    }
+
+    /// When to call [`Runs::pace`] next.
+    pub fn pace_deadline(&self) -> Option<Instant> {
+        self.shown.as_ref()?.pacing.deadline()
+    }
+
+    /// `run`'s speech stopped, by any stop decision or the brain's revoke: its text all shows.
+    pub fn speech_stopped(&mut self, run: RunId) {
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+            shown.pacing.stopped();
+        }
+    }
+
     /// The moving run, unless Esc has stopped it.
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
@@ -812,6 +853,7 @@ impl Runs {
 
     pub fn stop_owned(&mut self, tail: RunTail) -> Option<ControlToBrain> {
         let stoppable = self.stoppable() == Some(tail.run);
+        self.speech_stopped(tail.run);
         self.retire_expression(tail.run);
         if let Some(pending) = self.pending_stops.get_mut(&tail.run) {
             pending.control_closed |= tail.control_closed;
@@ -876,6 +918,7 @@ impl Runs {
         };
         self.recovery.take_if(|(owner, _)| *owner == run);
         self.forget_confirmed_draft(|working| working == run);
+        self.speech_stopped(run);
         if let Some(stop) = stop {
             self.pending_stops.insert(run, stop);
         }
@@ -896,6 +939,7 @@ impl Runs {
         self.cancelled = self.submitted.len();
         let run = run?;
         self.fence = run;
+        self.speech_stopped(run);
         Some(ControlToBrain::Stop {
             run,
             revealed: self.drawing.revealed(run),
@@ -1215,6 +1259,9 @@ impl Runs {
         self.screen_holds = None;
         self.detach_preview();
         self.fence = self.fence.max(self.answered);
+        if let Some(shown) = &mut self.shown {
+            shown.pacing.stopped();
+        }
         self.live = None;
         self.replaced = None;
         self.selected_admission = None;
@@ -1474,6 +1521,7 @@ impl Runs {
                 let retention = self.answer_text;
                 if let Some(shown) = self.view(run) {
                     shown.turn.text(delta.len());
+                    shown.pacing.text(shown.turn.reply(), Instant::now());
                     match retention {
                         AnswerText::Tail => {
                             shown.text.push_str(&delta);
@@ -1504,6 +1552,27 @@ impl Runs {
             DataToShell::RunEnd { run } => {
                 self.end_expression_data(run);
                 self.end(run, |live| live.data_ended = true);
+                if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+                    shown.pacing.ended();
+                }
+            }
+            DataToShell::ReplySpeech { run, spoken } => {
+                if let Some(shown) = self.view(run) {
+                    if spoken {
+                        shown.pacing.spoken();
+                    } else {
+                        shown.pacing.ended();
+                    }
+                }
+            }
+            DataToShell::ReplySegment {
+                run,
+                segment,
+                text_end,
+            } => {
+                if let Some(shown) = self.view(run) {
+                    shown.pacing.segment(segment, text_end, Instant::now());
+                }
             }
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
             DataToShell::Work { run, work } => {
@@ -1519,8 +1588,6 @@ impl Runs {
             | DataToShell::HoldWords { .. }
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. }
-            | DataToShell::ReplySpeech { .. }
-            | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
             | DataToShell::Page { .. }
             | DataToShell::PageFailed { .. }

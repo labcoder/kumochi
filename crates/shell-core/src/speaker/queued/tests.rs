@@ -1111,6 +1111,46 @@ fn a_discarded_segment_keeps_ingress_order_and_never_stages_late_pcm() {
 }
 
 #[test]
+fn a_segment_starts_only_when_its_presentation_comes_due() {
+    let (mut engine, generation) = observation_engine();
+    assert_eq!(
+        engine.observe(presented(generation, 0, 0, 1, 5)),
+        Observation::Accepted
+    );
+    assert_eq!(engine.tick(ms(4)), Ok(None));
+    assert_eq!((engine.started, engine.finished()), (None, None));
+    assert_eq!(engine.tick(ms(5)), Ok(None));
+    assert_eq!(engine.started, Some(SegmentId(0)));
+}
+
+#[test]
+fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
+    use crate::speaker::Frontier;
+
+    let (wake, woken) = async_channel::bounded(1);
+    let speech = super::Speech::new(wake);
+    let level = |started: Option<u32>, finished: Option<u32>, silent| Frontier {
+        run: RUN,
+        started: started.map(SegmentId),
+        finished: finished.map(SegmentId),
+        silent,
+    };
+    assert_eq!(speech.frontier(RUN), level(None, None, false));
+    speech.reached(level(Some(0), None, false));
+    assert_eq!(woken.try_recv(), Ok(()));
+    speech.reached(level(Some(0), None, false));
+    assert!(
+        woken.try_recv().is_err(),
+        "an unchanged level wakes nothing"
+    );
+    speech.reached(level(Some(255), Some(254), false));
+    assert_eq!(speech.frontier(RUN), level(Some(255), Some(254), false));
+    speech.silenced();
+    speech.reached(level(Some(255), Some(255), false));
+    assert_eq!(speech.frontier(RUN), level(Some(255), Some(255), true));
+}
+
+#[test]
 fn speech_evidence_wakes_at_onset_and_runs_out_on_its_own() {
     use std::time::{Duration, Instant};
 

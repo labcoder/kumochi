@@ -5,6 +5,8 @@ use kumochi_protocol::message::{RunId, SegmentId};
 use super::Pacing;
 use crate::speaker::Frontier;
 
+type Case = (&'static str, fn(&mut Pacing, Instant));
+
 fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
     Frontier {
         run: RunId(1),
@@ -17,7 +19,7 @@ fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
 /// A spoken run that received "One. Two. " (10 bytes) and announced both sentences at `t0`.
 fn spoken(t0: Instant) -> Pacing {
     let mut pacing = Pacing::default();
-    pacing.speech(true);
+    pacing.spoken();
     pacing.text(5, t0);
     pacing.segment(SegmentId(0), 5, t0);
     pacing.text(10, t0);
@@ -60,7 +62,7 @@ fn text_before_speech_opens_the_run_and_a_late_speech_cannot_hide_it() {
     let t0 = Instant::now();
     let mut pacing = Pacing::default();
     pacing.text(5, t0);
-    pacing.speech(true);
+    pacing.spoken();
     pacing.text(9, t0);
     pacing.segment(SegmentId(0), 9, t0);
     assert_eq!((pacing.revealed(), pacing.deadline()), (9, None));
@@ -71,7 +73,7 @@ fn a_level_before_pacing_is_remembered_and_applied() {
     let t0 = Instant::now();
     let mut pacing = Pacing::default();
     pacing.frontier(level(Some(0), None), t0);
-    pacing.speech(true);
+    pacing.spoken();
     pacing.text(5, t0);
     pacing.segment(SegmentId(0), 5, t0);
     assert_eq!(pacing.revealed(), 5);
@@ -80,8 +82,8 @@ fn a_level_before_pacing_is_remembered_and_applied() {
 #[test]
 fn every_fail_open_shows_all_received_and_stays_open() {
     let t0 = Instant::now();
-    let cases: [(&str, fn(&mut Pacing, Instant)); 8] = [
-        ("no more segments", |p, _| p.speech(false)),
+    let cases: [Case; 8] = [
+        ("no more segments", |p, _| p.ended()),
         ("the run's data ended", |p, _| p.ended()),
         ("speech stopped", |p, _| p.stopped()),
         ("silent playback", |p, t0| {
@@ -102,7 +104,7 @@ fn every_fail_open_shows_all_received_and_stays_open() {
         ("an end before the last", |p, t0| {
             p.segment(SegmentId(2), 9, t0);
         }),
-        ("a second speech", |p, _| p.speech(true)),
+        ("a second speech", |p, _| p.spoken()),
     ];
     for (why, fail) in cases {
         let mut pacing = spoken(t0);
@@ -110,7 +112,7 @@ fn every_fail_open_shows_all_received_and_stays_open() {
         pacing.text(12, t0);
         pacing.frontier(level(Some(0), None), t0);
         pacing.segment(SegmentId(2), 12, t0);
-        pacing.speech(true);
+        pacing.spoken();
         assert_eq!((pacing.revealed(), pacing.deadline()), (12, None), "{why}");
     }
 }
@@ -120,7 +122,7 @@ fn a_stop_before_the_first_frame_still_wins() {
     let t0 = Instant::now();
     let mut pacing = Pacing::default();
     pacing.stopped();
-    pacing.speech(true);
+    pacing.spoken();
     pacing.text(5, t0);
     assert_eq!(pacing.revealed(), 5);
 }
@@ -144,7 +146,7 @@ fn a_hidden_byte_waits_at_most_three_seconds_of_idle_voice() {
     // Half a sentence arrives at 0 s, its segment at 2.9 s, and no sound comes: open at 3 s.
     let t0 = Instant::now();
     let mut pacing = Pacing::default();
-    pacing.speech(true);
+    pacing.spoken();
     pacing.text(4, t0);
     pacing.text(9, ms(t0, 1_000));
     assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
@@ -171,4 +173,96 @@ fn an_idle_run_with_nothing_hidden_arms_nothing() {
     let mut pacing = spoken(t0);
     pacing.frontier(level(Some(1), Some(1)), t0);
     assert_eq!((pacing.revealed(), pacing.deadline()), (10, None));
+}
+
+mod ingress {
+    use std::time::{Duration, Instant};
+
+    use kumochi_protocol::message::{DataToShell, Phase, RunId, SegmentId, ThreadId};
+
+    use super::level;
+    use crate::runs::Runs;
+
+    const RUN: RunId = RunId(1);
+    type Stop = (&'static str, fn(&mut Runs));
+
+    fn shown(runs: &Runs) -> &str {
+        runs.shown().expect("the run shows").part(0).0
+    }
+
+    /// A spoken run that received "One. Two." and announced its first sentence.
+    fn spoken() -> Runs {
+        spoken_in(Runs::for_chat_history())
+    }
+
+    fn spoken_in(mut runs: Runs) -> Runs {
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech {
+                run: RUN,
+                spoken: true,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "One. ".into(),
+            },
+            DataToShell::ReplySegment {
+                run: RUN,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "Two.".into(),
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs
+    }
+
+    #[test]
+    fn a_spoken_reply_shows_each_sentence_as_playback_reaches_it() {
+        let mut runs = spoken();
+        assert_eq!(shown(&runs), "");
+        runs.frontier(level(Some(0), None), Instant::now());
+        assert_eq!(shown(&runs), "One. ");
+        runs.apply_data(DataToShell::RunEnd { run: RUN }, 1);
+        assert_eq!(shown(&runs), "One. Two.");
+    }
+
+    #[test]
+    fn an_unspoken_reply_streams_as_before() {
+        let mut runs = Runs::for_chat_history();
+        runs.apply_state(RUN, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run: RUN,
+                delta: "One.".into(),
+            },
+            1,
+        );
+        assert_eq!((shown(&runs), runs.pace_deadline()), ("One.", None));
+    }
+
+    #[test]
+    fn every_stop_and_the_lost_link_show_all_received() {
+        let stops: [Stop; 4] = [
+            ("Esc", |runs| drop(runs.stop())),
+            ("a hold over the run", |runs| drop(runs.fence_run(RUN))),
+            ("the brain revoked speech", |runs| runs.speech_stopped(RUN)),
+            ("the hidden text stalled", |runs| {
+                runs.pace(Instant::now() + Duration::from_secs(4));
+            }),
+        ];
+        for (why, stop) in stops {
+            let mut runs = spoken();
+            stop(&mut runs);
+            assert_eq!(shown(&runs), "One. Two.", "{why}");
+        }
+        // Chat's preview goes with the link and history reads again; the presence keeps it.
+        let mut runs = spoken_in(Runs::default());
+        runs.disconnected();
+        assert_eq!(shown(&runs), "One. Two.", "the link is lost");
+    }
 }

@@ -357,7 +357,7 @@ fn a_removal_clears_a_view_whose_owner_is_unknown_and_spares_the_next_run() {
             text: "t".to_owned(),
             cut: false,
             done: false,
-            turn: crate::runs::turn::Turn::replied(1),
+            ..crate::runs::Shown::replied(1)
         })
     );
     assert_eq!(
@@ -434,7 +434,7 @@ fn a_delete_that_hid_nothing_frees_its_slot_and_fences_nothing() {
             text: "t".to_owned(),
             cut: false,
             done: false,
-            turn: crate::runs::turn::Turn::replied(1),
+            ..crate::runs::Shown::replied(1)
         }),
         "run 1 isn't fenced"
     );

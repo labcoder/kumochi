@@ -30,7 +30,8 @@ pub struct Frontier {
     pub started: Option<SegmentId>,
     /// The latest segment that is over: played, closed with no audio, or discarded.
     pub finished: Option<SegmentId>,
-    /// The worker is pacing this run with no physical route. Once set, it stays set.
+    /// No sound is coming: the worker paces this run with no physical route, or its playback
+    /// stopped. Once set, it stays set.
     pub silent: bool,
 }
 

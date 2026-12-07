@@ -103,6 +103,8 @@ impl Drop for Packet {
 pub(crate) struct Speech {
     base: Instant,
     until: Arc<AtomicU64>,
+    /// The playback frontier, packed: started and finished as id + 1 (0 for none), and silent.
+    frontier: Arc<AtomicU64>,
     changed: async_channel::Sender<()>,
 }
 
@@ -117,6 +119,7 @@ impl Speech {
         Self {
             base: Instant::now(),
             until: Arc::default(),
+            frontier: Arc::default(),
             changed,
         }
     }
@@ -143,6 +146,40 @@ impl Speech {
     fn clear(&self) {
         if self.until.swap(0, Ordering::AcqRel) != 0 {
             let _woken = self.changed.try_send(());
+        }
+    }
+
+    /// Publishes how far playback has got, waking the reader only when it moved.
+    fn reached(&self, level: crate::speaker::Frontier) {
+        let mark = |id: Option<SegmentId>| id.map_or(0, |id| u64::from(id.0) + 1);
+        let silent = level.silent || self.frontier.load(Ordering::Acquire) >> 63 == 1;
+        let packed = mark(level.started) | mark(level.finished) << 32 | u64::from(silent) << 63;
+        if self.frontier.swap(packed, Ordering::AcqRel) != packed {
+            let _woken = self.changed.try_send(());
+        }
+    }
+
+    /// No more sound comes for this run: its playback stopped, by Esc, a revoke or a fault.
+    fn silenced(&self) {
+        if self.frontier.fetch_or(1 << 63, Ordering::AcqRel) >> 63 == 0 {
+            let _woken = self.changed.try_send(());
+        }
+    }
+
+    /// How far playback of `run`, this speech's run, has got.
+    pub(crate) fn frontier(&self, run: RunId) -> crate::speaker::Frontier {
+        let packed = self.frontier.load(Ordering::Acquire);
+        let mark = |bits: u64| {
+            u32::try_from(bits & 0x7fff_ffff)
+                .ok()
+                .and_then(|id| id.checked_sub(1))
+                .map(SegmentId)
+        };
+        crate::speaker::Frontier {
+            run,
+            started: mark(packed),
+            finished: mark(packed >> 32),
+            silent: packed >> 63 == 1,
         }
     }
 
