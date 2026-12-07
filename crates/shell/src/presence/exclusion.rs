@@ -260,7 +260,9 @@ impl Presence {
     /// Covers every presence surface for `input`'s capture, then reads the performance counter
     /// with `read`. Every surface was excluded before that reading, so the brain's capture takes
     /// no frame drawn before it. A reading that isn't a positive number gives the lease back
-    /// and refuses as `Exhausted`.
+    /// and refuses as `Exhausted`. Shortcut: releases stamp through the hold owner's `covered`
+    /// now; this keeps the exclusion tests' fixture until they move with it.
+    #[cfg(test)]
     pub(super) fn acquire_stamped(
         &mut self,
         session: &crate::link::Session,

@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, PointerPath};
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::{
     CaptureFor, GestureId, HoldStatus, LeaseGeneration, ModelName, Phase, RunId, ThreadId,
 };
@@ -10,9 +10,8 @@ use kumochi_protocol::message::{
 use gpui_kit::Window;
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
-use kumochi_shell_core::voice::{
-    FailureReason, FailureStage, ReceiptStep, Release, Revoked, State, VoiceOnly,
-};
+use kumochi_shell_core::voice::release::{Cover, Live, Screen};
+use kumochi_shell_core::voice::{FailureReason, FailureStage, ReceiptStep, Revoked, State};
 
 use super::gesture::ReleaseInput;
 use super::ink::Sampler;
@@ -23,7 +22,7 @@ use crate::input::TalkHeld;
 use crate::input::hold::Intent;
 use crate::input::path::PathRecorder;
 use crate::platform::microphone::Generation;
-use crate::runs::{HoldRelease, ScreenNotice};
+use crate::runs::ScreenNotice;
 use crate::strings::Text;
 
 pub(super) use barge_in::Cut;
@@ -74,6 +73,33 @@ macro_rules! owner {
             },
         )
     };
+}
+
+/// A release's live rechecks over the host's fields, borrowed apart from [`owner!`]'s.
+macro_rules! live {
+    ($this:ident, $input:expr) => {
+        ReleaseLive {
+            input: $input,
+            native: &$this.native,
+            exclusion: &$this.exclusion,
+        }
+    };
+}
+
+struct ReleaseLive<'a> {
+    input: &'a ReleaseInput,
+    native: &'a crate::platform::PresenceNative,
+    exclusion: &'a super::exclusion::Exclusion<super::exclusion::Receipt>,
+}
+
+impl Live for ReleaseLive<'_> {
+    fn input_continuous(&self) -> bool {
+        self.input.continuous() && self.native.escape_trusted()
+    }
+
+    fn lease_live(&self, lease: LeaseGeneration) -> bool {
+        self.exclusion.live(lease)
+    }
 }
 
 mod barge_in;
@@ -420,45 +446,10 @@ impl Presence {
         Some(sampler)
     }
 
-    /// The keys of a hold that shows the screen came up. Asks once whether the release still
-    /// shows it, stops the line, covers every presence surface and stamps when the last one was
-    /// covered, tells the screen watch, then sends the one `ScreenRelease`. Whatever stops it
-    /// short leaves the hold voice only, and its line says why.
-    fn release_screen(
-        &mut self,
-        gesture: GestureId,
-        session: &Session,
-        t_qpc: u64,
-        pointer: Option<PhysicalPoint>,
-        input: Option<&ReleaseInput>,
-        cx: &mut Context<'_, Self>,
-    ) {
+    /// Answers a release's [`Cover`] within this update: stops the line, covers every presence
+    /// surface, then starts the screen watch only while the release still holds.
+    fn cover(&mut self, cover: Cover, input: &ReleaseInput, cx: &mut Context<'_, Self>) {
         let sampler = self.stop_line(cx);
-        let Some(input) = input.filter(|input| self.release_current(gesture, input, None)) else {
-            self.runs.hold_screen_refused(gesture);
-            return;
-        };
-        let (own_model, default) = self.screen_inputs(cx);
-        if !self.runs.releases_screen(gesture, own_model, default) {
-            return;
-        }
-        let show = self.settings.read(cx).show_screen_choice();
-        let pointer = match self.voice.state.screen_release(
-            show,
-            || self.publish_offer(cx),
-            pointer,
-        ) {
-            Ok(pointer) => pointer,
-            Err(VoiceOnly::TurnedOff) => {
-                self.runs.hold_screen_turned_off();
-                return;
-            }
-            Err(VoiceOnly::Refused(reason)) => {
-                tracing::debug!(stage = ?FailureStage::Release, ?reason, "screen release refused; voice only");
-                self.runs.hold_screen_refused(gesture);
-                return;
-            }
-        };
         let counter = crate::platform::INPUT_COUNTER;
         #[cfg(not(test))]
         let read = counter;
@@ -468,82 +459,30 @@ impl Presence {
         let read = fixture
             .as_deref()
             .or(counter.as_ref().map(|read| -> &dyn Fn() -> i64 { read }));
-        let Some(read) = read else {
-            tracing::debug!(stage = ?FailureStage::Release, reason = ?FailureReason::CaptureClockUnavailable, "screen release refused; voice only");
-            self.runs.hold_screen_refused(gesture);
+        let covered = read.map(|read| {
+            let input = CaptureFor::Gesture(cover.gesture);
+            (self.acquire_exclusion(&cover.session, input, cx), read)
+        });
+        let inputs = self.screen_inputs(cx);
+        let (owner, mut ctx) = owner!(self);
+        let (steps, watch) = owner.covered(&mut ctx, cover, sampler, covered, inputs);
+        self.apply_voice(steps, cx);
+        let Some(watch) = watch else {
             return;
         };
-        let stamped = self.acquire_stamped(session, CaptureFor::Gesture(gesture), read, cx);
-        let (lease, excluded_qpc) = match stamped {
-            Ok(stamped) => stamped,
-            Err(reason) => {
-                tracing::debug!(stage = ?FailureStage::Release, ?reason, "screen release refused; voice only");
-                self.runs.hold_screen_refused(gesture);
-                return;
-            }
-        };
-        // The line was drawn on the overlay's display, so a picture of another one carries none.
-        let path = sampler
-            .filter(|sampler| {
-                let size = sampler.display();
-                [0, 1]
-                    .into_iter()
-                    .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
-            })
-            .map_or_else(
-                || PointerPath(Vec::new()),
-                |sampler| sampler.finish(pointer),
-            );
-        let (own_model, default) = self.screen_inputs(cx);
-        let release = HoldRelease {
-            pointer,
-            path,
-            lease,
-            t_qpc,
-            excluded_qpc,
-        };
-        let message = self
-            .runs
-            .screen_release(gesture, own_model, default, release);
-        let sent = message.is_some_and(|message| {
-            if self.presenter.watches_screen() {
-                self.show_display(cx);
-            }
-            if !self.release_current(gesture, input, Some(lease)) {
-                return false;
-            }
-            // The watch starts before the message is written: the brain takes the picture only
-            // once it reads it, so the sources are listening before the picture exists.
-            self.marks_released(gesture, input.held(), cx);
-            self.release_current(gesture, input, Some(lease))
-                && self.link.send_control(session, message)
-        });
-        if sent {
-            self.screen_lease = Some(lease);
-        } else {
-            tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::ScreenReleaseSend, "held speech input failed");
-            self.screen_release_failed(gesture, lease, cx);
+        if self.presenter.watches_screen() {
+            self.show_display(cx);
         }
-    }
-
-    fn release_current(
-        &self,
-        gesture: GestureId,
-        input: &ReleaseInput,
-        lease: Option<LeaseGeneration>,
-    ) -> bool {
-        self.voice.state.permits(
-            gesture,
-            || input.continuous() && self.native.escape_trusted() && self.link.input_is(gesture),
-            || {
-                (
-                    (self.runs.thread(), self.runs.revision()),
-                    self.link.choice_revision(),
-                    self.session.as_ref(),
-                )
-            },
-            || lease.is_none_or(|lease| self.exclusion.live(lease)),
-        )
+        let live = live!(self, input);
+        let (owner, ctx) = owner!(self);
+        let holds = owner.holds(&ctx, &watch, &live);
+        if holds {
+            self.marks_released(watch.gesture, input.held(), cx);
+        }
+        let live = live!(self, input);
+        let (owner, mut ctx) = owner!(self);
+        let steps = owner.watched(&mut ctx, watch, holds, &live);
+        self.apply_voice(steps, cx);
     }
 
     fn screen_release_failed(
@@ -626,22 +565,27 @@ impl Presence {
                 if self.drop_cut_hold(Some(gesture), cx) {
                     return;
                 }
-                match self.voice.state.release(gesture, cancelled, qpc, stamp) {
-                    Release::Refused(reason) => {
-                        tracing::debug!(stage = ?FailureStage::Release, ?reason, "held speech input refused");
-                    }
-                    Release::Cancel => self.end_voice(Text::HoldCancelled, cx),
-                    Release::Released { screen } => {
-                        if let Some((session, same)) = screen {
-                            let input = input.filter(|_| same);
-                            self.release_screen(gesture, &session, qpc, pointer, input, cx);
-                        }
-                        if self.voice.state.live(gesture) {
-                            self.voice_notice(Text::HoldStopping, cx);
-                            self.finish_voice();
-                        }
-                    }
+                let screen = Screen {
+                    inputs: self.screen_inputs(cx),
+                    show: self.settings.read(cx).show_screen_choice(),
+                    offer: self.current_offer(cx),
+                };
+                let live = input.map(|input| live!(self, input));
+                let (mut owner, mut ctx) = owner!(self);
+                let (steps, cover) = owner.released(
+                    &mut ctx,
+                    gesture,
+                    cancelled,
+                    stamp,
+                    qpc,
+                    pointer,
+                    &screen,
+                    live.as_ref(),
+                );
+                if let Some((cover, input)) = cover.zip(input) {
+                    self.cover(cover, input, cx);
                 }
+                self.apply_voice(steps, cx);
             }
             Intent::Unavailable => {
                 self.voice.state.lost = None;
@@ -738,6 +682,17 @@ impl Presence {
                     }
                 }
                 Step::EndSession(session) => self.link.end(&session),
+                Step::Stopping(gesture) => {
+                    if self.voice.state.live(gesture) {
+                        self.voice_notice(Text::HoldStopping, cx);
+                        self.finish_voice();
+                    }
+                }
+                Step::Revoke(lease) => self.revoke_exclusion_generation(lease, cx),
+                Step::Leased(lease) => self.screen_lease = Some(lease),
+                Step::ReleaseFailed(gesture, lease) => {
+                    self.screen_release_failed(gesture, lease, cx);
+                }
                 Step::Dismiss(ticket) => {
                     let dismissed = self
                         .dismiss_settings(cx)

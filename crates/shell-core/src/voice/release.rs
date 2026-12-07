@@ -1,0 +1,274 @@
+//! The hold owner's release: a hold that shows the screen comes back as a [`Cover`] the host
+//! answers by covering presence, then as a [`Watch`] it answers by starting the screen watch,
+//! before the one `ScreenRelease` goes. Whatever stops it short leaves the hold voice only, and
+//! its line says why (voice.md).
+
+use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::message::{ControlToBrain, GestureId, LeaseGeneration, ModelName};
+
+use super::line::Sampler;
+use super::owner::{Ctx, Owner, Step, Steps};
+use super::{FailureReason, FailureStage, Offer, Release, Stamp, VoiceOnly};
+use crate::link::Session;
+use crate::presence::exclusion::machine::Error;
+use crate::runs::HoldRelease;
+use crate::strings::Text;
+
+/// What a release rechecks, read fresh from the host at each check.
+pub trait Live {
+    /// The release's input is still continuous, and the talk Esc trusted.
+    fn input_continuous(&self) -> bool;
+    fn lease_live(&self, lease: LeaseGeneration) -> bool;
+}
+
+/// What a release reads of the host's settings, sampled before the call.
+pub struct Screen<'a> {
+    /// Whether the target thread runs on its own model, and the default model's name.
+    pub inputs: (bool, Option<&'a ModelName>),
+    pub show: Option<bool>,
+    /// The offer the host would publish now; it is published only if the release asks.
+    pub offer: Option<Offer>,
+}
+
+/// A screen release waiting for the host to stop the line and cover presence. No `Debug`: it
+/// carries where the pointer was.
+#[must_use]
+pub struct Cover {
+    pub gesture: GestureId,
+    pub session: Session,
+    pointer: PhysicalPoint,
+    qpc: u64,
+}
+
+/// A covered release waiting for the host to start the screen watch.
+#[must_use]
+pub struct Watch {
+    pub gesture: GestureId,
+    lease: LeaseGeneration,
+    session: Session,
+    message: ControlToBrain,
+}
+
+impl Owner<'_> {
+    /// The hold's keys came up. The host answers a returned [`Cover`] before the steps, whose
+    /// [`Step::Stopping`] then says the hold stops if it is still live.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a release's own facts, each read once"
+    )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the gesture reported a cancel"
+    )]
+    pub fn released<L: Live>(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        gesture: GestureId,
+        cancelled: bool,
+        stamp: Stamp,
+        qpc: u64,
+        pointer: Option<PhysicalPoint>,
+        screen: &Screen<'_>,
+        live: Option<&L>,
+    ) -> (Steps, Option<Cover>) {
+        let mut steps = Steps::default();
+        let mut cover = None;
+        match self.state.release(gesture, cancelled, qpc, stamp) {
+            Release::Refused(reason) => {
+                tracing::debug!(stage = ?FailureStage::Release, ?reason, "held speech input refused");
+            }
+            Release::Cancel => self.end(cx, Text::HoldCancelled, None, &mut steps),
+            Release::Released { screen: shows } => {
+                if let Some((session, same)) = shows {
+                    let live = live.filter(|_| same);
+                    match self.screen(cx, gesture, pointer, screen, live) {
+                        Some(pointer) => {
+                            cover = Some(Cover {
+                                gesture,
+                                session,
+                                pointer,
+                                qpc,
+                            });
+                        }
+                        None => steps.push(Step::StopLine),
+                    }
+                }
+                steps.push(Step::Stopping(gesture));
+            }
+        }
+        (steps, cover)
+    }
+
+    /// Asks once whether the release still shows the screen, before any cover.
+    fn screen<L: Live>(
+        &self,
+        cx: &mut Ctx<'_>,
+        gesture: GestureId,
+        pointer: Option<PhysicalPoint>,
+        screen: &Screen<'_>,
+        live: Option<&L>,
+    ) -> Option<PhysicalPoint> {
+        if !live.is_some_and(|live| self.permits(cx, gesture, None, live)) {
+            cx.runs.hold_screen_refused(gesture);
+            return None;
+        }
+        let (own_model, default) = screen.inputs;
+        if !cx.runs.releases_screen(gesture, own_model, default) {
+            return None;
+        }
+        let gates = self.gates;
+        match self
+            .state
+            .screen_release(screen.show, || gates.publish(screen.offer), pointer)
+        {
+            Ok(pointer) => Some(pointer),
+            Err(VoiceOnly::TurnedOff) => {
+                cx.runs.hold_screen_turned_off();
+                None
+            }
+            Err(VoiceOnly::Refused(reason)) => {
+                tracing::debug!(stage = ?FailureStage::Release, ?reason, "screen release refused; voice only");
+                cx.runs.hold_screen_refused(gesture);
+                None
+            }
+        }
+    }
+
+    /// The host stopped the line, returning `sampler`, then covered presence with `cover`'s
+    /// lease and the input counter `read`, which stamps the cover after it; `None` when it has
+    /// no counter. A ticket whose hold isn't live any more only gives its lease back.
+    pub fn covered(
+        &self,
+        cx: &mut Ctx<'_>,
+        ticket: Cover,
+        sampler: Option<Sampler>,
+        cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
+        (own_model, default): (bool, Option<&ModelName>),
+    ) -> (Steps, Option<Watch>) {
+        let mut steps = Steps::default();
+        let Cover {
+            gesture,
+            session,
+            pointer,
+            qpc,
+        } = ticket;
+        if !self.state.live(gesture) {
+            if let Some((Ok(lease), _)) = cover {
+                steps.push(Step::Revoke(lease));
+            }
+            return (steps, None);
+        }
+        let Some((cover, read)) = cover else {
+            tracing::debug!(stage = ?FailureStage::Release, reason = ?FailureReason::CaptureClockUnavailable, "screen release refused; voice only");
+            cx.runs.hold_screen_refused(gesture);
+            return (steps, None);
+        };
+        let stamped = cover.and_then(|lease| {
+            let stamp = u64::try_from(read()).ok().filter(|stamp| *stamp > 0);
+            // The brain never saw this lease, so releasing it is no lapse.
+            if stamp.is_none() {
+                steps.push(Step::Revoke(lease));
+            }
+            stamp.map(|stamp| (lease, stamp)).ok_or(Error::Exhausted)
+        });
+        let (lease, excluded_qpc) = match stamped {
+            Ok(stamped) => stamped,
+            Err(reason) => {
+                tracing::debug!(stage = ?FailureStage::Release, ?reason, "screen release refused; voice only");
+                cx.runs.hold_screen_refused(gesture);
+                return (steps, None);
+            }
+        };
+        // The line was drawn on the overlay's display, so a picture of another one carries none.
+        let path = sampler
+            .filter(|sampler| {
+                let size = sampler.display();
+                [0, 1]
+                    .into_iter()
+                    .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
+            })
+            .map_or_else(
+                || PointerPath(Vec::new()),
+                |sampler| sampler.finish(pointer),
+            );
+        let release = HoldRelease {
+            pointer,
+            path,
+            lease,
+            t_qpc: qpc,
+            excluded_qpc,
+        };
+        let Some(message) = cx.runs.screen_release(gesture, own_model, default, release) else {
+            steps.push(release_failed(gesture, lease));
+            return (steps, None);
+        };
+        let watch = Watch {
+            gesture,
+            lease,
+            session,
+            message,
+        };
+        (steps, Some(watch))
+    }
+
+    /// Whether `watch`'s release may still go; the host starts the screen watch only if so.
+    pub fn holds(&self, cx: &Ctx<'_>, watch: &Watch, live: &impl Live) -> bool {
+        self.permits(cx, watch.gesture, Some(watch.lease), live)
+    }
+
+    /// The host started the screen watch when `started`. The watch starts before the message is
+    /// written: the brain takes the picture only once it reads it, so the sources are listening
+    /// before the picture exists.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the host started the watch"
+    )]
+    pub fn watched(
+        &self,
+        cx: &mut Ctx<'_>,
+        watch: Watch,
+        started: bool,
+        live: &impl Live,
+    ) -> Steps {
+        let mut steps = Steps::default();
+        if started
+            && self.holds(cx, &watch, live)
+            && cx.link.send_control(&watch.session, watch.message)
+        {
+            steps.push(Step::Leased(watch.lease));
+        } else {
+            steps.push(release_failed(watch.gesture, watch.lease));
+        }
+        steps
+    }
+
+    fn permits(
+        &self,
+        cx: &Ctx<'_>,
+        gesture: GestureId,
+        lease: Option<LeaseGeneration>,
+        live: &impl Live,
+    ) -> bool {
+        self.state.permits(
+            gesture,
+            || live.input_continuous() && cx.link.input_is(gesture),
+            || {
+                (
+                    (cx.runs.thread(), cx.runs.revision()),
+                    cx.link.choice_revision(),
+                    cx.session,
+                )
+            },
+            || lease.is_none_or(|lease| live.lease_live(lease)),
+        )
+    }
+}
+
+fn release_failed(gesture: GestureId, lease: LeaseGeneration) -> Step {
+    tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::ScreenReleaseSend, "held speech input failed");
+    Step::ReleaseFailed(gesture, lease)
+}
+
+#[cfg(test)]
+#[path = "release_tests.rs"]
+mod tests;
