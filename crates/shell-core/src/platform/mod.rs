@@ -13,6 +13,8 @@ pub mod delivery;
 pub mod host;
 pub mod input;
 #[cfg(target_os = "macos")]
+pub(crate) mod logging;
+#[cfg(target_os = "macos")]
 pub mod macos;
 pub mod microphone;
 pub mod screen_watch;
