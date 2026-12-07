@@ -818,6 +818,15 @@ nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates reach every mounted view without moving the foreground.
 
+The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
+system only through `platform::Panels`, on the UI thread: the dock's confirmed geometry and
+whether the dock is mid-turn, the opening's frame, its input shape, whether its field lays out
+inside it, the one foreground claim, the field check, where the foreground went, the hide and
+whether the panel is shown. The Windows half
+(`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
+and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
+placed, so every opening ends `TypingEvent::Refused`.
+
 ### Open as window
 
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
@@ -879,6 +888,45 @@ the last measured message or end across host changes until it can be measured. W
 the list stays within one point of the newest end. Page Up and Page Down request adjacent pages;
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps.
+
+#### Answers as rich text
+
+A settled answer (`chat_view/answer.rs`) is drawn by NativeShell's `TextView` over the stored
+Markdown, which stays the source. The answer being written stays on the plain `append_text`
+path: the pin's view rebuilds its whole last block every frame, so streaming through it would
+lay out the growing block again on each frame. The live answer turns into rich text in the same
+row once it settles (the handoff keeps the key); live formatting waits on an append path in the
+pin (OSC-1402). Plain paragraphs keep the body's 14/20 type and a blank line's spacing (inline code
+gets a shorter leading, so its monospace face can't make its line taller), and a
+`MarkdownPlugin` keeps single line breaks (standard Markdown joins them with spaces), so the
+switch only adds what formatting adds. A row's accessible name is its plain text, without the
+Markdown's marks. Each list cell is drawn from a memo of its own row's inputs, so a publish that
+leaves a row alone doesn't rebuild its text view.
+
+```mermaid
+flowchart LR
+  md[stored Markdown] --> tv[TextView]
+  tv -->|raw HTML| lit[shown as its text]
+  tv -->|picture| hook[render_image: a line of text]
+  tv -->|link or picture press| opener{Kumochi's opener}
+  opener -->|https, http, mailto| core[core openUrl grant: same three schemes]
+  opener -->|anything else| note[note: only web and email links]
+  tv -->|Copy code| clip[set_clipboard] --> result[Copied / Couldn't copy]
+```
+
+Untrusted Markdown makes no request of its own: HTML and math are off, the image hook returns
+before the pin creates or sizes an image, and links only report (`TextViewLinks::Report`). The
+opener refuses a file, a relative path, a share, a protocol-relative address and every other
+scheme, and anything the core's `check_url` refuses; the root's `openUrl` grant holds the same
+`LINK_SCHEMES`, so the core refuses the rest too. Pressing a picture opens its address the same way.
+An in-document anchor opens nothing yet. Code blocks carry Kumochi's own Copy code, which says
+what the clipboard did instead of the pin's unconditional tick; the shell grants the clipboard.
+Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
+A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
+shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
+the Windows backend announces a changed text, not a new one. Links inside text are spans, which
+this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
+follow-up); pictures and Copy code are their own elements.
 
 ### The message box
 
@@ -997,7 +1045,7 @@ from the peek (from the pill on a direct open), while Kumo moves to the header. 
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
 The field installs the shape of the placement the dock confirms when that step runs, and takes the
-foreground only while that placement is still current. One owner per opening (`typing/fit.rs`)
+foreground only while that placement is still current. One owner per opening (`panel/fit.rs`)
 keeps the newest confirmed placement, the one whose region is installed, and the single shaping
 step allowed out. A placement confirmed before the frame answer is where the panel opens; a step
 that finds a newer placement shapes again instead of refusing; the opening is activated at most
@@ -1439,6 +1487,14 @@ a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. 
 upgrade, re-vendor the packages and their Apache licence, reapply or retire the patches,
 and rerun the two Windows shader suites in NativeShell's source tree, where its test-only
 gallery and compatibility fixtures live.
+
+The Windows backend's patch keeps the process's multithreaded apartment alive
+(`CoIncrementMTAUsage`) once `richedit::lib` loads `msftedit.dll`. msftedit keeps COM objects
+such as the spell checker for the whole process; without that hold, when the last apartment
+ends COM unloads their DLLs while msftedit still uses them. The backend's three SVG image
+tests run only with the `svg` feature, which Kumochi's build leaves off. CI doesn't run the
+vendored tests: `cargo test -p nsh-platform-windows --lib` does, with NativeShell's
+`examples/gallery` fonts and animations copied to `examples/gallery` at the repository root.
 
 The shared scroll owner distinguishes actual reader movement, including the continuation
 of a wheel, drag or key animation, from scroll commands and layout clamps. On Windows a

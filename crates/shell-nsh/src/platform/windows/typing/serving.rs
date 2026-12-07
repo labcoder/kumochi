@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use windows::Win32::Foundation::HWND;
 
 use super::menu::{Handoff, Menu};
-use super::{Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use super::{Location, Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Claim {
@@ -140,14 +140,6 @@ pub(super) fn show(
     } else {
         TypingEvent::Refused(opening)
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Location {
-    Panel,
-    Transient,
-    Unknown,
-    Elsewhere(usize),
 }
 
 pub(super) fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Menu) -> Location {

@@ -57,6 +57,15 @@ the top. End, or **Latest ↓**, returns to the newest message. You can select a
 text. Moving between the panel and the window, or closing and reopening them, keeps your place.
 If messages can't load, **Try again** reads them again; it never resends a message.
 
+Once an answer is complete it shows its formatting: headings, lists, links, `inline code`, code
+blocks and tables, which scroll sideways when they're wider than the chat. While it's still
+being written you see its plain text. **Copy code** at a code block's top right copies the code
+and tells you if the clipboard refused it. Only web and email links open, in your browser or
+mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
+Pictures in an answer are never downloaded: you see their description and address instead, and
+pressing one opens that address in your browser, like a link. Line breaks show as they were
+written.
+
 Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
