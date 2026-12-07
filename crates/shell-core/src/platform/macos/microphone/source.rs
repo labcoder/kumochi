@@ -1,0 +1,243 @@
+//! Device ownership for one Mac hold, behind a narrow seam so its failure paths run without a
+//! device: open pins the default input and registers the IO block, check compares the device
+//! with that pin, and stop tears the registration down exactly once.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use objc2_core_audio::AudioObjectID;
+use objc2_core_audio_types::AudioStreamBasicDescription;
+
+use super::block::{Context, IoBlock};
+use super::{read_format, stall_after};
+use crate::platform::macos::permission::{Permission, admit};
+use crate::platform::microphone::stream::Stream;
+use crate::platform::microphone::{Format, Generation, MicError, Mode, POLL};
+
+/// How long teardown waits for an IO cycle in progress to let go of the ring.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// One reading of an input device's state.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Device {
+    pub(super) alive: bool,
+    /// Hog mode held by another process.
+    pub(super) hogged: bool,
+    pub(super) nominal_rate: f64,
+    pub(super) variable_cycle: bool,
+    pub(super) cycle_frames: u32,
+    /// The device's input-scope streams.
+    pub(super) inputs: Vec<Input>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Input {
+    pub(super) id: AudioObjectID,
+    pub(super) active: bool,
+    pub(super) format: AudioStreamBasicDescription,
+}
+
+/// The Core Audio calls one hold makes. Every failure is a fixed `MicError` kind.
+pub(super) trait Hal {
+    type Proc: Copy;
+    fn permission(&self) -> Permission;
+    /// The system default input; `Unavailable` when there is none.
+    fn default_input(&self) -> Result<AudioObjectID, MicError>;
+    fn read(&self, device: AudioObjectID) -> Result<Device, MicError>;
+    fn create(&self, device: AudioObjectID, block: &IoBlock) -> Result<Self::Proc, MicError>;
+    /// Turns every output stream off and the one input stream on for `proc`, and reads it back.
+    fn use_input_only(&self, device: AudioObjectID, proc: Self::Proc) -> Result<(), MicError>;
+    fn start(&self, device: AudioObjectID, proc: Self::Proc) -> Result<(), MicError>;
+    fn stop(&self, device: AudioObjectID, proc: Self::Proc) -> Result<(), MicError>;
+    fn destroy(&self, device: AudioObjectID, proc: Self::Proc) -> Result<(), MicError>;
+}
+
+/// What a hold pins at open and compares on every check: the one input stream, its whole
+/// virtual format (whose rate equals the nominal rate) and the IO cycle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pin {
+    stream: AudioObjectID,
+    format: AudioStreamBasicDescription,
+    cycle_frames: u32,
+}
+
+/// A live, unhogged device with one active input stream in an accepted format and a fixed,
+/// short IO cycle. Loss or hog is `Unavailable`; any other shape is `Format`.
+fn pin(device: &Device) -> Result<(Pin, Format), MicError> {
+    if !device.alive || device.hogged {
+        return Err(MicError::Unavailable);
+    }
+    let [input] = device.inputs.as_slice() else {
+        return Err(MicError::Format);
+    };
+    if !input.active || device.variable_cycle {
+        return Err(MicError::Format);
+    }
+    let format = read_format(&input.format, device.nominal_rate)?;
+    stall_after(device.cycle_frames, format.rate)?;
+    let pin = Pin {
+        stream: input.id,
+        format: input.format,
+        cycle_frames: device.cycle_frames,
+    };
+    Ok((pin, format))
+}
+
+/// Whether the hold may keep opening: neither released nor failed.
+pub(super) fn live(token: &Generation, session: &AtomicBool) -> Result<(), MicError> {
+    match token.mode(session, Instant::now())? {
+        Mode::Release => Err(MicError::Cancelled),
+        Mode::Preparing | Mode::Collecting => Ok(()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Registration<P> {
+    Live(P),
+    Destroyed,
+    /// A stop or destroy failed: Core Audio may still hold the block, so nothing touches the
+    /// registration again and the hold ends `Unconfirmed`.
+    Unconfirmed,
+}
+
+/// The capture worker's hold on one pinned device and its registered IO block.
+pub(super) struct Source<'h, H: Hal> {
+    hal: &'h H,
+    device: AudioObjectID,
+    pin: Pin,
+    format: Format,
+    context: Arc<Context>,
+    _block: IoBlock,
+    registration: Registration<H::Proc>,
+    started: bool,
+}
+
+impl<'h, H: Hal> Source<'h, H> {
+    /// Pins the default input and registers a block for it, without starting IO. Nothing is
+    /// touched unless the permission is granted, and the generation is checked between steps;
+    /// a failure after registration tears it down before returning.
+    pub(super) fn open(
+        hal: &'h H,
+        token: &Generation,
+        session: &Arc<AtomicBool>,
+    ) -> Result<Self, MicError> {
+        live(token, session)?;
+        admit(hal.permission(), || {
+            let device = hal.default_input()?;
+            let (pin, format) = pin(&hal.read(device)?)?;
+            live(token, session)?;
+            let context = Arc::new(Context::new(
+                token.clone(),
+                Arc::clone(session),
+                format.rate,
+                format.channels,
+                pin.cycle_frames,
+            )?);
+            let block = IoBlock::new(Arc::clone(&context));
+            let proc = hal.create(device, &block)?;
+            let mut source = Self {
+                hal,
+                device,
+                pin,
+                format,
+                context,
+                _block: block,
+                registration: Registration::Live(proc),
+                started: false,
+            };
+            match hal
+                .use_input_only(device, proc)
+                .and_then(|()| live(token, session))
+            {
+                Ok(()) => Ok(source),
+                Err(error) => Err(match source.stop() {
+                    Err(MicError::Unconfirmed) => MicError::Unconfirmed,
+                    _ => error,
+                }),
+            }
+        })
+    }
+
+    pub(super) fn context(&self) -> &Context {
+        &self.context
+    }
+
+    pub(super) fn cycle_frames(&self) -> u32 {
+        self.pin.cycle_frames
+    }
+
+    /// Starts IO. A failed start still counts as started, so teardown stops it.
+    pub(super) fn start(&mut self) -> Result<(), MicError> {
+        let Registration::Live(proc) = self.registration else {
+            return Err(MicError::Stale);
+        };
+        self.started = true;
+        self.hal.start(self.device, proc)
+    }
+
+    /// Closes the ring to the IO block, waiting out a cycle in progress, then wipes every slot.
+    fn scrub(&self) -> Result<(), MicError> {
+        let ring = self.context.ring();
+        let end = Instant::now() + CLOSE_WAIT;
+        while !ring.close() {
+            if Instant::now() >= end {
+                return Err(MicError::Unconfirmed);
+            }
+            thread::sleep(POLL);
+        }
+        if ring.scrub() {
+            Ok(())
+        } else {
+            Err(MicError::Unconfirmed)
+        }
+    }
+}
+
+impl<H: Hal> Stream for Source<'_, H> {
+    fn format(&self) -> Format {
+        self.format
+    }
+
+    /// Stops and destroys the registration once. Either failing is `Unconfirmed`, for good;
+    /// the ring is scrubbed either way.
+    fn stop(&mut self) -> Result<(), MicError> {
+        if let Registration::Live(proc) = self.registration {
+            self.registration = Registration::Unconfirmed;
+            let stopped = !self.started || self.hal.stop(self.device, proc).is_ok();
+            if stopped && self.hal.destroy(self.device, proc).is_ok() {
+                self.registration = Registration::Destroyed;
+            }
+        }
+        let scrubbed = self.scrub();
+        if matches!(self.registration, Registration::Unconfirmed) {
+            return Err(MicError::Unconfirmed);
+        }
+        scrubbed
+    }
+
+    /// The permission still granted, and the device still matching its pin with no IO fault.
+    fn check(&self) -> Result<(), MicError> {
+        if self.hal.permission() != Permission::Granted {
+            return Err(MicError::Permission);
+        }
+        let (pin, _) = pin(&self.hal.read(self.device)?)?;
+        if pin != self.pin {
+            return Err(MicError::Format);
+        }
+        self.context.fault()
+    }
+}
+
+impl<H: Hal> Drop for Source<'_, H> {
+    fn drop(&mut self) {
+        if matches!(self.registration, Registration::Live(_)) {
+            // shortcut: an unwinding worker has no one to tell; its generation is already lost.
+            let _unreported = self.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
