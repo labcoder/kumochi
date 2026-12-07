@@ -1914,11 +1914,28 @@ mod tests {
     }
 
     /// COM stays up once an editor's thread has ended: a thread that never
-    /// initialized it is in the process's multithreaded apartment. Another
-    /// test's thread in the MTA can hide the old failure, so check that alone
-    /// (`--exact`).
+    /// initialized it is in the process's multithreaded apartment. It runs in
+    /// a process of its own, where no other test's thread holds COM up.
     #[test]
     fn com_outlives_the_threads_that_made_editors() {
+        const ALONE: &str = "NSH_COM_LIFETIME_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let alone = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "richedit::tests::com_outlives_the_threads_that_made_editors",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test's own process");
+            let report = String::from_utf8_lossy(&alone.stdout);
+            assert!(
+                alone.status.success() && report.contains(" 1 passed;"),
+                "alone: {}\n{report}",
+                alone.status
+            );
+            return;
+        }
         use windows::Win32::System::Com::{
             APTTYPE, APTTYPE_MTA, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA,
             CoGetApartmentType,
