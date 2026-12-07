@@ -141,7 +141,23 @@ is never tapped. A new placement reads where the pointer is and tells it after `
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
-included where it lies outside them. The bar's drag and its preview aren't on the Mac yet.
+included where it lies outside them.
+
+**The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
+`BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
+pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
+moves the dock's own window to the preview's envelope and confirms it with the saved `position`
+and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
+root out as a Place does, so a Hide or newer Place inside it supersedes it, and a preview changed
+inside it moves again. The pointer forgets its hover while a preview shows, and the next move
+enters again. A release within the tap clicks. A release past it tells `BarReleased` and holds
+the preview, ignoring the pointer, until the pump's replay ends it: its Place, as every Place
+does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
+settles at once. Another button pressed over the panels, a press whose release went unseen, a
+presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
+panel while a preview shows. There's no Esc during the drag, since the panels never take the
+keyboard.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -305,6 +321,23 @@ Code names a token and never writes a raw colour, length or timing:
 - The springs are `ui::motion`'s `window` and `kumo`, each a response (how
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
+
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+`ui::text` (`body`, `muted`, `heading`) and `ui::theme::length`, which reads a size token.
+
+Every pressable control takes its states from `ui::control::Pressable`, set once there:
+- `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
+  colour, so a primary button tints toward its own text in both looks.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
+  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
+  control at rest, as the selected header tab does over its pill.
+- Keyboard focus draws `focus_ring`: two points of `ring`, two points out.
+- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
+  changes, never per frame. A disabled control keeps its resting fill.
+
+Text views can't take that trait, so their classes carry the same states. A link tints under the
+pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
+Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -566,12 +599,13 @@ flowchart LR
   and asks for another only while the drawing moves and the painter is open; a barrier's report asks
   after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
   Any other data frame credits its bytes only on its own connection.
-- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
-  anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
+- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped`, `Excluded` and the
+  current anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
   machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
   drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
-  host opens with no lease until the drawing slot is bound to it (OSC-1378).
+  host opens under the capture lease in force, which binds it to the drawing slot
+  ([capture exclusion](#capture-exclusion)).
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
   placed it (a first placement, a move or a display refresh), since another topmost window may
   have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
@@ -631,8 +665,11 @@ flowchart LR
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - No lease is bound to the host yet (OSC-1378); a lease can't begin here, since this shell
-    admits no screen hold.
+  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
+    this shell admits no screen hold.
+- **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
+  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
 
@@ -733,7 +770,18 @@ to check the current time. Only the explicit typing route can take the foregroun
 Both docks feed these rules through one `shell/pointer.rs` (`PeekPointer`): hover told once,
 with a held peek's leave hidden, a press owned by its shape until a matching release, and a tap
 that stays on the band or corridor within six logical pixels. Each system's input surface finds
-the target and feeds it.
+the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
+
+- `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
+  `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
+  drop holds its preview until its stamp is replayed.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and on Windows a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin them.
+- `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
+
+The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each
+system.
 
 On the band or corridor, a press can also move the dock. The proxy takes mouse capture
 without activating; the shared drag owner latches after six logical pixels. During a drag the
@@ -1126,7 +1174,9 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A settled answer spans the list. Its paragraphs and headings keep the reading width, 85% of the
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
-level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on a `secondary` chip. A table draws only hairlines under its rows,
+level. Code blocks and tables may use the whole width and only then scroll sideways. Code in a line sits on the `code` chip with four points of room each side, a lavender tint.
+On the solid ground it stands 1.83:1 off Dusk's and 1.44:1 off Day's, and at least 1.38:1 on a
+blurred one over any desktop; its words read at 4.5:1 or better on every one. A table draws only hairlines under its rows,
 with no outer frame, column rules or tinted header, at the body's 20-point pitch, its first column
 on the text's edge. The list's top inset is 20 points. While a row is scrolled under the header,
 a hairline marks the list's top edge, so rows meet an edge instead of being cut. It isn't a fade,
@@ -1323,7 +1373,7 @@ main window the binding adopted, which its placements show), its hit proxy, the 
 and the pop-out (the normal conversation window, in `Slot::Threads`).
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
-receipt. Every other slot answers that it has no window.
+receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
@@ -1350,6 +1400,35 @@ receipt. Every other slot answers that it has no window.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
+
+The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
+snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
+restore goes to the stage as the painter's request. Each receipt answers only the ask its own
+request was sent for, so a stale `Excluded` never answers a later lease; a send the painter
+refuses, with one of its kind still out, fails the ask at once. The host opens covered under the
+lease in force, and that open binds the slot, so the lease isn't granted again until the stage
+confirms the host's cover. An open that fails revokes only the lease it was asked under, and a
+host proved gone, by its retire or by a stage that destroyed it as it stopped, frees its slot
+with nothing to restore. A host the stage left behind holds its slot as debt until it is proved
+gone. Each pump turn ends with that exchange (`Shell::exclusion_turn`), after the drawing's
+settle.
+
+```mermaid
+sequenceDiagram
+    participant C as Capture (lease)
+    participant S as Shell::exclusion_turn
+    participant D as Drawings
+    participant R as Stage
+    C->>S: Route::Drawing(Snapshot)
+    S->>D: unproved()
+    D-->>C: Read(host)
+    C->>S: Route::Drawing(Exclude)
+    S->>D: cover(ask, host, lease)
+    D->>R: Exclude { request }
+    R-->>D: Excluded { request, ok }
+    D-->>S: Bound::Answered(ask, Done)
+    S->>C: drawing_answered: Granted
+```
 
 Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
 refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
@@ -1627,8 +1706,9 @@ machine stretches them.
 - The Mac dock's pointer is unproved in the app: the pointer panels' first click without
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
-  2x are native rows. The tests drive the pointer's rules over
-  confirmed geometry without a window.
+  2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
+  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
   on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
@@ -1779,7 +1859,9 @@ wiring. Leaving panel Settings unmounts the editor rather than
 only hiding it. The app-wide projection lets separately opened windows read Settings without
 inheriting context from the dock. The root owns the checked Raw Input route;
 the host doesn't write settings or register keys. Leaving the section or its window retires the
-editing attempt. A confirmed save may still settle, but it cannot reopen or refocus the editor.
+editing attempt. Save and Restore read the route when pressed and stay mounted across a route
+change: a remounted, focused Save would leave the section and retire the attempt its own check
+needs. A confirmed save may still settle, but it cannot reopen or refocus the editor.
 Custom shortcuts are available for local practice, not global recognition.
 An enclosing window's Escape handler must ignore already handled or modified Escape; the section's
 named, focusable pad claims plain Escape during an attempt, but NativeShell still bubbles the

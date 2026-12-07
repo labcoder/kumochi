@@ -1500,7 +1500,17 @@ showing the display and again after telling the screen watch, right before the s
 through `permits`, which reads the input, Esc trust and lease fresh and never caches them. Packet
 forwarding, zeroizing a rejected packet and the order "proof to the gate, then
 `VoiceHoldStopped`, then the receipt's step" stay on the source's own task. The capture
-inhibit's gates below live in shell-core; their dispatcher stays in the shell for now.
+inhibit's gates below and their dispatcher's decisions live in shell-core.
+
+Key-down, recognition, the brain's status and a hold's end go through shell-core's hold owner
+(`voice/owner.rs`), which borrows the state, gates, link, session and runs for one call. It
+decides and writes to the link in today's order, and returns at most eight `Step`s the shell
+applies in order: notices, view refreshes, the line and marks. What needs the whole shell comes
+back as a `Ticket`: the shell hides the panels and calls `dismissed`, fences a spoken run and
+calls `fenced`, or reads the screen offer and calls `begin`. So the steps now apply after the
+call's own writes, in the same update: an end's cancel and drain come before its line stops and
+its marks drop, and `begin`'s queued-speech check and `State::begin` before its marks change and
+its line starts. Nothing observes either order.
 
 ```mermaid
 flowchart LR
@@ -1534,13 +1544,14 @@ stateDiagram-v2
     Ending --> [*]: retired on its proof
 ```
 
-One dispatcher task per presence (`presence/voice/inhibit.rs`) handles UI-side acquire, bind
-and retirement. The native callback, changes from the output owner, the microphone receipt and
-the dispatcher's timer wake it through one bounded channel. A busy owner has an attempt budget
-of three, with a wake 10 ms later as a fallback. The gates hold their wakes and the admission
-deadline as instants: each pass reads one `now`, steps every gate, then arms one timer for the
-earliest instant after it (`Gates::deadline`). The mode check before the start still reads
-the clock itself.
+One dispatcher task per presence (`presence/voice/inhibit.rs`) runs shell-core's
+`Owner::dispatch` (`voice/gates/dispatch.rs`) for UI-side acquire, bind and retirement, then
+applies what it returns. The native callback, changes from the output owner, the microphone
+receipt and the dispatcher's timer wake it through one bounded channel. A busy owner has an
+attempt budget of three, with a wake 10 ms later as a fallback. The gates hold their wakes and
+the admission deadline as instants: each pass reads one `now`, steps every gate, then arms one
+timer for the earliest instant after it (`Gates::deadline`). The mode check before the start
+reads that `now` too, so the GPUI host's test clock drives it.
 
 Before starting the microphone, the dispatcher rechecks the session, settings, input and mode
 and asks the output owner for a capture claim. Legacy has no playback device, so its claim

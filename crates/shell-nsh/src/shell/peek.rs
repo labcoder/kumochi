@@ -23,6 +23,12 @@ pub(crate) struct Presentation {
 }
 
 impl Presentation {
+    /// Whether it ends the bar's drag, as every Place and hidden dock does: a dock wanted hidden
+    /// draws no preview.
+    pub(crate) fn ends_drag(self) -> bool {
+        self.peek.is_none()
+    }
+
     pub(crate) fn place(self, mut g: DockGeometry) -> DockGeometry {
         (g.panel, g.visibility) = if g.preview.is_some() {
             (None, Some(Visibility::Rest))
@@ -104,6 +110,21 @@ impl DockGeometry {
             visibility,
             peek_opening: None,
         })
+    }
+
+    /// The dock placed at `position`, shown at the bar's `preview` if there is one while keeping its
+    /// place.
+    pub(crate) fn shown(
+        position: Position,
+        preview: Option<Position>,
+        area: [i32; 4],
+        scale: f32,
+        visibility: Option<Visibility>,
+    ) -> Option<Self> {
+        let mut shown = Self::new(preview.unwrap_or(position), area, scale, visibility)?;
+        shown.position = position;
+        shown.preview = preview;
+        Some(shown)
     }
 
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
@@ -501,6 +522,35 @@ mod tests {
     use kumochi_shell_core::presence::wanted::Tab;
 
     use super::*;
+
+    #[test]
+    fn a_dock_shows_at_its_bar_preview_and_keeps_its_place() {
+        let area = [0, 0, 1440, 900];
+        let left_half = Position::Along {
+            edge: kumochi_protocol::message::DockEdge::Left,
+            permille: 500,
+        };
+        let there =
+            DockGeometry::new(left_half, area, 1.0, Some(Visibility::Rest)).expect("a geometry");
+        assert_eq!(
+            DockGeometry::shown(
+                Position::TopCenter,
+                Some(left_half),
+                area,
+                1.0,
+                Some(Visibility::Rest)
+            ),
+            Some(DockGeometry {
+                position: Position::TopCenter,
+                preview: Some(left_half),
+                ..there
+            })
+        );
+        assert_eq!(
+            DockGeometry::shown(Position::TopCenter, None, area, 1.0, None),
+            DockGeometry::new(Position::TopCenter, area, 1.0, None)
+        );
+    }
 
     #[test]
     fn an_open_peek_keeps_its_opening_and_a_reopen_takes_the_next() {

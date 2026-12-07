@@ -193,7 +193,7 @@ impl Presence {
         let settings = self.settings.read(cx);
         settings
             .hold_to_talk_notice()
-            .or_else(|| self.task_replacement_notice())
+            .or_else(|| self.runs.task_replacement_notice())
             .or_else(|| {
                 (settings.show_screen_pending() || self.link.voice_stop_pending())
                     .then_some(Text::TurnBusy)
@@ -297,7 +297,7 @@ impl Presence {
                 ..
             }) if self.hold_owned(*gesture, token, *stamp) => self.hold_refusal(cx),
             Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => {
-                self.task_replacement_notice()
+                self.runs.task_replacement_notice()
             }
             Some(_) => Some(Text::HoldCancelled),
         };

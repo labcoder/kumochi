@@ -427,7 +427,11 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
         chat::Chat::default(),
         link_events,
         native_events,
-        Some((Drawings::new(staged(), painter, spawn), drawing)),
+        Some(Drawing {
+            drawings: Drawings::new(staged(), painter, spawn),
+            stage: drawing,
+            fixture: None,
+        }),
         Report::wired(&[]),
         |_| {},
         |_| {},

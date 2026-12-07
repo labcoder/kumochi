@@ -319,6 +319,20 @@ fn a_host_is_unproved_from_the_moment_its_open_is_sent() {
 }
 
 #[test]
+fn a_stop_that_destroyed_the_host_proves_it_gone_and_one_that_left_it_does_not() {
+    for gone in [true, false] {
+        let (mut renderer, inbox, _) = linked();
+        let host = open(&mut renderer, &inbox);
+        let stopped = Report::Stopped {
+            host: Some(host),
+            gone,
+        };
+        renderer.settle(Event::report(&inbox, stopped));
+        assert_eq!(renderer.unproved(), (!gone).then_some(host));
+    }
+}
+
+#[test]
 fn one_exclude_and_one_restore_go_out_at_a_time_and_only_for_the_unproved_host() {
     let (mut renderer, inbox, _) = linked();
     let host = open(&mut renderer, &inbox);

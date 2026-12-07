@@ -128,8 +128,14 @@ summarize each cap's trials on their own, as
 ```
 
 Record and verify the three same-build image hashes as above, including the driver.
-The result still ends at [accepted overlay paint](input.md#offline-drawing-timing);
-the replay uses no provider and this command doesn't match presents.
+The result ends at the [brain's `StepShown` stamp](input.md#offline-drawing-timing), with
+accepted overlay paint beside it for the GPUI shell; the replay uses no provider and this
+command doesn't match presents.
+
+For NativeShell's shell, build `kumochi-shell-nsh` in place of `kumochi-shell` with the
+same Gate identity and brain feature, then copy the driver, the brain and `kumochi-nsh.exe`
+renamed to `kumochi.exe` into one folder, pin that copy, and run the copied driver with
+`--nsh` before `--prebuilt`.
 
 Gate commands that build their own images strip `CARGO_MANIFEST_*`
 and `CARGO_PKG_*` so the parent's `cargo run` environment doesn't invalidate ring's cache.

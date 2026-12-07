@@ -139,9 +139,18 @@ pub(super) fn watch(notices: Sender<NativeEvent>) {
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
 /// thread ends, means nobody is left to tell.
 pub(super) fn tell(event: NativeEvent) {
+    try_tell(event);
+}
+
+/// Tells the pump `event`; whether it was sent.
+pub(super) fn try_tell(event: NativeEvent) -> bool {
     NOTICES
-        .try_with(|notices| notices.get().map(|route| route.try_send(event).ok()))
-        .ok();
+        .try_with(|notices| {
+            notices
+                .get()
+                .is_some_and(|route| route.try_send(event).is_ok())
+        })
+        .unwrap_or(false)
 }
 
 /// Binds `surface` to the window the marker sits in now, never the framework's host; a missing

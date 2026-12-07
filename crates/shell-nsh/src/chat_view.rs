@@ -24,8 +24,9 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::settings_view::{Kind, action, focus_ring};
 use super::shell::chat::{Chat, Input, Visit};
+use crate::ui::button::{Kind, action};
+use crate::ui::control::{Pressable, focus_ring};
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -729,7 +730,7 @@ pub(crate) fn content(
                         .rounded(px(16.0))
                         .px(px(12.0))
                         .py(px(4.0))
-                        .bg(|| theme().secondary)
+                        .pressable(|| theme().secondary, || theme().foreground)
                         .on_press(move || {
                             if list.accepts(visit) {
                                 list.latest();
