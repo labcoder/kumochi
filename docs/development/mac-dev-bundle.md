@@ -5,17 +5,19 @@ on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused
 mac-bundle` builds that bundle for the Dev edition. It's for development on a Mac you've
 provisioned. With `--beta` it signs the same Dev edition with a Developer ID identity and
 Developer ID profiles instead, for beta artifacts; notarization is separate and not done yet.
-With `--first-light` it builds the Dev bundle with the brain's default-off `first-light`
-feature; that flag is for first light only, and it's refused with `--beta`.
+It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
+([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
+the NativeShell shell's default-off `first-light` features; that flag is for first light only,
+needs `--shell nsh`, and is refused with `--beta`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 ```mermaid
 flowchart LR
   P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build: Dev shell and brain, the brain's first-light feature with --first-light]
+  C --> B[cargo build: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -41,7 +43,10 @@ flowchart LR
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
-  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). Each app embeds
+  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
+  `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
+  same name `kumochi`, and its `Info.plist` sets `LSUIElement`: a menu bar app with no Dock icon
+  or app menu from launch, before its code sets the same accessory policy. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
@@ -69,9 +74,10 @@ flowchart LR
   69 shows the brain's were accepted. The shell isn't launched, so its signature is only checked
   statically.
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
-  `--features kumochi-brain/first-light`, and the profiles, signing, K-8 checks and launch check
-  are the Dev mode's. It's for first light only, never a beta. Shortcut: the bundled GPUI shell
-  has no first-light feature; the shell's is added once the bundle builds the NativeShell shell.
+  `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
+  signing, K-8 checks and launch check are the Dev mode's. It's for first light only, never a
+  beta, and only with `--shell nsh`: the GPUI shell has no first-light link. Without the feature,
+  the NativeShell shell exits 69 on the Mac.
 - **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
   Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
   for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same. Shortcut:

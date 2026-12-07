@@ -6,6 +6,15 @@
 )]
 mod child;
 #[expect(
+    dead_code,
+    reason = "the Mac key row reads through it once the signed paste checks admit it"
+)]
+#[expect(
+    unsafe_code,
+    reason = "the pasteboard shim's calls are isolated to this platform adapter"
+)]
+mod clipboard;
+#[expect(
     unsafe_code,
     reason = "Darwin resource-limit calls are isolated to this platform adapter"
 )]

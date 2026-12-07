@@ -693,6 +693,9 @@ struct Line {
     info: TextLine,
     /// Its runs in its segment's runs ([`WinLayout::runs`] or a [`Segment`]'s).
     runs: std::ops::Range<usize>,
+    /// How far its ink reaches past its box, above and below: its fonts' extents and the
+    /// marks raised or lowered off the baseline.
+    reach: (f32, f32),
 }
 
 /// Lines laid out for good at one width, shared by every later layout of an append chain.
@@ -2454,11 +2457,16 @@ impl DWriteTextEngine {
             let mut right = f32::NEG_INFINITY;
             let mut em = 0.0f32;
             let mut cap_x = None;
+            let mut reach = (0.0f32, 0.0f32);
             while let Some((_, run, ink)) = runs.next_if(|(line, _, _)| *line == k) {
                 if let Some((a, b)) = ink {
                     left = left.min(a);
                     right = right.max(b);
                 }
+                let lift = run.offsets.iter().map(|o| o.ascenderOffset);
+                let (up, down) = run.font.extents;
+                reach.0 = reach.0.max(up + lift.clone().fold(0.0, f32::max) - ascent);
+                reach.1 = reach.1.max(down - lift.fold(0.0, f32::min) - descent);
                 if run.font.size > em {
                     em = run.font.size;
                     cap_x = Some(run.font.cap_x);
@@ -2499,6 +2507,7 @@ impl DWriteTextEngine {
                     x_height: Points(x_height),
                 },
                 runs: first..out.runs.len(),
+                reach,
             });
         }
         out
@@ -2997,6 +3006,7 @@ impl Painter<'_> {
         ox: f32,
         oy: f32,
         over: Option<Color>,
+        shown: Option<(f32, f32)>,
     ) {
         let default = ResolvedTextStyle::default();
         let style = |index: u32| {
@@ -3004,7 +3014,30 @@ impl Painter<'_> {
                 .get(span_at(&text.spans, index))
                 .map_or(&default, |s| &s.style)
         };
-        for run in layout.runs() {
+        // Past a line's ink (`reach`) a glyph can still rise above its font's ascent, so a
+        // line height more draws, and a decoration a style moves or thickens reaches further.
+        let decor = text
+            .spans
+            .iter()
+            .map(|s| &s.style)
+            .filter(|s| s.decoration.underline || s.decoration.line_through)
+            .map(|s| {
+                s.underline_offset.map_or(0.0, |o| o.0.abs())
+                    + 4.0 * s.decoration_thickness.map_or(0.0, |t| t.0)
+            })
+            .fold(0.0, f32::max);
+        let near = |l: &Line| {
+            let (y, h) = (oy + l.info.y.0, l.info.height.0 + decor);
+            let (up, down) = l.reach;
+            shown.is_none_or(|(top, bottom)| {
+                y + l.info.height.0 + down + h >= top && y - up - h <= bottom
+            })
+        };
+        let runs = layout
+            .rows()
+            .filter(|(line, _)| near(line))
+            .flat_map(|(_, runs)| runs);
+        for run in runs {
             let baseline = self.snap_y(oy + run.baseline);
             let rtl = run.rtl();
             let n = run.glyphs.len();
@@ -3259,6 +3292,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         scale,
         px: 1.0 / scale,
     };
+    let shown = shown_rows(cx.visible(), &painter.transform);
     if let Some(shadow) = drawn.text.shadow
         && !shadow.color.is_transparent()
     {
@@ -3269,6 +3303,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                 ox + shadow.offset_x.0,
                 oy + shadow.offset_y.0,
                 Some(shadow.color),
+                shown,
             );
         } else {
             draw_shadow(cx, &res, drawn, layout, shadow);
@@ -3280,7 +3315,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         .anim
         .color
         .or_else(|| state.live.as_ref()?.text_color());
-    painter.paint(&drawn.text, layout, ox, oy, color);
+    painter.paint(&drawn.text, layout, ox, oy, color, shown);
+}
+
+/// The rows (view coordinates) of a view drawn under `t` that `visible` (target DIPs) leaves
+/// on screen: unknown off the window's pass or under a transform that isn't upright.
+fn shown_rows(
+    visible: Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>,
+    t: &Matrix3x2,
+) -> Option<(f32, f32)> {
+    let v = visible.filter(|_| t.M12 == 0.0 && t.M22 > 0.0)?;
+    Some(((v.top - t.M32) / t.M22, (v.bottom - t.M32) / t.M22))
 }
 
 /// Draws a blurred text shadow from a cached glyph recording through
@@ -3323,6 +3368,7 @@ fn draw_shadow(
                     drawn.content.origin.x.0,
                     drawn.content.origin.y.0,
                     Some(Color::BLACK),
+                    None,
                 );
                 let ended = res.recorder.EndDraw(None, None);
                 res.recorder.SetTarget(None);
@@ -5506,6 +5552,107 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_shown_rows_follow_an_upright_transform_only() {
+        let visible = Some(crate::render::rect_f(0.0, 100.0, 50.0, 200.0));
+        let upright = Matrix3x2 {
+            M11: 2.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 2.0,
+            M31: 5.0,
+            M32: 40.0,
+        };
+        assert_eq!(shown_rows(visible, &upright), Some((30.0, 130.0)));
+        assert_eq!(shown_rows(None, &upright), None);
+        let turned = Matrix3x2 {
+            M12: 0.5,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &turned), None);
+        let flipped = Matrix3x2 {
+            M22: -2.0,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &flipped), None);
+    }
+
+    #[test]
+    fn painting_only_the_shown_rows_draws_the_same_pixels() {
+        let Ok(gfx) = crate::gfx::get() else {
+            return;
+        };
+        let Some(res) = resources(&gfx) else {
+            return;
+        };
+        let engine = engine();
+        let body: String = (0..40)
+            .map(|i| format!("Row {i} of a long reply: gyp, Åbc.\n"))
+            .collect();
+        // SAFETY: COM call on the live context.
+        let brush = unsafe {
+            gfx.dc
+                .CreateSolidColorBrush(&crate::render::color_f(Color::BLACK), None)
+        }
+        .unwrap();
+        let painter = Painter {
+            dc: &gfx.dc,
+            brush: &brush,
+            res: &res,
+            transform: Matrix3x2::identity(),
+            scale: 1.0,
+            px: 1.0,
+        };
+        let (size, window) = ((280, 90), Some((0.0, 90.0)));
+        // Lines closer than their font's ink is tall: a line's ink reaches past its neighbors.
+        let tight = ResolvedTextStyle {
+            line_height: px(4.0),
+            ..plain(14.0)
+        };
+        // An underline moved several lines below its text.
+        let lowered = ResolvedTextStyle {
+            decoration: nsh_core::TextDecoration {
+                underline: true,
+                line_through: false,
+            },
+            underline_offset: Some(px(60.0)),
+            decoration_thickness: Some(px(3.0)),
+            ..plain(14.0)
+        };
+        for style in [plain(14.0), tight, lowered] {
+            let t = Arc::new(text(&[(&body, style)]));
+            let (laid, layout) = layout_of(&engine, &t, Some(280.0));
+            let l = layout.downcast::<WinLayout>().unwrap();
+            let end = laid.height.0;
+            // Scrolled by a fraction of a line, so a line straddles each edge.
+            let scrolled = ((end - 90.0) / 2.0).floor() + 0.5;
+            let draw = |shown| {
+                let back = crate::render::tests::target(&gfx, size);
+                // SAFETY: COM calls on the live context; `EndDraw` follows `BeginDraw`.
+                unsafe {
+                    gfx.dc.SetTarget(&back);
+                    gfx.dc.BeginDraw();
+                    gfx.dc.SetTransform(&Matrix3x2::identity());
+                    gfx.dc.Clear(None);
+                    painter.paint(&t, l, 0.0, -scrolled, None, shown);
+                    gfx.dc.EndDraw(None, None).unwrap();
+                    gfx.dc.SetTarget(None);
+                }
+                crate::render::tests::read(&gfx, &back, size)
+            };
+            let full = draw(None);
+            assert!(full.iter().any(|&b| b != 0), "the window shows text");
+            assert!(
+                draw(window) == full,
+                "painting only the shown rows changes no pixel"
+            );
+            assert!(
+                draw(Some((end, end + 90.0))).iter().all(|&b| b == 0),
+                "the rows away from the shown ones aren't drawn"
+            );
+        }
+    }
+
+    #[test]
     fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
         let Ok(gfx) = crate::gfx::get() else {
             return;
@@ -5628,7 +5775,7 @@ pub(crate) mod tests {
                         scale,
                         px: 1.0 / scale,
                     };
-                    painter.paint(&t, l, 0.0, 0.0, None);
+                    painter.paint(&t, l, 0.0, 0.0, None, None);
                     gfx.dc.EndDraw(None, None).unwrap();
                     gfx.dc.SetTarget(None);
                     let read = gfx
