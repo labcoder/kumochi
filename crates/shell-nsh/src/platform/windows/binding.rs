@@ -32,16 +32,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::platform::shell::NativeEvent;
+pub(super) use crate::platform::{ADOPTED, WINDOW_MARKER};
 
 /// The marker's component name, which the root mounts.
 pub(super) const MARKER: &str = "shell/marker";
 
 /// The typing panel's marker, which its content mounts.
 pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
-pub(super) const WINDOW_MARKER: &str = "shell/window-marker";
-
-/// The panel marker's one prop: `true` once its parent is the panel.
-pub(super) const ADOPTED: &str = "adopted";
 
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");
@@ -145,11 +142,21 @@ pub(super) fn panel() -> Option<HWND> {
     panel_like(Kind::Panel)
 }
 
-pub(super) fn popout_hidden() -> bool {
+impl crate::platform::Panels for super::Windows {
+    fn popout_hidden() -> bool {
+        popout_hidden()
+    }
+
+    fn popout_restore(current: impl Fn() -> bool) -> bool {
+        restore_popout(current)
+    }
+}
+
+fn popout_hidden() -> bool {
     witnessed(Kind::Window).is_some_and(|(window, _)| !presence::shown(window))
 }
 
-pub(super) fn restore_popout(current: impl Fn() -> bool) -> bool {
+fn restore_popout(current: impl Fn() -> bool) -> bool {
     let Some((window, alive)) = witnessed(Kind::Window) else {
         return false;
     };

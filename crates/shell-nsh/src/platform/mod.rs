@@ -68,6 +68,12 @@ pub(crate) mod counting;
 pub(crate) mod erase;
 #[cfg_attr(
     not(windows),
+    expect(dead_code, reason = "only the Windows app opens the pop-out")
+)]
+#[path = "../popout.rs"]
+pub(crate) mod popout;
+#[cfg_attr(
+    not(windows),
     expect(dead_code, reason = "only the Windows shell mounts Settings")
 )]
 #[path = "../settings_view.rs"]
@@ -154,6 +160,23 @@ pub(crate) trait Keys {
         action: Action,
         live: Option<Arc<AtomicBool>>,
     );
+}
+
+/// The marker component a window's content mounts so its backend can find that window. Each backend
+/// registers its own component under this name.
+pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
+
+/// A marker's one prop: `true` once its parent is the window it marks.
+pub(crate) const ADOPTED: &str = "adopted";
+
+/// The shared windows' asks of the system, on the UI thread.
+pub(crate) trait Panels {
+    /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
+    fn popout_hidden() -> bool;
+
+    /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
+    /// confirmed shown and in front.
+    fn popout_restore(current: impl Fn() -> bool) -> bool;
 }
 
 /// The text engine the platform's views lay out with, for headless tests.
