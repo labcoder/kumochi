@@ -656,7 +656,7 @@ fn scrolled_edge(shown: impl Fn() -> bool + 'static) -> impl IntoElement {
         .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
         .bg(|| theme().border)
-        .opacity(move || if shown() { 1.0 } else { 0.0 })
+        .opacity(move || if shown() { 1.0_f32 } else { 0.0 })
 }
 
 pub(crate) fn content(
