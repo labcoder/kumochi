@@ -201,8 +201,8 @@ yet.
 On macOS, CoreAudio hands each input cycle to an IO block on its real-time thread.
 `platform::macos::ring` is where that block copies it: slots preallocated from the
 pinned configuration (140 ms of cycles, at most 256 slots and 256 KiB), filled in
-place by the shared `copy_batch` and drained in place, in order, by the one capture
-worker, which zeroizes each slot as it frees it. A fill or read that unwinds still
+place by the shared `copy_batch` and drained in order by the one capture worker,
+which zeroizes each slot as it frees it. A fill or read that unwinds still
 scrubs and frees its slot. The block never allocates, locks or waits.
 
 ```mermaid
@@ -211,7 +211,7 @@ stateDiagram-v2
     WRITING --> FULL: whole cycle copied while collecting
     WRITING --> FREE: revoked mid-copy, zeroized by the block
     FULL --> READING: capture worker
-    READING --> FREE: packetized, then zeroized
+    READING --> FREE: staged or wiped, then zeroized
 ```
 
 One atomic producer claim (open, in a cycle, closed) admits a single IO cycle at a

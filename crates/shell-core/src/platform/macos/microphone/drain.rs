@@ -67,8 +67,10 @@ impl Drain {
                 if !boundary.packet(token.committed_cutoff(session), status)? {
                     return Ok(0);
                 }
-                let staged = raw.get_mut(..bytes.len()).ok_or(MicError::Overflow)?;
-                staged.copy_from_slice(bytes);
+                if bytes.len() != raw.len() {
+                    return Err(MicError::Overflow);
+                }
+                raw.copy_from_slice(bytes);
                 boundary.kept(status, now);
                 Ok(bytes.len())
             }) else {
