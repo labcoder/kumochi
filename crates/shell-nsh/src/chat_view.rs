@@ -26,6 +26,7 @@ use time::{Date, UtcDateTime, macros::format_description};
 
 use super::settings_view::{Kind, action, focus_ring};
 use super::shell::chat::{Chat, Input, Visit};
+use crate::ui::theme::Tone;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -49,7 +50,7 @@ mod answer_tests;
 mod tests;
 
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
-const LIST_TOP: f32 = 16.0;
+const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
@@ -640,6 +641,26 @@ impl List {
     }
 }
 
+/// The list's top inset fades from the ground's tint, so a row scrolled under the header leaves
+/// softly instead of being cut. A gradient over the rows: Windows draws no gradient mask.
+fn top_fade() -> impl IntoElement {
+    let tint = || {
+        let t = theme();
+        t.color(Tone::Glass.token()).unwrap_or(t.background)
+    };
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(LIST_TOP))
+        .pointer_events(nsh_core::PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .bg_linear_to_b()
+        .gradient_from(tint)
+        .gradient_to(move || tint().opacity(0.0))
+}
+
 pub(crate) fn content(
     conversation: Conversation,
     active: impl Fn() -> bool + 'static,
@@ -694,7 +715,13 @@ pub(crate) fn content(
     view()
         .size_full()
         .flex_col()
-        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(list.rows())
+                .child(top_fade()),
+        )
         .child(when(
             move || {
                 conversation.page.with(|p| match p.tail {

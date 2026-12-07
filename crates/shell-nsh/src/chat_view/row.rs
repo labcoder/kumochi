@@ -157,12 +157,18 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
                 t.color(Tone::Bubble.token()).unwrap_or(t.secondary)
             });
     }
-    let mut content = if mine {
-        view().self_end().items_end()
+    // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
+    let settled_answer = !mine && writing.is_none();
+    let mut content = if settled_answer {
+        view().w_full()
+    } else if mine {
+        view()
+            .self_end()
+            .items_end()
+            .max_w(relative(answer::READING_WIDTH))
     } else {
-        view().self_start()
+        view().self_start().max_w(relative(answer::READING_WIDTH))
     }
-    .max_w(relative(0.85))
     .gap(|| px(length(Size::GapCard, 6.0)))
     .child(bubble.child(words))
     .child(cut_caption(
@@ -178,7 +184,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         c,
     ));
     if writing.is_some() {
-        content = content.w(relative(0.85));
+        content = content.w(relative(answer::READING_WIDTH));
     }
     if let Some(status) = status {
         content = content.child(caption(status));
