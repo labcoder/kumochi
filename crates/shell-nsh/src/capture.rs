@@ -1,13 +1,16 @@
-//! The capture exclusion's owner on the engine thread: shell-core's lease, whose asks the UI
-//! thread answers one surface at a time. Never published: no hold here is admitted as a screen
-//! hold, so the one request this shell makes is refused before any lease begins.
+//! The capture exclusion's owner on the engine thread: shell-core's lease, whose window asks the
+//! UI thread answers one surface at a time and whose drawing slot the renderer's host answers for.
+//! Never published: no hold here is admitted as a screen hold, so the one request this shell makes
+//! is refused before any lease begins.
 
 use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration};
+use kumochi_render::HostId;
+use kumochi_shell_core::presence::drawing_host::machine::Lease;
 pub(crate) use kumochi_shell_core::presence::exclusion::machine::{Ask, Op, Stand};
-use kumochi_shell_core::presence::exclusion::machine::{Error, Exclusion, Key};
+use kumochi_shell_core::presence::exclusion::machine::{Error, Exclusion, Key, Slot};
 
 /// A receipt as the engine holds it: the serial the UI thread keeps the window's affinity under,
 /// which isn't `Send` and never leaves that thread.
@@ -16,11 +19,26 @@ pub(crate) struct Held {
     pub(crate) life: u64,
 }
 
-/// What the UI thread did with one ask.
+/// What a slot's receipt names: a window the UI thread holds, or the renderer's drawing host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reply {
-    /// A snapshot's receipt, or `None` for a slot with no window here.
-    Read(Option<Held>),
+enum Receipt {
+    Window(Held),
+    Host(HostId),
+}
+
+/// Where one ask goes, with the receipt its slot holds as it goes and, for the drawing host, the
+/// lease its cover is under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Window(Ask, Option<Held>),
+    Drawing(Ask, Option<HostId>, LeaseGeneration),
+}
+
+/// What the UI thread, or the drawing host, did with one ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply<R = Held> {
+    /// A snapshot's receipt, or `None` for a slot with no surface here.
+    Read(Option<R>),
     /// The exclude or restore is applied.
     Done,
     /// The window couldn't be read or changed, or the receipt isn't its slot's any more.
@@ -29,6 +47,18 @@ pub(crate) enum Reply {
     Gone,
     /// The UI thread dropped the ask without answering it.
     Lost,
+}
+
+impl<R> Reply<R> {
+    fn map<S>(self, receipt: impl FnOnce(R) -> S) -> Reply<S> {
+        match self {
+            Self::Read(read) => Reply::Read(read.map(receipt)),
+            Self::Done => Reply::Done,
+            Self::Failed => Reply::Failed,
+            Self::Gone => Reply::Gone,
+            Self::Lost => Reply::Lost,
+        }
+    }
 }
 
 /// One ask, the receipt it carried and the UI thread's reply.
@@ -63,7 +93,7 @@ pub(crate) enum Refusal {
 /// The one lease, and the published one the brain hears of if it lapses.
 #[derive(Default)]
 pub(crate) struct Capture {
-    exclusion: Exclusion<Held>,
+    exclusion: Exclusion<Receipt>,
     /// The lease begun last, whose lifetime the pump's tick ends.
     key: Option<Key>,
     /// The lease a written `ScreenRelease` named, until the brain can no longer use it.
@@ -133,10 +163,59 @@ impl Capture {
                 .is_some_and(|capture| capture.cancelled)
     }
 
-    /// The next ask for the UI thread, with the receipt its slot holds as it goes.
-    pub(crate) fn next(&mut self) -> Option<(Ask, Option<Held>)> {
+    /// The next ask, routed by its slot.
+    pub(crate) fn next(&mut self) -> Option<Route> {
         let ask = self.exclusion.next_ask()?;
-        Some((ask, self.exclusion.receipt(ask.slot).copied()))
+        let receipt = self.exclusion.receipt(ask.slot).copied();
+        if ask.slot == Slot::Drawing
+            && let Some(key) = self.key
+        {
+            let host = receipt.and_then(|receipt| match receipt {
+                Receipt::Host(host) => Some(host),
+                Receipt::Window(_) => None,
+            });
+            return Some(Route::Drawing(ask, host, key.generation()));
+        }
+        let held = receipt.and_then(|receipt| match receipt {
+            Receipt::Window(held) => Some(held),
+            Receipt::Host(_) => None,
+        });
+        Some(Route::Window(ask, held))
+    }
+
+    /// The lease the drawing host is opened and counted under.
+    pub(crate) fn lease(&self) -> Option<Lease> {
+        Lease::of(self.stand(), self.key?.generation())
+    }
+
+    /// The drawing host was opened under `lease`: while that lease stands, its slot is
+    /// snapshotted and excluded before the lease is live again.
+    pub(crate) fn bound(&mut self, lease: LeaseGeneration) {
+        if self.exclusion.owns(lease) {
+            // A refusal is the lease's own: a bound slot revoked it, and a revoked one is restoring.
+            self.exclusion.opened(Slot::Drawing).ok();
+        }
+    }
+
+    /// The drawing host's open under `lease` failed: that lease, and no later one, is revoked.
+    pub(crate) fn revoked(&mut self, lease: LeaseGeneration) {
+        if self.exclusion.owns(lease) {
+            self.revoke();
+        }
+    }
+
+    /// The drawing host is proved gone: its slot settles without a restore if it holds `host`.
+    pub(crate) fn host_gone(&mut self, host: HostId, now: Instant) {
+        self.exclusion.gone(
+            Slot::Drawing,
+            |receipt| *receipt == Receipt::Host(host),
+            now,
+        );
+    }
+
+    /// The drawing host's `reply` to `ask` at `now`, as `answered` takes a window's.
+    pub(crate) fn drawing_answered(&mut self, ask: Ask, reply: Reply<HostId>, now: Instant) {
+        self.settle(ask, reply.map(Receipt::Host), None, now);
     }
 
     /// The UI thread's `answer` at `now`. A failure revokes the lease and a failed restore stays
@@ -144,6 +223,15 @@ impl Capture {
     /// final and revokes any lease, granted or not.
     pub(crate) fn answered(&mut self, answer: Answer, now: Instant) {
         let Answer { ask, held, reply } = answer;
+        self.settle(
+            ask,
+            reply.map(Receipt::Window),
+            held.map(Receipt::Window),
+            now,
+        );
+    }
+
+    fn settle(&mut self, ask: Ask, reply: Reply<Receipt>, held: Option<Receipt>, now: Instant) {
         let done = if reply == Reply::Done {
             Ok(())
         } else {
