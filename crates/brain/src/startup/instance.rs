@@ -25,7 +25,7 @@ pub(crate) trait InstanceStore: Send + Sync + 'static {
     /// A refusal kind, with no content.
     type Error: Copy + fmt::Debug + Send + 'static;
     fn add(&self, key: &[u8; CAPABILITY_LEN]) -> Result<Added, Self::Error>;
-    /// Ok only for an existing plain, protected item.
+    /// Ok only for an existing protected item.
     fn inspect(&self) -> Result<(), Self::Error>;
     /// Replaces the existing item's value alone.
     fn update(&self, key: &[u8; CAPABILITY_LEN]) -> Result<(), Self::Error>;
