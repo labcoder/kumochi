@@ -5,7 +5,6 @@ use std::time::Instant;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::wanted::{
     Asker, DockState, Effect, Event, Generation, Live, PanelReport, PanelStatus, PeekEvent,
     Surfaces, WindowReport, WindowStatus,
@@ -277,7 +276,7 @@ impl Shell {
                 Event::BackToDock(tab)
             }
             WindowEvent::Settings(generation, press) if self.window_admitted(generation) => {
-                self.surface_settings(SettingsHost::Window(generation), press);
+                self.surface_settings(SettingsHost::Window(generation), press, now);
                 return;
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
@@ -437,7 +436,7 @@ impl Shell {
                         .panel()
                         .is_some_and(|p| p.activated && p.opening.id() == id)
                 {
-                    self.surface_settings(SettingsHost::Panel(id), press);
+                    self.surface_settings(SettingsHost::Panel(id), press, now);
                 }
                 return;
             }
@@ -447,7 +446,7 @@ impl Shell {
         }
     }
 
-    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress) {
+    fn surface_settings(&mut self, host: SettingsHost, press: SettingsPress, now: Instant) {
         match press {
             SettingsPress::Appearance { generation, change } => {
                 self.appearance_pressed(generation, change);
@@ -455,9 +454,10 @@ impl Shell {
             SettingsPress::Voice { generation, press } => {
                 self.voice_settings_pressed(host, generation, press);
             }
-            SettingsPress::OpenPrivacy => {
-                self.open_settings(Some(SettingsTarget::Section(Section::Privacy)));
-            }
+            SettingsPress::ConfirmErase {
+                opening,
+                remove_models,
+            } => self.confirm_erase(opening, remove_models, now),
         }
     }
 

@@ -12,8 +12,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
-use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Notice};
 use kumochi_shell_core::settings::{AppearanceChange, Update};
 
@@ -604,6 +603,8 @@ fn one_confirmation_per_opening_with_its_choice() {
     assert_eq!(sent(&heard), [], "that opening's press was spent");
     close(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
+    press(&mut shell, confirm(2, true));
+    assert_eq!(sent(&heard), [], "a press from the closed app window");
     open_app_settings(&mut shell);
     assert_eq!(shell.screen.opening, Some(3));
     press(&mut shell, confirm(2, true));
@@ -717,17 +718,24 @@ fn presents(shell: &Shell) -> bool {
         .any(|owed| matches!(owed, Owed::Next(Next::Present(_))))
 }
 
+/// Delete everything confirms in the panel that showed it: only the active panel's own opening,
+/// under the pump's current erase opening, is admitted, and no panel press raises the app window.
 #[test]
-fn only_the_active_panel_can_save_appearance_or_raise_app_privacy() {
+fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     let now = Instant::now();
     let (mut shell, heard) = placed_with_settings(now);
-    let previous_opening = shell.screen.opening.expect("initial Settings opening");
     close(&mut shell);
-    let closed = shell.window;
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.owed.clear();
-    let privacy = SettingsPress::OpenPrivacy;
+    let opening = shell
+        .screen
+        .opening
+        .expect("an open profile keeps an erase opening with the app window closed");
+    let delete = |opening| SettingsPress::ConfirmErase {
+        opening,
+        remove_models: true,
+    };
     let appearance = SettingsPress::Appearance {
         generation: 1,
         change: AppearanceChange::Look(Look::Day),
@@ -736,44 +744,112 @@ fn only_the_active_panel_can_save_appearance_or_raise_app_privacy() {
         shell.native(NativeEvent::Typing(TypingEvent::Settings(id, press)), now);
         shell.erase_screen();
     };
-    let raises = |shell: &Shell| {
-        shell
-            .owed
-            .iter()
-            .filter_map(|owed| match owed {
-                Owed::Next(Next::RaiseApp { window, target }) => Some((*window, *target)),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     panel_press(&mut shell, 1, appearance);
-    panel_press(&mut shell, 1, privacy);
-    assert_eq!(sent(&heard), []);
-    assert_eq!(raises(&shell), []);
+    panel_press(&mut shell, 1, delete(opening));
+    assert_eq!(sent(&heard), [], "shown but not yet activated");
 
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
     panel_press(&mut shell, 2, appearance);
-    panel_press(&mut shell, 2, privacy);
-    assert_eq!(sent(&heard), []);
-    assert_eq!(raises(&shell), []);
+    panel_press(&mut shell, 2, delete(opening));
+    assert_eq!(sent(&heard), [], "another panel's opening");
 
     panel_press(&mut shell, 1, appearance);
     assert_eq!(
         sent(&heard),
         [ControlToBrain::Settings(SettingsOp::SetLook(Look::Day))]
     );
-    panel_press(&mut shell, 1, privacy);
-    let shown = shell.screen.window;
-    let opening = shell.screen.opening;
-    assert_eq!(shown, closed + 1);
-    assert_eq!(opening, Some(previous_opening + 1));
-    assert_eq!(shell.screen.page, Page::Settings);
-    panel_press(&mut shell, 1, privacy);
-    let destination = (shown, Some(SettingsTarget::Section(Section::Privacy)));
-    assert_eq!(raises(&shell), [destination, destination]);
-    assert_eq!(shell.screen.window, shown);
-    assert_eq!(shell.screen.opening, opening);
-    assert_eq!(sent(&heard), [], "a panel press never confirms an erase");
+    panel_press(&mut shell, 1, delete(opening + 1));
+    assert_eq!(sent(&heard), [], "not the pump's erase opening");
+    panel_press(&mut shell, 1, delete(opening));
+    assert_eq!(sent(&heard), [erase(1, true)]);
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::RaiseApp { .. }))),
+        "the confirmation never moves to the app window"
+    );
+    panel_press(&mut shell, 1, delete(opening));
+    assert_eq!(sent(&heard), [], "one press per opening");
+}
+
+/// Anything that ends the panel ends its confirmation: a press queued under it erases nothing,
+/// though the erase opening is still current, and the next panel confirms under its own.
+#[test]
+fn a_departed_panel_s_confirmation_erases_nothing() {
+    let now = Instant::now();
+    let (mut shell, heard) = placed_with_settings(now);
+    close(&mut shell);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let opening = shell.opening.expect("an erase opening");
+    let queued = TypingEvent::Settings(
+        1,
+        SettingsPress::ConfirmErase {
+            opening,
+            remove_models: false,
+        },
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+    assert!(shell.panel().is_none(), "the departure closed the panel");
+    shell.native(NativeEvent::Typing(queued), now);
+    assert_eq!(sent(&heard), []);
+    assert_eq!(shell.opening, Some(opening), "nothing spent it");
+
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(2)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(2)), now);
+    shell.native(NativeEvent::Typing(queued), now);
+    assert_eq!(sent(&heard), [], "the queued press names the old panel");
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Settings(
+            2,
+            SettingsPress::ConfirmErase {
+                opening,
+                remove_models: false,
+            },
+        )),
+        now,
+    );
+    assert_eq!(sent(&heard), [erase(1, false)]);
+}
+
+/// The pop-out window confirms in place too, and only while the pump admits it.
+#[test]
+fn the_popout_confirms_where_delete_was_pressed() {
+    use kumochi_shell_core::presence::wanted::{Event, Tab, WindowReport};
+
+    let now = Instant::now();
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    shell.consent = Consent::On;
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    let window = shell.popout().expect("window opening").generation;
+    let opening = shell
+        .opening
+        .expect("an open profile has an erase opening though no app window ever showed");
+    let delete = super::WindowEvent::Settings(
+        window,
+        SettingsPress::ConfirmErase {
+            opening,
+            remove_models: false,
+        },
+    );
+    shell.native(NativeEvent::Window(delete), now);
+    assert_eq!(sent(&heard), [], "not shown yet");
+    shell.window_event(super::WindowEvent::Report(window, WindowReport::Shown), now);
+    shell.native(NativeEvent::Window(delete), now);
+    assert_eq!(sent(&heard), [erase(1, false)]);
+    assert_eq!(
+        shell.screen.page,
+        Page::Hidden,
+        "no app window opens for it"
+    );
 }
 
 #[test]
@@ -1010,9 +1086,13 @@ fn a_page_no_window_shows_never_waits() {
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
     open_app_settings(&mut shell);
+    let opening = shell.opening;
     unshown(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
-    assert_eq!(shell.opening, None);
+    assert_eq!(
+        shell.opening, opening,
+        "the profile's erase opening outlives the app window"
+    );
     assert!(!shell.quit);
 
     let mut maintenance = Shell::new(LinkHandle::detached());

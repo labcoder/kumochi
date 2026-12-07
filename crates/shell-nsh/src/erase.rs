@@ -15,7 +15,7 @@ use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic,
+    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect,
     element_ref, px, scroll, signal, text, view, when, window,
 };
 
@@ -329,7 +329,7 @@ pub(crate) fn content(
     view()
         .size_full()
         .bg(|| theme().background)
-        .on_key_down(stop_sample_key(window, screen, consent, tell.clone()))
+        .on_key_down(stop_sample_key(window, screen, consent, tell))
         .child(dynamic(move || {
             let tell = tell_page.clone();
             match page.get() {
@@ -369,14 +369,13 @@ pub(crate) fn content(
                                 section.set(target);
                                 settings_view::focus_section(refs, target);
                             },
-                            preference_at(window, screen, tell),
-                            move || {
-                                consent.set(
-                                    screen.with_untracked(|s| {
-                                        s.opening.filter(|_| s.window == window)
-                                    }),
-                                );
-                            },
+                            preference_at(window, screen, tell.clone()),
+                            (consent, move |opening, remove_models| {
+                                tell(Press::Confirm {
+                                    opening,
+                                    remove_models,
+                                });
+                            }),
                             (
                                 move || page.get() == Page::Settings,
                                 move |input| {
@@ -391,10 +390,6 @@ pub(crate) fn content(
                 }
             }
         }))
-        .child(when(
-            move || screen.with(|screen| confirms_erase(window, screen, consent.get())),
-            move || confirmation(screen, consent, tell.clone()),
-        ))
 }
 
 fn preference_at(
@@ -478,10 +473,38 @@ fn stop_sample_key(
     }
 }
 
+/// Delete everything confirms in the Settings host where Delete… was pressed: Delete… (the first
+/// half) takes the pump's current opening, the dialog (the second) shows while that opening is
+/// current and the host shows Settings, and a host leaving Settings cancels it.
+pub(super) fn consent(
+    screen: Signal<Screen>,
+    consent: Signal<Option<u64>>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    confirm: impl Fn(u64, bool) + Clone + 'static,
+) -> (impl Fn() + Copy + 'static, impl IntoElement) {
+    effect(move || {
+        if !visible() && consent.get_untracked().is_some() {
+            consent.set(None);
+        }
+    });
+    let shows = move || {
+        let held = consent.get();
+        visible() && held.is_some() && held == screen.with(|s| s.opening)
+    };
+    (
+        move || consent.set(screen.with_untracked(|s| s.opening)),
+        when(shows, move || {
+            confirmation(screen, consent, confirm.clone())
+        }),
+    )
+}
+
+/// Delete everything's Cancel-first confirmation for the opening `consent` holds; `confirm` gets
+/// that opening and the checkbox once, and the dialog closes.
 fn confirmation(
     screen: Signal<Screen>,
     consent: Signal<Option<u64>>,
-    tell: impl Fn(Press) + 'static,
+    confirm: impl Fn(u64, bool) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
@@ -562,10 +585,7 @@ fn confirmation(
                                         // nothing to confirm.
                                         if let Some(opening) = consent.get() {
                                             consent.set(None);
-                                            tell(Press::Confirm {
-                                                opening,
-                                                remove_models: remove_models.get(),
-                                            });
+                                            confirm(opening, remove_models.get());
                                         }
                                     },
                                 )),
