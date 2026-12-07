@@ -10,6 +10,7 @@ use unic_langid::LanguageIdentifier;
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
 mod claude;
 mod issues;
+mod work;
 
 /// Declares [`Text`] from one table. Each line names a string and its ID in
 /// `locales/en/shell.ftl`. The enum, the ID lookup and the test's list of every string all come
@@ -131,6 +132,23 @@ texts! {
     ChatStopped => "chat-stopped",
     ChatIssue => "chat-issue",
     ChatScreen => "chat-screen",
+    WorkSteps => "work-steps",
+    WorkCalls => "work-calls",
+    WorkErrors => "work-errors",
+    WorkStopped => "work-stopped",
+    WorkNotes => "work-notes",
+    WorkSeparator => "work-separator",
+    WorkDraw => "work-draw",
+    WorkDraftIssue => "work-draft-issue",
+    WorkSearchHistory => "work-search-history",
+    WorkReadHistory => "work-read-history",
+    WorkListTasks => "work-list-tasks",
+    WorkOther => "work-other",
+    WorkCall => "work-call",
+    WorkRunning => "work-running",
+    WorkDone => "work-done",
+    WorkError => "work-error",
+    WorkCallStopped => "work-call-stopped",
     ChatCopyCode => "chat-copy-code",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",

@@ -1,4 +1,4 @@
-//! Positive identity for panel-owned UI and Windows text-service windows.
+//! Positive identity for Kumochi's own windows and Windows text-service windows.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetShellWindow, GetWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetShellWindow};
 use windows::core::PWSTR;
 
 pub(super) fn event_clock() -> u32 {
@@ -45,22 +45,10 @@ pub(super) fn owns(panel: HWND, front: HWND) -> Option<bool> {
     if !front.is_invalid() && front == unsafe { ImmGetDefaultIMEWnd(panel) } {
         return Some(true);
     }
+    // Kumochi's own dialogs and windows, the quit question and the pop-out among them, are ours.
     let pid = focus::process_of(front);
     if pid == std::process::id() {
-        let mut owner = front;
-        while let Ok(parent) = {
-            // SAFETY: a query on a borrowed HWND; an invalid window has no owner.
-            unsafe { GetWindow(owner, GW_OWNER) }
-        } {
-            if parent == panel {
-                return Some(true);
-            }
-            if focus::process_of(parent) != pid || parent == owner {
-                break;
-            }
-            owner = parent;
-        }
-        return Some(false);
+        return Some(true);
     }
     let mut class = [0; 128];
     // SAFETY: the API receives the size of the writable slice.

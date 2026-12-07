@@ -14,7 +14,8 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
 use kumochi_shell_core::threads::{
-    HistoryAnchor, HistoryEdge, MainHistoryInvalidation, Threads, chat::Reading,
+    HistoryAnchor, HistoryEdge, MainHistoryInvalidation, Threads,
+    chat::{Answer, Reading},
 };
 use nsh_core::element::{
     Component, Environment, IntoElement, JsEvent, NoEvent, ParentElement, ReaderScrollEvent, Root,
@@ -1847,4 +1848,207 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         m.selected_message(),
         "You: Row 1 with text that wraps at a narrow width."
     );
+}
+
+/// The background turn as history stores it, from event `first`.
+fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
+    use kumochi_protocol::message::{CallOutcome, Tool};
+
+    let event = |id, kind, text: &str| PageEvent {
+        id: EventId(first + id),
+        created_ms: 0,
+        run: Some(run),
+        kind,
+        text: text.into(),
+        cut: false,
+    };
+    let call = |call, outcome| PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    };
+    vec![
+        event(4, PageEventKind::AssistantText, "Done."),
+        event(3, call(1, CallOutcome::Done), ""),
+        event(2, PageEventKind::Note, note),
+        event(1, call(0, CallOutcome::Error), ""),
+        event(0, PageEventKind::AssistantText, "Here's a soft background."),
+    ]
+}
+
+/// The desk's background turn (renders/desk-2026-12-02, screenshot 2): an announcement, a draw the
+/// shell refused, a repair note, a draw that worked, then the closing text.
+#[test]
+fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_through_handoff_and_reopened() {
+    use kumochi_protocol::message::{CallOutcome, Tool, Work};
+
+    const NOTE: &str = "The shape was rejected; I'll add it first.";
+    const LINE: &str = "2 tool calls · 1 ended in an error · 1 note";
+    let run = RunId(7);
+    let calls = ["Drawing: ended in an error", "Drawing: done"];
+    let row_is = |m: &Mounted, open: bool| {
+        let row = m.button(LINE).expect("one activity row");
+        assert_eq!(m.props[&row].accessibility.state.expanded, Some(open));
+        let words = m.words();
+        assert_eq!(words.contains(&NOTE), open, "{words:?}");
+        assert!(calls.iter().all(|call| words.contains(call) == open));
+    };
+    let stored = |first| background_stored(run, first, NOTE);
+
+    let mut live = Mounted::new(0);
+    live.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        let text = |delta: &str| DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        };
+        let work = |work| DataToShell::Work { run, work };
+        for message in [
+            text("Here's a soft background."),
+            work(Work::CallStarted {
+                call: 0,
+                tool: Tool::Draw,
+            }),
+            work(Work::CallEnded {
+                call: 0,
+                outcome: CallOutcome::Error,
+            }),
+            work(Work::Note(NOTE.into())),
+            work(Work::CallStarted {
+                call: 1,
+                tool: Tool::Draw,
+            }),
+            work(Work::CallEnded {
+                call: 1,
+                outcome: CallOutcome::Done,
+            }),
+            text("Done: it sits on a soft background."),
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    live.change(Change::Publish);
+    row_is(&live, false);
+    live.press(LINE);
+    row_is(&live, true);
+    live.key("ArrowUp");
+    assert_eq!(
+        live.selected_message(),
+        "Kumo: Done: it sits on a soft background."
+    );
+    live.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: stored(1_000),
+                next: None,
+            },
+            1,
+        );
+    });
+    live.change(Change::Publish);
+    assert_eq!(live.selected_message(), "Kumo: Done.");
+    row_is(&live, true);
+
+    let mut reopened = Mounted::new(0);
+    reopened.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: stored(10),
+                next: None,
+            },
+            1,
+        );
+    });
+    reopened.change(Change::Publish);
+    row_is(&reopened, false);
+    reopened.press(LINE);
+    row_is(&reopened, true);
+}
+
+#[test]
+fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
+    use kumochi_protocol::message::{CallOutcome, Tool, Work};
+
+    const LINE: &str = "1 tool call · 1 stopped";
+    let run = RunId(7);
+    let row_is_open = |m: &Mounted, stage: &str| {
+        let row = m.button(LINE).expect("one activity row");
+        assert_eq!(
+            m.props[&row].accessibility.state.expanded,
+            Some(true),
+            "{stage}: {:?}",
+            m.words()
+        );
+        assert!(m.words().contains(&"Drawing: stopped"), "{:?}", m.words());
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::AssistantText {
+                run,
+                delta: "Starting.".into(),
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.apply_state(run, MAIN, Phase::Interrupted, None);
+    });
+    m.chat.fixture_ended(Answer::Stopped);
+    m.change(Change::Publish);
+    row_is_open(&m, "stopped");
+
+    m.chat.fixture_update(|threads, _| {
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let event = |id, kind, text: &str| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind,
+            text: text.into(),
+            cut: false,
+        };
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![
+                    event(
+                        1_001,
+                        PageEventKind::ToolCall {
+                            call: 0,
+                            tool: Tool::Draw,
+                            outcome: CallOutcome::Stopped,
+                        },
+                        "",
+                    ),
+                    event(1_000, PageEventKind::AssistantText, "Starting."),
+                ],
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    row_is_open(&m, "handed off");
 }

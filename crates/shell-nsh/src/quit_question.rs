@@ -201,7 +201,7 @@ impl QuitQuestion {
     fn take_keyboard(self: &Rc<Self>, ticket: Ticket, window: WindowRef, cancel: ElementRef) {
         let this = Rc::clone(self);
         // Windows may refuse the question the foreground; a shown question still answers.
-        let (asked, keyboard) = (Cell::new(false), Cell::new(false));
+        let (asked, keyboard) = (Rc::new(Cell::new(false)), Cell::new(false));
         effect(move || {
             let Some(state) = window.state().filter(|state| state.visible) else {
                 return;
@@ -209,13 +209,29 @@ impl QuitQuestion {
             if this.current(ticket) == Some(Status::Opening) {
                 this.set(ticket, Status::Ready);
             }
-            if !state.focused && !asked.get() {
-                asked.set(Os::quit_activate(ticket.serial()));
+            if !state.focused {
+                this.front(ticket, &asked);
             }
             if state.focused && !keyboard.replace(true) {
                 cancel.focus();
             }
         });
+    }
+
+    /// Asks the UI thread, which knows the question's window, to bring `ticket` to the front, unless
+    /// an ask is out or one found the question; one that didn't is asked again at the next change.
+    fn front(&self, ticket: Ticket, asked: &Rc<Cell<bool>>) {
+        if asked.replace(true) {
+            return;
+        }
+        let serial = ticket.serial();
+        let asked = Rc::clone(asked);
+        ask(
+            move || Some(Os::quit_activate(serial)),
+            Some(Instant::now() + ANSWER),
+            self.root,
+            move |found| asked.set(found == Some(Some(true))),
+        );
     }
 
     fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
@@ -306,5 +322,56 @@ impl QuitQuestion {
                         }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::element::{Component, NoEvent, Root, Scope, view};
+    use nsh_core::{Core, Points, Size};
+
+    use super::*;
+
+    thread_local! {
+        static ASKED: Rc<Cell<bool>> = Rc::default();
+    }
+
+    /// A root that asks the question's front twice, as two window changes would.
+    struct Fronting;
+
+    impl Component for Fronting {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (natives, _) = async_channel::unbounded();
+            let question = QuitQuestion::new(Owner::current(), natives);
+            ASKED.with(|asked| {
+                question.front(Ticket::new(3), asked);
+                question.front(Ticket::new(3), asked);
+            });
+            view()
+        }
+    }
+
+    #[test]
+    fn the_front_is_asked_of_the_ui_thread_once_at_a_time() {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(440.0), Points(500.0)),
+        );
+        core.mount_root(&Root::new::<Fronting>(|| ()));
+        core.commit().expect("mounted");
+        let tasks = core.take_main_thread_tasks();
+        assert_eq!(tasks.len(), 1, "one ask, run where the window is known");
+        assert!(ASKED.with(|asked| asked.get()), "held while it is out");
+        for task in tasks {
+            task.run();
+        }
+        core.run_component_tasks();
+        assert!(
+            !ASKED.with(|asked| asked.get()),
+            "no question was there, so the next change asks again"
+        );
     }
 }

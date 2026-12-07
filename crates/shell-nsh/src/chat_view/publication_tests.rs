@@ -106,6 +106,75 @@ fn a_cut_body_and_hidden_profile_are_withdrawn_without_an_animation_frame() {
 }
 
 #[test]
+fn text_after_work_that_arrives_after_the_terminal_state_reaches_its_part() {
+    use nsh_core::element::Registry;
+    use nsh_core::{ApproxTextEngine, Core, Points, Size};
+
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(480.0), Points(240.0)));
+    let mut registry = Registry::new();
+    registry.setup(assert_late_text_after_work);
+    core.set_components(registry);
+}
+
+fn assert_late_text_after_work() {
+    use kumochi_protocol::message::{Tool, Work};
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    let _ = shell.apply(settings(1, "Kumo"));
+    let run = RunId(7);
+    let state = |phase| LinkEvent::RunState {
+        generation: 1,
+        run,
+        thread: ThreadId(1),
+        phase,
+        origin: None,
+        error: None,
+    };
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        bytes: 8,
+        message,
+    };
+    let text = |delta: &str| {
+        data(DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        })
+    };
+    let _ = shell.apply(state(Phase::Answering));
+    let _ = shell.apply(text("Drawing it."));
+    let _ = shell.apply(data(DataToShell::Work {
+        run,
+        work: Work::CallStarted {
+            call: 0,
+            tool: Tool::Draw,
+        },
+    }));
+    let _ = shell.apply(text(" Done"));
+    let (root, (view, body)) = create_root(|| {
+        let view = Conversation::new(shell.chat.clone());
+        (
+            view,
+            computed(move || view.body(RowKey::AnswerAfter(run, 0))),
+        )
+    });
+    body.with(|(text, _)| assert_eq!(text.as_str(), " Done"));
+    let _ = shell.apply(state(Phase::Interrupted));
+    view.changed();
+    let _ = shell.apply(text(" at last."));
+    assert_eq!(
+        shell
+            .chat
+            .read(|_, _, shown| shown.map(|s| s.part(1).0.to_owned())),
+        Some(" Done at last.".to_owned())
+    );
+    view.publish();
+    body.with(|(text, _)| assert_eq!(text.as_str(), " Done at last."));
+    root.dispose();
+}
+
+#[test]
 fn a_coalesced_replacement_retires_stored_text_even_when_the_row_key_is_reused() {
     use nsh_core::element::Registry;
     use nsh_core::{ApproxTextEngine, Core, Points, Size};

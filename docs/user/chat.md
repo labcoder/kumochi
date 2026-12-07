@@ -66,6 +66,17 @@ Pictures in an answer are never downloaded: you see their description and addres
 pressing one opens that address in your browser, like a link. Line breaks show as they were
 written.
 
+When Kumo uses a tool to answer, such as drawing or searching your chats, that work appears as a
+small line inside the reply, at the point where it happened. While a tool runs, the line says
+what Kumo is doing; afterwards it counts what happened, such as "2 tool calls · 1 ended in an
+error". Select it, or press Enter or Space on it, to see the notes Kumo wrote while fixing a
+problem and each call with how it ended. Those notes are never spoken. If an answer stops or
+breaks off while Kumo is working, the line opens by itself so you can see how far it got.
+
+With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. If the
+voice is late, stops or can't speak, the whole answer shows at once and the rest streams as it
+arrives.
+
 Type in the box under the conversation and press Enter or **Send**; Shift+Enter starts a new line.
 While you're composing with an input method (for Japanese, Chinese or Korean, say), Enter and Esc
 go to the input method. Your words stay in the box until Kumo takes them: closing the panel,
