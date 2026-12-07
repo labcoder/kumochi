@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, ModelName, Phase,
-    RunId, ThreadId,
+    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, LeaseGeneration,
+    ModelName, Phase, RunId, ThreadId,
 };
 
 use super::gates::Gates;
@@ -57,6 +57,15 @@ pub enum Step {
     Admitted { dispatch: bool },
     /// The brain failed the hold for this reason; its end follows.
     Failed(HoldFailure),
+    /// A released hold still live says it stops, and finishes.
+    Stopping(GestureId),
+    /// Presence is uncovered from this capture lease, if it still holds it.
+    Revoke(LeaseGeneration),
+    /// The brain was told of this capture lease.
+    Leased(LeaseGeneration),
+    /// The screen release failed: its line says so, its watch drops it and presence is
+    /// uncovered from its lease.
+    ReleaseFailed(GestureId, LeaseGeneration),
 }
 
 /// One call's steps, with no allocation.
@@ -68,7 +77,7 @@ pub struct Steps {
 }
 
 impl Steps {
-    fn push(&mut self, step: Step) {
+    pub(super) fn push(&mut self, step: Step) {
         let Some(slot) = self.steps.get_mut(self.len) else {
             debug_assert!(false, "hold owner step cap");
             tracing::error!("hold owner step cap exceeded");
