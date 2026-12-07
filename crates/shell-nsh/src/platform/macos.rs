@@ -10,14 +10,20 @@ use kumochi_protocol::constants::{self, ProductIdentity};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
-use kumochi_shell_core::presence::role::Report;
+use kumochi_shell_core::presence::role::{Report, Role};
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
-use nsh_platform_macos::{ActivationPolicy, AppOptions, AppSource, CacheOptions, run_app};
+use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::{
+    ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
+};
 
 use super::Host;
 use super::dormant::Dormant;
 use crate::launch::{Launch, LaunchError};
+
+mod binding;
+mod dock;
 
 /// The lock and log first touch admitted.
 static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
@@ -27,8 +33,8 @@ pub(crate) struct Mac;
 impl Dormant for Mac {}
 
 impl Host for Mac {
-    /// No role yet: the pump asks no bind, and fails the keys and the screen watch.
-    const REPORT: Report = Report::wired(&[]);
+    /// The dock's window only: the pump fails the keys and the screen watch.
+    const REPORT: Report = Report::wired(&[Role::Surfaces]);
 
     /// The slot, which first touch fills later.
     type Held = Hold;
@@ -62,6 +68,10 @@ impl Host for Mac {
     /// Runs the app on the main thread, with no Dock icon or app menu, until it quits; a logout's
     /// quit ends the process in `AppKit` instead.
     fn run(root: Root) -> ExitCode {
+        let components = Components::default();
+        if let Some(mtm) = MainThreadMarker::new() {
+            binding::register(&components, mtm);
+        }
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
         let _ran = run_app(
             AppSource::Rust(root),
@@ -70,6 +80,7 @@ impl Host for Mac {
                 title: constants::DISPLAY_NAME.to_owned(),
                 activation_policy: ActivationPolicy::Accessory,
                 cache: CacheOptions::off(),
+                components,
                 ..AppOptions::default()
             },
         );
@@ -208,6 +219,14 @@ mod tests {
     use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, Points, Size};
 
     use super::*;
+
+    #[test]
+    fn the_docks_window_is_wired() {
+        assert_eq!(
+            Mac::REPORT.get(Role::Surfaces),
+            kumochi_shell_core::presence::role::Capability::Available
+        );
+    }
 
     #[test]
     fn only_first_lights_dev_build_starts_and_a_bad_flag_ends_it_unlogged() {

@@ -91,7 +91,7 @@ Retry: its `Failed` quits, and so does an erase, which ends it `Lost`; the owner
 again (a `shortcut:` until a relaunch owner is chosen).
 
 `Mac::run` runs `run_app` on the main thread as an accessory app (no Dock icon or app menu),
-with NativeShell's image cache off and no marker components yet. The root asks NativeShell for
+with NativeShell's image cache off and the dock's marker as its one native component. The root asks NativeShell for
 the system's quit requests too, so logout, restart and shutdown run the one quit. The quit's last
 step, `Host::release`, empties the slot on the blocking pool: the log closes, then the lock is
 released. The quit writes nothing after it; a later line from NativeShell's teardown or the link's
@@ -99,8 +99,24 @@ worker is dropped. Closing joins the log's writer, which only the backstop's qui
 answers `SUCCESS` on the Mac, and the process exits 0 when first touch admitted the lock and log
 or 1 when it never did, the one sign of a run that left no log. After a logout's quit, `AppKit`
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
-`main` holds its lock, and empties it if the quit didn't. Every other role answers dormant
-(below), so nothing is bound or drawn on the Mac yet.
+`main` holds its lock, and empties it if the quit didn't.
+
+**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. On the Mac the dock
+is the app's main window, with no hidden host to adopt from, so `macos/binding.rs`'s marker is an
+empty `NSView`, and the bind takes the window that view sits in. Only the first bind counts, and
+a refusal counts too. The window stays the surface's until the surface retires or the marker
+ends, and only while the marker still sits in it (`Witness`). `macos/dock.rs` places the bound
+window:
+- **Place** reads the primary work area and scale through shell-core's `platform::macos::desktop`,
+  builds the shared `DockGeometry` with no peek, and flips its envelope to a bottom-left frame in
+  points. It sets that frame and orders the window front without activating it. The pump is told
+  `DockPlaced` when the geometry changes.
+- **Hide** orders the window out and tells `DockPlaced(None)`.
+- **Retire** forgets the binding, then hides.
+
+NativeShell sets a window's frame only when it opens the window and on an explicit window request,
+so this placement holds. A display change doesn't place the dock again yet. Capture exclusion
+still answers `Failed`, and every other role answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
 two shells will own the same session. For the same edition, data folder and session, once
@@ -181,7 +197,9 @@ type, named by an associated type, and the root writes it on the blocking pool, 
 
 `dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
-runs. Their `REPORT` wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+runs. `Surfaces` has its own marker, `DormantSurfaces`, which only `Unsupported` carries, since the
+Mac binds the dock's window. A dormant `REPORT` wires none of those roles, so the pump fails the
+keys and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
