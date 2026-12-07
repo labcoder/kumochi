@@ -84,10 +84,7 @@ pub(crate) mod shell;
 pub(crate) mod shortcut;
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;
-#[cfg_attr(
-    not(any(windows, target_os = "macos")),
-    expect(dead_code, reason = "only Windows and the Mac show a tray")
-)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "../tray_menu.rs"]
 pub(crate) mod tray_menu;
 #[path = "../typing.rs"]

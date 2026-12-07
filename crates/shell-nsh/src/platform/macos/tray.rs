@@ -15,7 +15,8 @@ use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
 
-/// What the next menu shows, written on the UI thread and read on the engine thread.
+/// What the next menu shows: `set` is written on the engine thread, the rest on the UI thread, and
+/// the engine thread reads it all when a menu opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Shown {
     /// The item is in the menu bar.
@@ -46,6 +47,8 @@ pub(super) fn tooltip(text: String, natives: &Sender<NativeEvent>) {
 }
 
 /// Enables Retry for the offer `id`, or omits it for `None`, and says whether a menu can offer it.
+// shortcut: "shown" means the item was set, not that the menu bar shows it (a full bar hides it);
+// read the status item's visibility once a Mac link can retry and so offer.
 pub(super) fn offer(id: Option<u64>) -> bool {
     let mut shown = shown();
     shown.retry = id;
@@ -195,7 +198,22 @@ impl crate::platform::Dock for super::Mac {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use async_channel::Receiver;
+    use nsh_core::desktop::{DesktopCommand, MenuItem};
+    use nsh_core::element::{
+        Component, Environment, IntoElement, NoEvent, Root, Scope, effect, view,
+    };
+    use nsh_core::platform::Os;
+    use nsh_core::{
+        Command, Core, EventKind, EventPayload, MountBatch, MountItem, PayloadValue, Points,
+        ROOT_ID, Size,
+    };
+
     use super::*;
+    use crate::platform::TextEngine;
+    use crate::platform::shell::Pick;
 
     fn positions(labels: &[String; 9], checked: usize) -> Row<'_> {
         Row::Positions {
@@ -279,26 +297,142 @@ mod tests {
         assert_eq!(rows.len(), 6);
     }
 
+    /// A root that sets the item as the app's does, from an effect on the engine thread, and opens
+    /// each admitted menu from a task it owns, as the app's serve task does.
+    struct WithItem;
+
+    impl Component for WithItem {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let natives = NATIVES.with_borrow(Clone::clone).expect("the test's route");
+            let asks = ASKS.take().expect("the test's asks");
+            let root = Owner::current();
+            let told = natives.clone();
+            spawn(async move {
+                while let Ok(ticket) = asks.recv().await {
+                    super::menu(ticket, root, &told);
+                }
+            });
+            effect(move || tooltip("Kumochi".to_owned(), &natives));
+            view()
+        }
+    }
+
+    thread_local! {
+        static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
+        static ASKS: RefCell<Option<Receiver<Ticket>>> = const { RefCell::new(None) };
+    }
+
+    fn desktop(batch: Option<MountBatch>) -> Vec<DesktopCommand> {
+        batch
+            .expect("a batch")
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    command: Command::Desktop(command),
+                    ..
+                } => Some(*command),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn chosen(core: &mut Core<TextEngine>, fields: Vec<(&'static str, PayloadValue)>) {
+        core.component_event(ROOT_ID, EventKind::Menu, &EventPayload::Map(fields));
+    }
+
+    fn closed(
+        core: &mut Core<TextEngine>,
+        heard: &Receiver<NativeEvent>,
+    ) -> (Ticket, Option<Pick>) {
+        chosen(
+            core,
+            vec![
+                ("id", PayloadValue::Number(0.0)),
+                ("closed", PayloadValue::Bool(true)),
+            ],
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            core.run_component_tasks();
+            if let Ok(NativeEvent::Tray(Reply::MenuClosed(ticket, pick))) = heard.try_recv() {
+                return (ticket, pick);
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "the menu's close was never told"
+            );
+        }
+    }
+
     #[test]
-    fn an_offer_is_shown_only_once_the_item_is_set() {
+    fn the_item_asks_the_pump_and_its_menu_tells_the_pick_once_closed() {
         *shown() = Shown {
             set: false,
             position: usize::MAX,
             retry: None,
         };
-        assert!(!offer(Some(3)));
-        shown().set = true;
-        placed(2);
-        assert!(offer(Some(5)));
-        assert_eq!(
-            *shown(),
-            Shown {
-                set: true,
-                position: 2,
-                retry: Some(5)
-            }
+        assert!(!offer(Some(3)), "no item yet");
+        let (natives, heard) = async_channel::unbounded();
+        NATIVES.set(Some(natives));
+        let (ask, asks) = async_channel::unbounded();
+        ASKS.set(Some(asks));
+        let mut core = Core::new(
+            TextEngine::default(),
+            Size::new(Points(100.0), Points(100.0)),
         );
-        assert!(offer(None));
-        assert_eq!(shown().retry, None);
+        core.set_environment(Environment {
+            os: Os::MacOs,
+            ..Environment::default()
+        });
+        core.mount_root(&Root::of::<WithItem>());
+        let item = desktop(core.commit())
+            .into_iter()
+            .find_map(|command| match command {
+                DesktopCommand::SetTray(Some(tray)) => Some(tray),
+                _ => None,
+            })
+            .expect("the item");
+        assert_eq!((item.tooltip.as_str(), item.menu.len()), ("Kumochi", 0));
+        assert!(offer(Some(5)), "the item is set");
+
+        chosen(
+            &mut core,
+            vec![("id", PayloadValue::Number(f64::from(item.click)))],
+        );
+        assert!(matches!(heard.try_recv(), Ok(NativeEvent::TrayMenu(_))));
+
+        ask.try_send(Ticket::new(1)).expect("asked");
+        core.run_component_tasks();
+        let items = desktop(core.commit())
+            .into_iter()
+            .find_map(|command| match command {
+                DesktopCommand::PopupMenu { items, .. } => Some(items),
+                _ => None,
+            })
+            .expect("the menu");
+        let MenuItem::Action(retry) = &items[0] else {
+            panic!("Retry leads: {items:?}");
+        };
+        assert!(retry.enabled);
+        chosen(
+            &mut core,
+            vec![("id", PayloadValue::Number(f64::from(retry.id)))],
+        );
+        assert!(matches!(
+            closed(&mut core, &heard),
+            (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
+        ));
+
+        ask.try_send(Ticket::new(2)).expect("asked");
+        core.run_component_tasks();
+        assert!(core.commit().is_some(), "the second menu opens");
+        assert!(matches!(
+            closed(&mut core, &heard),
+            (ticket, None) if ticket == Ticket::new(2)
+        ));
     }
 }
