@@ -1594,11 +1594,20 @@ impl Runs {
                 .live
                 .filter(|live| live.run == run)
                 .map(|live| live.thread);
-            self.shown = Some(Shown {
+            let mut shown = Shown {
                 run,
                 thread,
                 ..Shown::default()
-            });
+            };
+            if self.ended == Some(run)
+                || [self.live, self.replaced]
+                    .into_iter()
+                    .flatten()
+                    .any(|live| live.run == run && live.state_ended)
+            {
+                shown.turn.end();
+            }
+            self.shown = Some(shown);
             self.detached_shown_thread = None;
         }
         self.shown.as_mut()

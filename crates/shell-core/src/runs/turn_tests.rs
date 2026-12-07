@@ -189,6 +189,33 @@ fn a_call_whose_start_arrives_after_the_terminal_state_shows_stopped() {
 }
 
 #[test]
+fn a_call_that_arrives_before_any_text_of_an_ended_turn_shows_stopped() {
+    let started = || {
+        work(Work::CallStarted {
+            call: 0,
+            tool: Tool::Draw,
+        })
+    };
+    for phase in [Phase::Done, Phase::Interrupted, Phase::Failed] {
+        let mut answered = Runs::for_chat_history();
+        answered.apply_state(RunId(1), ThreadId(1), Phase::Answering, None);
+        answered.apply_state(RunId(1), ThreadId(1), phase, None);
+        answered.apply_data(started(), 1);
+        let mut held = Runs::for_chat_history();
+        held.apply_data(started(), 1);
+        held.apply_state(RunId(1), ThreadId(1), phase, None);
+        for (case, runs) in [("named", answered), ("held", held)] {
+            let shown = runs.shown().expect("the run shows");
+            assert_eq!(
+                shown.turn.groups()[0].1.entries(),
+                [call(0, Some(CallOutcome::Stopped))],
+                "{case} {phase:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_rows_change_on_each_frame_but_a_continued_note_or_growing_text() {
     let mut turn = Turn::default();
     let mut seen = turn.rows();

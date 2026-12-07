@@ -51,7 +51,8 @@ flowchart LR
   turn with no work is one `Answer` row, as before. Past the chat's 32 KiB prefix, the part
   the retention cut shows its kept text and the cut caption, and later parts show no text row;
   their work rows still show. When the turn ends, a call that never reported its end counts as
-  stopped, and so does one whose start the data pipe delivers after the terminal state. `Turn::rows` changes whenever the rows would, so the shell reprojects only then.
+  stopped, and so does one whose start the data pipe delivers after the terminal state, even
+  before any of the turn's text: a turn created after its run's terminal state starts ended. `Turn::rows` changes whenever the rows would, so the shell reprojects only then.
 - **Opening by itself.** A live turn that stops or breaks off with work as its last content
   marks its last work row `opens`. Pages don't record an interruption, so a reopened turn's
   row is always collapsed.
