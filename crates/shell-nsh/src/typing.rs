@@ -5,6 +5,7 @@
 use crate::platform::settings_view;
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
+    control::{Pressable, clear},
     motion::ComposerFrame,
     theme::{Size, Tone, text_input},
 };
@@ -105,8 +106,8 @@ pub(crate) fn header(
                         .element_ref(&control)
                         .selected(selected)
                         .focusable(move || selected() && admitted.get())
-                        .focus_visible(crate::platform::settings_view::focus_ring)
                         .rounded(px(9.0))
+                        .pressable(clear)
                         .disabled(move || !admitted.get())
                         .accessibility_label(move || {
                             Some(if marked() { &attention } else { &ordinary }.clone().into())

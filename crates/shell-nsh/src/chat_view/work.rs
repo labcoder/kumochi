@@ -6,12 +6,13 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::{RowKey, WorkRow, stored_work};
 use nsh_base::{button, collapsible, theme};
 use nsh_core::element::{
-    AccessibilityRole, Accessible, ComponentBuilder, IntoElement, ParentElement, Styled, View,
-    dynamic, px, relative, signal, text, view,
+    AccessibilityRole, Accessible, IntoElement, ParentElement, Styled, View, dynamic, px, relative,
+    signal, text, view,
 };
 
 use super::{Conversation, List};
-use crate::platform::settings_view::{focus_ring, length};
+use crate::platform::settings_view::length;
+use crate::ui::control::{Pressable, clear};
 use crate::ui::theme::Size;
 
 pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
@@ -34,11 +35,10 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
     let trigger = button()
         .accessibility_label(Some(line.clone().into()))
         .expanded(move || Some(open.get()))
-        .focus_visible(focus_ring)
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
         .px(px(6.0))
         .py(px(2.0))
-        .bg(|| theme().background.opacity(0.0))
+        .pressable(clear)
         .on_press(move || {
             if list.accepts(visit) {
                 let now = !open.get_untracked();

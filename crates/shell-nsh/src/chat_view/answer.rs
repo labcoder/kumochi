@@ -201,10 +201,17 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .document(move || Some(document.with(Clone::clone)))
                 .selectable(true)
                 .links(TextViewLinks::Report)
-                // A link Tab reached shows it: a part's styles have no focus state, its classes do.
+                // A part's styles have no hover or focus state, its classes do. A link tints under
+                // the pointer and fills when Tab reaches it. Copy code floats in only under the
+                // pointer, so it also shows, ringed, while the keyboard is on it.
                 .classes(TextViewClasses {
                     link: Some(
-                        "focus-visible:bg-primary focus-visible:text-primary-foreground".into(),
+                        "transition-colors hover:bg-secondary focus-visible:bg-primary focus-visible:text-primary-foreground"
+                            .into(),
+                    ),
+                    code_block_header: Some(
+                        "rounded-md focus-within:opacity-100 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2"
+                            .into(),
                     ),
                     ..TextViewClasses::default()
                 })

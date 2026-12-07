@@ -10,13 +10,15 @@ use nsh_base::{ButtonElement, button, radio, radio_group, tab, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementRef, FontWeight,
-    IntoElement, IntoReactive, ParentElement, Signal, StyleRefinement, Styled, computed, dynamic,
-    effect, element_ref, px, scroll, text, view, when,
+    IntoElement, IntoReactive, ParentElement, Signal, Styled, computed, dynamic, effect,
+    element_ref, px, scroll, text, view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::erase::{Screen, row};
 use super::shell::connections::{Input, Projection};
+pub(super) use crate::ui::control::focus_ring;
+use crate::ui::control::{Pressable, clear};
 use crate::ui::theme::{LiveAppearance, Size};
 
 #[path = "connections_view.rs"]
@@ -212,15 +214,14 @@ fn section_tabs(
                     .selected(selected)
                     .focusable(selected)
                     .on_press(move || select(target))
-                    .focus_visible(focus_ring)
                     .rounded(|| px(length(Size::RadiusSm, 8.0)))
                     .px(px(12.0))
                     .py(px(8.0))
-                    .bg(move || {
+                    .pressable(move || {
                         if selected() {
                             theme().secondary
                         } else {
-                            theme().background.opacity(0.0)
+                            clear()
                         }
                     })
                     .child(
@@ -318,33 +319,24 @@ pub(super) fn action_button(
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
+    let dim_text = disabled.clone();
     button()
         .disabled(disabled)
         .px(px(14.0))
         .py(px(8.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .focus_visible(focus_ring)
-        .bg(move || match kind {
-            _ if dim_bg() => theme().muted,
+        .pressable(move || match kind {
             Kind::Primary => theme().primary,
             Kind::Destructive => theme().destructive,
             Kind::Plain | Kind::Danger => theme().secondary,
         })
+        .disabled_style(|s| s.bg(|| theme().muted))
         .child(text(label).text_color(move || match kind {
             _ if dim_text() => theme().muted_foreground,
             Kind::Primary | Kind::Destructive => theme().primary_foreground,
             Kind::Danger => theme().destructive,
             Kind::Plain => theme().foreground,
         }))
-}
-
-/// The keyboard focus ring, drawn outside the control.
-pub(super) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
-    style
-        .ring(px(2.0))
-        .ring_color(|| theme().ring)
-        .ring_offset(px(2.0))
 }
 
 fn appearance_section(
@@ -450,11 +442,10 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .checked(checked)
                         .disabled(disabled)
                         .on_change(move |_: &bool| save(value))
-                        .focus_visible(focus_ring)
                         .rounded(|| px(length(Size::RadiusSm, 8.0)))
                         .px(px(14.0))
                         .py(px(8.0))
-                        .bg(move || {
+                        .pressable(move || {
                             if checked() {
                                 theme().primary
                             } else if disabled() {

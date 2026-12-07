@@ -17,6 +17,7 @@ use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::{Kind, Mode, action, body, focus_ring, heading, length, muted};
+use crate::ui::control::Pressable;
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,11 +222,10 @@ fn preview(
                 .child(
                     button()
                         .disabled(disabled)
-                        .focus_visible(focus_ring)
                         .px(px(14.0))
                         .py(px(8.0))
                         .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                        .bg(move || {
+                        .pressable(move || {
                             if disabled() {
                                 theme().muted
                             } else {
@@ -310,10 +310,9 @@ fn microphone(
                         radio()
                             .checked(checked)
                             .disabled(disabled)
-                            .focus_visible(focus_ring)
                             .px(px(10.0))
                             .py(px(6.0))
-                            .bg(move || {
+                            .pressable(move || {
                                 if checked_fill() {
                                     theme().primary
                                 } else {
@@ -507,10 +506,9 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
                             let state = read();
                             state.choice.is_none() || state.pending
                         })
-                        .focus_visible(focus_ring)
                         .px(px(10.0))
                         .py(px(6.0))
-                        .bg(move || {
+                        .pressable(move || {
                             if read().choice == Some(policy) {
                                 theme().primary
                             } else {
