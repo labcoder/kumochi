@@ -512,6 +512,23 @@ mod tests {
     }
 
     #[test]
+    fn another_button_mid_drag_puts_the_dock_back() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        pointer::drag(BAR, SIDE);
+        pointer::press_other();
+        assert_eq!(pointer::preview(), None);
+        assert_eq!(
+            heard_placements(&heard),
+            [
+                Some(opened(placed, 1)),
+                Some(previewing(placed)),
+                Some(opened(placed, 2))
+            ]
+        );
+    }
+
+    #[test]
     fn only_a_hidden_presentation_ends_the_drag() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);

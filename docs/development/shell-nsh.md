@@ -754,8 +754,9 @@ the target and feeds it. `PeekPointer` also owns the bar's `BarDrag`:
 - `dragged` turns each step into what the dock does. `Previewed` and `Lost` draw it again.
   `Clicked` tells a click. `Dropped` tells `BarReleased` with the saved place it left, and that
   drop holds its preview until its stamp is replayed.
-- Every Place, hidden dock and display change cancels the drag, and so does a presentation whose
-  `Presentation::ends_drag` says it wants no peek. Each dock's tests pin the calls.
+- A Place, a hidden dock, a presentation whose `Presentation::ends_drag` says it wants no peek,
+  and on Windows a display change each cancel the drag. Each dock makes those calls itself.
+  The Mac's dock tests pin them.
 - `DockGeometry::shown` builds the dock at the preview while keeping its saved place.
 
 The input surface, a capture lease on Windows and the pressing panel on the Mac, stays with each

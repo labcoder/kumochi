@@ -261,6 +261,12 @@ pub(super) fn drag(from: [i32; 2], to: [i32; 2]) {
     hear(Contact::Dragged(to));
 }
 
+/// Presses another button, as the panels would hear it, for the dock's tests.
+#[cfg(test)]
+pub(super) fn press_other() {
+    hear(Contact::Other);
+}
+
 /// Lets the bar go at `at`, as the panels would hear it, for the dock's tests.
 #[cfg(test)]
 pub(super) fn let_go(at: [i32; 2]) {
