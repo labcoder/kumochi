@@ -4322,6 +4322,7 @@ dependencies = [
  "arc-swap",
  "async-channel",
  "block2 0.6.2",
+ "cc",
  "cpal",
  "fluent-bundle",
  "keyring",

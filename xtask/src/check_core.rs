@@ -17,10 +17,11 @@ use anyhow::{Context as _, Result, ensure};
 
 /// The crates the core may depend on directly, dev-dependencies included. A change that gives
 /// the core a dependency adds it here, so the new line is reviewed.
-const DEPENDENCIES: [&str; 25] = [
+const DEPENDENCIES: [&str; 26] = [
     "arc-swap",
     "async-channel",
     "block2",
+    "cc",
     "cpal",
     "fluent-bundle",
     "keyring",

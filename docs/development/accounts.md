@@ -13,7 +13,16 @@ as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
-trim. Other platforms refuse the read. A validated paste stays in a zeroizing
+trim. A macOS reader exists but is dormant: `KeyClipboardRead` still refuses there until the
+signed paste checks admit the row. Off the UI thread it opens the general pasteboard only while
+the attempt is live. It compares the change count sampled at the action before asking for the
+items, before asking the one item for its `public.utf8-plain-text` bytes, and after that read
+even when it found none. It copies the bytes only when they fit in 2,048 and decodes them strictly,
+with no NUL, and it never writes the pasteboard. Every AppKit call goes through a small
+Objective-C shim, `shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
+exception inside Objective-C. The release profile is `panic = "abort"`, so objc2's catch, whose
+closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded: AppKit may hold the
+provider's whole data first. Other platforms refuse the read. A validated paste stays in a zeroizing
 buffer until the brain replies with a one-use staging plan; only its trimmed
 byte length describes the key on the pipe.
 The shell-core writer puts chunks in Credential Manager at those authority-owned
