@@ -6,14 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use kumochi_shell_core::input::shortcut::binding::Action;
+use async_channel::Sender;
+use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 
 use super::backstop::Backstop;
 use super::panel::{Location, Placement, Shaped};
-use super::shell::{DockGeometry, TypingAsk, TypingEvent};
+use super::shell::{DockGeometry, NativeEvent, TypingAsk, TypingEvent};
 use super::{Host, Keys, Panels};
 use crate::launch::{Launch, LaunchError};
 
@@ -31,6 +33,16 @@ impl Host for Unsupported {
 }
 
 impl Keys for Unsupported {
+    /// Never reached: `start` refuses first.
+    fn watch(_link: LinkHandle, _route: Sender<NativeEvent>) {}
+
+    /// Never reached: `start` refuses first.
+    fn wire(_route: Sender<NativeEvent>) {}
+
+    /// Never reached: `start` refuses first. No lease becomes current here, so shortcut opens are
+    /// refused.
+    fn route(_to: Route) {}
+
     /// Dropped, as Windows drops a press before its key listener is wired: none is wired here.
     fn press(
         _opening: u64,

@@ -618,6 +618,24 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
+impl crate::platform::Surfaces for super::Windows {
+    fn watch(route: Sender<NativeEvent>) {
+        watch(route);
+    }
+
+    fn answer(request: Request, node: Option<NodeId>) -> Option<Receipt> {
+        run(request, node)
+    }
+
+    fn exclude(
+        slot: kumochi_shell_core::presence::exclusion::machine::Slot,
+        op: crate::platform::capture::Op,
+        held: Option<crate::platform::capture::Held>,
+    ) -> crate::platform::capture::Reply {
+        super::capture::answer(slot, op, held)
+    }
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::time::Instant;
