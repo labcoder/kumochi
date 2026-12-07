@@ -735,7 +735,7 @@ fn a_late_answer_belongs_to_its_turn_not_the_manually_switched_focus() {
             text: "Kumo's answer".to_owned(),
             cut: false,
             done: false,
-            turn: crate::runs::turn::Turn::replied(13),
+            ..crate::runs::Shown::replied(13)
         })
     );
     assert_eq!(runs.target(), Target::Task(ThreadId(9)));

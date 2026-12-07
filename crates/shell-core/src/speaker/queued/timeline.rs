@@ -85,6 +85,8 @@ pub(super) struct Engine {
     quiet_at: Duration,
     anchors: VecDeque<Anchor>,
     last_anchor_at: Option<Duration>,
+    /// The latest segment with a due presentation observation.
+    pub(super) started: Option<SegmentId>,
     #[cfg(all(windows, debug_assertions))]
     #[cfg(any(test, feature = "test-support"))]
     settled_prefix: Option<(u64, u64)>,
@@ -112,6 +114,7 @@ impl Engine {
             quiet_at: Duration::ZERO,
             anchors: VecDeque::with_capacity(ANCHORS),
             last_anchor_at: None,
+            started: None,
             #[cfg(all(windows, debug_assertions))]
             #[cfg(any(test, feature = "test-support"))]
             settled_prefix: None,
@@ -442,6 +445,11 @@ impl Engine {
         self.queue.stop()
     }
 
+    /// The latest segment that is over, if any.
+    pub(super) fn finished(&self) -> Option<SegmentId> {
+        self.queue.completed.checked_sub(1).map(SegmentId)
+    }
+
     pub(super) fn tail(&self) -> Tail {
         if self.unresolved.iter().any(Option::is_some) {
             Tail::Unknown
@@ -534,6 +542,7 @@ impl Engine {
             let Some(anchor) = self.anchors.pop_front() else {
                 break;
             };
+            self.started = self.started.max(Some(anchor.segment));
             self.consume(anchor.through, Evidence::Device, now);
             #[cfg(all(windows, debug_assertions))]
             #[cfg(any(test, feature = "test-support"))]
