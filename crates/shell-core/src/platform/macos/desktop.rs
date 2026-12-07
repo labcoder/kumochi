@@ -37,8 +37,7 @@ pub enum Unreadable {
     Layout(#[from] UnsupportedLayout),
 }
 
-/// The primary display's work area on physical pixels, `[x, y, width, height]`, and the
-/// desktop's one scale, read now. `AppKit` keeps the visible frame on the main thread.
+/// The primary display's [`WorkArea`], read now. `AppKit` keeps its frames on the main thread.
 ///
 /// # Errors
 /// [`Unreadable`] for displays Quartz can't list, no screen, a primary screen `AppKit` hasn't
