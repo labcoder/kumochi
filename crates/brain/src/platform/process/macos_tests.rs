@@ -1,10 +1,9 @@
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
-use super::{Custody, Helper, Job, classify, faults, reaps_itself, settle};
+use super::{Custody, Helper, Job, classify, faults, lock, reaps_itself, settle};
 use crate::test_support::Scratch;
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -36,19 +35,13 @@ struct Refusal(libc::pid_t);
 
 fn refuse(pid: u32) -> Refusal {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits");
-    faults::REFUSED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(pid);
+    lock(&faults::REFUSED).push(pid);
     Refusal(pid)
 }
 
 impl Drop for Refusal {
     fn drop(&mut self) {
-        faults::REFUSED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|&other| other != self.0);
+        lock(&faults::REFUSED).retain(|&other| other != self.0);
     }
 }
 
@@ -369,9 +362,6 @@ fn a_refusal_ends_when_its_test_panics() {
         panic!("a failing assertion while the kill is refused");
     });
     assert!(unwound.is_err());
-    let refused = faults::REFUSED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(&(1 << 30));
+    let refused = lock(&faults::REFUSED).contains(&(1 << 30));
     assert!(!refused, "the unwind cleared the refusal");
 }
