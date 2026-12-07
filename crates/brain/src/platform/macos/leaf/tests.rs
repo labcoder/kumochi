@@ -4,7 +4,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
 use tokio::sync::watch;
 
 use super::{Unconfirmed, Verdict, bind_to_brain, bind_with, end_on_loss};
@@ -12,6 +11,8 @@ use super::{Unconfirmed, Verdict, bind_to_brain, bind_with, end_on_loss};
 const BOUND: Duration = Duration::from_secs(5);
 const KILLED_BRAIN: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_millis(100);
+/// A fixture worker the bond failed to end leaves by itself after this, so nothing leaks.
+const WORKER_LIFETIME: Duration = Duration::from_secs(30);
 
 const BRAIN_ARGS: [&str; 4] = [
     "--exact",
@@ -67,12 +68,9 @@ fn a_failed_arm_starts_nothing_and_is_reported() {
     );
 }
 
-/// The worker writes its pid once armed and never exits on its own, so the end of its output
-/// is its exit.
-struct Brain {
-    child: Child,
-    worker: Option<Pid>,
-}
+/// The worker reports once armed and then only waits out its lifetime, so the end of its output
+/// within that time is the bond ending it.
+struct Brain(Child);
 
 #[expect(
     clippy::disallowed_methods,
@@ -94,25 +92,14 @@ impl Brain {
     fn start() -> (Self, ChildStdout) {
         let mut child = spawn_fixture(BRAIN_ARGS, Stdio::piped(), Stdio::piped());
         let output = child.stdout.take().unwrap();
-        (
-            Self {
-                child,
-                worker: None,
-            },
-            output,
-        )
+        (Self(child), output)
     }
 }
 
 impl Drop for Brain {
     fn drop(&mut self) {
-        drop(self.child.kill());
-        drop(self.child.wait());
-        if let Some(worker) = self.worker
-            && kill_process(worker, Signal::KILL).is_err()
-        {
-            eprintln!("the fixture worker was already gone");
-        }
+        drop(self.0.kill());
+        drop(self.0.wait());
     }
 }
 
@@ -126,18 +113,16 @@ fn native_a_worker_ends_soon_after_its_brain_is_killed() {
         }
         drop(lines.send(None));
     });
-    let pid = loop {
+    loop {
         let line = read
             .recv_timeout(BOUND)
             .expect("the worker reports in")
             .expect("the worker armed before its output ended");
         // libtest's unterminated "test ... " line shares the pipe, so the marker can follow it.
-        if let Some((_, pid)) = line.split_once("armed ") {
-            break pid.trim().parse::<i32>().expect("a pid");
+        if line.ends_with("armed") {
+            break;
         }
-    };
-    brain.worker = Pid::from_raw(pid);
-    assert!(brain.worker.is_some());
+    }
     assert_eq!(
         read.recv_timeout(QUIET),
         Err(RecvTimeoutError::Timeout),
@@ -145,8 +130,8 @@ fn native_a_worker_ends_soon_after_its_brain_is_killed() {
     );
 
     let killed = Instant::now();
-    brain.child.kill().unwrap();
-    brain.child.wait().unwrap();
+    brain.0.kill().unwrap();
+    brain.0.wait().unwrap();
     loop {
         match read.recv_timeout(KILLED_BRAIN.saturating_sub(killed.elapsed())) {
             Ok(Some(_)) => {}
@@ -156,7 +141,6 @@ fn native_a_worker_ends_soon_after_its_brain_is_killed() {
             }
         }
     }
-    brain.worker = None;
     eprintln!("worker ended {:?} after its brain's kill", killed.elapsed());
 }
 
@@ -186,10 +170,7 @@ fn worker_entry() {
         out.write_all(b"refused\n").unwrap();
         return;
     };
-    out.write_all(format!("armed {}\n", std::process::id()).as_bytes())
-        .unwrap();
+    out.write_all(b"armed\n").unwrap();
     out.flush().unwrap();
-    loop {
-        thread::park();
-    }
+    thread::sleep(WORKER_LIFETIME);
 }
