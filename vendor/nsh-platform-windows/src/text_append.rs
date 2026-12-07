@@ -484,6 +484,15 @@ mod tests {
             "identical wraps and UTF-16 offsets"
         );
         assert_eq!(engine.attachments(&actual), engine.attachments(&expected));
+        let glyphs = |layout: &TextLayout| -> Vec<u32> {
+            let l = layout.downcast::<WinLayout>().unwrap();
+            l.runs().flat_map(|r| r.indices.iter().copied()).collect()
+        };
+        assert_eq!(
+            glyphs(&actual),
+            glyphs(&expected),
+            "paint draws every glyph once"
+        );
         let mut native_boxes = Vec::new();
         let mut retained_boxes = Vec::new();
         let end = text.len_utf16();
@@ -554,7 +563,7 @@ mod tests {
                 "reply punctuation keeps the chain"
             );
             let next = compare(&engine, &text, &prepared, width);
-            assert!(Arc::ptr_eq(first_run(&previous), first_run(&next),));
+            assert!(Arc::ptr_eq(first_run(&previous), first_run(&next)));
             previous = next;
         }
         let settled = prepared.append.as_ref().and_then(|a| a.prefix.as_ref());
@@ -571,7 +580,7 @@ mod tests {
         let text = source(&body, style);
         let resized = compare(&engine, &text, &prepared, px(128.0));
         assert!(
-            !Arc::ptr_eq(first_run(&previous), first_run(&resized),),
+            !Arc::ptr_eq(first_run(&previous), first_run(&resized)),
             "resizing must run native layout at the new width"
         );
         let mut replacement = body.clone();
@@ -581,7 +590,7 @@ mod tests {
             engine.prepare_append(Some(prepared), &replaced, &alignments, &options, body.len());
         let replaced_layout = compare(&engine, &replaced, &prepared, width);
         assert!(
-            !Arc::ptr_eq(first_run(&previous), first_run(&replaced_layout),),
+            !Arc::ptr_eq(first_run(&previous), first_run(&replaced_layout)),
             "an equal-length replacement cannot reuse its predecessor's glyphs"
         );
         body = replacement;
