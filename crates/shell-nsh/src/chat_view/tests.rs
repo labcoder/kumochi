@@ -2057,7 +2057,7 @@ fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
 /// full read of their own but draw nothing, so a second read of the answer stands out.
 fn long_answer() -> String {
     use std::fmt::Write;
-    let mut s = String::from("See [the notes][r1] for every step.\n\n");
+    let mut s = String::from("See **[the notes][r1]**\nfor every step.\n\n");
     for n in 1..=700 {
         writeln!(s, "[r{n}]: https://a.example/notes/{n} \"Note {n}\"")
             .expect("a String takes any write");
@@ -2070,6 +2070,7 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
     use crate::platform::counting;
     let text = long_answer();
     let mut m = Mounted::new(0);
+    std::hint::black_box(super::answer::read(&text));
     let made = counting::made();
     std::hint::black_box(super::answer::read(&text));
     let one_read = counting::made() - made;
@@ -2095,13 +2096,10 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
     let made = counting::made();
     m.change(Change::Publish);
     let mounted = counting::made() - made;
-    let words = m.words();
-    assert!(
-        words.contains(&"See the notes for every step."),
-        "{words:?}"
-    );
     assert!(
         mounted < one_read * 3 / 2,
         "mounting took {mounted} allocations; one read takes {one_read}"
     );
+    m.key("ArrowUp");
+    assert_eq!(m.selected_message(), "Kumo: See the notes\nfor every step.");
 }

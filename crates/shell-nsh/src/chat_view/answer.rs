@@ -14,8 +14,8 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ClipboardWrite, InContext, IntoElement, Memo, ParentElement, SharedString, Signal,
-    Styled, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal, spawn,
-    text, view,
+    Styled, computed, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal,
+    spawn, text, view,
 };
 use nsh_core::geometry::Length;
 
@@ -147,6 +147,11 @@ pub(super) fn read(markdown: &str) -> Document {
         .options(options())
         .plugin(LineBreaks)
         .markdown(markdown)
+}
+
+/// A settled row's answer, read again only when its body changes.
+pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
+    computed(move || body.with(|(s, _)| read(s)))
 }
 
 /// The stored answer, as `read` made it, as one text view, with the note under it. Raw HTML shows

@@ -206,7 +206,7 @@ fn message_text(
     let mine = matches!(row, Row::Mine(_));
     let rich = body
         .filter(|_| !mine && writing.is_none())
-        .map(|body| computed(move || body.with(|(s, _)| answer::read(s))));
+        .map(answer::document);
     let focus = signal(0_u64);
     let name = {
         let strings = Rc::clone(strings);
