@@ -455,6 +455,7 @@ mod tests {
             &mut core,
             vec![("id", PayloadValue::Number(f64::from(retry.id)))],
         );
+        core.run_component_tasks();
         assert!(heard.try_recv().is_err(), "a pick waits for the close");
         assert!(matches!(
             closed(&mut core, &heard),

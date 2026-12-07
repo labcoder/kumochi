@@ -190,9 +190,10 @@ from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
   pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
-  in that window's root view, or, if it saw none, the mouse's screen location in the host window's
-  root view. A menu-bar click is not one of its pointer events, so the menu can open where the
-  pointer last crossed the dock rather than under the item (a first-light check). The pick goes
+  in that window's root view, or, if it holds no pointer (none yet, or forgotten when a hovered
+  window began letting clicks through), the mouse's screen location in that same root view. A
+  menu-bar click is not one of its pointer events, so the menu can open where the pointer last
+  crossed the dock rather than under the item (a first-light check). The pick goes
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
   nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
