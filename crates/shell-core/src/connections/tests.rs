@@ -36,6 +36,7 @@ fn unexpected(_: ControlToBrain) -> bool {
 
 fn opened() -> Connections {
     let mut model = Connections::default();
+    model.refuse_key_paste();
     model.set_session(Some(CURRENT));
     model.open(unexpected);
     model
@@ -820,6 +821,30 @@ fn recorded(sent: &mut Vec<ControlToBrain>) -> impl FnOnce(ControlToBrain) -> bo
         sent.push(op);
         true
     }
+}
+
+#[test]
+fn only_the_mac_acceptance_build_offers_paste_by_default() {
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(CURRENT));
+    model.open(unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    let acceptance = cfg!(all(
+        target_os = "macos",
+        feature = "first-light",
+        feature = "key-paste-acceptance"
+    ));
+    let paste: &[ActionKind] = if acceptance {
+        &[ActionKind::PasteKey]
+    } else {
+        &[]
+    };
+    assert_row(&model, now, Provider::ClaudeKey, Status::Empty, paste);
 }
 
 #[test]
