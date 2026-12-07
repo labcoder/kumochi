@@ -655,6 +655,14 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
                  kumochi-shell-nsh/key-paste-acceptance"
             )
         );
+        assert_eq!(
+            build_args(parsed.shell, parsed.features())[7..],
+            [
+                "--features",
+                "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
+                 kumochi-shell-nsh/key-paste-acceptance"
+            ]
+        );
     }
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
     assert_eq!(

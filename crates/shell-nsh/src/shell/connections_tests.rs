@@ -532,6 +532,7 @@ fn only_the_mac_acceptance_build_offers_paste_by_default() {
     model.open(|_| false);
     model.receive(&key_row(KeyView::Missing), now, |_| false);
     let acceptance = cfg!(all(
+        target_os = "macos",
         feature = "first-light",
         feature = "key-paste-acceptance"
     ));

@@ -94,6 +94,9 @@ pub(crate) fn write_key_stage(
     permit: StagePermit,
     key: PastedAnthropicKey,
 ) -> Result<KeyStageId, StageError> {
+    if !super::clipboard::key_paste_admitted() {
+        return Err(StageError::Unsupported);
+    }
     super::macos::key_stage::write(permit, key)
 }
 

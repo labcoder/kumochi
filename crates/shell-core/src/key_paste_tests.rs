@@ -639,26 +639,35 @@ fn a_second_paste_waits_for_the_first_write_to_return() {
 fn a_captured_read_runs_only_for_a_live_attempt_before_its_deadline() {
     let now = Instant::now();
     let read = |state: &mut KeyPaste| state.start_read(SESSION, now).expect("can paste");
+    let never = |_: Instant, _: &dyn Fn() -> bool| -> KeyClipboardResult {
+        panic!("a stale or expired attempt never reads")
+    };
     let mut state = model(KeyView::Missing);
     let pending = read(&mut state);
     let at = pending.attempt();
-    let deadline = at.deadline;
+    let mut seen = None;
     let ran = pending.read_at(
-        deadline
+        at.deadline
             .checked_sub(Duration::from_nanos(1))
             .expect("just before the deadline"),
-        Err(ClipboardRefusal::Changed),
+        |deadline, is_current| {
+            let live = is_current();
+            state.disconnected();
+            seen = Some((deadline, live, is_current()));
+            Err(ClipboardRefusal::Changed)
+        },
     );
+    assert_eq!(seen, Some((at.deadline, true, false)));
     assert_eq!((ran.0, ran.1.err()), (at, Some(ClipboardRefusal::Changed)));
 
     let mut state = model(KeyView::Missing);
     let pending = read(&mut state);
-    let ran = pending.read_at(deadline, Err(ClipboardRefusal::Changed));
+    let ran = pending.read_at(at.deadline, never);
     assert_eq!(ran.1.err(), Some(ClipboardRefusal::Unavailable), "expired");
 
     let mut state = model(KeyView::Missing);
     let pending = read(&mut state);
     state.disconnected();
-    let ran = pending.read_at(now, Err(ClipboardRefusal::Changed));
+    let ran = pending.read_at(now, never);
     assert_eq!(ran.1.err(), Some(ClipboardRefusal::Unavailable), "stale");
 }

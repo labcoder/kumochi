@@ -55,6 +55,10 @@ impl KeyClipboardRead {
 
     #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
+        // A GPUI build that unifies the feature still lacks the admitted Dev first-light build.
+        if !key_paste_admitted() {
+            return Err(ClipboardRefusal::Unsupported);
+        }
         super::macos::clipboard::capture().map(|change_count| Self { change_count })
     }
 

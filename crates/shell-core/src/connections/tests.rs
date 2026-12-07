@@ -888,7 +888,7 @@ fn only_the_current_paste_action_starts_a_read() {
 }
 
 #[test]
-fn a_paste_reads_asks_writes_and_saves_through_the_model() {
+fn a_paste_reads_asks_writes_and_saves_through_the_model_past_stale_and_duplicate_plans() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;
     let mut model = pasting(now, KeyView::Missing);
@@ -906,14 +906,22 @@ fn a_paste_reads_asks_writes_and_saves_through_the_model() {
             }
         )]
     );
-    model.receive(&key_reply(CURRENT - 1, planned(1)), now, unexpected);
+    let plan = |model: &mut Connections, generation| {
+        model.receive(&key_reply(generation, planned(1)), now, unexpected)
+    };
     assert!(
-        model.take_key_write().is_none(),
+        plan(&mut model, CURRENT - 1).is_none(),
         "a replaced session's plan"
     );
-    model.receive(&key_reply(CURRENT, planned(1)), now, unexpected);
-    let job = model.take_key_write().expect("the plan's write");
-    assert!(model.take_key_write().is_none(), "taken once");
+    let job = plan(&mut model, CURRENT).expect("the plan's write");
+    assert!(
+        plan(&mut model, CURRENT).is_none(),
+        "a duplicate while the write is out"
+    );
+    assert!(
+        plan(&mut model, CURRENT - 1).is_none(),
+        "a stale one while the write is out"
+    );
     assert_row(&model, now, provider, Status::Checking, &[]);
 
     sent.clear();
@@ -956,7 +964,7 @@ fn a_paste_reads_asks_writes_and_saves_through_the_model() {
 }
 
 #[test]
-fn a_paste_expires_at_its_deadline_with_any_untaken_write() {
+fn a_paste_expires_at_its_deadline_and_its_late_write_sends_nothing() {
     let now = Instant::now();
     let provider = Provider::ClaudeKey;
     let mut model = pasting(now, KeyView::Missing);
@@ -965,7 +973,9 @@ fn a_paste_expires_at_its_deadline_with_any_untaken_write() {
         .expect("the current Paste");
     let deadline = read.attempt().deadline;
     model.key_clipboard_read(read.attempt(), Ok(pasted()), now, |_| true);
-    model.receive(&key_reply(CURRENT, planned(1)), now, unexpected);
+    let job = model
+        .receive(&key_reply(CURRENT, planned(1)), now, unexpected)
+        .expect("the plan's write");
     assert!(
         !model.expire_key(
             deadline
@@ -975,11 +985,8 @@ fn a_paste_expires_at_its_deadline_with_any_untaken_write() {
     );
     assert_row(&model, now, provider, Status::Checking, &[]);
     assert!(model.expire_key(deadline));
-    assert!(
-        model.take_key_write().is_none(),
-        "an expired plan writes nothing"
-    );
     assert!(!model.expire_key(deadline), "expires once");
+    model.key_written(&job.simulate_write(deadline), deadline, unexpected);
     assert_row(
         &model,
         deadline,
@@ -996,8 +1003,9 @@ fn a_paste_expires_at_its_deadline_with_any_untaken_write() {
         .expect("a new Paste");
     let late = read.attempt().deadline;
     model.key_clipboard_read(read.attempt(), Ok(pasted()), deadline, |_| true);
-    model.receive(&key_reply(CURRENT, planned(2)), deadline, unexpected);
-    let job = model.take_key_write().expect("the plan's write");
+    let job = model
+        .receive(&key_reply(CURRENT, planned(2)), deadline, unexpected)
+        .expect("the plan's write");
     model.key_written(&job.simulate_write(deadline), deadline, |_| true);
     model.receive(
         &key_reply(

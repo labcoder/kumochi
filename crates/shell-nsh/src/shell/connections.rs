@@ -153,11 +153,11 @@ impl Shell {
                 | LinkEvent::GitHub { .. }
                 | LinkEvent::GitHubError { .. }
         ) {
-            mounted.model.receive(event, Instant::now(), |message| {
+            let job = mounted.model.receive(event, Instant::now(), |message| {
                 session.is_some_and(|s| self.link.send_control(s, message))
             });
             mounted.dirty = true;
-            if let Some(job) = mounted.model.take_key_write() {
+            if let Some(job) = job {
                 self.owed.push(Owed::Next(Next::WriteKey(WriteKey(job))));
             }
         }

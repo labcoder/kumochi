@@ -159,8 +159,6 @@ pub struct Connections {
     claude: ClaudeAccounts,
     key: KeyPaste,
     paste: PasteAdmission,
-    /// The brain's plan, admitted for the shell to write off the UI thread.
-    key_write: Option<KeyWriteJob>,
     github: GitHubConnections,
 }
 
@@ -178,7 +176,6 @@ impl Connections {
         self.chatgpt.disconnected();
         self.claude.disconnected();
         self.key.disconnected();
-        self.key_write = None;
         if let Some(generation) = current {
             self.github.connected(generation);
         }
@@ -200,13 +197,14 @@ impl Connections {
         self.github.close_accounts_visit();
     }
 
-    /// Accept ordered link events, ignoring answers from a replaced session.
+    /// Accept ordered link events, ignoring answers from a replaced session. A paste plan's reply
+    /// returns the write it admits, for the shell to run off the UI thread.
     pub fn receive(
         &mut self,
         event: &LinkEvent,
         now: Instant,
         send: impl FnOnce(ControlToBrain) -> bool,
-    ) {
+    ) -> Option<KeyWriteJob> {
         match event {
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
@@ -233,18 +231,26 @@ impl Connections {
                 }
             }
             LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
-                match reply {
-                    ControlToShell::AnthropicKeyRemoved { .. } => self.key.removed(reply),
-                    ControlToShell::AnthropicKeyReconciled { .. } => self.key.reconciled(reply),
+                let job = match reply {
                     ControlToShell::AnthropicKeyStage { .. } => {
-                        self.key_write = self.key.planned(*generation, reply, now);
+                        self.key.planned(*generation, reply, now)
+                    }
+                    ControlToShell::AnthropicKeyRemoved { .. } => {
+                        self.key.removed(reply);
+                        None
+                    }
+                    ControlToShell::AnthropicKeyReconciled { .. } => {
+                        self.key.reconciled(reply);
+                        None
                     }
                     ControlToShell::AnthropicKeyStageDone { .. } => {
                         self.key.done(*generation, reply, now);
+                        None
                     }
-                    _ => return,
-                }
+                    _ => return None,
+                };
                 self.invalidate(Provider::ClaudeKey);
+                return job;
             }
             LinkEvent::GitHub {
                 generation,
@@ -263,6 +269,7 @@ impl Connections {
             }
             _ => {}
         }
+        None
     }
 
     fn list_repositories(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
@@ -373,11 +380,6 @@ impl Connections {
         self.invalidate(Provider::ClaudeKey);
     }
 
-    /// The write the brain's plan admitted, once.
-    pub fn take_key_write(&mut self) -> Option<KeyWriteJob> {
-        self.key_write.take()
-    }
-
     /// The staged write returned; only the current plan's success sends Staged.
     pub fn key_written(
         &mut self,
@@ -390,7 +392,7 @@ impl Connections {
         self.invalidate(Provider::ClaudeKey);
     }
 
-    /// End the paste in flight at its deadline, with any write not yet taken.
+    /// End the paste in flight at its deadline.
     pub fn expire_key(&mut self, now: Instant) -> bool {
         if !self
             .key
@@ -399,7 +401,6 @@ impl Connections {
         {
             return false;
         }
-        self.key_write = None;
         self.invalidate(Provider::ClaudeKey);
         true
     }

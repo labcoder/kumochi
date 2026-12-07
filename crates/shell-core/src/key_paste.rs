@@ -46,22 +46,21 @@ impl ClipboardAttempt {
         self,
         read: Result<KeyClipboardRead, ClipboardRefusal>,
     ) -> (Attempt, KeyClipboardResult) {
-        self.read_at(Instant::now(), read)
+        self.read_at(Instant::now(), |deadline, is_current| {
+            read.and_then(|read| read.read(deadline, is_current))
+        })
     }
 
     fn read_at(
         self,
         now: Instant,
-        read: Result<KeyClipboardRead, ClipboardRefusal>,
+        read: impl FnOnce(Instant, &dyn Fn() -> bool) -> KeyClipboardResult,
     ) -> (Attempt, KeyClipboardResult) {
         let at = self.at;
         if !self.is_current() || now >= at.deadline {
             return (at, Err(ClipboardRefusal::Unavailable));
         }
-        (
-            at,
-            read.and_then(|read| read.read(at.deadline, || self.is_current())),
-        )
+        (at, read(at.deadline, &|| self.is_current()))
     }
 }
 
