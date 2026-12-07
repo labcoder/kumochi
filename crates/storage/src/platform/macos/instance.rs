@@ -9,12 +9,11 @@ use objc2_core_foundation::{
 };
 use objc2_security::{
     SecItemCopyMatching, SecTask, errSecInteractionNotAllowed, errSecItemNotFound,
-    errSecMissingEntitlement, errSecSuccess, kSecAttrAccessControl, kSecAttrAccessGroup,
-    kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-    kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAttrAccount, kSecAttrService,
-    kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitOne,
-    kSecReturnAttributes, kSecReturnData, kSecUseAuthenticationUI, kSecUseDataProtectionKeychain,
-    kSecValueData,
+    errSecMissingEntitlement, errSecSuccess, kSecAttrAccessGroup, kSecAttrAccessible,
+    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+    kSecAttrAccount, kSecAttrService, kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword,
+    kSecMatchLimit, kSecMatchLimitOne, kSecReturnAttributes, kSecReturnData,
+    kSecUseAuthenticationUI, kSecUseDataProtectionKeychain, kSecValueData,
 };
 
 /// The capability's exact length.
@@ -26,9 +25,9 @@ pub type ItemQuery = CFRetained<CFDictionary<CFString, CFType>>;
 /// Which signed process asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The nested brain helper, the only writer.
+    /// The nested brain helper.
     Brain,
-    /// The window app, a reader.
+    /// The window app.
     Shell,
 }
 
@@ -266,12 +265,14 @@ fn admitted_group(
 }
 
 /// The instance item's protection check, for inspection and readback: exactly this device after
-/// first unlock, and no access control.
+/// first unlock.
 pub(super) fn protection(item: &CFType) -> Result<&CFDictionary<CFString, CFType>, ItemError> {
     protected(item, keys().protection)
 }
 
-/// An item's attributes when its accessibility is exactly `class` and it has no access control.
+/// An item's attributes when its accessibility is exactly `class`. Security returns an access
+/// control (`accc`) on plain items too, so its presence isn't refused: an item whose access
+/// control asks for user presence can't hand back data under `UIFail`.
 pub(super) fn protected<'a>(
     item: &'a CFType,
     class: &CFString,
@@ -281,14 +282,10 @@ pub(super) fn protected<'a>(
         .ok_or(ItemError::Ineligible)?;
     // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation values.
     let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
-    let k = keys();
-    let protected = item
-        .get(k.accessible)
-        .is_some_and(|found| *found == *class.as_ref());
-    if !protected || item.contains_key(k.access_control) {
-        return Err(ItemError::Ineligible);
-    }
-    Ok(item)
+    item.get(keys().accessible)
+        .is_some_and(|found| *found == *class.as_ref())
+        .then_some(item)
+        .ok_or(ItemError::Ineligible)
 }
 
 /// Copies a protected item's 32-byte value into `into`, and nothing on any refusal.
@@ -325,7 +322,6 @@ pub(super) struct Keys {
     pub(super) accessible: &'static CFString,
     pub(super) protection: &'static CFString,
     pub(super) when_unlocked: &'static CFString,
-    pub(super) access_control: &'static CFString,
     pub(super) value: &'static CFString,
     pub(super) return_data: &'static CFString,
     pub(super) return_attributes: &'static CFString,
@@ -354,7 +350,6 @@ pub(super) fn keys() -> Keys {
         accessible: constant!(kSecAttrAccessible),
         protection: constant!(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
         when_unlocked: constant!(kSecAttrAccessibleWhenUnlockedThisDeviceOnly),
-        access_control: constant!(kSecAttrAccessControl),
         value: constant!(kSecValueData),
         return_data: constant!(kSecReturnData),
         return_attributes: constant!(kSecReturnAttributes),

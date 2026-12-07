@@ -201,9 +201,10 @@ provisions their identifiers.
   wildcard, and its `keychain-access-groups` must list `P.<instance group>`. Whether the OS
   honours the claims is proved only by a signed run.
 - **One protection check.** An existing item (on a duplicate add) and the readback both pass only
-  with that exact protection class and no access control. Anything else refuses with no update and
-  no delete. The readback must hold exactly 32 bytes, and only the brain compares them, in constant
-  time, with its own.
+  with that exact protection class. Security returns an access control on plain items too, so one
+  isn't refused; an item whose access control asks for user presence can't return data under
+  `UIFail`. Anything else refuses with no update and no delete. The readback must hold exactly 32
+  bytes, and only the brain compares them, in constant time, with its own.
 - **Storage reads, the brain writes.** Storage makes the one `SecItemCopyMatching` call. The
   shell's `platform/macos/instance.rs` reads through it only after the brain's READY byte and
   after K-7: `limit_core_dumps` (`platform/macos/core_dumps.rs`) sets `RLIMIT_CORE` to 0/0 for

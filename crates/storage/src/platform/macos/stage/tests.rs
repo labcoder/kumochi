@@ -96,8 +96,12 @@ fn every_query_pins_the_exact_chunk_in_the_instance_group_without_ui() {
 
 #[test]
 fn only_a_pasted_anthropic_generations_canonical_names_are_admitted() {
-    for index in [0, 1, 255] {
-        assert!(staged(&name(index)).is_ok(), "{index}");
+    for index in [0, 1] {
+        assert_eq!(
+            staged(&name(index)).map(|account| account.to_string()),
+            Ok(name(index)),
+            "{index}"
+        );
     }
     let refused = [
         String::new(),
@@ -107,7 +111,8 @@ fn only_a_pasted_anthropic_generations_canonical_names_are_admitted() {
         generation_target(CREDENTIAL_SERVICE, "anthropic", &HEX.to_uppercase(), 0),
         generation_target(CREDENTIAL_SERVICE, "anthropic", &HEX[1..], 0),
         generation_target(CREDENTIAL_SERVICE, "anthropic", &format!("{HEX}0"), 0),
-        generation_target(CREDENTIAL_SERVICE, "anthropic", HEX, 256),
+        generation_target(CREDENTIAL_SERVICE, "anthropic", &HEX.replace('f', "g"), 0),
+        generation_target(CREDENTIAL_SERVICE, "anthropic", HEX, 2),
         format!("{}/x", name(0)),
         format!("{CREDENTIAL_SERVICE}/gen/anthropic/{HEX}/01"),
         format!("{CREDENTIAL_SERVICE}/gen/anthropic/{HEX}/+1"),
@@ -124,8 +129,15 @@ fn only_a_pasted_anthropic_generations_canonical_names_are_admitted() {
 
 #[test]
 fn a_chunk_holds_1_to_2000_bytes() {
-    assert!(chunk(&name(0), &[1; CREDENTIAL_CHUNK_SIZE]).is_ok());
-    assert!(chunk(&name(0), &[1]).is_ok());
+    for value in [vec![7], vec![9; CREDENTIAL_CHUNK_SIZE]] {
+        let (account, view) = chunk(&name(1), &value).expect("a chunk");
+        assert_eq!(
+            (account.to_string(), view.to_vec()),
+            (name(1), value.clone()),
+            "{} bytes",
+            value.len()
+        );
+    }
     for size in [0, CREDENTIAL_CHUNK_SIZE + 1] {
         assert_eq!(
             chunk(&name(0), &vec![1; size]).err(),
@@ -164,14 +176,26 @@ fn only_a_protected_chunk_that_fits_is_read_back_exactly() {
         accessible,
         constant!(kSecAttrAccessibleWhenUnlockedThisDeviceOnly).as_ref(),
     );
+    // Security returns an access control on plain items too; its value isn't inspected.
+    let control = CFString::from_static_str("<SecAccessControlRef: ak>");
+    let accc = (constant!(kSecAttrAccessControl), control.as_ref());
     let bytes: Vec<u8> = (1..=12).collect();
     let value = CFData::from_bytes(&bytes);
     let mut into = [0_u8; CREDENTIAL_CHUNK_SIZE];
-    let item = attributes(&[unlocked, (data, value.as_ref())]);
+    let item = attributes(&[unlocked, accc, (data, value.as_ref())]);
     assert_eq!(readback(item.as_ref(), &mut into), Ok(12));
     assert_eq!((&into[..12], into[12]), (bytes.as_slice(), 0));
+    let full: Vec<u8> = (0..=u8::MAX).cycle().take(CREDENTIAL_CHUNK_SIZE).collect();
+    let full_value = CFData::from_bytes(&full);
+    let mut into = [0_u8; CREDENTIAL_CHUNK_SIZE];
+    let fits = attributes(&[unlocked, accc, (data, full_value.as_ref())]);
+    assert_eq!(
+        readback(fits.as_ref(), &mut into),
+        Ok(CREDENTIAL_CHUNK_SIZE)
+    );
+    assert_eq!(into.to_vec(), full);
 
-    let acl = CFString::from_static_str("acl");
+    let text = CFString::from_static_str("value");
     let empty = CFData::from_bytes(&[]);
     let long = CFData::from_bytes(&[1; CREDENTIAL_CHUNK_SIZE + 1]);
     let refused = [
@@ -185,15 +209,11 @@ fn only_a_protected_chunk_that_fits_is_read_back_exactly() {
                 (data, value.as_ref()),
             ]),
         ),
-        (
-            "access control",
-            attributes(&[
-                unlocked,
-                (constant!(kSecAttrAccessControl), acl.as_ref()),
-                (data, value.as_ref()),
-            ]),
-        ),
         ("no value", attributes(&[unlocked])),
+        (
+            "mistyped value",
+            attributes(&[unlocked, (data, text.as_ref())]),
+        ),
         ("empty", attributes(&[unlocked, (data, empty.as_ref())])),
         ("2001 bytes", attributes(&[unlocked, (data, long.as_ref())])),
     ];
@@ -210,6 +230,13 @@ fn only_a_protected_chunk_that_fits_is_read_back_exactly() {
             "{case}: nothing copied"
         );
     }
+    let mut into = [0xEE_u8; CREDENTIAL_CHUNK_SIZE];
+    assert_eq!(
+        readback(text.as_ref(), &mut into),
+        Err(ItemError::Ineligible),
+        "not a dictionary"
+    );
+    assert_eq!(into, [0xEE; CREDENTIAL_CHUNK_SIZE], "nothing copied");
     let mut short = [0xEE_u8; 11];
     assert_eq!(
         readback(item.as_ref(), &mut short),

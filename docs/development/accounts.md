@@ -24,7 +24,7 @@ both signed roles share. `write_key_stage` still refuses there. Storage's `platf
 holds the one exact selector both sides use. It is a generic password in `P.<instance group>`,
 under the credential service, with the chunk's generation name as its account. The item uses the
 data protection keychain, is not synchronizable, has UI set to Fail, and is
-`WhenUnlockedThisDeviceOnly` with no access control. Only canonical Anthropic paste generation
+`WhenUnlockedThisDeviceOnly`. Only canonical Anthropic paste generation
 names and chunks of 1 to 2,000 bytes pass, and both are checked before any item call. Each role
 admits itself from its own entitlements first, as the instance item does.
 `StageWriter` (the shell) only adds, and a duplicate is refused, never updated. `StageReader` (the

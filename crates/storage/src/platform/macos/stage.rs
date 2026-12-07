@@ -9,6 +9,7 @@ use std::ptr;
 use kumochi_protocol::constants::{
     CREDENTIAL_CHUNK_SIZE, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE,
 };
+use kumochi_protocol::message::ANTHROPIC_KEY_BYTES;
 use objc2_core_foundation::{
     CFAllocator, CFAllocatorContext, CFData, CFIndex, CFOptionFlags, CFRetained, CFString, CFType,
 };
@@ -18,6 +19,9 @@ use zeroize::Zeroizing;
 use super::instance::{
     ItemError, ItemQuery, Op, Role, copy, entitled_group, keys, protected, selector, status,
 };
+
+/// The most chunks a pasted key spans.
+const CHUNKS: usize = ANTHROPIC_KEY_BYTES.end().div_ceil(CREDENTIAL_CHUNK_SIZE);
 
 /// The shell's side: adds a chunk once. A duplicate is refused, never updated.
 pub struct StageWriter(Stage);
@@ -142,12 +146,12 @@ fn chunk(
 /// A no-copy `CFData` over Kumochi's own zeroizing copy of `bytes`, wiped and freed when
 /// `CoreFoundation` releases the view. Security's own copies are beyond reach.
 fn wiped_view(bytes: &[u8]) -> Result<CFRetained<CFData>, ItemError> {
+    let len = CFIndex::try_from(bytes.len()).map_err(|_| ItemError::Ineligible)?;
     let info = Box::into_raw(Box::new(Zeroizing::new(bytes.to_vec())));
     // SAFETY: `info` is this function's live, unaliased Box; the pointer is taken after the move,
     // so the view's bytes come from the allocation the allocator will own.
     let backing = unsafe { &*info };
     let start = backing.as_ptr();
-    let len = CFIndex::try_from(backing.len()).map_err(|_| ItemError::Ineligible)?;
     let mut context = CFAllocatorContext {
         version: 0,
         info: info.cast(),
@@ -211,8 +215,8 @@ fn staged(account: &str) -> Result<CFRetained<CFString>, ItemError> {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     let canonical = index
-        .parse::<u8>()
-        .is_ok_and(|parsed| parsed.to_string() == index);
+        .parse::<usize>()
+        .is_ok_and(|parsed| parsed < CHUNKS && parsed.to_string() == index);
     if !hex || !canonical {
         return Err(ItemError::Ineligible);
     }
@@ -225,6 +229,7 @@ fn readback(item: &CFType, into: &mut [u8]) -> Result<usize, ItemError> {
         .get(keys().value)
         .and_then(|value| value.downcast::<CFData>().ok())
         .ok_or(ItemError::Ineligible)?;
+    // shortcut: Security's returned CFData can't be wiped; Kumochi wipes only its own copy.
     // SAFETY: this immutable CFData is retained for as long as the slice is read.
     let bytes = unsafe { value.as_bytes_unchecked() };
     let len = bytes.len();
