@@ -202,8 +202,8 @@ impl<H: Hal> Stream for Source<'_, H> {
 
     /// Stops a started registration and destroys it, each at most once; a failed stop still
     /// destroys. Either failing, or a cycle that never lets go of the ring, is `Unconfirmed` for
-    /// good. Cycles still published are wiped, not delivered: after release the shared cutoff
-    /// keeps none, as on Windows.
+    /// good. Cycles still published are wiped, not delivered, so collection closes the ring and
+    /// drains it before stopping.
     fn stop(&mut self) -> Result<(), MicError> {
         let (proc, started) = match self.registration {
             Registration::Created(proc) => (proc, false),
