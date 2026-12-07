@@ -16,9 +16,12 @@
 // UIA's constants (`UIA_NamePropertyId`, ...) are matched as patterns.
 #![allow(non_upper_case_globals)]
 
-use std::{mem::ManuallyDrop, rc::Rc};
+use std::{mem::ManuallyDrop, rc::Rc, sync::Arc};
 
-use nsh_core::{AccessibilityCurrent, Checked, Command, NodeId, Points, ROOT_ID, ViewKind};
+use nsh_core::{
+    AccessibilityCurrent, AttributedText, Checked, Command, NodeId, Points, ROOT_ID, TextLink,
+    ViewKind,
+};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, VARIANT_FALSE, VARIANT_TRUE, WPARAM},
@@ -208,6 +211,42 @@ fn scale_in(surface: &Surface, window: NodeId, hwnd: HWND) -> f32 {
 
 fn runtime_id(id: NodeId) -> [i32; 2] {
     [UiaAppendRuntimeId as i32, id as i32]
+}
+
+/// Node `id`'s runtime id, as the array UIA takes over.
+fn runtime_array(id: NodeId) -> Result<*mut SAFEARRAY> {
+    let id = runtime_id(id);
+    // SAFETY: a new array of two VT_I4 elements, filled in place and
+    // handed over to the caller.
+    unsafe {
+        let array = SafeArrayCreateVector(VT_I4, 0, id.len() as u32);
+        if array.is_null() {
+            return Err(Error::from_hresult(
+                windows::Win32::Foundation::E_OUTOFMEMORY,
+            ));
+        }
+        for (i, v) in id.iter().enumerate() {
+            let index = i as i32;
+            SafeArrayPutElement(array, &index, (v as *const i32).cast())?;
+        }
+        Ok(array)
+    }
+}
+
+/// `area` (root points of the window showing `t`'s view) in screen pixels.
+fn on_screen(t: &Target, (x, y, w, h): Area) -> UiaRect {
+    let id = window_of(&t.surface, &t.view);
+    let Some((_, hwnd)) = window(&t.surface, id) else {
+        return UiaRect::default();
+    };
+    let scale = scale_in(&t.surface, id, hwnd) as f64;
+    let (ox, oy) = client_origin(hwnd);
+    UiaRect {
+        left: ox + x as f64 * scale,
+        top: oy + y as f64 * scale,
+        width: w as f64 * scale,
+        height: h as f64 * scale,
+    }
 }
 
 // --- Geometry --------------------------------------------------------------
@@ -490,6 +529,18 @@ pub(super) fn notify(surface: &Rc<Surface>, view: Option<&NshView>, text: &str, 
     };
 }
 
+/// The keyboard focus moved to link `node` of text view `view`.
+pub(super) fn link_focus_changed(surface: &Rc<Surface>, view: &NshView, node: NodeId) {
+    let p: IRawElementProviderSimple = Link {
+        key: surface.key(),
+        view: view.id(),
+        node,
+    }
+    .into();
+    // SAFETY: plain call.
+    let _ = unsafe { UiaRaiseAutomationEvent(&p, UIA_AutomationFocusChangedEventId) };
+}
+
 /// The focus moved to `view`.
 pub(super) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
     let p = simple(surface.key(), Some(view));
@@ -629,6 +680,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
         let (px, py) = (p.x as f32 / scale, p.y as f32 / scale);
         let found =
             hit(&root, &Mat4::new(), px, py).and_then(|v| super::exposed(&v).ok().flatten());
+        if let Some(view) = &found
+            && let Some(node) = link_at(view, px, py)
+        {
+            return Ok(Link::of(self.key, view, node));
+        }
         Ok(match found {
             Some(v) => element(self.key, &v),
             None => self.this(),
@@ -638,6 +694,11 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
         let (surface, _, _) = self.window()?;
         // Each window keeps its own keyboard focus; a field's is shared.
+        if let Some((view, link)) = crate::keyboard::focused_link(&surface, self.window)
+            && super::link_elements(&view).contains(&link)
+        {
+            return Ok(Link::of(self.key, &view, link.node));
+        }
         let focused =
             crate::keyboard::focused_in(&surface, self.window).or_else(|| super::focused(&surface));
         match focused.filter(|v| window_of(&surface, v) == self.window) {
@@ -829,9 +890,14 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                 control.focusable() || view.state().events.contains(nsh_core::EventKind::Press),
             ),
             UIA_HasKeyboardFocusPropertyId => {
-                let focused = crate::keyboard::focused_in(&t.surface, window_of(&t.surface, view))
+                let window = window_of(&t.surface, view);
+                let focused = crate::keyboard::focused_in(&t.surface, window)
                     .or_else(|| crate::text_input::focused(&t.surface));
-                Var::bool(focused.is_some_and(|f| f == *view))
+                // A link of the text has it, not the text.
+                Var::bool(
+                    focused.is_some_and(|f| f == *view)
+                        && crate::keyboard::focused_link(&t.surface, window).is_none(),
+                )
             }
             UIA_IsOffscreenPropertyId => {
                 Var::bool(!placement(view).is_some_and(|(_, shown)| shown))
@@ -903,67 +969,35 @@ impl IRawElementProviderFragment_Impl for Element_Impl {
                     .into(),
                 });
             }
-            NavigateDirection_FirstChild => super::element_children(view, false).first().cloned(),
-            NavigateDirection_LastChild => super::element_children(view, false).last().cloned(),
+            NavigateDirection_FirstChild => kids(view, false).into_iter().next(),
+            NavigateDirection_LastChild => kids(view, false).pop(),
             NavigateDirection_NextSibling | NavigateDirection_PreviousSibling => {
                 let siblings = match super::parent_element(view) {
-                    Some(p) => super::element_children(&p, false),
+                    Some(p) => kids(&p, false),
                     None => match window(&t.surface, window_of(&t.surface, view)) {
-                        Some((root, _)) => super::element_children(&root, true),
+                        Some((root, _)) => kids(&root, true),
                         None => Vec::new(),
                     },
                 };
-                siblings.iter().position(|v| v == view).and_then(|i| {
-                    if direction == NavigateDirection_NextSibling {
-                        siblings.get(i + 1).cloned()
-                    } else {
-                        i.checked_sub(1).and_then(|i| siblings.get(i).cloned())
-                    }
-                })
+                sibling(&siblings, &Kid::View(view.clone()), direction)
             }
             _ => None,
         };
         match found {
-            Some(v) => Ok(element(self.key, &v)),
+            Some(k) => Ok(kid(self.key, view, k)),
             None => none(),
         }
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
-        let id = runtime_id(self.id);
-        // SAFETY: a new array of two VT_I4 elements, filled in place and
-        // handed over to the caller.
-        unsafe {
-            let array = SafeArrayCreateVector(VT_I4, 0, id.len() as u32);
-            if array.is_null() {
-                return Err(Error::from_hresult(
-                    windows::Win32::Foundation::E_OUTOFMEMORY,
-                ));
-            }
-            for (i, v) in id.iter().enumerate() {
-                let index = i as i32;
-                SafeArrayPutElement(array, &index, (v as *const i32).cast())?;
-            }
-            Ok(array)
-        }
+        runtime_array(self.id)
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
         let t = self.target()?;
-        let Some(((x, y, w, h), _)) = placement(&t.view) else {
-            return Ok(UiaRect::default());
-        };
-        let id = window_of(&t.surface, &t.view);
-        let Some((_, hwnd)) = window(&t.surface, id) else {
-            return Ok(UiaRect::default());
-        };
-        let scale = scale_in(&t.surface, id, hwnd) as f64;
-        let (ox, oy) = client_origin(hwnd);
-        Ok(UiaRect {
-            left: ox + x as f64 * scale,
-            top: oy + y as f64 * scale,
-            width: w as f64 * scale,
-            height: h as f64 * scale,
+        Ok(match placement(&t.view) {
+            Some((area, _)) => on_screen(&t, area),
+            None => UiaRect::default(),
         })
     }
 
@@ -1289,6 +1323,227 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
         Control::Pane | Control::Dialog | Control::AlertDialog | Control::TabPanel => {
             UIA_PaneControlTypeId
         }
+    }
+}
+
+// --- Links -----------------------------------------------------------------
+
+/// A child of an element: a link of its text ([`super::link_elements`]),
+/// which come first, or an element inside it.
+#[derive(Debug, Clone, PartialEq)]
+enum Kid {
+    Link(NodeId),
+    View(NshView),
+}
+
+/// The children of the element `view` is (`root`: the window's root).
+fn kids(view: &NshView, root: bool) -> Vec<Kid> {
+    let links = if root {
+        Vec::new()
+    } else {
+        super::link_elements(view)
+    };
+    links
+        .into_iter()
+        .map(|link| Kid::Link(link.node))
+        .chain(
+            super::element_children(view, root)
+                .into_iter()
+                .map(Kid::View),
+        )
+        .collect()
+}
+
+/// The child before or after `me` in `siblings`.
+fn sibling(siblings: &[Kid], me: &Kid, direction: NavigateDirection) -> Option<Kid> {
+    let i = siblings.iter().position(|k| k == me)?;
+    if direction == NavigateDirection_NextSibling {
+        siblings.get(i + 1).cloned()
+    } else {
+        i.checked_sub(1).and_then(|i| siblings.get(i).cloned())
+    }
+}
+
+/// The provider of `k`, a child of the element `parent` is (a link is one
+/// of `parent`'s text).
+fn kid(key: u64, parent: &NshView, k: Kid) -> IRawElementProviderFragment {
+    match k {
+        Kid::Link(node) => Link::of(key, parent, node),
+        Kid::View(view) => element(key, &view),
+    }
+}
+
+/// The link of the text view `view` exposed at `(x, y)` (root points).
+fn link_at(view: &NshView, x: f32, y: f32) -> Option<NodeId> {
+    let (lx, ly) = view.to_root()?.unproject(x, y)?;
+    let link = {
+        let s = view.try_state()?;
+        let at = crate::text::char_at(&s, lx, ly)?;
+        *s.text.as_ref()?.text.link_at(at)?
+    };
+    super::link_elements(view)
+        .contains(&link)
+        .then_some(link.node)
+}
+
+/// One link of a text view's text, a hyperlink element under the text's.
+#[implement(
+    IRawElementProviderSimple,
+    IRawElementProviderFragment,
+    IInvokeProvider
+)]
+struct Link {
+    key: u64,
+    /// The text view.
+    view: NodeId,
+    /// The span's node.
+    node: NodeId,
+}
+
+impl Link {
+    fn of(key: u64, view: &NshView, node: NodeId) -> IRawElementProviderFragment {
+        Link {
+            key,
+            view: view.id(),
+            node,
+        }
+        .into()
+    }
+}
+
+impl Link_Impl {
+    /// The text view, its text and the link, while the view is exposed and
+    /// the link is one of its elements.
+    fn target(&self) -> Result<(Target, Arc<AttributedText>, TextLink)> {
+        let t = target(self.key, self.view)?;
+        let link = super::link_elements(&t.view)
+            .into_iter()
+            .find(|link| link.node == self.node)
+            .ok_or_else(not_available)?;
+        let text = t
+            .view
+            .try_state()
+            .and_then(|s| s.text.as_ref().map(|drawn| drawn.text.clone()))
+            .ok_or_else(not_available)?;
+        Ok((t, text, link))
+    }
+
+    fn this(&self) -> IRawElementProviderSimple {
+        Link {
+            key: self.key,
+            view: self.view,
+            node: self.node,
+        }
+        .into()
+    }
+}
+
+impl IRawElementProviderSimple_Impl for Link_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        self.target()?;
+        if pattern == UIA_InvokePatternId {
+            Ok(self.to_object().to_interface())
+        } else {
+            none()
+        }
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        let (t, text, link) = self.target()?;
+        let window = window_of(&t.surface, &t.view);
+        let var = match property {
+            UIA_ControlTypePropertyId => Var::i32(UIA_HyperlinkControlTypeId.0),
+            UIA_NamePropertyId => Var::opt_str(super::link_name(&text, &link).as_deref()),
+            UIA_IsEnabledPropertyId => Var::bool(true),
+            UIA_IsKeyboardFocusablePropertyId => Var::bool(link.focus_stop),
+            UIA_HasKeyboardFocusPropertyId => Var::bool(
+                crate::keyboard::focused_link(&t.surface, window)
+                    .is_some_and(|(view, l)| view == t.view && l.node == self.node),
+            ),
+            UIA_IsOffscreenPropertyId => {
+                Var::bool(!placement(&t.view).is_some_and(|(_, shown)| shown))
+            }
+            UIA_FrameworkIdPropertyId | UIA_ProviderDescriptionPropertyId => Var::str("nsh"),
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => Var::bool(true),
+            _ => Var::empty(),
+        };
+        Ok(var.into_raw())
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        none()
+    }
+}
+
+impl IRawElementProviderFragment_Impl for Link_Impl {
+    fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
+        let (t, _, _) = self.target()?;
+        let found = match direction {
+            NavigateDirection_Parent => return Ok(element(self.key, &t.view)),
+            NavigateDirection_NextSibling | NavigateDirection_PreviousSibling => {
+                sibling(&kids(&t.view, false), &Kid::Link(self.node), direction)
+            }
+            _ => None,
+        };
+        match found {
+            Some(k) => Ok(kid(self.key, &t.view, k)),
+            None => none(),
+        }
+    }
+
+    fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
+        runtime_array(self.node)
+    }
+
+    fn BoundingRectangle(&self) -> Result<UiaRect> {
+        let (t, _, link) = self.target()?;
+        let area = {
+            let s = t.view.state();
+            crate::text::range_bounds(&s, link.start, link.end)
+        };
+        let area = area.and_then(|a| {
+            t.view
+                .to_root()?
+                .bounds(a.origin.x.0, a.origin.y.0, a.size.width.0, a.size.height.0)
+        });
+        Ok(area.map_or_else(UiaRect::default, |area| on_screen(&t, area)))
+    }
+
+    fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> {
+        Ok(std::ptr::null_mut())
+    }
+
+    fn SetFocus(&self) -> Result<()> {
+        let (t, _, _) = self.target()?;
+        crate::keyboard::focus_link(&t.surface, &t.view, self.node);
+        Ok(())
+    }
+
+    fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
+        let (t, _, _) = self.target()?;
+        Ok(Root {
+            key: self.key,
+            window: window_of(&t.surface, &t.view),
+        }
+        .into())
+    }
+}
+
+impl IInvokeProvider_Impl for Link_Impl {
+    fn Invoke(&self) -> Result<()> {
+        let (t, _, _) = self.target()?;
+        t.surface.event(
+            self.node,
+            nsh_core::EventKind::Press,
+            nsh_core::EventPayload::None,
+        );
+        // SAFETY: plain call.
+        let _ = unsafe { UiaRaiseAutomationEvent(&self.this(), UIA_Invoke_InvokedEventId) };
+        Ok(())
     }
 }
 

@@ -989,9 +989,14 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
-the Windows backend announces a changed text, not a new one. Links inside text are spans, which
-this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
-follow-up); pictures and Copy code are their own elements.
+the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
+elements. A link inside the text is a span. The vendored Windows backend makes each span that takes
+presses a stop for Tab, after its text and in text order. The span gets the focus (its `focus:`
+state, `Focus` and `Blur`), Return presses it through the same opener and scheme check as a click,
+and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
+element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
+into a primary chip, because a part's typed style has no focus state. When a modal closes, it
+gives the focus back to a view but not to a link.
 
 ### The message box
 

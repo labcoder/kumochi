@@ -53,7 +53,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use nsh_core::{
     Accessibility, AccessibilityRole as Role, AttributedText, Checked, EventKind, EventMask,
-    LiveRegion, MountBatch, MountItem, NodeId, ViewKind, ViewStyle,
+    LiveRegion, MountBatch, MountItem, NodeId, TextLink, ViewKind, ViewStyle,
 };
 use rustc_hash::FxHashMap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -439,6 +439,46 @@ pub(crate) fn exposed(view: &NshView) -> Result<Option<NshView>, ()> {
     Ok(found)
 }
 
+/// The links of the text view `view` that are elements of their own
+/// (hyperlinks, children of the text's element before the views inside
+/// it), in text order: the spans that take presses, while the view is an
+/// element itself (a text folded into a button reads as the button).
+pub(crate) fn link_elements(view: &NshView) -> Vec<TextLink> {
+    if !matches!(exposed(view), Ok(Some(e)) if e == *view) {
+        return Vec::new();
+    }
+    let Some(s) = view.try_state() else {
+        return Vec::new();
+    };
+    let Some(drawn) = &s.text else {
+        return Vec::new();
+    };
+    let mut links: Vec<TextLink> = drawn
+        .text
+        .links
+        .iter()
+        .filter(|link| link.events.contains(EventKind::Press) && link.start < link.end)
+        .copied()
+        .collect();
+    links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
+    links
+}
+
+/// The name of link `link` of `text`: its characters, else where it goes.
+pub(crate) fn link_name(text: &AttributedText, link: &TextLink) -> Option<String> {
+    let (start, end) = (link.start as usize, link.end as usize);
+    let name: String = char::decode_utf16(text.text.encode_utf16().skip(start).take(end - start))
+        .filter_map(Result::ok)
+        .filter(|&c| c != nsh_core::ATTACHMENT_CHAR)
+        .collect();
+    let name = name.trim();
+    if !name.is_empty() {
+        return Some(name.to_owned());
+    }
+    let index = text.links.iter().position(|l| l == link)?;
+    text.link_href(index).map(str::to_owned)
+}
+
 /// The parent element of the exposed element `view`, `None` for the root.
 pub(crate) fn parent_element(view: &NshView) -> Option<NshView> {
     let mut at = view.parent_view();
@@ -672,27 +712,31 @@ pub(crate) fn batch_applied(surface: &Rc<Surface>) {
 /// Compares what `view` exposes with what it exposed last and raises the
 /// changes; true when the tree's structure changed.
 fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
-    let (spec, old, text_changed, text) = {
+    let (spec, old, text_changed, text, links_changed) = {
         let mut s = view.state_mut();
         let s = &mut *s;
         let spec = spec_of(s);
         let mut text_changed = false;
+        let mut links_changed = false;
         let mut text = None;
         if let Some(drawn) = &s.text {
             let old = s.access.text.replace(drawn.text.clone());
             if let Some(old) = old
                 && !Arc::ptr_eq(&old, &drawn.text)
-                && old.visible_text() != drawn.text.visible_text()
             {
-                text_changed = true;
-                text = Some(drawn.text.visible_text().into_owned());
+                // Its links are elements: one that came or went changes the tree.
+                links_changed = old.links != drawn.text.links;
+                if old.visible_text() != drawn.text.visible_text() {
+                    text_changed = true;
+                    text = Some(drawn.text.visible_text().into_owned());
+                }
             }
         }
         if s.access.spec.as_deref() == Some(&spec) && !text_changed {
-            return false;
+            return links_changed;
         }
         let old = s.access.spec.replace(Box::new(spec.clone()));
-        (spec, old, text_changed, text)
+        (spec, old, text_changed, text, links_changed)
     };
     let Some(old) = old else {
         return false;
@@ -700,7 +744,7 @@ fn update(surface: &Rc<Surface>, view: &NshView) -> bool {
     let Ok(element) = exposed(view) else {
         return old.part != spec.part;
     };
-    let structure = old.part != spec.part;
+    let structure = old.part != spec.part || links_changed;
     match element {
         Some(e) if e == *view => uia::changed(surface, view, &exposed_of(&old), &exposed_of(&spec)),
         // Folded into an element: its name follows this one's text.
@@ -835,6 +879,15 @@ pub(crate) fn focus_changed(surface: &Rc<Surface>, view: &NshView) {
         && let Ok(Some(element)) = exposed(view)
     {
         uia::focus_changed(surface, &element);
+    }
+}
+
+/// The keyboard focus moved to link `node` of text view `view`
+/// ([`crate::keyboard::focus_link`]): tells assistive technologies.
+pub(crate) fn link_focus_changed(surface: &Rc<Surface>, view: &NshView, node: NodeId) {
+    FOCUS.with_borrow_mut(|f| f.remove(&surface.key()));
+    if clients_listening() && link_elements(view).iter().any(|link| link.node == node) {
+        uia::link_focus_changed(surface, view, node);
     }
 }
 
@@ -1174,6 +1227,63 @@ mod tests {
         // A detached view is not available.
         let lone = text(30, "lone");
         assert_eq!(exposed(&lone), Err(()));
+    }
+
+    /// A text's links that take presses are hyperlinks of its own, in text
+    /// order, named by their words or else where they go; a text a button
+    /// folds reads as the button and has none.
+    #[test]
+    fn a_texts_pressable_links_are_its_hyperlinks_in_text_order() {
+        let (_root, all) = tree();
+        let linked = |id: NodeId, links: &[(u32, u32, NodeId, bool)]| {
+            let mut t = AttributedText {
+                text: "Go here or there\u{FFFC}".into(),
+                ..Default::default()
+            };
+            for &(start, end, node, press) in links {
+                let mut events = EventMask::default();
+                events.set(EventKind::Press, press);
+                t.links.push(TextLink {
+                    start,
+                    end,
+                    node,
+                    events,
+                    focus_stop: press,
+                });
+            }
+            t.link_hrefs
+                .push(nsh_core::LinkHref::new(3, "https://example.com/icon"));
+            let t = Arc::new(t);
+            crate::text::set(
+                &find(&all, id),
+                &t,
+                &nsh_core::TextLayout(Arc::new(())),
+                Default::default(),
+            );
+            t
+        };
+        let links = [
+            (11, 16, 41, true),
+            (3, 7, 40, true),
+            (0, 2, 42, false),
+            (16, 17, 43, true),
+        ];
+        let t = linked(4, &links);
+        let found = link_elements(&find(&all, 4));
+        assert_eq!(
+            found.iter().map(|l| l.node).collect::<Vec<_>>(),
+            [40, 41, 43]
+        );
+        assert_eq!(
+            found.iter().map(|l| link_name(&t, l)).collect::<Vec<_>>(),
+            [
+                Some("here".to_owned()),
+                Some("there".to_owned()),
+                Some("https://example.com/icon".to_owned())
+            ]
+        );
+        linked(10, &links);
+        assert_eq!(link_elements(&find(&all, 10)), []);
     }
 
     /// `visibility: hidden` takes the view and its subtree out of the tree,
