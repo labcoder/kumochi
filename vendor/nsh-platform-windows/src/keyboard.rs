@@ -160,21 +160,32 @@ pub(crate) fn seen(view: &NshView) -> bool {
 /// field, that the batch hid (`display: none` around it lays it out at no
 /// size, or `visibility: hidden`), and its blur is reported, as on macOS
 /// (`release_hidden_focus`). Neither hides a window, so the keys would
-/// still act on what the user cannot see.
+/// still act on what the user cannot see. A focused link the batch removed
+/// or made no stop leaves too, so its `FOCUSED` state and blur don't wait
+/// for the next read of the focus (which may be a UI Automation query).
 pub(crate) fn release_hidden_focus(surface: &Surface) {
     if let Some(field) = crate::text_input::focused(surface)
         && !seen(&field)
     {
         crate::text_input::blur(&field);
     }
-    let hidden: Vec<NodeId> = surface
-        .keyboard
-        .focus
-        .borrow()
-        .iter()
-        .filter(|(_, view)| view.attached() && !seen(view))
-        .map(|(window, _)| *window)
-        .collect();
+    let hidden: Vec<NodeId> = {
+        let links = surface.keyboard.link.borrow();
+        surface
+            .keyboard
+            .focus
+            .borrow()
+            .iter()
+            .filter(|(window, view)| {
+                view.attached()
+                    && (!seen(view)
+                        || links
+                            .get(window)
+                            .is_some_and(|&node| link_stop(view, node).is_none()))
+            })
+            .map(|(window, _)| *window)
+            .collect()
+    };
     for window in hidden {
         clear(surface, window);
     }
@@ -2108,6 +2119,24 @@ mod tests {
             [(12, EventKind::Blur, EventPayload::None)]
         );
         assert!(!activate(&surface, &key(0x0D)), "nothing is left to press");
+    }
+
+    /// The batch that makes the focused link no stop reports its blur, before
+    /// anything reads the focus.
+    #[test]
+    fn a_batch_releases_a_focused_link_that_is_no_stop_any_more() {
+        let surface = surface();
+        let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
+        assert!(focus_link(&surface, &text, 10));
+        surface.record_events();
+        set_words(&text, "Read one.", &[(5, 8, 10, false)]);
+        release_hidden_focus(&surface);
+        assert_eq!(
+            surface.take_events(),
+            [(10, EventKind::Blur, EventPayload::None)]
+        );
+        assert!(surface.keyboard.link.borrow().is_empty());
+        assert!(surface.keyboard.focus.borrow().is_empty());
     }
 
     #[test]
