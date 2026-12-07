@@ -15,7 +15,7 @@ use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic,
+    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect,
     element_ref, px, scroll, signal, text, view, when, window,
 };
 
@@ -34,6 +34,8 @@ pub(crate) enum Page {
     Hidden,
     Settings,
     Maintenance,
+    /// The brain refused an erase whose Settings host has since closed.
+    Refused,
     Welcome(Welcome),
 }
 
@@ -47,8 +49,8 @@ pub(crate) struct Screen {
     pub(crate) retry: Option<u64>,
     /// This build may send a confirmation. While it can't, the final button stays disabled.
     pub(crate) offered: bool,
-    /// The opening a confirmation made now is for: the pump issues one per Settings shown on an
-    /// open ordinary profile, and a new connection or a spent press ends it.
+    /// The opening a confirmation made now is for: the pump issues one when an ordinary profile
+    /// opens and at each Settings host's visit, and a new connection or a spent press ends it.
     pub(crate) opening: Option<u64>,
     /// The app window this is for: the pump issues one each time the page leaves `Hidden`, and a
     /// close or unshown press about an earlier one changes nothing.
@@ -271,14 +273,19 @@ fn label(category: Category) -> Text {
 }
 
 /// A checkbox with its help line under it, which screen readers read after its name.
-fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElement {
+fn choice(
+    checked: impl Fn() -> bool + Copy + 'static,
+    check: impl Fn(bool) + 'static,
+    label: String,
+    help: String,
+) -> impl IntoElement {
     let described = element_ref();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(
             checkbox()
-                .checked(move || checked.get())
-                .on_change(move |next: &bool| checked.set(*next))
+                .checked(checked)
+                .on_change(move |next: &bool| check(*next))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -293,7 +300,7 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
                         .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
                 })
                 .indicator(
-                    text(move || if checked.get() { "✓" } else { "" })
+                    text(move || if checked() { "✓" } else { "" })
                         .text_color(|| theme().primary_foreground),
                 )
                 .accessibility_described_by(move || Option::<ElementTarget>::from(described))
@@ -324,12 +331,12 @@ pub(crate) fn content(
     });
     let pad = || px(length(Size::PadWindow, 28.0));
     // The opening the shown confirmation was made under; a new one from the pump closes it.
-    let consent = signal(None::<u64>);
+    let consent = signal(None::<Pending>);
     let tell_page = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
-        .on_key_down(stop_sample_key(window, screen, consent, tell.clone()))
+        .on_key_down(stop_sample_key(window, screen, consent, tell))
         .child(dynamic(move || {
             let tell = tell_page.clone();
             match page.get() {
@@ -347,6 +354,12 @@ pub(crate) fn content(
                     .size_full()
                     .p(pad)
                     .child(welcome(step, window, settings, tell, onboard.clone()))
+                    .into_element(),
+                Page::Refused => scroll()
+                    .size_full()
+                    .child(view().p(pad).child(refused_page(screen, move || {
+                        tell(Press::Close { window });
+                    })))
                     .into_element(),
                 Page::Hidden => view().into_element(),
                 Page::Settings => {
@@ -369,14 +382,13 @@ pub(crate) fn content(
                                 section.set(target);
                                 settings_view::focus_section(refs, target);
                             },
-                            preference_at(window, screen, tell),
-                            move || {
-                                consent.set(
-                                    screen.with_untracked(|s| {
-                                        s.opening.filter(|_| s.window == window)
-                                    }),
-                                );
-                            },
+                            preference_at(window, screen, tell.clone()),
+                            (consent, move |opening, remove_models| {
+                                tell(Press::Confirm {
+                                    opening,
+                                    remove_models,
+                                });
+                            }),
                             (
                                 move || page.get() == Page::Settings,
                                 move |input| {
@@ -391,10 +403,6 @@ pub(crate) fn content(
                 }
             }
         }))
-        .child(when(
-            move || screen.with(|screen| confirms_erase(window, screen, consent.get())),
-            move || confirmation(screen, consent, tell.clone()),
-        ))
 }
 
 fn preference_at(
@@ -447,7 +455,7 @@ fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
 fn stop_sample_key(
     window: u64,
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
+    consent: Signal<Option<Pending>>,
     tell: impl Fn(Press),
 ) -> impl Fn(&nsh_core::KeyEvent) {
     move |event| {
@@ -461,7 +469,7 @@ fn stop_sample_key(
         if let Some((opening, generation)) = screen.with_untracked(|screen| {
             (screen.window == window
                 && screen.page == Page::Settings
-                && !confirms_erase(window, screen, consent.get_untracked())
+                && !confirms_erase(window, screen, consent.get_untracked().map(|p| p.opening))
                 && screen
                     .voice
                     .as_deref()
@@ -478,15 +486,57 @@ fn stop_sample_key(
     }
 }
 
+/// The confirmation a host shows: the opening Delete… took and the checkbox as it stands. The
+/// final press sends this value, so nothing reads the dialog after it closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pending {
+    opening: u64,
+    remove_models: bool,
+}
+
+/// Delete everything confirms in the Settings host where Delete… was pressed: Delete… (the first
+/// half) takes the pump's current opening, the dialog (the second) shows while that opening is
+/// current and the host shows Settings, and a host leaving Settings cancels it.
+pub(super) fn consent(
+    screen: Signal<Screen>,
+    consent: Signal<Option<Pending>>,
+    visible: impl Fn() -> bool + Copy + 'static,
+    confirm: impl Fn(u64, bool) + Clone + 'static,
+) -> (impl Fn() + Copy + 'static, impl IntoElement) {
+    effect(move || {
+        if !visible() && consent.get_untracked().is_some() {
+            consent.set(None);
+        }
+    });
+    let shows = move || {
+        let held = consent.get().map(|pending| pending.opening);
+        visible() && held.is_some() && held == screen.with(|s| s.opening)
+    };
+    (
+        move || {
+            if visible() {
+                // Unchecked at every opening.
+                consent.set(screen.with_untracked(|s| s.opening).map(|opening| Pending {
+                    opening,
+                    remove_models: false,
+                }));
+            }
+        },
+        when(shows, move || {
+            confirmation(screen, consent, confirm.clone())
+        }),
+    )
+}
+
+/// Delete everything's Cancel-first confirmation for what `consent` holds; `confirm` gets that
+/// opening and the checkbox once, and the dialog closes.
 fn confirmation(
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
-    tell: impl Fn(Press) + 'static,
+    consent: Signal<Option<Pending>>,
+    confirm: impl Fn(u64, bool) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
-    // Unchecked at every opening: the dialog is made anew for each.
-    let remove_models = signal(false);
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
@@ -531,7 +581,14 @@ fn confirmation(
                                     .children(scope.into_iter().map(body))
                                     .child(muted(strings.get(Text::EraseOutside)))
                                     .child(choice(
-                                        remove_models,
+                                        move || consent.get().is_some_and(|p| p.remove_models),
+                                        move |checked| {
+                                            consent.update(|pending| {
+                                                if let Some(pending) = pending {
+                                                    pending.remove_models = checked;
+                                                }
+                                            });
+                                        },
                                         strings.get(Text::EraseModelsChoice),
                                         strings.get(Text::EraseModelsHelp),
                                     ))
@@ -560,18 +617,47 @@ fn confirmation(
                                     move || {
                                         // Taken before anything re-renders, so a second press finds
                                         // nothing to confirm.
-                                        if let Some(opening) = consent.get() {
+                                        if let Some(pending) = consent.get() {
                                             consent.set(None);
-                                            tell(Press::Confirm {
-                                                opening,
-                                                remove_models: remove_models.get(),
-                                            });
+                                            confirm(pending.opening, pending.remove_models);
                                         }
                                     },
                                 )),
                         ),
                 ),
         )
+}
+
+/// The brain's refusal of an erase whose Settings host has closed, with the row's own lines.
+fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElement {
+    let strings = Strings::english();
+    let (status, link) = screen.with(|screen| (screen.status, screen.link));
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
+    view()
+        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .child(heading(
+            strings.get(Text::EraseTitle),
+            Size::TextHeading,
+            Size::LeadingHeading,
+        ))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .gap(gap)
+                .children(
+                    row(status, link)
+                        .lines
+                        .into_iter()
+                        .map(|line| body(strings.with_app(line))),
+                ),
+        )
+        .child(view().flex_row().child(action(
+            strings.get(Text::EraseClose),
+            Kind::Plain,
+            || false,
+            close,
+        )))
+        .into_element()
 }
 
 fn maintenance_page(

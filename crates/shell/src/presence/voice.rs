@@ -8,12 +8,10 @@ use kumochi_protocol::message::{
 };
 
 use gpui_kit::Window;
-use kumochi_shell_core::link::InputCancel;
-use kumochi_shell_core::presence::teardown::cancel_tracked_input;
 pub(super) use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::{
-    Cancel, FailureReason, FailureStage, ReceiptStep, Release, RunStep, State, VoiceOnly,
+    FailureReason, FailureStage, ReceiptStep, Release, Revoked, State, VoiceOnly,
 };
 
 use super::gesture::ReleaseInput;
@@ -132,31 +130,9 @@ impl Presence {
         applied: &crate::runs::Applied,
         cx: &mut Context<'_, Self>,
     ) {
-        match self.voice.state.run_state(run, thread, phase, applied) {
-            RunStep::None => {}
-            RunStep::Refused { gesture, session } => {
-                let deferred = self.link.deferred_input_cancel(gesture, session);
-                self.end_voice_after_cancel(Text::HoldFailed, deferred.as_ref(), cx);
-            }
-            RunStep::BeforeStop => {
-                tracing::warn!(stage = ?FailureStage::Run, reason = ?FailureReason::RunBeforeStop, "held speech input failed");
-                self.end_voice(Text::HoldFailed, cx);
-                if let Some(session) = &self.session {
-                    self.link.end(session);
-                }
-            }
-            RunStep::Thinking => {
-                self.voice_notice(Text::HoldThinking, cx);
-                if self.show_voice_answer(cx).is_err() {
-                    tracing::error!("can't show the voice answer");
-                }
-            }
-            RunStep::Answered(gesture) => {
-                self.link.microphone_gate().cancel(gesture);
-                self.link.clear_input(gesture);
-                self.refresh_dock(cx);
-            }
-        }
+        let (mut owner, mut ctx) = owner!(self);
+        let steps = owner.run(&mut ctx, run, thread, phase, applied);
+        self.apply_voice(steps, cx);
     }
 
     fn voice_current(&self, stamp: Stamp) -> bool {
@@ -181,55 +157,30 @@ impl Presence {
             .follow(self.settings.read(cx).hold_to_talk_notice().is_none());
     }
 
-    fn drain_voice_cancel<'a>(
-        &mut self,
-        covered: impl IntoIterator<Item = &'a InputCancel>,
-    ) -> bool {
-        owner::drain(&mut owner!(self).1, covered)
-    }
-
     fn end_voice(&mut self, text: Text, cx: &mut Context<'_, Self>) {
-        self.end_voice_after_cancel(text, None, cx);
-    }
-
-    fn end_voice_after_cancel(
-        &mut self,
-        text: Text,
-        covered: Option<&InputCancel>,
-        cx: &mut Context<'_, Self>,
-    ) {
         let (mut steps, (mut owner, mut ctx)) = (Steps::default(), owner!(self));
-        owner.end(&mut ctx, text, covered, &mut steps);
+        owner.end(&mut ctx, text, None, &mut steps);
         self.apply_voice(steps, cx);
     }
 
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<'_, Self>) {
         self.drop_cut_hold(None, cx);
-        let (action, queued) = self.voice.state.cancel(|| cancel_tracked_input(&self.link));
-        match action {
-            Cancel::End => self.end_voice_after_cancel(Text::HoldCancelled, queued.as_ref(), cx),
-            Cancel::Refresh => {
-                self.refresh_dock(cx);
-                self.refresh_conversation(cx);
-            }
-            Cancel::Idle => {}
-        }
-        self.drain_voice_cancel(queued.as_ref());
+        let (mut owner, mut ctx) = owner!(self);
+        let (steps, queued) = owner.cancel(&mut ctx);
+        self.apply_voice(steps, cx);
+        owner::drain(&mut owner!(self).1, queued.as_ref());
     }
 
+    /// Applies no step: the app is going.
     pub(super) fn stop_voice_for_quit(&mut self) {
         self.voice.paused.set(true);
-        self.voice.gates.follow(false);
-        let unused = self.voice.state.quit(|| {
-            self.voice.watched = None;
-            drop(self.ink.borrow_mut().take());
+        let (watched, ink) = (&mut self.voice.watched, &self.ink);
+        let (mut owner, mut ctx) = owner!(self);
+        let _turn_ended = owner.quit(&mut ctx, || {
+            *watched = None;
+            drop(ink.borrow_mut().take());
         });
-        if let Some(hold) = unused {
-            self.unused_voice(hold.token(), None);
-        }
         self.talk_escape.release();
-        self.runs.cancel_hold();
-        let _cancel = self.runs.take_hold_cancel();
     }
 
     /// Ends the pending hold if `gesture` is it, and says whether it did.
@@ -238,11 +189,16 @@ impl Presence {
         gesture: GestureId,
         cx: &mut Context<'_, Self>,
     ) -> bool {
-        let pending = self.voice.state.owns(gesture);
-        if pending {
-            self.end_voice(Text::HoldCancelled, cx);
-        }
+        let (mut steps, (mut owner, mut ctx)) = (Steps::default(), owner!(self));
+        let pending = owner.cancel_gesture(&mut ctx, gesture, &mut steps);
+        self.apply_voice(steps, cx);
         pending
+    }
+
+    /// The press that revoked `gesture`'s input, and its steps.
+    pub(super) fn revoked_voice(&mut self, gesture: GestureId) -> Option<(Revoked, Steps)> {
+        let (mut owner, mut ctx) = owner!(self);
+        owner.revoked(&mut ctx, gesture)
     }
 
     /// The standing notice's two inputs: whether the target thread runs on its own model, and
@@ -314,16 +270,11 @@ impl Presence {
     /// stops being `On` ends the line at once, and that refusal is the gesture's one ask: the
     /// hold's line says why, and its release sends nothing even if the notice comes back.
     pub(super) fn screen_changed(&mut self, cx: &mut Context<'_, Self>) {
-        self.publish_offer(cx);
-        if matches!(self.screen_notice(cx), ScreenNotice::On(_)) {
-            return;
-        }
-        let Some(gesture) = self.voice.state.take_screen() else {
-            return;
-        };
-        self.stop_line(cx);
-        let (own_model, default) = self.screen_inputs(cx);
-        self.runs.releases_screen(gesture, own_model, default);
+        let offer = self.current_offer(cx);
+        let inputs = self.screen_inputs(cx);
+        let (mut owner, mut ctx) = owner!(self);
+        let steps = owner.screen_changed(&mut ctx, offer, inputs);
+        self.apply_voice(steps, cx);
     }
 
     /// The primary display in physical pixels, which is the one the overlay covers and so the
@@ -741,7 +692,11 @@ impl Presence {
     }
 
     /// Applies the hold owner's steps in order, answering each ticket.
-    fn apply_voice(&mut self, steps: impl IntoIterator<Item = Step>, cx: &mut Context<'_, Self>) {
+    pub(super) fn apply_voice(
+        &mut self,
+        steps: impl IntoIterator<Item = Step>,
+        cx: &mut Context<'_, Self>,
+    ) {
         for step in steps {
             match step {
                 // The chord follows the hold's keys; a hold waiting on the speech it cut keeps it.
@@ -774,6 +729,15 @@ impl Presence {
                     self.error = None;
                     self.refusal = None;
                 }
+                // The dock's Kumo follows the notice, not the turn.
+                Step::TurnEnded => {}
+                Step::Dock => self.refresh_dock(cx),
+                Step::ShowAnswer => {
+                    if self.show_voice_answer(cx).is_err() {
+                        tracing::error!("can't show the voice answer");
+                    }
+                }
+                Step::EndSession(session) => self.link.end(&session),
                 Step::Dismiss(ticket) => {
                     let dismissed = self
                         .dismiss_settings(cx)
@@ -847,8 +811,7 @@ impl Presence {
     /// The brain was lost with a hold's turn unstored: its words go back into an empty composer
     /// on the hold's own target, without showing it, and the notice says what happened.
     pub(super) fn recover_hold(&mut self, cx: &mut Context<'_, Self>) {
-        let target = (self.runs.thread(), self.runs.revision());
-        let (link, text) = (&self.link, &self.text);
+        let text = &self.text;
         let restore = |words| {
             text.as_ref().is_some_and(|text| {
                 text.window
@@ -862,14 +825,9 @@ impl Presence {
                     })
             })
         };
-        if self
-            .voice
-            .state
-            .lose(|gesture| link.was_revoked(gesture), target, restore)
-        {
-            self.refresh_dock(cx);
-            self.refresh_conversation(cx);
-        }
+        let (mut owner, ctx) = owner!(self);
+        let steps = owner.lose(&ctx, restore);
+        self.apply_voice(steps, cx);
     }
 
     pub(super) fn voice_status(
