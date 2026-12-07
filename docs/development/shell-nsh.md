@@ -105,9 +105,17 @@ The root is shared code in `app.rs`, with the helpers that name no system: the d
 window's attributes, the capability grant, `ask` (the root's, panel's and pop-out's way to the UI
 thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
 `typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
-compile on every system, though only Windows runs them yet, and their headless tests run on Windows and macOS with
-`platform::TextEngine`. The root reads what a Gate launch asked for (the typing opener, a Kumo
-preset) from the `Launch` that `main` hands `app::run`.
+compile on every system, though only Windows runs them yet, and their headless tests run on
+Windows and macOS with `platform::TextEngine`. The root reads what a Gate launch asked for (the
+typing opener, a Kumo preset) from the `Launch` that `main` hands `app::run`.
+
+Off Windows the compiler finds dead only what Windows' backend alone reports or reads: key and
+shortcut events, tray picks, the panel's foreground and shape, the screen watch's lease,
+announcements' openings, the dock's picture and placement, the microphone list and privacy
+launch, a destroyed window's capture receipt, and the chat fixtures of Windows-only tests.
+`platform/mod.rs` expects that for the four modules that hold them (`capture`, `panel`, `shell`,
+`shortcut`), each naming the Mac step that ends it; a Mac backend that reports them turns the
+expectation into an error, so it goes then.
 
 ### Platform contract
 
@@ -991,9 +999,14 @@ what the clipboard did instead of the pin's unconditional tick; the shell grants
 Code is plain monospace: the pin's `highlight` feature stays off (OSC-940's C4b decides it).
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
-the Windows backend announces a changed text, not a new one. Links inside text are spans, which
-this pin's Windows backend exposes neither as Tab stops nor as UIA elements (a NativeShell
-follow-up); pictures and Copy code are their own elements.
+the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
+elements. A link inside the text is a span. The vendored Windows backend makes each span that takes
+presses a stop for Tab, after its text and in text order. The span gets the focus (its `focus:`
+state, `Focus` and `Blur`), Return presses it through the same opener and scheme check as a click,
+and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
+element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
+into a primary chip, because a part's typed style has no focus state. A modal that closes gives
+the focus back to the link it took it from.
 
 ### The message box
 
@@ -1157,8 +1170,9 @@ marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel
 still has the foreground and the previous HWND still belongs to its original process. A confirmed
-departure to another app closes without restoring. An activation change within Kumochi or an
-input-method interaction is not by itself evidence of departure. Escape considers owned runs,
+departure to another app closes without restoring. An activation change within Kumochi (any
+window of its own process, such as the quit question or the pop-out) or an input-method
+interaction is not by itself evidence of departure. Escape considers owned runs,
 not passive task status; this shell does not start or cancel tasks.
 
 ## Capture exclusion
@@ -1582,10 +1596,11 @@ mounted text immutable. Rebinding, replacement, style or attachment changes rebu
 normally. If the platform has not released any of the snapshots, publishing makes a
 full copy rather than waiting on the platform. On Windows the text engine keeps the
 reply's settled lines and typesets again only its last few; each cut it settles is first
-checked against a standalone layout of the same text. Right-to-left text, bidi controls,
-a new width or a replacement take the full path. Reuse needs the text measured and laid
-out at one width, so while it writes the reply row is 85% of the list wide instead of
-shrinking to its text.
+checked against a standalone layout of the same text. Each frame's layout shares those
+settled lines rather than copying them, though drawing still visits every line.
+Right-to-left text, bidi controls, a new width or a replacement take the full path. Reuse
+needs the text measured and laid out at one width, so while it writes the reply row is
+85% of the list wide instead of shrinking to its text.
 The reply's accessible name reads the latest body on mount and focus/selection,
 then at most every 500 ms while writing, independently of animation frames.
 Completion and privacy retirement bypass that timer.

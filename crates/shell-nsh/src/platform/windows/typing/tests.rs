@@ -43,9 +43,36 @@ fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {
     })
 }
 
+/// A window of another process: the desktop's, which every session has.
+#[expect(unsafe_code, reason = "reads the desktop window's handle")]
+fn other_process() -> HWND {
+    // SAFETY: reads the desktop window's handle without acquiring it.
+    let desktop = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+    let pid = kumochi_shell_core::platform::presence::focus::process_of(desktop);
+    assert!(pid != 0 && pid != std::process::id(), "another process");
+    desktop
+}
+
+#[test]
+fn kumochis_own_dialog_over_the_panel_is_not_a_departure() {
+    let (window, dialog, other) = (shown(), shown(), other_process());
+    let _marker = panel_under(window.0);
+    assert_eq!(
+        location(window.0, dialog.0, None, Menu::Closed),
+        Location::Transient,
+        "the quit question or the pop-out in front keeps the panel"
+    );
+    assert_eq!(
+        location(window.0, other, None, Menu::Closed),
+        Location::Elsewhere(other.0.addr()),
+        "another app in front is a departure"
+    );
+}
+
 #[test]
 fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
-    let (window, proxy, unrelated) = (shown(), shown(), shown());
+    let (window, proxy) = (shown(), shown());
+    let unrelated = other_process();
     let _marker = panel_under(window.0);
     let at = |front, menu| location(window.0, front, Some(proxy.0), menu);
     assert_eq!(
@@ -60,8 +87,8 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
         "keep observing until the panel-owned menu closes"
     );
     assert_eq!(
-        at(unrelated.0, Menu::Open),
-        Location::Elsewhere(unrelated.0.0.addr()),
+        at(unrelated, Menu::Open),
+        Location::Elsewhere(unrelated.0.addr()),
         "leaving through an unrelated foreground is still a departure"
     );
     assert_eq!(
@@ -70,9 +97,9 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
         "menu gone"
     );
     assert_eq!(
-        at(unrelated.0, Menu::Closed),
-        Location::Elsewhere(unrelated.0.0.addr()),
-        "same PID alone isn't ownership"
+        at(unrelated, Menu::Closed),
+        Location::Elsewhere(unrelated.0.addr()),
+        "another app"
     );
     assert_eq!(
         at(HWND::default(), Menu::Closed),

@@ -709,10 +709,18 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
 /// as iOS and Android do for the focused field: text inputs call it when
 /// they get the focus.
 pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
-    let Some(bounds) = target.to_root().and_then(|m| {
-        let s = target.state();
-        m.bounds(0.0, 0.0, s.frame.size.width.0, s.frame.size.height.0)
-    }) else {
+    let size = target.state().frame.size;
+    reveal_area(surface, target, (0.0, 0.0, size.width.0, size.height.0));
+}
+
+/// As [`reveal`], for `(x, y, width, height)` of `target` (its coordinates):
+/// a focused link's characters.
+pub(crate) fn reveal_area(
+    surface: &Rc<Surface>,
+    target: &NshView,
+    (x, y, w, h): (f32, f32, f32, f32),
+) {
+    let Some(bounds) = target.to_root().and_then(|m| m.bounds(x, y, w, h)) else {
         return;
     };
     // Content moved by the scroll views inside, which bounds measured now
