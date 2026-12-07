@@ -7,7 +7,7 @@ use std::fmt;
 use kumochi_protocol::message::Content;
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
-use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::runs::TaskReplacement;
 
 use super::super::{Next, Owed, Shell};
@@ -188,6 +188,26 @@ impl Shell {
             sent: words,
             submission: result.into(),
         });
+    }
+
+    /// Asks the draw-timing fixture's question once the pair admits turns, as a typed send would,
+    /// with no box to answer.
+    pub(in crate::platform::shell) fn ask_fixture(&mut self) {
+        let Some(ask) = self.fixture else {
+            return;
+        };
+        let Some(session) = self.open_session() else {
+            return;
+        };
+        let admission = typing::admit(&self.link, Some(&session));
+        let mut m = self.chat.0.borrow_mut();
+        if !matches!(typing::decide(&m.runs, admission, ask), Decision::Now) {
+            return;
+        }
+        self.fixture = None;
+        if typing::submit(&mut m.runs, &self.link, Some(&session), ask) != Submission::Sent {
+            tracing::warn!("the draw-timing fixture wasn't sent");
+        }
     }
 
     /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when

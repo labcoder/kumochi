@@ -189,6 +189,12 @@ static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 /// The Kumo a Gate build's launch asked the peek to show.
 static KUMO: OnceLock<Preset> = OnceLock::new();
 
+/// Set when a Gate launch asked to time a drawing ([`Launch::draw_timing`]).
+static DRAW_TIMING: OnceLock<()> = OnceLock::new();
+
+/// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.
+const DRAW_FIXTURE: &str = "Draw the timing fixture.";
+
 /// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
 /// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
 /// commit later.
@@ -222,7 +228,12 @@ impl Component for EmptyApp {
                 events,
                 timer: timer_until,
             };
-            (drawings, stage)
+            let fixture = DRAW_TIMING.get().map(|()| DRAW_FIXTURE);
+            shell::Drawing {
+                drawings,
+                stage,
+                fixture,
+            }
         });
         let (link, events) = shell::started(drawing.is_some().then(text_profiles));
         let cleanups = watch_platform(link.clone(), natives.clone());
@@ -823,6 +834,9 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
     }
     if let Some(preset) = launch.kumo {
         KUMO.set(preset).ok();
+    }
+    if launch.draw_timing {
+        DRAW_TIMING.set(()).ok();
     }
     // The engine makes the props as it mounts the root, which can come late: only what's left then,
     // so the quit can trail the deadline by the one commit before the view's timer starts.

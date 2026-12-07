@@ -20,9 +20,12 @@ use super::{observation, retained_run};
 use crate::hermetic::{self, Folders, Prebuilt, Run};
 use crate::platform::{self, gate_capture, input_session::WindowKind};
 use crate::session;
+use evidence::Shell;
 
 const LIMIT: Duration = Duration::from_secs(90);
 const SHELL_LIMIT_MS: u64 = 65_000;
+/// When a `NativeShell` trial's shell quits on its own: well after the replay's four steps show.
+const NSH_QUIT_MS: u64 = 30_000;
 
 /// A narrated trial's frame cap and the installed models folder its voice comes from.
 struct Narration {
@@ -49,6 +52,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     } else {
         None
     };
+    let nsh = narration.is_none() && args.next_if(|arg| arg == "--nsh").is_some();
     let release_mode = args.next_if(|arg| arg == "--prebuilt").is_some();
     let pins = Prebuilt::parse(&mut args)?;
     ensure!(
@@ -83,16 +87,20 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             fs::write(
                 output.join("identity.txt"),
                 format!(
-                    "driver_build_id={}\nidentity={}\nprofile={}\nnarrated_max_frame_rate={}\ndriver_sha256={}\nshell_sha256={}\nbrain_sha256={}\n",
+                    "driver_build_id={}\nidentity={}\nprofile={}\nshell={}\nnarrated_max_frame_rate={}\ndriver_sha256={}\nshell_sha256={}\nbrain_sha256={}\n",
                     kumochi_protocol::BUILD_ID,
                     ProductIdentity::ACTIVE.data_dir,
                     if release_mode { "release" } else { "debug" },
+                    if nsh { "nsh" } else { "gpui" },
                     narration.map_or_else(|| "none".to_owned(), |n| n.max_frame_rate.to_string()),
                     gate_capture::file_sha256(&exe)?,
                     pins.shell_sha256,
                     pins.brain_sha256,
                 ),
             )?;
+            if nsh {
+                return nsh_trial(output, &shell, &stamps, &folders);
+            }
             trial(
                 output,
                 &shell,
@@ -179,19 +187,7 @@ fn trial(
         folders,
         SHELL_LIMIT_MS,
         [observer_arg, "--draw-timing".into()],
-        |command| {
-            command.env_clear().envs(
-                ["SystemRoot", "WINDIR"]
-                    .into_iter()
-                    .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
-            );
-            command
-                .env(LIVE_CHATGPT_TEXT_ENV, "draw")
-                .env(LIVE_BUDGET_ENV, "1");
-            if max_frame_rate.is_some() {
-                command.env(DRAW_NARRATED_ENV, "1");
-            }
-        },
+        |command| configure(command, max_frame_rate),
     )?;
     let pid = child.id();
     let mut window = None;
@@ -234,11 +230,63 @@ fn trial(
                     })
                 })
                 .transpose()?;
-            evidence::report(output, stamps, brain, &observed, display)
+            evidence::report(output, stamps, brain, Shell::Observed(&observed), display)
         }),
         Err(error) => session::combine([Err(error), stopped]),
     };
     session::combine([result, environment])
+}
+
+/// A `NativeShell` trial. The shell has no observer: it asks once and quits on its own after
+/// [`NSH_QUIT_MS`], and the brain's receipt alone times each step to its `StepShown`.
+fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> Result<()> {
+    let before = output.join("environment-before.txt");
+    let after = output.join("environment-after.txt");
+    fs::write(&before, gate_capture::desktop_metadata()?)?;
+    let end = Instant::now() + LIMIT;
+    ensure!(
+        platform::processes()?.is_empty(),
+        "unexpected product before draw launch"
+    );
+    let mut child =
+        platform::launch_with(shell, folders, NSH_QUIT_MS, ["--draw-timing"], |command| {
+            configure(command, None);
+        })?;
+    let mut helpers = Vec::new();
+    let found = (|| {
+        helpers = session::owned_helpers(child.id())?;
+        helpers
+            .iter()
+            .find_map(|(role, process, _)| (*role == "brain").then_some(process.pid))
+            .context("missing owned brain")
+    })();
+    let stopped = session::stop_product(Some(&mut child), None, helpers, end);
+    let environment = gate_capture::desktop_metadata()
+        .and_then(|metadata| fs::write(&after, metadata).map_err(anyhow::Error::from));
+    let result = match found {
+        Ok(brain) => stopped.and_then(|()| {
+            let frequency = gate_capture::qpc_frequency()?;
+            evidence::report(output, stamps, brain, Shell::Unobserved { frequency }, None)
+        }),
+        Err(error) => session::combine([Err(error), stopped]),
+    };
+    session::combine([result, environment])
+}
+
+/// The launch's environment: only the system folders, the brain's draw receipt and its one-run
+/// budget, and the narrated replay when a trial has a frame cap.
+fn configure(command: &mut std::process::Command, max_frame_rate: Option<u16>) {
+    command.env_clear().envs(
+        ["SystemRoot", "WINDIR"]
+            .into_iter()
+            .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+    );
+    command
+        .env(LIVE_CHATGPT_TEXT_ENV, "draw")
+        .env(LIVE_BUDGET_ENV, "1");
+    if max_frame_rate.is_some() {
+        command.env(DRAW_NARRATED_ENV, "1");
+    }
 }
 
 #[cfg(test)]

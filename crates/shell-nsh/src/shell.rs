@@ -507,6 +507,8 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Scenes,
+    /// The draw-timing fixture's question, until it is asked.
+    fixture: Option<&'static str>,
     /// Asked to quit: final.
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
@@ -578,6 +580,7 @@ impl Shell {
             link,
             session: None,
             scenes: Scenes::Refused(Refuser::default()),
+            fixture: None,
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
@@ -1479,6 +1482,7 @@ impl Shell {
         self.connections_heard(&event);
         self.chat_heard(&event);
         self.compose_heard(&event);
+        self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         let stopped_link = matches!(
@@ -1759,7 +1763,7 @@ pub(crate) async fn pump(
         chat::Chat::default(),
         events,
         natives,
-        None::<(Drawings, NoStage)>,
+        None::<NoDrawing>,
         Report::wired(&[]),
         act,
         |_| {},
@@ -1777,6 +1781,18 @@ pub(crate) struct Stage<T> {
 /// A pump that doesn't draw has no stage route, and so no drawing timer.
 type NoStage = Stage<fn(Instant) -> Pending<()>>;
 
+/// What the root hands the pump when the shell draws: the drawing owner, its stage route, and the
+/// question a Gate draw-timing launch asks once its pair admits turns.
+pub(crate) struct Drawing<T> {
+    pub(crate) drawings: Drawings,
+    pub(crate) stage: Stage<T>,
+    pub(crate) fixture: Option<&'static str>,
+}
+
+/// A pump that doesn't draw.
+#[cfg(test)]
+pub(crate) type NoDrawing = Drawing<fn(Instant) -> Pending<()>>;
+
 /// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
 /// and the native events beside them, telling `post` what to ask the UI thread and how the bind
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
@@ -1793,7 +1809,7 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
     chat: chat::Chat,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
-    drawing: Option<(Drawings, Stage<impl Fn(Instant) -> F>)>,
+    drawing: Option<Drawing<impl Fn(Instant) -> F>>,
     report: Report,
     mut act: impl FnMut(Act),
     post: impl FnMut(Next),
@@ -1803,10 +1819,16 @@ pub(crate) async fn serve<F: Future<Output = ()>>(
         return;
     };
     let mut shell = Shell::with_chat(link, chat);
-    let Some((drawings, stage)) = drawing else {
+    let Some(Drawing {
+        drawings,
+        stage,
+        fixture,
+    }) = drawing
+    else {
         return run(shell, links, natives, None::<NoStage>, report, act, post).await;
     };
     shell.scenes = Scenes::Drawn(Box::new(drawings));
+    shell.fixture = fixture;
     run(shell, links, natives, Some(stage), report, act, post).await;
 }
 

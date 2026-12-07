@@ -769,10 +769,19 @@ or pointer motion. The recorded Responses plot is followed by three labeled synt
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
 
-The shell's opt-in observer marks readiness, activation and first accepted overlay paint
-by run, scene and index. Byte arrival to that paint is the timing endpoint. The gate has
+The timing endpoint is the same for every shell: the brain stamps each step's `StepShown` as
+the control pipe delivers it, and a shell sends that at the counted paint. First step byte to
+that stamp is the timing of record, `first_step_byte_to_shown_ms`, and the receipt is
+refused without one for every step. The GPUI shell's opt-in observer also marks readiness,
+activation and first accepted overlay paint by run, scene and index, and the report joins
+them as before. The gate has
 no independent swapchain identity for this overlay, so the report says “present not
-matched”; it does not infer a display time from other surfaces. The narration-time
+matched”; it does not infer a display time from other surfaces.
+
+`--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
+build's `--draw-timing` asks the same question once its pair admits turns, through the
+same submission a typed send makes, the shell quits on its own after 30 seconds, and the
+brain's receipt alone gives the report. A NativeShell trial isn't narrated. The narration-time
 field is zero with the current presenter; authored entrances and delays still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
