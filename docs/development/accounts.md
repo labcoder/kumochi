@@ -29,6 +29,18 @@ buffer until the brain replies with a one-use staging plan; only its trimmed
 byte length describes the key on the pipe.
 The shell-core writer puts chunks in Credential Manager at those authority-owned
 names in the background, then the shell sends `AnthropicKeyStaged { plan }`.
+On macOS the brain's account items sit in its private group, which the shell can't reach. So a
+dormant writer, `shell-core/src/platform/macos/key_stage.rs`, adds each chunk to the instance group
+both signed roles share. `write_key_stage` still refuses there. Storage's `platform/macos/stage.rs`
+holds the one exact selector both sides use. It is a generic password in `P.<instance group>`,
+under the credential service, with the chunk's generation name as its account. The item uses the
+data protection keychain, is not synchronizable, has UI set to Fail, and is
+`WhenUnlockedThisDeviceOnly`. Only canonical Anthropic paste generation
+names and chunks of 1 to 2,000 bytes pass, and both are checked before any item call. Each role
+admits itself from its own entitlements first, as the instance item does.
+`StageWriter` (the shell) only adds, and a duplicate is refused, never updated. `StageReader` (the
+brain) only reads and deletes, and a read passes only with that protection. The chunk reaches
+Security as a no-copy view over a zeroizing copy, which is wiped on release.
 One 30-second deadline starts at the click and includes the read, the write and
 the save reply. Disconnect or expiry discards the read and prevents late
 replies or writes from triggering adoption. One native clipboard read can be

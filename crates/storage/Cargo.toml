@@ -26,6 +26,7 @@ objc2-security = { version = "=0.3.2", default-features = false, features = [
     "SecItem",
     "SecTask",
 ] }
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 kumochi-protocol.workspace = true
