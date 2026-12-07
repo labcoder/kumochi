@@ -10,10 +10,10 @@ use objc2_core_foundation::{
 use objc2_security::{
     SecItemCopyMatching, SecTask, errSecInteractionNotAllowed, errSecItemNotFound,
     errSecMissingEntitlement, errSecSuccess, kSecAttrAccessGroup, kSecAttrAccessible,
-    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccount, kSecAttrService,
-    kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitOne,
-    kSecReturnAttributes, kSecReturnData, kSecUseAuthenticationUI, kSecUseDataProtectionKeychain,
-    kSecValueData,
+    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+    kSecAttrAccount, kSecAttrService, kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword,
+    kSecMatchLimit, kSecMatchLimitOne, kSecReturnAttributes, kSecReturnData,
+    kSecUseAuthenticationUI, kSecUseDataProtectionKeychain, kSecValueData,
 };
 
 /// The capability's exact length.
@@ -25,9 +25,9 @@ pub type ItemQuery = CFRetained<CFDictionary<CFString, CFType>>;
 /// Which signed process asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The nested brain helper, the only writer.
+    /// The nested brain helper.
     Brain,
-    /// The window app, a reader.
+    /// The window app.
     Shell,
 }
 
@@ -46,22 +46,22 @@ pub enum Op {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ItemError {
     /// An exact read found no item.
-    #[error("the instance item is missing")]
+    #[error("the Keychain item is missing")]
     Missing,
     /// An exact delete found no item.
-    #[error("the instance item is already absent")]
+    #[error("the Keychain item is already absent")]
     Absent,
     /// The item can't be used now; this says nothing about screen state.
-    #[error("the instance item is unavailable")]
+    #[error("the Keychain item is unavailable")]
     Unavailable,
     /// This edition has no item, or this process isn't entitled to its group.
-    #[error("this process isn't admitted to the instance item")]
+    #[error("this process isn't admitted to the Keychain item")]
     NotAdmitted,
-    /// The item isn't one protected 32-byte item.
-    #[error("the instance item isn't the expected item")]
+    /// The item isn't one protected item of the expected size, or its name isn't one.
+    #[error("the Keychain item isn't the expected item")]
     Ineligible,
     /// Any other Security status.
-    #[error("the instance item call failed (status {0})")]
+    #[error("the Keychain item call failed (status {0})")]
     Failed(i32),
 }
 
@@ -112,18 +112,7 @@ impl InstanceItem {
     /// # Errors
     /// `NotAdmitted` for another edition or claims that don't name the instance group.
     pub fn admit(role: Role) -> Result<Self, ItemError> {
-        let ids = instance_edition(ProductIdentity::ACTIVE)?;
-        // SAFETY: creates an owned task object for this process with the default allocator.
-        let task = unsafe { SecTask::from_self(None) }.ok_or(ItemError::NotAdmitted)?;
-        let claim = |name: &'static str| {
-            let name = CFString::from_static_str(name);
-            // SAFETY: a null error pointer is allowed; the result is an owned value or none.
-            unsafe { task.value_for_entitlement(&name, ptr::null_mut()) }
-        };
-        let app_id = claim("com.apple.application-identifier");
-        let groups = claim("keychain-access-groups");
-        let group = admitted_group(ids, role, app_id.as_deref(), groups.as_deref())?;
-        Ok(Self { group })
+        entitled_group(role).map(|group| Self { group })
     }
 
     /// `SecItemAdd`'s attributes: the selector, no UI, this device after first unlock, the value.
@@ -178,26 +167,56 @@ impl InstanceItem {
     }
 
     fn query(&self, extra: &[(&CFString, &CFType)]) -> ItemQuery {
-        let k = keys();
-        let group = CFString::from_str(&self.group);
         let service = CFString::from_static_str(INSTANCE_SERVICE);
         let account = CFString::from_static_str(INSTANCE_ACCOUNT);
-        let mut pairs = vec![
-            (k.class, k.generic_password.as_ref()),
-            (k.group, group.as_ref()),
-            (k.service, service.as_ref()),
-            (k.account, account.as_ref()),
-            (k.data_protection, k.yes),
-            (k.synchronizable, k.no),
-            (k.ui, k.ui_fail.as_ref()),
-        ];
-        pairs.extend_from_slice(extra);
-        let (keys, values): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-        CFDictionary::from_slices(&keys, &values)
+        selector(&self.group, &service, &account, extra)
     }
 }
 
-fn copy(query: &ItemQuery) -> Result<CFRetained<CFType>, ItemError> {
+/// The admitted group: this process's own entitlements, checked as `role` before any item call.
+/// Whether the OS honours them is proved only by a signed run, never by this check.
+///
+/// # Errors
+/// `NotAdmitted` for another edition or claims that don't name the instance group.
+pub(super) fn entitled_group(role: Role) -> Result<String, ItemError> {
+    let ids = instance_edition(ProductIdentity::ACTIVE)?;
+    // SAFETY: creates an owned task object for this process with the default allocator.
+    let task = unsafe { SecTask::from_self(None) }.ok_or(ItemError::NotAdmitted)?;
+    let claim = |name: &'static str| {
+        let name = CFString::from_static_str(name);
+        // SAFETY: a null error pointer is allowed; the result is an owned value or none.
+        unsafe { task.value_for_entitlement(&name, ptr::null_mut()) }
+    };
+    let app_id = claim("com.apple.application-identifier");
+    let groups = claim("keychain-access-groups");
+    admitted_group(ids, role, app_id.as_deref(), groups.as_deref())
+}
+
+/// One exact generic password in `group`: data protection, never synchronized, no UI, and then
+/// `extra`.
+pub(super) fn selector(
+    group: &str,
+    service: &CFString,
+    account: &CFString,
+    extra: &[(&CFString, &CFType)],
+) -> ItemQuery {
+    let k = keys();
+    let group = CFString::from_str(group);
+    let mut pairs = vec![
+        (k.class, k.generic_password.as_ref()),
+        (k.group, group.as_ref()),
+        (k.service, service.as_ref()),
+        (k.account, account.as_ref()),
+        (k.data_protection, k.yes),
+        (k.synchronizable, k.no),
+        (k.ui, k.ui_fail.as_ref()),
+    ];
+    pairs.extend_from_slice(extra);
+    let (keys, values): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+    CFDictionary::from_slices(&keys, &values)
+}
+
+pub(super) fn copy(query: &ItemQuery) -> Result<CFRetained<CFType>, ItemError> {
     let mut result: *const CFType = ptr::null();
     // SAFETY: the query is a live CFString-keyed dictionary; result is a writable out pointer.
     let code = unsafe { SecItemCopyMatching(query.as_opaque(), &raw mut result) };
@@ -245,19 +264,27 @@ fn admitted_group(
     found.then_some(group).ok_or(ItemError::NotAdmitted)
 }
 
-/// The one protection check, for inspection and readback: exactly this device after first unlock.
-/// Security returns an access control (`accc`) on plain items too, so one isn't refused. Under
-/// `UIFail` an item whose access control asks for user presence can't hand back its data
-/// (`Unavailable`); an attributes-only inspect still passes it.
+/// The instance item's protection check, for inspection and readback: exactly this device after
+/// first unlock.
 pub(super) fn protection(item: &CFType) -> Result<&CFDictionary<CFString, CFType>, ItemError> {
+    protected(item, keys().protection)
+}
+
+/// An item's attributes when its accessibility is exactly `class`. Security returns an access
+/// control (`accc`) on plain items too, so one isn't refused. Under `UIFail` an item whose access
+/// control asks for user presence can't hand back its data (`Unavailable`); an attributes-only
+/// inspect still passes it.
+pub(super) fn protected<'a>(
+    item: &'a CFType,
+    class: &CFString,
+) -> Result<&'a CFDictionary<CFString, CFType>, ItemError> {
     let item = item
         .downcast_ref::<CFDictionary>()
         .ok_or(ItemError::Ineligible)?;
     // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation values.
     let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
-    let k = keys();
-    item.get(k.accessible)
-        .is_some_and(|class| *class == *k.protection.as_ref())
+    item.get(keys().accessible)
+        .is_some_and(|found| *found == *class.as_ref())
         .then_some(item)
         .ok_or(ItemError::Ineligible)
 }
@@ -295,6 +322,7 @@ pub(super) struct Keys {
     pub(super) ui_fail: &'static CFString,
     pub(super) accessible: &'static CFString,
     pub(super) protection: &'static CFString,
+    pub(super) when_unlocked: &'static CFString,
     pub(super) value: &'static CFString,
     pub(super) return_data: &'static CFString,
     pub(super) return_attributes: &'static CFString,
@@ -322,6 +350,7 @@ pub(super) fn keys() -> Keys {
         ui_fail,
         accessible: constant!(kSecAttrAccessible),
         protection: constant!(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly),
+        when_unlocked: constant!(kSecAttrAccessibleWhenUnlockedThisDeviceOnly),
         value: constant!(kSecValueData),
         return_data: constant!(kSecReturnData),
         return_attributes: constant!(kSecReturnAttributes),

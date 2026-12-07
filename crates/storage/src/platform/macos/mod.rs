@@ -5,6 +5,7 @@ mod private;
 mod protected;
 mod settings;
 mod shell_files;
+mod stage;
 
 pub use crate::platform::unix::AcquisitionError;
 pub use folders::{ApplicationSupportError, application_support_dir};
@@ -23,3 +24,4 @@ pub use shell_files::{
     AdmittedLock, AdmittedLog, HeldFolder, Product, ProductFolder, Retention, ShellStorage,
     Support, admit_support, open_shell_storage,
 };
+pub use stage::{StageReader, StageWriter};
