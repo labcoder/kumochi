@@ -57,8 +57,9 @@ impl Drain {
         })
     }
 
-    /// Packetizes every cycle published so far. The first failure stops it and leaves later
-    /// cycles for teardown's scrub; the staging is zeroized after every cycle either way.
+    /// Packetizes every cycle published so far. The first failure returns at once and leaves later
+    /// cycles for teardown's scrub; the caller then cancels the hold and never runs it again. The
+    /// staging is zeroized after every cycle either way.
     pub(super) fn run(
         &mut self,
         ring: &Ring,
@@ -137,7 +138,7 @@ mod tests {
             sample_time,
         };
         let produced = ring.claim().unwrap().produce(stamp, |raw| {
-            for frame in raw.chunks_exact_mut(4) {
+            for frame in raw.as_chunks_mut::<4>().0 {
                 frame.copy_from_slice(&value.to_ne_bytes());
             }
             raw.len()
@@ -147,11 +148,18 @@ mod tests {
 
     /// Drains `ring` for one collecting hold, then finishes it on success.
     fn drained(ring: &Ring, drain: &mut Drain) -> Result<Vec<MicPcm>, MicError> {
+        drained_into(ring, drain, Packetizer::new(GestureId(3), FORMAT).unwrap())
+    }
+
+    fn drained_into(
+        ring: &Ring,
+        drain: &mut Drain,
+        mut packets: Packetizer,
+    ) -> Result<Vec<MicPcm>, MicError> {
         let gate = CollectionGate::default();
         let token = Generation::collecting_for_tests(&gate, GestureId(3), EDGE).unwrap();
         let session = AtomicBool::new(true);
         let (output, received) = async_channel::bounded(8);
-        let mut packets = Packetizer::new(GestureId(3), FORMAT).unwrap();
         drain.run(
             ring,
             &token,
@@ -205,5 +213,20 @@ mod tests {
             assert!(drain.raw.iter().all(|&byte| byte == 0), "{why}");
             assert_eq!(ring.pop(|stamp, _| stamp.sample_time), Some(16.0), "{why}");
         }
+    }
+    #[test]
+    fn a_refused_push_still_zeroizes_the_staged_cycle() {
+        let ring = ring();
+        publish(&ring, EDGE, 0.0, 0.5);
+        let mut finished = Packetizer::new(GestureId(3), FORMAT).unwrap();
+        let (output, _received) = async_channel::bounded(1);
+        assert_eq!(finished.finish(&output), Ok(0));
+        let mut drain = Drain::new(FORMAT, FRAMES).unwrap();
+        assert_eq!(
+            drained_into(&ring, &mut drain, finished),
+            Err(MicError::Overflow)
+        );
+        assert!(drain.raw.iter().all(|&byte| byte == 0));
+        assert_eq!(ring.pop(|_, _| ()), None);
     }
 }
