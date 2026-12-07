@@ -444,10 +444,11 @@ impl Stage {
 
     /// Once an open or a retire has settled what holds a host, drops a device no host holds:
     /// lost at rest, or healthy at rest with no surface or geometry on it, so a stage with no
-    /// host holds no device and the next open makes a new one. A stranded device goes once the
-    /// stage holds no surface of it, and its drop retains it. A healthy device whose rest isn't
-    /// proved stays. The mesh's reservations and a made label raster go too, whatever the device
-    /// does; the next open makes them again, and a refused raster stays refused.
+    /// host holds no device and the next open makes a new one; a stage held warm keeps a healthy
+    /// one. A stranded device goes once the stage holds no surface of it, and its drop retains
+    /// it. A healthy device whose rest isn't proved stays. With no host and no warm, the mesh's
+    /// reservations and a made label raster go too, whatever the device does; the next open makes
+    /// them again, and a refused raster stays refused.
     fn reap(&mut self) {
         let unheld = !self.warm && self.live.is_none() && self.slots.iter().all(Option::is_none);
         let bare = self.bare();
@@ -461,7 +462,7 @@ impl Stage {
         }
     }
 
-    /// Makes the device and the label raster ahead of an open, about 250 ms of device the first
+    /// Makes the device and the label raster ahead of an open, about 300 ms of device the first
     /// frame would wait for (docs/development/render.md), and keeps them past the last host. A
     /// device that can't be made now, or is lost later, is left to the next open, which makes a
     /// new one or reports why.

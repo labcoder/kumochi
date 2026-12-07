@@ -1,6 +1,6 @@
 //! The label raster: one geometry's labels shaped and drawn into the one label page, a
 //! premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D target on it. It is made
-//! on the stage thread's first label and lives on that thread, in a single-threaded apartment of
+//! on the stage thread's first label, or at the warm, and lives on that thread, in a single-threaded apartment of
 //! its own unless the thread already has one.
 
 use std::str;

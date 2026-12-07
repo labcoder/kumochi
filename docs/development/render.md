@@ -409,7 +409,8 @@ retains the device instead ("A device lost mid-frame").
   makes a new one. With no host held, the mesh's reservations and lyon's working memory go
   too, and so does a made label raster (a refused one stays refused): an open reserves the
   mesh at its cap again before it makes the window, and the next build with labels makes the
-  raster. A refused open whose configure handed work keeps its device only until
+  raster. A stage the owner holds warm keeps the healthy device, the mesh and the raster
+  instead; a lost or stranded device goes all the same. A refused open whose configure handed work keeps its device only until
   the idle read that proves its rest, which reaps it too. A singleton device (below) opens
   only once nothing in the process holds the removed one; until then an open answers
   `Device`, and each later open tries again.
@@ -606,10 +607,11 @@ nothing settles.
   fails closes both queues and `open` answers none. A renderer whose wake can't be made comes
   back already closed. Starting late lets a replacement be built at once and opened only after
   the old thread's `Shutdown::is_finished`, so two devices never share the process.
-- **Warm.** Making the device is most of a first open: about 260 ms on Rez, against well under
+- **Warm.** Making the device is most of a first open: about 300 ms on Rez, against well under
   20 ms for the window, its surface and its show (`open_device` and `open_host` below). So
   `warm()` asks the stage to make the device and the label raster before any open and hold
-  them for the renderer's life, past the last host; the warm also starts the thread. The wish
+  them for the renderer's life, past the last host; the warm also starts the thread, so a
+  replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
   is a flag the stage reads at the top of each turn, not a control, so it takes no control slot
   and gets no report. A device the warm can't make, or one lost later, is left to the next
   open, which makes a new one or reports why.
@@ -1129,8 +1131,8 @@ same way.
 
 `stage/platform/windows/raster.rs` shapes and draws one geometry's labels into the label page, a
 premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
-stage thread makes it at the first label it meets, in the family `Renderer::new` was given, the
-measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
+stage thread makes it at the first label it meets, or at the warm, in the family `Renderer::new`
+was given, the measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
 then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
 Windows there is no raster, so every label fails the same way.
 
@@ -1318,7 +1320,7 @@ numbers, and the fixture draws no labels, so the label raster and its page are n
 | Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44, +22 MiB | 23 ms |
 | Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12, +22 MiB | 14 ms |
 | Device dropped once no host holds it | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
-| Device dropped, mesh and label raster given back (now) | +112 to +113 MiB | +102 MiB | +12.6 to +12.7 MiB | +0.1, +2 MiB | 79 to 81 ms |
+| Device dropped, mesh and label raster given back (a stage not held warm) | +112 to +113 MiB | +102 MiB | +12.6 to +12.7 MiB | +0.1, +2 MiB | 79 to 81 ms |
 | Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | +0.1, +2 MiB | 81 to 82 ms |
 
 - GPU memory comes back at the retire itself; committed memory comes back over the next few

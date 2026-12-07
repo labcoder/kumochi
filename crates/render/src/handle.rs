@@ -146,8 +146,8 @@ impl Shutdown {
 
 impl Renderer {
     /// A handle whose stage thread posts every event to `sink` and shapes labels in `family`,
-    /// the measure's. It starts nothing: the first [`Renderer::open`] starts the thread. Without
-    /// a wake it comes back closed.
+    /// the measure's. It starts nothing: the first [`Renderer::open`] or [`Renderer::warm`] starts
+    /// the thread. Without a wake it comes back closed.
     #[must_use]
     pub fn new(sink: Box<dyn EventSink>, family: &str) -> Self {
         let Some(signal) = Signal::new().map(Arc::new) else {
@@ -348,7 +348,9 @@ impl Renderer {
     }
 
     /// Makes the stage's device and label raster ahead of any open and holds them for the
-    /// renderer's life, so a first frame never waits for them. It starts the stage thread.
+    /// renderer's life, so a first frame never waits for them. It starts the stage thread, so
+    /// as with an open, warm a replacement only once the earlier renderer's `Shutdown` is
+    /// finished, or the two stages' devices share the process.
     pub fn warm(&mut self) {
         if !self.warm.swap(true, Ordering::AcqRel) && self.started() {
             (self.wake)();

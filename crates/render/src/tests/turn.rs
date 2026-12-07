@@ -164,7 +164,7 @@ impl Rig {
     }
 
     /// Queues a frame for `host` listing each `(scene, view, hold)` whole.
-    fn list(
+    pub(super) fn list(
         &self,
         host: HostId,
         pictures: &[(u64, &RenderCache, Option<Instant>)],
@@ -193,7 +193,7 @@ impl Rig {
     }
 
     /// A batch of each view from the first primitive.
-    fn batch(&self, views: &[&RenderCache]) -> BatchLease {
+    pub(super) fn batch(&self, views: &[&RenderCache]) -> BatchLease {
         let mut batch = BatchLease::new(self.renderer);
         for view in views {
             assert_eq!(batch.add(view, Cursor::START), Ok(None), "the view fits");
@@ -245,7 +245,7 @@ fn reports(events: &Receiver<Event>) -> Vec<Report> {
 }
 
 /// A one-object geometry staged as `id`: a bordered square.
-fn shape(id: u64) -> RenderCache {
+pub(super) fn shape(id: u64) -> RenderCache {
     super::cache(id, 1, &[super::bordered([4.0, 4.0], 0.0, 1.0)])
 }
 
@@ -1368,7 +1368,7 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_the_next_ho
 /// and a wait of 50 ms then ends on its timer: a marker reached before the stage slept leaves
 /// the wake raised, and it is taken here, so the next wake is one the test causes.
 #[cfg(windows)]
-fn settle(rig: &mut Rig) {
+pub(super) fn settle(rig: &mut Rig) {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         let now = Instant::now();
