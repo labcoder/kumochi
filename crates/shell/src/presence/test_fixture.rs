@@ -107,6 +107,7 @@ pub(super) fn presence(cx: &mut TestAppContext) -> Entity<Presence> {
             chat_notice: crate::chat_notice::ChatNotice::default(),
             events,
             events_in,
+            #[cfg(windows)]
             carry: super::carry::Carry::default(),
             link: LinkHandle::detached(),
             session: None,

@@ -12,7 +12,7 @@ use gpui_kit::Window;
 use kumochi_shell_core::link::InputCancel;
 use kumochi_shell_core::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
 
-use super::gesture::ReleaseInput;
+use super::global_keys::ReleaseInput;
 use super::ink::Sampler;
 use super::overlay_visibility::Visibility;
 use super::{Context, Presence, Session};
@@ -27,7 +27,9 @@ use crate::strings::{Strings, Text};
 mod inhibit;
 mod source;
 
-pub(super) use inhibit::{Gates, HoldBack};
+pub(super) use inhibit::Gates;
+#[cfg(any(windows, test))]
+pub(super) use inhibit::HoldBack;
 
 #[cfg(test)]
 mod recovery_tests;
@@ -787,7 +789,7 @@ impl Presence {
 
     fn release_current(&self, gesture: GestureId, input: &ReleaseInput) -> bool {
         input.continuous()
-            && self.native.escape_trusted()
+            && self.global_keys_trusted()
             && self.link.input_is(gesture)
             && self.voice.pending.as_ref().is_some_and(|hold| {
                 hold.token.gesture() == gesture
@@ -1053,11 +1055,7 @@ impl Presence {
             Some(FailureReason::InputFence)
         } else if token.mode(&session.alive(), Instant::now()) != Ok(Mode::Preparing) {
             Some(FailureReason::GenerationNotPreparing)
-        } else if self
-            .talk_escape
-            .acquire(|| self.native.register_talk_escape())
-            .is_err()
-        {
+        } else if self.acquire_talk_escape().is_err() {
             Some(FailureReason::EscapeLease)
         } else {
             None

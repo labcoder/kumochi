@@ -3,6 +3,7 @@
 
 #[cfg(debug_assertions)]
 mod accounts_fixture;
+#[cfg(windows)]
 mod carry;
 mod deletes;
 pub(crate) mod diagnostics;
@@ -14,7 +15,9 @@ mod escape;
     reason = "eight fixed semantic slot discriminants index the fixed receipt array"
 )]
 mod exclusion;
+#[cfg(any(windows, test))]
 mod gesture;
+mod global_keys;
 mod ink;
 mod issue_review;
 #[cfg(test)]
@@ -80,14 +83,14 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 use kumochi_protocol::constants;
-use kumochi_shell_core::presence::{frame_rate, geometry, kumo, perch, pulling, thread_selection};
+use kumochi_shell_core::presence::{frame_rate, geometry, kumo, pulling, thread_selection};
 
 use crate::escape::{Activity, Escape, EscapeHold, Panel as EscapePanel, TalkEscape};
 use crate::input::Effect;
 use crate::link::{LinkEvent, LinkHandle, LinkState, Session};
 use crate::platform::input::{Input, input};
 use crate::platform::{
-    self, EscapeHotkey, Foreground, PresenceEvent, PresenceLabels, PresenceNative, PresenceSurface,
+    self, Foreground, PresenceEvent, PresenceLabels, PresenceNative, PresenceSurface,
 };
 use crate::runs::Runs;
 use crate::settings::Settings;
@@ -155,8 +158,10 @@ struct Presence {
     chat_notice: crate::chat_notice::ChatNotice,
     events: Sender<PresenceEvent>,
     /// The channel's receiving end, for a drop's drains.
+    #[cfg(any(windows, test))]
     events_in: Receiver<PresenceEvent>,
     /// The carry after the snap and its drop target.
+    #[cfg(windows)]
     carry: carry::Carry,
     link: LinkHandle,
     /// The connection the UI last applied `Connected` for, until its next state.
@@ -177,9 +182,9 @@ struct Presence {
     pending_stops: std::collections::VecDeque<(Session, kumochi_protocol::message::RunId, u8)>,
     /// The next offer of the front pending stop, or the end of its session.
     stop_retry: Option<Task<()>>,
-    escape_hold: EscapeHold<EscapeHotkey>,
+    escape_hold: EscapeHold<global_keys::Lease>,
     /// Esc with the talk keys down, held only while a hold's keys are.
-    talk_escape: TalkEscape<EscapeHotkey>,
+    talk_escape: TalkEscape<global_keys::Lease>,
     /// `--esc-fixture`: hold global Esc from startup until the first Esc, with no fake work.
     escape_fixture: bool,
     layout: Layout,
@@ -443,8 +448,8 @@ impl Presence {
         Ok(())
     }
 
-    /// Holds or releases global Esc to match what's moving, showing Stop at once if Windows
-    /// refuses, in the status panel and in an open typing panel.
+    /// Holds or releases global Esc to match what's moving, showing Stop at once when global
+    /// Esc is unavailable, in the status panel and in an open typing panel.
     fn sync_escape(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
         let changed = self.sync_escape_state(cx);
         if changed
@@ -458,12 +463,7 @@ impl Presence {
     fn sync_escape_state(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let wanted =
             self.activity.holds_global_escape() || self.voice_working() || self.escape_fixture;
-        if wanted {
-            let native = &self.native;
-            self.escape_hold.acquire(|| native.register_escape());
-        } else {
-            self.escape_hold.release();
-        }
+        self.sync_global_escape(wanted);
         let stop = self.escape_hold.shows_stop();
         diagnostics::record(cx, format_args!("escape wanted={wanted} stop={stop}"));
         let changed = self.panel.update(cx, |panel, cx| {
@@ -551,7 +551,10 @@ impl Presence {
             PresenceEvent::ShowStatus => self.set_panel(PanelVisibility::Visible, cx)?,
             // Hover opens the peek; a press does nothing until C2a's pull starts there.
             PresenceEvent::DockPressed { .. } => {}
-            PresenceEvent::HostChanged { .. } => self.carry_event(&event, cx),
+            PresenceEvent::HostChanged { .. } => {
+                #[cfg(windows)]
+                self.carry_event(&event, cx);
+            }
             PresenceEvent::PointerChanged { entered_qpc } => {
                 self.pointer_moved(entered_qpc, cx)?;
             }
@@ -855,6 +858,9 @@ pub(crate) enum OpenError {
     Gpui(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error(transparent)]
     Native(#[from] platform::PresenceError),
+    #[cfg(not(windows))]
+    #[error("the global Escape fixture is unavailable on this platform")]
+    GlobalEscapeUnavailable,
     #[error("the scene dropper thread couldn't start")]
     Dropper(#[source] std::io::Error),
 }
@@ -957,6 +963,10 @@ pub(crate) fn open(
     observer: Option<Observer>,
     cx: &mut App,
 ) -> Result<(), OpenError> {
+    #[cfg(not(windows))]
+    if flags.escape_fixture {
+        return Err(OpenError::GlobalEscapeUnavailable);
+    }
     if let Some(diagnostics) = diagnostics {
         cx.set_global(diagnostics);
     }
@@ -1033,7 +1043,9 @@ pub(crate) fn open(
             chat: cx.new(|_| chat),
             chat_notice: crate::chat_notice::ChatNotice::default(),
             events,
+            #[cfg(any(windows, test))]
             events_in: event_changes,
+            #[cfg(windows)]
             carry: carry::Carry::default(),
             link,
             session: None,
@@ -1079,26 +1091,10 @@ pub(crate) fn open(
     let position = flags.position();
     owner.update(cx, |this, cx| this.position(position, cx))?;
     owner.update(cx, |this, cx| this.observe(position, cx))?;
-    let (link, target, paused, gates) = {
-        let this = owner.read(cx);
-        (
-            this.link.clone(),
-            Rc::clone(&this.voice.target),
-            Rc::clone(&this.voice.paused),
-            this.voice.gates.clone(),
-        )
-    };
+    #[cfg(windows)]
+    global_keys::arm(&owner, dock_window, cx)?;
+    #[cfg(not(windows))]
     owner.update(cx, Presence::dispatcher);
-    let deliver = gesture::deliver(
-        dock_window,
-        owner.downgrade(),
-        link,
-        target,
-        paused,
-        gates,
-        cx,
-    );
-    owner.update(cx, |this, _| this.native.arm_keyboard(deliver))?;
     owner.update(cx, Presence::sync_escape)?;
     schedule_diagnostic_launch(&owner, flags, cx);
     cx.set_global(PresenceApp { _owner: owner });

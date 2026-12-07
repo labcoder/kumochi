@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use gpui_kit::{Context, SharedString, Task};
 use kumochi_shell_core::presence::carry::{Candidates, Event as CarryEvent, Sample, decide};
+use kumochi_shell_core::presence::perch::{WindowTarget, drop_target};
 
 use super::drag::{End, Generation};
-use super::perch::{WindowTarget, drop_target};
 use super::{Presence, diagnostics};
 use crate::platform::host::{Label, WatchGen};
 use crate::platform::{self, HostWatch, PresenceEvent};

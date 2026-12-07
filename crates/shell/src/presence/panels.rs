@@ -51,6 +51,9 @@ impl Presence {
         })
         .detach();
         cx.subscribe(&kumo, |this, _, changed: &PullChanged, cx| {
+            #[cfg(not(windows))]
+            let _ = changed;
+            #[cfg(windows)]
             if let PullChanged::Ended(drag, end) = *changed {
                 this.carry_ended(drag, end, cx);
             }
@@ -64,6 +67,7 @@ impl Presence {
     /// Quit began: a live drag ends now and gives back Esc, before any shutdown work waits.
     pub(super) fn end_pull(&mut self, cx: &mut Context<'_, Self>) {
         self.kumo.update(cx, KumoView::close);
+        #[cfg(windows)]
         self.end_carry(cx);
         self.activity.pulling = false;
         if let Err(error) = self.sync_escape(cx) {

@@ -106,7 +106,7 @@ impl<H> EscapeHold<H> {
             }
             Err(error) => {
                 tracing::warn!(%error, "can't hold Esc; showing Stop instead");
-                self.stop = true;
+                self.use_local_stop();
             }
         }
     }
@@ -115,6 +115,12 @@ impl<H> EscapeHold<H> {
     pub fn release(&mut self) {
         self.hotkey = None;
         self.stop = false;
+    }
+
+    /// Uses Stop without attempting to hold a system-wide key.
+    pub fn use_local_stop(&mut self) {
+        self.hotkey = None;
+        self.stop = true;
     }
 
     /// Whether the panel shows Stop in place of global Esc.

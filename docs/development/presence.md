@@ -1,5 +1,15 @@
 # Presence and native surfaces
 
+`platform/presence.rs` defines the shared presence payloads, not the native behavior.
+`Observe` stays an owned, implicitly `'static` callback invoked synchronously on the UI thread.
+The proxy's timing notes retain their Windows counter and physical-coordinate meanings.
+System-wide keyboard intake is optional. Windows arms Raw Input on the existing proxy
+before the link starts and disarms it when the proxy retires; the raw delivery keeps its
+Win32 layout, timing and held-speech release checks. Where no global intake is available,
+there is no raw delivery or global Esc lease; the existing Stop control takes over when
+needed. Local pointer events, focused Escape and menu Quit keep the shared event path.
+The global-Escape diagnostic fixture refuses a platform with no global intake.
+
 Overlay hit testing belongs to the presenter's `OverlayOwner`, not to a view. The native
 `OverlayWindows` adapter binds the dock paint window and body proxy in the Dock layer,
 panels in Panels, and every newly created drawing host in Overlay before it can be shown.

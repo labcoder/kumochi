@@ -58,7 +58,7 @@ impl PendingGesture {
             return effects;
         }
         if !self.input.uninterrupted()
-            || !owner.native.escape_trusted()
+            || !owner.global_keys_trusted()
             || owner.link.microphone_gate().latest() != self.collection
         {
             return effects.map(|effect| effect.filter(|effect| *effect != Effect::OpenInput));
@@ -545,7 +545,7 @@ fn apply(
                         return;
                     }
                     let release = (continuous && input.continuous()).then_some(&input);
-                    let trusted = uninterrupted && this.native.escape_trusted();
+                    let trusted = uninterrupted && this.global_keys_trusted();
                     for mut intent in intents.into_iter().flatten() {
                         if matches!(cancel, CancelDispatch::Refused) || !trusted {
                             if let Intent::End { cancelled, .. } = &mut intent {
