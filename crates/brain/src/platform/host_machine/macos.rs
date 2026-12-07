@@ -1,17 +1,20 @@
 //! Custody on the local, ownership-enforcing APFS volumes admitted by storage.
 
 use std::fs::{File, Metadata};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::HOST_ANCHOR_DIR;
-use kumochi_storage::{Seal, Untrusted, create_private_dir, hold_private_chain, open_sealed};
+use kumochi_storage::{
+    Seal, Untrusted, create_private_dir, create_private_file, discard_entry, hold_private_chain,
+    open_private_write, open_sealed, seal_and_publish,
+};
 use rustix::fs::{AtFlags, Stat, fstat, statat};
 use sha2::{Digest as _, Sha256};
 
-use super::{ANCHOR, load_anchor, unix};
+use super::{ANCHOR, load_anchor, stage_name};
 use crate::platform::host_machine::{Access, Machine};
 
 /// A dataless file placeholder, from Darwin's sys/stat.h.
@@ -51,7 +54,7 @@ pub(in crate::platform::host_machine) fn in_root(
     let anchor = load_anchor(
         access,
         || read_anchor(root, &canonical, directory),
-        |bytes| unix::publish(directory, bytes),
+        |bytes| publish(root, &held.directory_path, directory, bytes),
     )
     .ok();
     if access == Access::Ordinary && anchor.is_none() {
@@ -134,6 +137,41 @@ fn read_anchor(root: &Path, name: &Path, directory: &File) -> io::Result<File> {
     }
     rustix::fs::fsync(directory)?;
     Ok(file)
+}
+
+/// Publishes the anchor through storage's admitted partial and sealed, no-replacement publish,
+/// discarding the partial when it isn't published.
+pub(in crate::platform::host_machine) fn publish(
+    root: &Path,
+    folder: &Path,
+    held: &File,
+    bytes: &[u8; 32],
+) -> io::Result<()> {
+    let stage = folder.join(stage_name()?);
+    let mut file =
+        create_private_file(root, &stage).map_err(|_| io::ErrorKind::PermissionDenied)?;
+    let published = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| Untrusted::Io)
+        .and_then(|()| {
+            let target = folder.join(ANCHOR);
+            seal_and_publish(root, file, held, &stage, &target, Seal::ReadOnly)
+        });
+    let Err(error) = published else {
+        return Ok(());
+    };
+    if let Ok(file) = open_private_write(root, &stage) {
+        discard_entry(root, file, held, &stage).map_err(|_| io::ErrorKind::PermissionDenied)?;
+    }
+    Err(
+        if error == Untrusted::Io && statat(held, ANCHOR, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+            io::ErrorKind::AlreadyExists
+        } else {
+            io::ErrorKind::PermissionDenied
+        }
+        .into(),
+    )
 }
 
 fn hash_object(hash: &mut Sha256, stat: &Stat) -> Option<()> {
