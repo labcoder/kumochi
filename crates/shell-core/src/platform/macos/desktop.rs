@@ -124,6 +124,39 @@ impl Drop for DisplayWatch {
     }
 }
 
+/// Runs `changed` on the main thread each time the displays are plugged in, unplugged, arranged
+/// again or change resolution, until the watch drops.
+pub struct DisplayWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl DisplayWatch {
+    #[must_use]
+    pub fn new(changed: impl Fn() + 'static, _mtm: MainThreadMarker) -> Self {
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| changed());
+        // SAFETY: a constant AppKit exports.
+        let name = unsafe { NSApplicationDidChangeScreenParametersNotification };
+        let queue = NSOperationQueue::mainQueue();
+        // SAFETY: the block runs on the main queue, on the main thread where it was made, so it
+        // needn't be sendable.
+        let token = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(name),
+                None,
+                Some(&queue),
+                &block,
+            )
+        };
+        Self(token)
+    }
+}
+
+impl Drop for DisplayWatch {
+    fn drop(&mut self) {
+        let observer: &AnyObject = (*self.0).as_ref();
+        // SAFETY: the observer is the token the center returned for this watch.
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
+    }
+}
+
 fn rect(area: PhysicalRect) -> Option<[i32; 4]> {
     let [width, height] = area.size.map(|side| i32::try_from(side).ok());
     Some([area.origin[0], area.origin[1], width?, height?])

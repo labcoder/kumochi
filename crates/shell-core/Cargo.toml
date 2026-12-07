@@ -42,6 +42,13 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSString",
     "block2",
 ] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
+] }
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "std",
     "AVAudioApplication",

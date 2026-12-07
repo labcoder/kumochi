@@ -12,7 +12,10 @@ use nsh_core::element::{
 use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
 
-use super::{Kind, Settings, action, body, heading, length, muted};
+use super::Settings;
+use crate::ui::button::{Kind, action};
+use crate::ui::text::{body, heading, muted};
+use crate::ui::theme::length;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Consent {
