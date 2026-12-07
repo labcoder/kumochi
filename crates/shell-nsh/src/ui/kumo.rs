@@ -22,10 +22,6 @@ use crate::ui::theme::{Backdrop, Look, Size};
 mod mounted_tests;
 #[cfg(test)]
 mod tests;
-#[cfg_attr(
-    all(not(windows), test),
-    expect(dead_code, reason = "only the Windows shell mounts the peek yet")
-)]
 pub(crate) mod view;
 
 /// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over

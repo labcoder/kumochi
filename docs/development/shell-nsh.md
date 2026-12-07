@@ -106,7 +106,11 @@ window's attributes, the capability grant, `ask` (the root's, panel's and pop-ou
 thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
 `typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
 compile on every system, though only Windows runs them yet, and their headless tests run on Windows and macOS with
-`platform::TextEngine`. The root reads what a Gate launch asked for (the typing opener, a Kumo
+`platform::TextEngine`. Off Windows the compiler finds dead only what Windows' backend alone
+reports: key and shortcut events, tray picks, the panel's foreground and shape, the screen
+watch's lease and the dock's picture. `platform/mod.rs` expects that for the four modules that
+hold them (`capture`, `panel`, `shell`, `shortcut`), each naming the Mac step that ends it; a Mac
+backend that reports them turns the expectation into an error, so it goes then. The root reads what a Gate launch asked for (the typing opener, a Kumo
 preset) from the `Launch` that `main` hands `app::run`.
 
 ### Platform contract
