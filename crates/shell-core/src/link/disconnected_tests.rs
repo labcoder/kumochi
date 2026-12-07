@@ -5,9 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{TryRecvError, bounded};
-use kumochi_protocol::message::{AudioSession, ControlToBrain, Incarnation, RunId};
+use kumochi_protocol::message::{AudioSession, ControlToBrain, Incarnation, Narration, RunId};
 
-use super::{LinkEvent, LinkHandle, LinkState, QuitEnding, Session, prepare_disconnected};
+use super::{LinkEvent, LinkHandle, LinkState, QuitEnding, Session, Shared, prepare_disconnected};
 
 #[test]
 fn unavailable_transport_reports_failed_without_retry_or_quit_work() {
@@ -43,6 +43,16 @@ fn quit_refuses_every_later_brain_child_claim() {
     assert!(!link.shared.spawn.claim());
     assert!(!link.begin_quit());
     assert!(!link.shared.spawn.claim());
+}
+
+#[test]
+fn every_prepared_link_claims_the_process_spawn_word() {
+    let first = Shared::prepared(Narration::Plain);
+    let second = Shared::prepared(Narration::Conducted);
+    assert!(
+        Arc::ptr_eq(&first.spawn, &second.spawn),
+        "a second prepare must not mint a word that could replace the first link's child"
+    );
 }
 
 /// The next event within the patience, or a failure.

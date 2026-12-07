@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,13 @@ impl SpawnWord {
 
     fn quitting(&self) -> bool {
         self.0.load(Ordering::SeqCst) & QUIT != 0
+    }
+
+    /// The process's one word. Every link the process prepares claims against it, so no link
+    /// replaces a child another still holds, and after any Quit no link spawns.
+    pub(crate) fn process() -> Arc<Self> {
+        static WORD: OnceLock<Arc<SpawnWord>> = OnceLock::new();
+        Arc::clone(WORD.get_or_init(Arc::default))
     }
 }
 
