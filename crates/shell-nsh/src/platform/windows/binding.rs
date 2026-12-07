@@ -31,14 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-pub(super) use crate::platform::ADOPTED;
 use crate::platform::shell::NativeEvent;
-use crate::platform::{PANEL_MARKER, WINDOW_MARKER};
-
-/// The marker's component name, which the root mounts.
-pub(super) const MARKER: &str = "shell/marker";
-
-pub(super) const QUIT_MARKER: &str = "shell/quit-marker";
+use crate::platform::{DOCK_MARKER, PANEL_MARKER, QUIT_MARKER, WINDOW_MARKER};
 
 /// The marker's window class, registered in this process only.
 const CLASS: PCWSTR = w!("ShellPresenceMarker");
@@ -124,7 +118,7 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
 /// Registers the window markers with the app's native components.
 pub(super) fn register(components: &Components) {
     for (name, kind) in [
-        (MARKER, Kind::Dock),
+        (DOCK_MARKER, Kind::Dock),
         (PANEL_MARKER, Kind::Panel),
         (WINDOW_MARKER, Kind::Window),
         (QUIT_MARKER, Kind::Quit),
@@ -653,6 +647,7 @@ pub(super) mod tests {
 
     use super::super::dock::tests::{alive, inside, made};
     use super::*;
+    use crate::platform::ADOPTED;
 
     /// A hidden, disabled window of the test's thread, destroyed as it drops.
     pub(in crate::platform::windows) struct Window(pub(in crate::platform::windows) HWND);

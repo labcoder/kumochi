@@ -670,6 +670,10 @@ impl crate::platform::Dock for super::Windows {
     fn finish_cleanup() {
         finish_cleanup();
     }
+
+    fn peek_retry(offer: std::sync::Weak<u64>) {
+        peek_retry(offer);
+    }
 }
 
 impl crate::platform::Log for CleanupFailure {

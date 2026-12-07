@@ -60,6 +60,8 @@ pub(crate) mod chat_view;
     reason = "the test build's allocator forwards to the system's"
 )]
 pub(crate) mod counting;
+#[path = "../dock.rs"]
+pub(crate) mod dock_view;
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only the Windows app opens the app window")
@@ -78,6 +80,8 @@ pub(crate) mod panel;
 )]
 #[path = "../popout.rs"]
 pub(crate) mod popout;
+#[path = "../quit_question.rs"]
+pub(crate) mod quit_question;
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only the Windows shell mounts Settings")
@@ -130,8 +134,8 @@ pub(crate) use windows::Windows as Os;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
@@ -139,14 +143,11 @@ use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{Receipt, Request};
 use nsh_core::NodeId;
-use nsh_core::element::Owner;
+use nsh_core::element::{Owner, Root};
 
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(unused_imports, reason = "only the Windows app shows the shared views")
-)]
 pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
@@ -158,38 +159,29 @@ use shell::{
     Announcement, DockGeometry, NativeEvent, Presentation, TypingAsk, TypingEvent, WatchAsk,
 };
 
-/// The process's edges, which each system's backend answers: `main` calls each once, in order.
+/// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
+    /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
+    const REPORT: Report;
+
     /// Admits the launch and takes the session lock, which `main` holds for the process's life,
     /// before the backstop arms; an `Err` is the process's exit code.
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode>;
 
-    /// Runs the app until it quits.
-    fn run(deadline: Option<Instant>, backstop: backstop::Backstop) -> ExitCode;
+    /// Registers the backend's marker components and runs `root` until the app quits.
+    fn run(root: Root) -> ExitCode;
 }
 
 /// The dock's keys and their shortcut listener, on the UI thread unless a function says otherwise.
 pub(crate) trait Keys {
     /// Keeps the link and the route to the pump for the dock's keys; queued before the first bind.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only the Windows root calls the backend yet")
-    )]
     fn watch(link: LinkHandle, route: Sender<NativeEvent>);
 
     /// Keeps where the shortcut listener reports; queued before the first bind.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only the Windows root calls the backend yet")
-    )]
     fn wire(route: Sender<NativeEvent>);
 
     /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last. It also
     /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
-    #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only the Windows root calls the backend yet")
-    )]
     fn route(to: Route);
 
     /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
@@ -205,20 +197,12 @@ pub(crate) trait Keys {
 
 /// Something a backend reports from the UI thread, which writes no log: the root writes it from
 /// the blocking pool.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows root calls the backend yet")
-)]
 pub(crate) trait Log: Send + 'static {
     /// Writes fixed text with kinds and codes only, never content.
     fn log(self);
 }
 
 /// The windows the pump binds and places, and their capture exclusion, on the UI thread.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows root calls the backend yet")
-)]
 pub(crate) trait Surfaces {
     /// Keeps where the bound marker's end is told; queued before the first bind.
     fn watch(route: Sender<NativeEvent>);
@@ -232,10 +216,6 @@ pub(crate) trait Surfaces {
 }
 
 /// The dock's presentation and its tray, on the UI thread unless a function says otherwise.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows root calls the backend yet")
-)]
 pub(crate) trait Dock {
     /// A dock resource that couldn't be released, reported as it happens.
     type CleanupFailure: Log;
@@ -261,13 +241,12 @@ pub(crate) trait Dock {
 
     /// Drops the cleanup reports' sender, once a dock still held by a turn has its own.
     fn finish_cleanup();
+
+    /// Keeps the peek's visible Retry `offer`, so the dock's pointer can press it while it lives.
+    fn peek_retry(offer: Weak<u64>);
 }
 
 /// What the dock watches on the system, on the UI thread.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows root calls the backend yet")
-)]
 pub(crate) trait Watch {
     /// What fullscreen observation found by the time it stopped.
     type Summary: Log;
@@ -299,10 +278,6 @@ pub(crate) trait Watch {
 
 /// What the system lends a person beyond the windows: a screen reader's announcements and the
 /// microphone's devices.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the Windows root calls the backend yet")
-)]
 pub(crate) trait Aids {
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
@@ -318,6 +293,12 @@ pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
 
 /// The typing panel's marker, which its content mounts.
 pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
+
+/// The dock's marker, which the root's dock window mounts.
+pub(crate) const DOCK_MARKER: &str = "shell/marker";
+
+/// The quit question's marker, which its window mounts.
+pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
 
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
@@ -372,6 +353,12 @@ pub(crate) trait Panels {
 
     /// Whether the identified panel is shown; `None` when no panel is identified.
     fn panel_shown() -> Option<bool>;
+
+    /// Whether the quit question `ticket` is confirmed hidden; `false` leaves it unproved.
+    fn quit_hidden(ticket: u64) -> bool;
+
+    /// Brings the shown quit question `ticket` to the front; whether one was there to ask.
+    fn quit_activate(ticket: u64) -> bool;
 }
 
 /// The text engine the platform's views lay out with, for headless tests.

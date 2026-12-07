@@ -63,10 +63,10 @@ On Windows, `main` goes in this order:
    in this session` and exits 0.
 4. It arms the backstop (below), before anything else can block.
 5. It logs `shell started` with the build, the identity and the edition.
-6. `Os::run` runs the app, whose root starts the link.
+6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
-it only through the `Host` trait there. Off Windows, the Mac included, `Os` is `Unsupported`, whose
+it only through `Host::start`, and the root through the traits [below](#platform-contract). Off Windows, the Mac included, `Os` is `Unsupported`, whose
 `start` exits 69 (unsupported) at step 3, before anything is admitted, opened or logged: there's
 no NativeShell backend here for other systems yet.
 
@@ -101,38 +101,46 @@ own tasks there, and hands anything that waits to the blocking pool. If the dock
 its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
 the backstop: only an open connection does.
 
-The root's helpers that name no system live in `app.rs`: the dock's and app window's attributes,
-the capability grant, `ask` (the root's, panel's and pop-out's way to the UI thread) and the
-shortcut section's host. `clipboard.rs`, `surface_view.rs` and the `typing.rs` view are shared
-modules too. All of them compile on every system, though only the Windows root uses them yet, and
-their headless tests run on Windows and macOS with `platform::TextEngine`.
+The root is shared code in `app.rs`, with the helpers that name no system: the dock's and app
+window's attributes, the capability grant, `ask` (the root's, panel's and pop-out's way to the UI
+thread) and the shortcut section's host. `clipboard.rs`, `surface_view.rs`, the `dock.rs` and
+`typing.rs` views and the quit question (`quit_question.rs`) are shared modules too. All of them
+compile and run on every system, and their headless tests run on Windows and macOS with
+`platform::TextEngine`. The root reads what a Gate launch asked for (the typing opener, a Kumo
+preset) from the `Launch` that `main` hands `app::run`.
 
 ### Platform contract
 
 The root reaches the system through `Os` and the traits in `platform/mod.rs`, each a set of
 static functions with no state of its own: each backend keeps its state in its own thread-locals.
 "UI" is the UI thread, reached with `run_on_main_thread` or `ask`; "engine" is the engine thread,
-where the root runs. Windows' `impl`s delegate to its modules; the remaining sibling calls are the
-marker's registration, the dock view and the quit question, which move with the root.
+where the root runs. Each Windows `impl` sits beside the module it delegates to. The marker names
+(`DOCK_MARKER`, `PANEL_MARKER`, `WINDOW_MARKER`, `QUIT_MARKER`) are shared; each backend
+registers its own components under them in `Host::run`.
 
 | Trait | Functions | Thread |
 |---|---|---|
-| `Host` | `start`, `run` | `main` |
+| `Host` | `REPORT`, `start`, `run(root)` | `main` |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `tooltip(text)`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
 | | `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
-| `Panels` | the pop-out's and the typing panel's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
 What a backend reports from the UI thread, which writes no log, is a `Log`: the dock's cleanup
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
-type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content. `Unsupported`
-answers `Host`, `Keys` and `Panels`; the other traits have a Windows backend only until the root
-is shared.
+type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
+
+`Unsupported` answers every trait, though `start` refuses before the root runs. Its `REPORT`
+wires no role, so the pump asks no bind and fails the keys and the screen watch. Every other
+answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
+lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
+screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
+are `Unavailable` and the panels and the quit question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
@@ -153,7 +161,7 @@ written on the blocking pool, as is `a retry is already pending`, since the Retr
 
 The theme is `crates/shell-nsh/theme.json`, compiled in, in the shadcn `cssVars` form NativeShell
 reads: `theme` holds what both looks share, `dark` is Dusk and `light` is Day. On the main
-thread, before `run_app`, `Os::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
+thread, before `Os::run`, `app::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
 (`ui::theme::tokens`) and gives the root its tokens and the appearance of `Look::default()`,
 Match system. If the file isn't JSON, the root keeps NativeShell's default tokens and the shell
 logs `can't read the theme; drawing with NativeShell's default`.
@@ -497,10 +505,10 @@ flowchart LR
 
 ## The hidden window's binding
 
-Before `run_app`, `Os::run` fixes the roles' `Report`
+The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
+as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers one native component on
 `AppOptions::components`, the
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.

@@ -15,10 +15,12 @@ use nsh_core::element::{
     effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
-use super::{APP_SHOWN_BY, binding};
+use crate::platform::app::{APP_SHOWN_BY, ask};
 use crate::platform::settings_view::{Kind, action_button, body, focus_ring, heading, muted};
+use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
+use crate::platform::{ADOPTED, Os, Panels as _, QUIT_MARKER};
 use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,7 +33,7 @@ enum Status {
 }
 
 /// The question's frame: fixed in size, its close press and Escape answered as Cancel.
-pub(super) fn attributes() -> WindowAttributes {
+pub(crate) fn attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
     attributes.resizable = Some(false);
@@ -41,7 +43,7 @@ pub(super) fn attributes() -> WindowAttributes {
     attributes
 }
 
-pub(super) struct QuitQuestion {
+pub(crate) struct QuitQuestion {
     root: Owner,
     natives: Sender<NativeEvent>,
     window: RefCell<Option<WindowRef>>,
@@ -50,7 +52,7 @@ pub(super) struct QuitQuestion {
 }
 
 impl QuitQuestion {
-    pub(super) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
+    pub(crate) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
         Rc::new(Self {
             root,
             natives,
@@ -60,7 +62,7 @@ impl QuitQuestion {
         })
     }
 
-    pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
+    pub(crate) fn ask(self: &Rc<Self>, ask: Ask) {
         match ask {
             Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
             Ask::Question(ticket) => self.open(ticket),
@@ -151,9 +153,9 @@ impl QuitQuestion {
         };
         window.hide();
         let this = Rc::clone(self);
-        super::ask(
-            move || binding::quit_hidden(ticket.serial()).then_some(()),
-            Some(Instant::now() + super::ANSWER),
+        ask(
+            move || Os::quit_hidden(ticket.serial()).then_some(()),
+            Some(Instant::now() + ANSWER),
             self.root,
             move |receipt| {
                 window.close();
@@ -161,9 +163,9 @@ impl QuitQuestion {
                     this.closed(ticket);
                 } else {
                     let root = this.root;
-                    super::ask(
-                        move || binding::quit_hidden(ticket.serial()).then_some(()),
-                        Some(Instant::now() + super::ANSWER),
+                    ask(
+                        move || Os::quit_hidden(ticket.serial()).then_some(()),
+                        Some(Instant::now() + ANSWER),
                         root,
                         move |receipt| {
                             if receipt == Some(Some(())) {
@@ -208,7 +210,7 @@ impl QuitQuestion {
                 this.set(ticket, Status::Ready);
             }
             if !state.focused && !asked.get() {
-                asked.set(binding::activate_quit(ticket.serial()));
+                asked.set(Os::quit_activate(ticket.serial()));
             }
             if state.focused && !keyboard.replace(true) {
                 cancel.focus();
@@ -234,8 +236,8 @@ impl QuitQuestion {
             .gap(px(14.0))
             .bg(|| theme().background)
             .child(
-                native(binding::QUIT_MARKER)
-                    .prop(binding::ADOPTED, move || {
+                native(QUIT_MARKER)
+                    .prop(ADOPTED, move || {
                         if adopted.state().is_some() {
                             JsonValue::from(ticket.serial())
                         } else {
