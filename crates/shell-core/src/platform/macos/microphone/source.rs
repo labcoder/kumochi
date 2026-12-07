@@ -17,7 +17,7 @@ use crate::platform::microphone::stream::Stream;
 use crate::platform::microphone::{Format, Generation, MicError, Mode, POLL};
 
 /// How long teardown waits for an IO cycle in progress to let go of the ring; tests shorten it.
-const CLOSE_WAIT: Duration = if cfg!(test) {
+const CLOSE_WAIT: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_millis(60)
 } else {
     Duration::from_secs(2)
