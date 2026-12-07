@@ -189,8 +189,13 @@ The pop-out and the quit question still answer dormant.
 from the root's mount, while the link is still starting.
 - **Clicks.** The item has no menu of its own. A click sends `TrayMenu`, and the pump admits the
   menu, holding capture, as it does on Windows. `Dock::tray_menu` then opens `popup_menu` at the
-  pointer. The pick goes back as `MenuClosed` once the menu closes. A secondary click does nothing
-  yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
+  pointer. To NativeShell that is where it last saw a pointer event in one of the app's windows,
+  in that window's root view, or, if it saw none, the mouse's screen location in the host window's
+  root view. A menu-bar click is not one of its pointer events, so the menu can open where the
+  pointer last crossed the dock rather than under the item (a first-light check). The pick goes
+  back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
+  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
+  nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
   Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu

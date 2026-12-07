@@ -223,13 +223,21 @@ mod tests {
     use crate::platform::TextEngine;
     use crate::platform::shell::Pick;
 
-    fn positions(labels: &[String; 9], checked: usize) -> Row<'_> {
+    /// The nine positions with the fifth checked, spelled out rather than enumerated as `rows` does.
+    fn fifth_checked() -> Row<'static> {
         Row::Positions {
             label: "Dock position",
-            items: (0..)
-                .zip(labels.iter())
-                .map(|(index, label)| (label.as_str(), TrayPick::Position(index), index == checked))
-                .collect(),
+            items: vec![
+                ("P0", TrayPick::Position(0), false),
+                ("P1", TrayPick::Position(1), false),
+                ("P2", TrayPick::Position(2), false),
+                ("P3", TrayPick::Position(3), false),
+                ("P4", TrayPick::Position(4), true),
+                ("P5", TrayPick::Position(5), false),
+                ("P6", TrayPick::Position(6), false),
+                ("P7", TrayPick::Position(7), false),
+                ("P8", TrayPick::Position(8), false),
+            ],
         }
     }
 
@@ -265,7 +273,7 @@ mod tests {
                 item("Open", TrayPick::Open),
                 item("Open as window", TrayPick::OpenWindow),
                 item("Settings", TrayPick::Settings),
-                positions(&labels, 4),
+                fifth_checked(),
                 Row::Separator,
                 item("Quit", TrayPick::Quit),
             ]
@@ -284,7 +292,7 @@ mod tests {
                 item("Open", TrayPick::Open),
                 item("Open as window", TrayPick::OpenWindow),
                 item("Settings", TrayPick::Settings),
-                positions(&labels, 4),
+                fifth_checked(),
                 Row::Separator,
                 Row::Item {
                     label: "Retry",
@@ -406,6 +414,7 @@ mod tests {
             .expect("the item");
         assert_eq!((item.tooltip.as_str(), item.menu.len()), ("Kumochi", 0));
         assert!(offer(Some(5)), "the item is set");
+        placed(2);
 
         chosen(
             &mut core,
@@ -426,10 +435,27 @@ mod tests {
             panic!("Retry leads: {items:?}");
         };
         assert!(retry.enabled);
+        let MenuItem::Submenu {
+            items: positions, ..
+        } = &items[4]
+        else {
+            panic!("the positions follow the opens: {items:?}");
+        };
+        let checked: Vec<_> = positions
+            .iter()
+            .map(|position| match position {
+                MenuItem::Action(action) => action.checked,
+                _ => None,
+            })
+            .collect();
+        let mut third = [Some(false); 9];
+        third[2] = Some(true);
+        assert_eq!(checked, third);
         chosen(
             &mut core,
             vec![("id", PayloadValue::Number(f64::from(retry.id)))],
         );
+        assert!(heard.try_recv().is_err(), "a pick waits for the close");
         assert!(matches!(
             closed(&mut core, &heard),
             (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
@@ -438,6 +464,8 @@ mod tests {
         ask.try_send(Ticket::new(2)).expect("asked");
         core.run_component_tasks();
         assert!(core.commit().is_some(), "the second menu opens");
+        core.run_component_tasks();
+        assert!(heard.try_recv().is_err(), "an open menu tells nothing");
         assert!(matches!(
             closed(&mut core, &heard),
             (ticket, None) if ticket == Ticket::new(2)
