@@ -94,7 +94,10 @@ pub(crate) fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
 }
 
 pub(crate) fn open_model_write(path: &Path) -> Result<File, Untrusted> {
-    checked_write(open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?, path)
+    let file = open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?;
+    check_marker(&file, path)?;
+    file.try_lock().map_err(|_| Untrusted::Io)?;
+    Ok(file)
 }
 
 pub(crate) fn model_final(path: &Path) -> Result<File, Untrusted> {
@@ -140,13 +143,12 @@ pub(crate) fn create_model_write(path: &Path) -> Result<File, Untrusted> {
         .create_new(true)
         .open(path)
         .map_err(|_| Untrusted::Io)?;
-    checked_write(file, path)
-}
-
-fn checked_write(file: File, path: &Path) -> Result<File, Untrusted> {
-    check_marker(&file, path)?;
+    // Locked first, as on macOS: a file another process has locked is never removed.
     file.try_lock().map_err(|_| Untrusted::Io)?;
-    Ok(file)
+    match check_marker(&file, path) {
+        Ok(()) => Ok(file),
+        Err(refused) => unlink_on_close(&file).and(Err(refused)),
+    }
 }
 
 /// Deletes through the held handle, which already guards the name, so the parent and name go unused.
@@ -275,6 +277,23 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         drop(scan);
+    }
+
+    #[test]
+    fn a_created_partial_that_its_check_refuses_is_removed() {
+        let scratch = Scratch::trusted("model-create-refused");
+        let dir = scratch.dir().join("part");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Everyone may append to whatever is made here, so the new partial is untrusted.
+        crate::platform::set_dacl(&dir, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x4;;;WD)")
+        });
+        let partial = dir.join("model.part");
+        assert_eq!(create_model_write(&partial).err(), Some(Untrusted::Unsafe));
+        assert_eq!(
+            std::fs::symlink_metadata(&partial).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 
     #[test]
