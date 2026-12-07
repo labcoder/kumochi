@@ -16,7 +16,7 @@ use nsh_core::{
     LiveRegion,
     element::{
         AccessibilityRole, Accessible, Element, ElementRef, Interactive, IntoElement,
-        ParentElement, Signal, Styled, cleanup, dynamic, element_ref, px, signal, text, view,
+        ParentElement, Signal, Styled, cleanup, element_ref, px, signal, text, view,
     },
     keyboard::KeyCapture,
     keymap::{Key, Keystroke, Modifiers},
@@ -144,15 +144,9 @@ pub(crate) fn section(
         (Text::ShortcutRestore, Action::Restore),
     ]
     .map(|(label, action)| {
-        let label = strings.get(label);
         let press = press.clone();
-        dynamic(move || {
-            let serial = model.get().route.serial;
-            let press = press.clone();
-            action_button(label.clone(), move || !model.get().can_press(action))
-                .key(serial.to_string())
-                .on_press(move || press(serial, action))
-        })
+        action_button(strings.get(label), move || !model.get().can_press(action))
+            .on_press(move || press(model.get().route.serial, action))
     });
     let leave = press.clone();
     area.on_focus_out(move || {
@@ -386,6 +380,72 @@ mod tests {
                 |_, action| ACTIONS.with_borrow_mut(|actions| actions.push(action)),
             )
         }
+    }
+
+    const CANDIDATE: Section = Section {
+        route: Route {
+            serial: 5,
+            target: Target::Off,
+        },
+        saved: Some(ShortcutView::Default),
+        candidate: Some(ShortcutChord::DEFAULT),
+        saving: false,
+        feedback: None,
+    };
+
+    struct Candidate;
+
+    impl Component for Candidate {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let model = signal(CANDIDATE);
+            section(model, element_ref(), move |_, action| {
+                ACTIONS.with_borrow_mut(|actions| actions.push(action));
+                // The binding's answer to Save: its Check route, saving.
+                if action == Action::Save {
+                    model.set(Section {
+                        route: Route {
+                            serial: 6,
+                            target: Target::Check(1, ShortcutChord::DEFAULT),
+                        },
+                        candidate: None,
+                        saving: true,
+                        ..CANDIDATE
+                    });
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn saving_from_the_focused_save_button_does_not_leave_the_section() {
+        ACTIONS.take();
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(500.0)));
+        core.mount_root(&Root::new::<Candidate>(|| ()));
+        let mounted = core.commit().expect("section mounted");
+        let label = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == "Save shortcut" => Some(*id),
+                _ => None,
+            })
+            .expect("save label");
+        let save = mounted
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == label => Some(*parent),
+                _ => None,
+            })
+            .expect("save control");
+        core.set_states(save, FOCUSED);
+        core.commit();
+        assert!(core.component_event(save, EventKind::Press, &EventPayload::None));
+        core.commit();
+        assert_eq!(ACTIONS.take(), [Action::Save]);
     }
 
     #[test]
