@@ -71,6 +71,8 @@ pub(crate) fn dropdown(
                             .and_then(|place| titles.get(place).cloned())
                             .unwrap_or_default()
                     })
+                    .text_size(|| px(length(Size::TextBody, 14.0)))
+                    .line_height(|| px(length(Size::LeadingBody, 20.0)))
                     .text_color(ink),
                 )
                 .child(
