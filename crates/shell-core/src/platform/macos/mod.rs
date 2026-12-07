@@ -22,6 +22,14 @@ mod core_dumps;
 #[expect(unsafe_code, reason = "reads Quartz's display list")]
 pub mod desktop;
 mod instance;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Mac key row writes through it once the signed paste checks admit it"
+    )
+)]
+mod key_stage;
 mod leg;
 #[cfg(test)]
 mod link_tests;
