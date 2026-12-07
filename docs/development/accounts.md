@@ -13,26 +13,28 @@ as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
-trim. A macOS reader exists but is dormant: `KeyClipboardRead` still refuses there until the
-signed paste checks admit the row. Those checks also settle whether reading a lazily provided item
-off the main thread is safe and whether macOS still treats the click as a user paste; Apple
+trim. A macOS reader exists, and `KeyClipboardRead` takes it only in a `key-paste-acceptance`
+build until the signed paste checks admit the row. Those checks also settle whether reading a
+lazily provided item off the main thread is safe and whether macOS still treats the click as a
+user paste; Apple
 documents neither. Off the UI thread it opens the general pasteboard only while
 the attempt is live. It compares the change count sampled at the action before asking for the
 items, before asking the one item for its `public.utf8-plain-text` bytes, and after that read
 even when it found none. It copies the bytes only when they fit in 2,048 and decodes them strictly,
 with no NUL, and it never writes the pasteboard. Every AppKit call goes through a small
-Objective-C shim, `shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
+Objective-C shim, `crates/shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
 exception inside Objective-C. The release profile is `panic = "abort"`, so objc2's catch, whose
-closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded: AppKit may hold the
-provider's whole data first. Other platforms refuse the read. A validated paste stays in a zeroizing
-buffer until the brain replies with a one-use staging plan; only its trimmed
-byte length describes the key on the pipe.
+closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded and wiped: AppKit may
+hold the provider's whole data first, and frees it unwiped. Other platforms refuse the read. A
+validated paste stays in a zeroizing buffer until the brain replies with a one-use staging plan;
+only its trimmed byte length describes the key on the pipe.
 The shell-core writer puts chunks in Credential Manager at those authority-owned
 names in the background, then the shell sends `AnthropicKeyStaged { plan }`.
 On macOS the brain's account items sit in its private group, which the shell can't reach. So a
 dormant writer, `shell-core/src/platform/macos/key_stage.rs`, adds each chunk to the instance group
-both signed roles share. `write_key_stage` still refuses there. Storage's `platform/macos/stage.rs`
-holds the one exact selector both sides use. It is a generic password in `P.<instance group>`,
+both signed roles share. `write_key_stage` routes there only in a `key-paste-acceptance` build.
+Storage's `platform/macos/stage.rs` holds the one exact selector both sides use. It is a generic
+password in `P.<instance group>`,
 under the credential service, with the chunk's generation name as its account. The item uses the
 data protection keychain, is not synchronizable, has UI set to Fail, and is
 `WhenUnlockedThisDeviceOnly`. Only canonical Anthropic paste generation
@@ -65,6 +67,20 @@ still in flight, so Missing does not suppress the warning.
 The key never crosses the pipe or enters a file, log, command line or environment variable.
 Only keys connected inside Kumochi are used; live checks must read the same Kumochi-owned
 credential, never another app's key.
+
+In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, offered only while
+`platform::clipboard::key_paste_admitted()` holds: a macOS Dev debug build with `first-light` and
+`key-paste-acceptance`, a feature that doesn't compile in release. No other build offers it,
+Windows included; the GPUI shell's own Paste is unchanged. The Mac reader and writer also refuse at
+runtime unless the gate holds, but never build the GPUI shell with `key-paste-acceptance`. A press
+owes the app a `ReadKey` and a wake at the deadline. The app captures `KeyClipboardRead` as it
+handles that effect, runs the read in the blocking pool and sends the result back as
+`KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs the same way and answers
+with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
+settles at the deadline, and every carrier of the key prints only its name. `clippy.toml` disallows
+NativeShell's `clipboard_string`: it reads the whole pasteboard unbounded, with no change-count or
+item check, so it must never carry a key. The NSH row doesn't yet show the GPUI row's disclosure,
+billing, replace and per-failure notes (OSC-1438); lifting the gate in PR 6 waits for them.
 
 The key-chat transport gives each verified authority a nonzero random tag.
 Without the transport, a readable saved key reports Unconfirmed; startup, Check

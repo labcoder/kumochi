@@ -1545,6 +1545,12 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
                 completed: None,
             })
         );
+        assert_eq!(
+            shell.next_wire_control().await.unwrap(),
+            Some(ControlToShell::TaskCounts(
+                kumochi_protocol::message::TaskCounts::default()
+            ))
+        );
         // A deadline to outlast: two ping intervals and the first retry wait.
         let read = crate::ipc::read::<ControlToShell>(&mut shell.control_in, Pipe::Control);
         let read = timeout(Duration::from_millis(1200), read).await;

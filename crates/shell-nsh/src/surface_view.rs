@@ -260,25 +260,29 @@ impl Header {
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
-        let visit = signal(None::<chat::Visit>);
-        let send = natives.clone();
-        let host = computed(move || {
-            if self.admitted.get() && self.navigation.get().tab() == Tab::Chat {
-                host()
-            } else {
-                None
+        let host = computed(host);
+        let on = move |tab| {
+            move || {
+                (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host.get())?
             }
+        };
+        let visit = visits(on(Tab::Chat), natives.clone(), |visit, entered| {
+            NativeEvent::Chat(
+                visit,
+                if entered {
+                    chat::Input::Enter
+                } else {
+                    chat::Input::Leave
+                },
+            )
         });
-        effect(move || {
-            let next = host.get().map(chat::Visit::new);
-            if let Some(entered) = &next {
-                drop(send.try_send(NativeEvent::Chat(entered.clone(), chat::Input::Enter)));
-                let (visit, natives) = (entered.clone(), send.clone());
-                cleanup(move || {
-                    drop(natives.try_send(NativeEvent::Chat(visit, chat::Input::Leave)));
-                });
-            }
-            visit.set(next);
+        visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
+            let input = if entered {
+                chat::TasksInput::Enter
+            } else {
+                chat::TasksInput::Leave
+            };
+            NativeEvent::Tasks(visit, input)
         });
         ChatMount {
             conversation,
@@ -286,6 +290,26 @@ impl Header {
             natives,
         }
     }
+}
+
+/// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
+fn visits(
+    host: impl Fn() -> Option<chat::Host> + 'static,
+    natives: Sender<NativeEvent>,
+    tell: fn(chat::Visit, bool) -> NativeEvent,
+) -> Signal<Option<chat::Visit>> {
+    let visit = signal(None::<chat::Visit>);
+    let host = computed(host);
+    effect(move || {
+        let next = host.get().map(chat::Visit::new);
+        if let Some(entered) = &next {
+            drop(natives.try_send(tell(entered.clone(), true)));
+            let (visit, natives) = (entered.clone(), natives.clone());
+            cleanup(move || drop(natives.try_send(tell(visit, false))));
+        }
+        visit.set(next);
+    });
+    visit
 }
 
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
@@ -561,10 +585,18 @@ mod tests {
             reports.try_recv(),
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
         ));
+        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter)) = reports.try_recv() else {
+            panic!("the window entered Tasks");
+        };
+        assert_eq!(tasks.host(), current.host());
         window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
         let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
             panic!("returning to Chat created a new visit");
         };
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Tasks(visit, chat::TasksInput::Leave)) if visit == tasks
+        ));
         assert_eq!(reopened.host(), current.host());
         assert!(reopened != current);
         root.dispose();

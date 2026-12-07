@@ -52,6 +52,49 @@ fn history_only_admission_never_claims_a_list_or_issue_card() {
     assert_eq!(pending_requests(&chat), []);
 }
 
+#[test]
+fn a_pumped_browse_reads_its_list_and_open_page_but_never_an_issue_card() {
+    let (mut browse, mut chat) = Threads::bounded_pair();
+    browse.connected();
+    assert_eq!(browse.pump_requests(), [], "a hidden list reads nothing");
+    browse.show_for(Some(ThreadId(3)));
+    assert_eq!(
+        browse.pump_requests(),
+        [
+            DataToBrain::PageRequest {
+                request: 1,
+                page: PageOf::Threads {
+                    search: None,
+                    after: None,
+                },
+            },
+            DataToBrain::PageRequest {
+                request: 2,
+                page: PageOf::Events {
+                    thread: ThreadId(3),
+                    before: None,
+                },
+            },
+        ]
+    );
+    browse.apply(issue_page(2, 3));
+    assert_eq!(browse.pump_requests(), []);
+    assert_eq!(pending_requests(&browse), [(1, View::Browse)]);
+    chat.connected();
+    chat.show_for(Some(ThreadId(1)));
+    assert_eq!(
+        chat.pump_requests(),
+        [DataToBrain::PageRequest {
+            request: 3,
+            page: PageOf::Events {
+                thread: ThreadId(1),
+                before: None,
+            },
+        }],
+        "Kumo's chat reads no list"
+    );
+}
+
 fn full_issue(
     request: u32,
     version: u64,
@@ -1582,6 +1625,7 @@ fn row(id: u64) -> ThreadRow {
         kind: ThreadKind::Thread,
         choice: None,
         task: None,
+        last_line: String::new(),
     }
 }
 

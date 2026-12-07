@@ -45,6 +45,7 @@ mod tests {
                 kind: ThreadKind::Thread,
                 choice: None,
                 task: None,
+                last_line: String::new(),
             })
             .to_vec();
         state.open = Some(ThreadId(1));
