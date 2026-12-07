@@ -59,6 +59,7 @@ fn settings(generation: u64, alias: &str) -> LinkEvent {
             show_screen: DEFAULT_SHOW_SCREEN,
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
+            warn_on_working_quit: true,
         },
         answer: false,
     }

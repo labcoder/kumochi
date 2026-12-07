@@ -14,6 +14,7 @@ mod instance;
 mod leg;
 #[cfg(test)]
 mod link_tests;
+mod logging;
 #[expect(
     dead_code,
     reason = "Mac capture reads its pin and edge from its own pull request"
@@ -50,6 +51,7 @@ pub(crate) use core_dumps::limit_core_dumps;
 pub(crate) use instance::{read_instance, try_acquire_existing_lock, try_acquire_instance_lock};
 pub use kumochi_storage::application_support_dir as support_dir;
 pub(crate) use leg::{PipeClient, Secret, initiate, read_ready};
+pub use logging::Admitted;
 pub(crate) use pair::ShellEnds;
 
 /// The shell's session for the link: always 0. The Mac's instance item and lock are per user, not

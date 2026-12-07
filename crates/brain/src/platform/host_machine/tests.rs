@@ -1,3 +1,5 @@
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+use super::anchor::*;
 use super::*;
 
 #[test]
@@ -19,7 +21,8 @@ fn binding_changes_for_each_input_but_custody_is_independent_of_anchor() {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod publication {
     use super::*;
-    use std::fs;
+    use std::fs::{self, File};
+    use std::io;
     use std::sync::Barrier;
     use std::thread;
 

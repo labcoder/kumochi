@@ -329,6 +329,7 @@ mod tests {
             shortcut: kumochi_protocol::message::ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
+            warn_on_working_quit: true,
         };
         let row = ThreadRow {
             id: ThreadId(2),

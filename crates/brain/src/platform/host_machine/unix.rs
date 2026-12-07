@@ -7,7 +7,10 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 
 use super::{ANCHOR, stage_name};
 
-pub(super) fn publish(parent: &File, bytes: &[u8; 32]) -> io::Result<()> {
+pub(in crate::platform::host_machine) fn publish(
+    parent: &File,
+    bytes: &[u8; 32],
+) -> io::Result<()> {
     let name = stage_name()?;
     let mut file = File::from(fs::openat(
         parent,

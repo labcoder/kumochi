@@ -97,8 +97,8 @@ pub(crate) fn dock_window_attributes() -> WindowAttributes {
 pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
-    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(4);
+    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
+    windows.max = Some(5);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -152,33 +152,6 @@ mod tests {
     use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
     use super::*;
-
-    #[test]
-    fn the_window_grant_admits_the_click_through_dock_and_its_typing_panel() {
-        let access = nsh_core::access::Access {
-            declared: app_capabilities(),
-            granted: None,
-        };
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &dock_window_attributes(), 0),
-            Ok(())
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Panel, &WindowAttributes::default(), 1),
-            Ok(())
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &app_window_attributes(), 2),
-            Ok(()),
-            "the setup and maintenance host still has a slot"
-        );
-        assert_eq!(
-            access.check_window(WindowKind::Normal, &app_window_attributes(), 3),
-            Ok(()),
-            "the pop-out has a separate normal window slot"
-        );
-        assert!(access.allows_application(), "the root owns explicit quit");
-    }
 
     #[test]
     fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {

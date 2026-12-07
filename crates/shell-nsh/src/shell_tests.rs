@@ -534,6 +534,7 @@ pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent 
             shortcut: ShortcutView::Default,
             appearance: kumochi_protocol::message::AppearanceSettings::default(),
             microphone: None,
+            warn_on_working_quit: true,
         },
         answer: false,
     }
@@ -666,6 +667,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
@@ -1789,7 +1791,7 @@ fn a_minimized_popout_restores_on_chat_and_a_refused_back_keeps_it() {
     );
     assert!(shell.panel().is_none(), "the dock has no typing panel");
     shell.owed.clear();
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(shell.owed.iter().any(|owed| matches!(
         owed,
         Owed::Next(Next::Window(WindowAsk::Show { generation: current, tab: Tab::Chat })) if *current == generation
@@ -1851,10 +1853,10 @@ fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     assert_eq!(owed(&mut absent).len(), 0);
 
     let (mut shell, _) = placed(LinkHandle::detached(), now);
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
     active(&mut shell, 1);
-    shell.native(NativeEvent::TrayOpen, now);
+    shell.native(NativeEvent::Picked(Pick::Open), now);
     assert!(
         owed(&mut shell).is_empty(),
         "menu Open is not the icon toggle"

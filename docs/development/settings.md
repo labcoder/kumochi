@@ -51,6 +51,21 @@ the test process rather than acknowledging either success or an unchanged file. 
 already holding the old file can still read it after the name points to the new file.
 This is a fixture path, not a production write adapter.
 
+## Working quit warning
+
+`config.toml` stores `warn_on_working_quit` as a top-level boolean. It defaults to `true` for
+new profiles, older files without the key, and unreadable or mistyped values. The shell owns
+the confirmation. Once the user confirms Quit with the opt-out selected, the shell can send
+`SetWarnOnWorkingQuit(false)`; `true` is the setter for turning the warning back on.
+The brain uses the same ordered save and reply as other settings. The shell puts its opt-out
+request in that queue and counts only its own accepted answer. A refused or unconfirmed
+save does not change the warning in the running profile; a restart reads the file again.
+
+`SetWarnOnWorkingQuit` appends tag 22. `SettingsView` appends the boolean after microphone choice,
+including in `SpokenRepliesDefaulted`; these snapshots are only exchanged between matched
+builds. The tap still keeps only the settings messages' names and lengths, so existing KTAP
+recordings remain readable without a format change.
+
 ## Stored shortcut
 
 `config.toml` can store one optional `[shortcut]` table with a `modifiers` bit mask and an

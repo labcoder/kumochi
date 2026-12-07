@@ -11,17 +11,22 @@ use kumochi_storage::{Seal, Untrusted, create_private_dir, hold_private_chain, o
 use rustix::fs::{AtFlags, Stat, fstat, statat};
 use sha2::{Digest as _, Sha256};
 
-use super::{ANCHOR, Access, Machine, load_anchor, unix};
+use super::{ANCHOR, load_anchor, unix};
+use crate::platform::host_machine::{Access, Machine};
 
 /// A dataless file placeholder, from Darwin's sys/stat.h.
 const SF_DATALESS: u32 = 0x4000_0000;
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-pub(super) fn local_root() -> Option<PathBuf> {
+pub(in crate::platform::host_machine) fn local_root() -> Option<PathBuf> {
     kumochi_storage::application_support_dir().ok()
 }
 
-pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
+pub(in crate::platform::host_machine) fn in_root(
+    authority_path: &Path,
+    root: &Path,
+    access: Access,
+) -> Option<Machine> {
     let authority_parent = authority_path.parent()?.to_path_buf();
     let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
     let authority_name = authority_path.file_name()?.to_os_string();
@@ -60,7 +65,7 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Opt
 }
 
 /// Holds no descriptor to the authority: closing one would release SQLite's POSIX locks on it.
-pub(super) struct Held {
+pub(in crate::platform::host_machine) struct Held {
     authority_parent: PathBuf,
     authority_name: std::ffi::OsString,
     authority_chain: Vec<File>,
@@ -70,7 +75,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub(super) fn custody(&self) -> Option<[u8; 32]> {
+    pub(in crate::platform::host_machine) fn custody(&self) -> Option<[u8; 32]> {
         let parent = self.authority_chain.last()?;
         let directory = self.directory_chain.last()?;
         for (name, held) in [
