@@ -1,139 +1,14 @@
-use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use kumochi_protocol::message::GestureId;
-use objc2_core_audio::AudioObjectID;
-use objc2_core_audio_types::{
-    AudioStreamBasicDescription, kAudioFormatFlagIsFloat, kAudioFormatFlagIsPacked,
-    kAudioFormatLinearPCM,
-};
 
-use super::{Device, Hal, Input, Source};
-use crate::platform::macos::microphone::block::IoBlock;
+use super::{Device, Source};
+use crate::platform::macos::microphone::fake::{FRAMES, Fake, STREAM};
 use crate::platform::macos::permission::Permission;
 use crate::platform::macos::ring::{Produced, Stamp};
 use crate::platform::microphone::stream::Stream;
 use crate::platform::microphone::{CollectionGate, Format, Generation, MicError, Sample};
-
-const DEVICE: AudioObjectID = 41;
-const STREAM: AudioObjectID = 42;
-const PROC: u32 = 7;
-
-fn float(rate: f64, channels: u32) -> AudioStreamBasicDescription {
-    AudioStreamBasicDescription {
-        mSampleRate: rate,
-        mFormatID: kAudioFormatLinearPCM,
-        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-        mBytesPerPacket: 4 * channels,
-        mFramesPerPacket: 1,
-        mBytesPerFrame: 4 * channels,
-        mChannelsPerFrame: channels,
-        mBitsPerChannel: 32,
-        mReserved: 0,
-    }
-}
-
-/// A built-in style input: 48 kHz mono float32 in 512-frame cycles.
-fn device() -> Device {
-    Device {
-        alive: true,
-        hogged: false,
-        nominal_rate: 48_000.0,
-        variable_cycle: false,
-        cycle_frames: 512,
-        inputs: vec![Input {
-            id: STREAM,
-            active: true,
-            format: float(48_000.0, 1),
-        }],
-    }
-}
-
-/// Core Audio as a script: every call is recorded, and the named ones fail. A call named in
-/// `cancel_on` cancels the hold as it returns.
-struct Fake {
-    permission: Cell<Permission>,
-    device: RefCell<Device>,
-    failing: RefCell<Vec<&'static str>>,
-    cancel_on: Cell<Option<&'static str>>,
-    token: Generation,
-    calls: RefCell<Vec<&'static str>>,
-}
-
-impl Fake {
-    fn new(token: &Generation) -> Self {
-        Self {
-            permission: Cell::new(Permission::Granted),
-            device: RefCell::new(device()),
-            failing: RefCell::new(Vec::new()),
-            cancel_on: Cell::new(None),
-            token: token.clone(),
-            calls: RefCell::new(Vec::new()),
-        }
-    }
-
-    fn call(&self, name: &'static str) -> Result<(), MicError> {
-        self.calls.borrow_mut().push(name);
-        if self.cancel_on.get() == Some(name) {
-            self.token.cancel();
-        }
-        if self.failing.borrow().contains(&name) {
-            return Err(MicError::Unavailable);
-        }
-        Ok(())
-    }
-
-    fn calls(&self) -> Vec<&'static str> {
-        self.calls.borrow().clone()
-    }
-}
-
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "the fake asserts the device and proc it is handed"
-)]
-impl Hal for Fake {
-    type Proc = u32;
-
-    fn permission(&self) -> Permission {
-        self.permission.get()
-    }
-
-    fn default_input(&self) -> Result<AudioObjectID, MicError> {
-        self.call("default").map(|()| DEVICE)
-    }
-
-    fn read(&self, device: AudioObjectID) -> Result<Device, MicError> {
-        assert_eq!(device, DEVICE);
-        self.call("read").map(|()| self.device.borrow().clone())
-    }
-
-    fn create(&self, device: AudioObjectID, _: &IoBlock) -> Result<u32, MicError> {
-        assert_eq!(device, DEVICE);
-        self.call("create").map(|()| PROC)
-    }
-
-    fn use_input_only(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
-        self.call("usage")
-    }
-
-    fn start(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
-        self.call("start")
-    }
-
-    fn stop(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
-        self.call("stop")
-    }
-
-    fn destroy(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
-        self.call("destroy")
-    }
-}
 
 fn hold() -> (CollectionGate, Generation, Arc<AtomicBool>) {
     let gate = CollectionGate::default();
@@ -151,7 +26,7 @@ const OPENED: [&str; 4] = ["default", "read", "create", "usage"];
 /// Publishes one cycle of `0x5a` bytes into the source's ring.
 fn publish(source: &Source<'_, Fake>) -> Option<Produced> {
     let stamp = Stamp {
-        frames: 512,
+        frames: FRAMES,
         host_time: 9,
         sample_time: 0.0,
     };
@@ -167,7 +42,7 @@ fn a_refused_permission_touches_no_device() {
     for refused in [Permission::Undetermined, Permission::Denied] {
         let (_gate, token, session) = hold();
         let hal = Fake::new(&token);
-        hal.permission.set(refused);
+        hal.set_permission(refused);
         assert_eq!(
             Source::open(&hal, &token, &session).err(),
             Some(MicError::Permission)
@@ -228,7 +103,7 @@ fn a_device_off_the_supported_shape_refuses_before_registering() {
     for (why, change, error) in cases {
         let (_gate, token, session) = hold();
         let hal = Fake::new(&token);
-        change(&mut hal.device.borrow_mut());
+        hal.change(change);
         assert_eq!(
             Source::open(&hal, &token, &session).err(),
             Some(error),
@@ -242,7 +117,7 @@ fn a_device_off_the_supported_shape_refuses_before_registering() {
 fn a_failure_after_registering_destroys_it_before_returning() {
     let (_gate, token, session) = hold();
     let hal = Fake::new(&token);
-    hal.failing.borrow_mut().push("usage");
+    hal.fail("usage");
     assert_eq!(
         Source::open(&hal, &token, &session).err(),
         Some(MicError::Unavailable)
@@ -251,7 +126,7 @@ fn a_failure_after_registering_destroys_it_before_returning() {
 
     let (_gate, token, session) = hold();
     let hal = Fake::new(&token);
-    hal.cancel_on.set(Some("usage"));
+    hal.cancel_on("usage");
     assert_eq!(
         Source::open(&hal, &token, &session).err(),
         Some(MicError::Cancelled)
@@ -263,7 +138,8 @@ fn a_failure_after_registering_destroys_it_before_returning() {
 fn a_failed_destroy_while_opening_is_unconfirmed() {
     let (_gate, token, session) = hold();
     let hal = Fake::new(&token);
-    hal.failing.borrow_mut().extend(["usage", "destroy"]);
+    hal.fail("usage");
+    hal.fail("destroy");
     assert_eq!(
         Source::open(&hal, &token, &session).err(),
         Some(MicError::Unconfirmed)
@@ -297,7 +173,7 @@ fn a_stop_or_destroy_error_is_unconfirmed_for_good() {
         let mut source = Source::open(&hal, &token, &session).unwrap();
         assert_eq!(source.start(), Ok(()));
         assert_eq!(publish(&source), Some(Produced::Published));
-        hal.failing.borrow_mut().push(failing);
+        hal.fail(failing);
         assert_eq!(source.stop(), Err(MicError::Unconfirmed), "{failing}");
         let calls = [&OPENED[..], &["start", "stop", "destroy"]].concat();
         assert_eq!(hal.calls(), calls, "{failing}");
@@ -327,46 +203,43 @@ fn check_fails_closed_on_any_change() {
     let cases: [Change; 9] = [
         (
             "revoked",
-            |h| h.permission.set(Permission::Denied),
+            |h| h.set_permission(Permission::Denied),
             MicError::Permission,
         ),
         (
             "undetermined",
-            |h| h.permission.set(Permission::Undetermined),
+            |h| h.set_permission(Permission::Undetermined),
             MicError::Permission,
         ),
         (
             "gone",
-            |h| h.device.borrow_mut().alive = false,
+            |h| h.change(|d| d.alive = false),
             MicError::Unavailable,
         ),
         (
             "hogged",
-            |h| h.device.borrow_mut().hogged = true,
+            |h| h.change(|d| d.hogged = true),
             MicError::Unavailable,
         ),
-        (
-            "unreadable",
-            |h| h.failing.borrow_mut().push("read"),
-            MicError::Unavailable,
-        ),
+        ("unreadable", |h| h.fail("read"), MicError::Unavailable),
         (
             "another stream",
-            |h| h.device.borrow_mut().inputs[0].id = STREAM + 1,
+            |h| h.change(|d| d.inputs[0].id = STREAM + 1),
             MicError::Format,
         ),
         (
             "another rate",
             |h| {
-                let mut device = h.device.borrow_mut();
-                device.nominal_rate = 44_100.0;
-                device.inputs[0].format.mSampleRate = 44_100.0;
+                h.change(|d| {
+                    d.nominal_rate = 44_100.0;
+                    d.inputs[0].format.mSampleRate = 44_100.0;
+                });
             },
             MicError::Format,
         ),
         (
             "another cycle",
-            |h| h.device.borrow_mut().cycle_frames = 256,
+            |h| h.change(|d| d.cycle_frames = 256),
             MicError::Format,
         ),
         ("a block fault", |_| {}, MicError::Format),
@@ -405,7 +278,7 @@ fn a_cycle_that_never_lets_go_of_the_ring_leaves_teardown_unconfirmed() {
 fn a_cancel_before_registering_creates_nothing() {
     let (_gate, token, session) = hold();
     let hal = Fake::new(&token);
-    hal.cancel_on.set(Some("read"));
+    hal.cancel_on("read");
     assert_eq!(
         Source::open(&hal, &token, &session).err(),
         Some(MicError::Cancelled)
@@ -417,7 +290,7 @@ fn a_cancel_before_registering_creates_nothing() {
 fn a_failed_start_is_stopped_before_it_is_destroyed() {
     let (_gate, token, session) = hold();
     let hal = Fake::new(&token);
-    hal.failing.borrow_mut().push("start");
+    hal.fail("start");
     let mut source = Source::open(&hal, &token, &session).unwrap();
     assert_eq!(source.start(), Err(MicError::Unavailable));
     assert_eq!(source.stop(), Ok(()));

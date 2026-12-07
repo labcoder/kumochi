@@ -13,6 +13,8 @@ use crate::platform::microphone::{Format, MicError, Sample};
 
 mod block;
 mod drain;
+#[cfg(test)]
+mod fake;
 mod source;
 
 /// The longest IO cycle admitted, so a stalled device is noticed within a few drain polls.

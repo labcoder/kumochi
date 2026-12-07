@@ -92,6 +92,7 @@ impl Context {
 /// The IO block for one context, holding one clone of it. Only its raw pointer leaves this
 /// module, so calling it takes `unsafe` and Core Audio's IO-proc contract: the input list and
 /// input stamp are live for the call, and the list's buffers hold the bytes they claim.
+#[derive(Clone)]
 pub(super) struct IoBlock(RcBlock<IoFn>);
 
 impl IoBlock {
