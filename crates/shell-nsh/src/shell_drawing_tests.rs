@@ -15,8 +15,9 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
+use super::tests::{active, controls, open, place, recording, typed};
 use super::*;
-use crate::drawing::tests::staged;
+use crate::drawing::tests::{Jobs, queued, staged};
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
@@ -612,4 +613,111 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
         size: kumochi_scene::geom::Vec2::new(2496.0, 1150.0),
     };
     assert_eq!((settled, drawn_stage(&shell)), (Some(above), Some(above)));
+}
+
+/// A placed drawing shell connected on generation 1 over a link that records controls, its
+/// preparations queued in `jobs` and its stage kept for the test's life.
+fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let (link, heard) = recording();
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, queued(jobs));
+    let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
+    let (_session, open) = connected(1);
+    for event in open {
+        let _ = shell.apply(event);
+    }
+    drop(controls(&heard));
+    (shell, heard, stage)
+}
+
+fn answering() -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RUN,
+        thread: kumochi_protocol::message::ThreadId(1),
+        phase: kumochi_protocol::message::Phase::Answering,
+        error: None,
+        origin: None,
+    }
+}
+
+/// The `StopScenes` of Esc's stop for `scene`, its run's only one, with nothing revealed.
+fn stopped(scene: SceneId) -> ControlToBrain {
+    use kumochi_protocol::message::{SceneCut, SceneCuts};
+    use kumochi_scene::StopCut;
+
+    let cut = SceneCut {
+        scene,
+        cut: StopCut {
+            activated: 0,
+            revealed: Bounded::default(),
+        },
+    };
+    ControlToBrain::StopScenes {
+        run: RUN,
+        cuts: SceneCuts::new(vec![cut]).expect("one cut is valid"),
+    }
+}
+
+/// Runs every job asked off the UI thread, and those their completions ask, inline: how many.
+fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
+    let mut ran = 0;
+    loop {
+        let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
+        if asked.is_empty() {
+            return ran;
+        }
+        ran += asked.len();
+        for work in asked {
+            let done = work(&mut Shaper);
+            let _ = shell.native(NativeEvent::Prepared(Box::new(done)), Instant::now());
+        }
+    }
+}
+
+#[test]
+fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(answering());
+    let _ = shell.apply(scene(1, begin(A), 10));
+    open(&mut shell);
+    active(&mut shell, 1);
+    drop(controls(&heard));
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Escape(1)]),
+        Vec::<String>::new(),
+        "the press stops the run and keeps the panel"
+    );
+    assert_eq!(controls(&heard), [stopped(A)]);
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "the late commit is admitted and dropped: no preparation follows its admission"
+    );
+}
+
+#[test]
+fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    open(&mut shell);
+    active(&mut shell, 1);
+    drop(controls(&heard));
+    let mut press = || typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert_eq!(
+        press(),
+        Vec::<String>::new(),
+        "the first press stops the drawing"
+    );
+    assert_eq!(controls(&heard), [stopped(A)]);
+    assert_eq!(press(), Vec::<String>::new(), "the second clears it");
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
+    );
+    assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
 }

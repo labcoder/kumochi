@@ -3,14 +3,17 @@
 //! keeps the words until a send of exactly them is accepted ([`typing::settle`]).
 
 use std::fmt;
+use std::time::Instant;
 
 use kumochi_protocol::message::Content;
+use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::TaskReplacement;
 
-use super::super::{Next, Owed, Shell};
+use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
 
 /// What the box asks of the pump.
@@ -139,7 +142,7 @@ impl Shell {
             Input::Replace(words) => self.replace(&visit, words),
             Input::NotNow => self.chat.0.borrow_mut().compose.asking = None,
             Input::Stop => {
-                self.stop_typed();
+                self.stop_moving();
             }
         }
     }
@@ -216,9 +219,42 @@ impl Shell {
         self.chat.0.borrow_mut().compose.asking.take().is_some()
     }
 
-    /// Esc's stop, ahead of a dismissal: cancels the turns sent and not answered and stops the
-    /// moving run. False when nothing typed works.
-    pub(crate) fn stop_typed(&mut self) -> bool {
+    /// The one stop of Esc and Stop: cancels the turns sent and not answered and fences the moving
+    /// run. On a drawing shell the presenter stops that run's drawing as the brain is told, or the
+    /// drawing alone when only it moves. False when nothing moves.
+    pub(crate) fn stop_moving(&mut self) -> bool {
+        let now = Instant::now();
+        let (working, stop) = {
+            let Scenes::Drawn(drawings) = &self.scenes else {
+                return self.stop_typed();
+            };
+            let mut m = self.chat.0.borrow_mut();
+            let working = m.runs.working();
+            if working {
+                m.compose.held = None;
+            }
+            (
+                working,
+                escape::stop_moving(&mut m.runs, drawings.presenter(), now),
+            )
+        };
+        let moving = working || !matches!(stop, MovingStop::Idle);
+        self.drive(|driver| match stop {
+            MovingStop::Run(message) => owner::stop_run(driver, message),
+            MovingStop::Drawing => {
+                driver.place();
+                match escape::stop_drawing(driver.presenter(), now) {
+                    Some(effects) => owner::scene_effects(driver, effects),
+                    None => owner::draw_changed(driver),
+                }
+            }
+            MovingStop::Idle => {}
+        });
+        moving
+    }
+
+    /// A typed run's stop with no drawing owner: told on the open pair only.
+    fn stop_typed(&mut self) -> bool {
         let Some(session) = self.open_session() else {
             return false;
         };

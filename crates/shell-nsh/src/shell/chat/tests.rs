@@ -171,7 +171,7 @@ fn a_stop_that_reveals_a_paced_reply_publishes_it_at_the_next_settle() {
     shell.chat_settle(Instant::now());
     let version = |shell: &Shell| shell.chat.0.borrow().version;
     let hidden = version(&shell);
-    assert!(shell.stop_typed(), "the run was working");
+    assert!(shell.stop_moving(), "the run was working");
     shell.chat_settle(Instant::now());
     assert_eq!(
         shell.chat.read(|_, _, s| s.map(|s| s.part(0).0.to_owned())),
