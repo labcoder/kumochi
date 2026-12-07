@@ -109,6 +109,41 @@ chat-link-refused = Only web and email links open from here.
 chat-open-failed = Couldn't open the link.
 chat-picture = Picture
 chat-picture-described = Picture: { $description }
+
+# The activity row: a turn's work, collapsed under its reply. It has no title (owner, 2 Dec);
+# it names a call while it runs and counts what happened once it ends.
+work-steps = { $count ->
+    [one] 1 drawing step
+   *[other] { $count } drawing steps
+}
+work-calls = { $count ->
+    [one] 1 tool call
+   *[other] { $count } tool calls
+}
+work-errors = { $count ->
+    [one] 1 ended in an error
+   *[other] { $count } ended in an error
+}
+work-stopped = { $count ->
+    [one] 1 stopped
+   *[other] { $count } stopped
+}
+work-notes = { $count ->
+    [one] 1 note
+   *[other] { $count } notes
+}
+work-separator = {" · "}
+work-draw = Drawing
+work-draft-issue = Drafting an issue
+work-search-history = Searching your chats
+work-read-history = Reading your chats
+work-list-tasks = Checking your tasks
+work-other = Working
+work-call = { $tool }: { $outcome }
+work-running = running
+work-done = done
+work-error = ended in an error
+work-call-stopped = stopped
 turn-busy = Still answering earlier messages. Try again in a moment.
 another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.

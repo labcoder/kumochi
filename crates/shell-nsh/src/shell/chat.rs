@@ -11,8 +11,7 @@ use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
 use kumochi_shell_core::runs::{Runs, Shown};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RowKey,
-    RunPreview,
+    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, Threads};
 
@@ -100,7 +99,7 @@ impl Model {
     fn answer(&self) -> Option<LiveAnswer> {
         let shown = self.runs.shown()?;
         self.phase.filter(|answer| {
-            answer.run == shown.run && shown.thread == Some(answer.thread) && !shown.text.is_empty()
+            answer.run == shown.run && shown.thread == Some(answer.thread) && !shown.is_empty()
         })
     }
 
@@ -108,19 +107,21 @@ impl Model {
         if !std::mem::take(&mut self.project) {
             return;
         }
+        let answer = self.answer();
         let preview = RunPreview {
-            answer: self.answer(),
+            answer,
             clearing: self.runs.unconfirmed_main_chat_clear(),
+            shown: answer.and(self.runs.shown()),
         };
         let handoff = self.rows.update(&self.threads, preview, self.day_at, |_| {
             MineFacts::default()
         });
         self.handoff = handoff.or_else(|| {
-            self.handoff.filter(|old| {
+            self.handoff.take().filter(|old| {
                 self.rows
                     .rows()
                     .iter()
-                    .any(|(key, _)| *key == RowKey::Event(old.event))
+                    .any(|(key, _)| old.keys.iter().any(|(_, stored)| stored == key))
             })
         });
     }
@@ -226,7 +227,7 @@ impl Chat {
     }
 
     pub(crate) fn handoff(&self) -> Option<AnswerHandoff> {
-        self.read(|_, _, _| self.0.borrow().handoff)
+        self.read(|_, _, _| self.0.borrow().handoff.clone())
     }
 
     pub(super) fn runs(&self) -> Ref<'_, Runs> {
@@ -315,6 +316,16 @@ impl Chat {
         });
         m.refresh();
     }
+
+    /// Ends the live answer as the brain's terminal phase would.
+    #[cfg(test)]
+    pub(crate) fn fixture_ended(&self, answer: Answer) {
+        let mut m = self.0.borrow_mut();
+        if let Some(live) = &mut m.phase {
+            live.answer = answer;
+        }
+        m.refresh();
+    }
 }
 
 #[cfg(test)]
@@ -328,6 +339,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
     matches!(
         message,
         DataToShell::AssistantText { .. }
+            | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::ThreadList { .. }
@@ -487,16 +499,19 @@ impl Shell {
         }
         let credit = match message {
             DataToShell::AssistantText { .. }
+            | DataToShell::Work { .. }
             | DataToShell::RunEnd { .. }
             | DataToShell::ReplyMood { .. } => {
                 let before = m.answer();
                 let prefix = |s: &Shown| (s.text.len(), s.cut);
                 let old_prefix = m.runs.shown().map(prefix);
+                let old_rows = m.runs.shown().map(|s| s.turn.rows());
+                let note = matches!(message, DataToShell::Work { .. });
                 let credit = m.runs.apply_data(message, bytes);
-                if before == m.answer() {
+                if before == m.answer() && old_rows == m.runs.shown().map(|s| s.turn.rows()) {
                     m.changed |= m.visit.is_some()
                         && before.is_some_and(|a| Some(a.thread) == m.threads.open)
-                        && old_prefix != m.runs.shown().map(prefix);
+                        && (note || old_prefix != m.runs.shown().map(prefix));
                 } else {
                     m.refresh();
                 }

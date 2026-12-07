@@ -34,6 +34,8 @@ pub(crate) use answer::LINK_SCHEMES;
 mod reading;
 #[path = "chat_view/row.rs"]
 mod row;
+#[path = "chat_view/work.rs"]
+mod work;
 
 #[cfg(test)]
 #[path = "chat_view/publication_tests.rs"]
@@ -120,12 +122,7 @@ struct Page {
 
 impl Page {
     fn stored_key(&self, key: RowKey) -> RowKey {
-        match (key, self.alias) {
-            (RowKey::Answer(run), Some(handoff)) if run == handoff.run => {
-                RowKey::Event(handoff.event)
-            }
-            _ => key,
-        }
+        self.alias.as_ref().map_or(key, |alias| alias.stored(key))
     }
 }
 
@@ -141,6 +138,8 @@ pub(crate) struct Conversation {
     live: Signal<u64>,
     spoken: Signal<u64>,
     speaking: Stored<Option<(u64, ThreadId)>>,
+    /// Activity rows the reader opened or closed, by key, until the reading life ends.
+    opened: Stored<HashMap<RowKey, bool>>,
     scheduled: Stored<bool>,
     visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
@@ -162,6 +161,7 @@ impl Conversation {
             live: signal(0),
             spoken: signal(0),
             speaking: stored(None),
+            opened: stored(HashMap::new()),
             scheduled: stored(false),
             visits: stored(0),
             strings: stored(Rc::new(Strings::english())),
@@ -238,10 +238,23 @@ impl Conversation {
         });
         if let Some(page) = page {
             if self.page.with_untracked(|old| old.life != page.life) {
+                self.opened.with(HashMap::clear);
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
             } else {
+                if let Some(alias) = page.alias.as_ref().filter(|alias| {
+                    self.page
+                        .with_untracked(|old| old.alias.as_ref() != Some(*alias))
+                }) {
+                    self.opened.with(|opened| {
+                        for &(live, stored) in alias.keys.iter() {
+                            if let Some(open) = opened.remove(&live) {
+                                opened.insert(stored, open);
+                            }
+                        }
+                    });
+                }
                 if let Some(mut place) = self.known_end.get() {
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
@@ -289,7 +302,7 @@ impl Conversation {
         if self.life.get().is_none() {
             return Default::default();
         }
-        if matches!(key, RowKey::Answer(_)) {
+        if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
         self.chat.with(|chat| {
@@ -300,9 +313,12 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                RowKey::Answer(run) => shown
-                    .filter(|s| s.run == run)
-                    .map_or_default(|s| (Arc::<str>::from(s.text.as_str()).into(), s.cut)),
+                RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => {
+                    shown.filter(|s| s.run == run).map_or_default(|s| {
+                        let (text, cut) = s.part(row::part(key));
+                        (Arc::<str>::from(text).into(), cut)
+                    })
+                }
                 RowKey::Notice(Notice::Screen, _) => (
                     threads
                         .visible_screen_note()
@@ -538,12 +554,7 @@ impl List {
                 c.page.with(|p| {
                     p.rows
                         .iter()
-                        .map(|&(key, _)| match (key, p.alias) {
-                            (RowKey::Event(event), Some(h)) if h.event == event => {
-                                RowKey::Answer(h.run)
-                            }
-                            _ => key,
-                        })
+                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
                         .collect::<Vec<_>>()
                 })
             })

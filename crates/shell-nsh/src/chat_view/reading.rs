@@ -13,7 +13,10 @@ use super::{
 };
 
 fn keeps_local_inset(key: RowKey) -> bool {
-    matches!(key, RowKey::Answer(_) | RowKey::Notice(_, Some(_)))
+    matches!(
+        key,
+        RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Notice(_, Some(_))
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

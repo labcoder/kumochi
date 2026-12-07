@@ -19,6 +19,7 @@ pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
 mod reply_mood;
+pub mod turn;
 use hold::Hold;
 pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
 
@@ -139,6 +140,26 @@ pub struct Shown {
     pub text: String,
     pub cut: bool,
     pub done: bool,
+    /// The turn's delivered reply length and its work, in delivered bytes.
+    pub turn: turn::Turn,
+}
+
+impl Shown {
+    /// Nothing of the turn has arrived: no text and no work.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.turn.groups().is_empty()
+    }
+
+    /// The kept text of the turn's part `part` (see [`turn::Turn::part`]), and whether the
+    /// retention cut it. Parts are only meaningful for the chat's kept prefix.
+    #[must_use]
+    pub fn part(&self, part: usize) -> (&str, bool) {
+        let range = self.turn.part(part);
+        let end = range.end.min(self.text.len());
+        let text = self.text.get(range.start.min(end)..end).unwrap_or_default();
+        (text, self.cut && range.end > self.text.len())
+    }
 }
 
 impl fmt::Debug for Shown {
@@ -149,6 +170,7 @@ impl fmt::Debug for Shown {
             .field("text_len", &self.text.len())
             .field("cut", &self.cut)
             .field("done", &self.done)
+            .field("turn", &self.turn)
             .finish()
     }
 }
@@ -1354,6 +1376,9 @@ impl Runs {
         }
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
+            if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+                shown.turn.end();
+            }
             // The first terminal state uses the submission up, so a duplicate finds nothing.
             if let Some((_, submitted)) = self.named.take_if(|(named, _)| *named == run)
                 && phase == Phase::Failed
@@ -1458,6 +1483,7 @@ impl Runs {
             DataToShell::AssistantText { run, delta } => {
                 let retention = self.answer_text;
                 if let Some(shown) = self.view(run) {
+                    shown.turn.text(delta.len());
                     match retention {
                         AnswerText::Tail => {
                             shown.text.push_str(&delta);
@@ -1490,6 +1516,12 @@ impl Runs {
                 self.end(run, |live| live.data_ended = true);
             }
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
+            DataToShell::Work { run, work } => {
+                if let Some(shown) = self.view(run) {
+                    shown.turn.work(work);
+                    self.answered_from(run);
+                }
+            }
             DataToShell::IssueCard(_)
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
@@ -1497,7 +1529,6 @@ impl Runs {
             | DataToShell::HoldWords { .. }
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. }
-            | DataToShell::Work { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
             | DataToShell::ThreadList { .. }
@@ -1563,11 +1594,20 @@ impl Runs {
                 .live
                 .filter(|live| live.run == run)
                 .map(|live| live.thread);
-            self.shown = Some(Shown {
+            let mut shown = Shown {
                 run,
                 thread,
                 ..Shown::default()
-            });
+            };
+            if self.ended == Some(run)
+                || [self.live, self.replaced]
+                    .into_iter()
+                    .flatten()
+                    .any(|live| live.run == run && live.state_ended)
+            {
+                shown.turn.end();
+            }
+            self.shown = Some(shown);
             self.detached_shown_thread = None;
         }
         self.shown.as_mut()
