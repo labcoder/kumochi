@@ -50,8 +50,8 @@ struct Prefix {
     utf16: u32,
     width: Points,
     height: Points,
-    runs: Vec<Arc<Run>>,
-    lines: Vec<Line>,
+    /// Each layout shares these: a frame adds no copy that grows with the text.
+    settled: Arc<[Arc<Segment>]>,
 }
 
 impl Prepared {
@@ -175,9 +175,7 @@ impl Prepared {
                 append.promote(engine, native, &suffix, prefix, width);
             }
         }
-        if let Some(prefix) = prefix {
-            prefix.join(&mut suffix);
-        }
+        suffix.settled = prefix.map(|p| Arc::clone(&p.settled));
         suffix
     }
 }
@@ -208,20 +206,6 @@ impl Prefix {
         for inline in &mut suffix.inline {
             inline.index += self.utf16;
         }
-    }
-
-    fn join(&self, suffix: &mut WinLayout) {
-        let mut runs = Vec::with_capacity(self.runs.len() + suffix.runs.len());
-        let mut lines = Vec::with_capacity(self.lines.len() + suffix.lines.len());
-        runs.extend(self.runs.iter().cloned());
-        runs.append(&mut suffix.runs);
-        lines.extend(self.lines.iter().cloned());
-        lines.extend(suffix.lines.drain(..).map(|mut line| {
-            line.runs.start += self.runs.len();
-            line.runs.end += self.runs.len();
-            line
-        }));
-        (suffix.runs, suffix.lines) = (runs, lines);
     }
 }
 
@@ -294,17 +278,14 @@ impl Settled {
                 utf16: 0,
                 width: px(0.0),
                 height: px(0.0),
-                runs: Vec::new(),
-                lines: Vec::new(),
+                settled: Arc::new([]),
             },
         };
-        let base = prefix.runs.len();
-        prefix.runs.extend(self.runs);
-        prefix.lines.extend(self.lines.into_iter().map(|mut line| {
-            line.runs.start += base;
-            line.runs.end += base;
-            line
-        }));
+        let segment = Arc::new(Segment {
+            runs: self.runs,
+            lines: self.lines,
+        });
+        prefix.settled = prefix.settled.iter().cloned().chain([segment]).collect();
         prefix.width = prefix.width.max(self.width);
         prefix.height = self.height;
         prefix.bytes += self.bytes;
@@ -475,6 +456,15 @@ mod tests {
         Arc::new(text)
     }
 
+    fn first_run(layout: &TextLayout) -> &Arc<Run> {
+        layout
+            .downcast::<WinLayout>()
+            .unwrap()
+            .runs()
+            .next()
+            .unwrap()
+    }
+
     fn compare(
         engine: &DWriteTextEngine,
         text: &AttributedText,
@@ -494,6 +484,15 @@ mod tests {
             "identical wraps and UTF-16 offsets"
         );
         assert_eq!(engine.attachments(&actual), engine.attachments(&expected));
+        let glyphs = |layout: &TextLayout| -> Vec<u32> {
+            let l = layout.downcast::<WinLayout>().unwrap();
+            l.runs().flat_map(|r| r.indices.iter().copied()).collect()
+        };
+        assert_eq!(
+            glyphs(&actual),
+            glyphs(&expected),
+            "paint draws every glyph once"
+        );
         let mut native_boxes = Vec::new();
         let mut retained_boxes = Vec::new();
         let end = text.len_utf16();
@@ -542,8 +541,8 @@ mod tests {
             prepared =
                 engine.prepare_append(Some(prepared), &text, &alignments, &options, unchanged);
             let next = compare(&engine, &text, &prepared, width);
-            let old_run = &previous.downcast::<WinLayout>().unwrap().runs[0];
-            let new_run = &next.downcast::<WinLayout>().unwrap().runs[0];
+            let old_run = first_run(&previous);
+            let new_run = first_run(&next);
             assert!(
                 Arc::ptr_eq(old_run, new_run),
                 "the first native glyph run was not recorded again"
@@ -564,10 +563,7 @@ mod tests {
                 "reply punctuation keeps the chain"
             );
             let next = compare(&engine, &text, &prepared, width);
-            assert!(Arc::ptr_eq(
-                &previous.downcast::<WinLayout>().unwrap().runs[0],
-                &next.downcast::<WinLayout>().unwrap().runs[0],
-            ));
+            assert!(Arc::ptr_eq(first_run(&previous), first_run(&next)));
             previous = next;
         }
         let settled = prepared.append.as_ref().and_then(|a| a.prefix.as_ref());
@@ -575,13 +571,16 @@ mod tests {
             settled.is_some_and(|p| p.bytes > ordinary),
             "cuts settle in reply punctuation"
         );
+        assert!(
+            settled
+                .zip(previous.downcast::<WinLayout>().unwrap().settled.as_ref())
+                .is_some_and(|(prefix, laid_out)| Arc::ptr_eq(&prefix.settled, laid_out)),
+            "a layout shares the settled lines instead of copying them"
+        );
         let text = source(&body, style);
         let resized = compare(&engine, &text, &prepared, px(128.0));
         assert!(
-            !Arc::ptr_eq(
-                &previous.downcast::<WinLayout>().unwrap().runs[0],
-                &resized.downcast::<WinLayout>().unwrap().runs[0],
-            ),
+            !Arc::ptr_eq(first_run(&previous), first_run(&resized)),
             "resizing must run native layout at the new width"
         );
         let mut replacement = body.clone();
@@ -591,10 +590,7 @@ mod tests {
             engine.prepare_append(Some(prepared), &replaced, &alignments, &options, body.len());
         let replaced_layout = compare(&engine, &replaced, &prepared, width);
         assert!(
-            !Arc::ptr_eq(
-                &previous.downcast::<WinLayout>().unwrap().runs[0],
-                &replaced_layout.downcast::<WinLayout>().unwrap().runs[0],
-            ),
+            !Arc::ptr_eq(first_run(&previous), first_run(&replaced_layout)),
             "an equal-length replacement cannot reuse its predecessor's glyphs"
         );
         body = replacement;
