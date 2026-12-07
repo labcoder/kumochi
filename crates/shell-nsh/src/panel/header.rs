@@ -10,7 +10,7 @@ use nsh_core::keymap::Modifiers;
 use super::Panel;
 use crate::platform::shell::connections::Host;
 use crate::platform::shell::{NativeEvent, TypingEvent, WindowEvent, chat};
-use crate::platform::windows::surface_view::{Mount, ViewPress};
+use crate::platform::surface_view::{Mount, ViewPress};
 
 impl Panel {
     pub(super) fn bodies(

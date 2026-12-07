@@ -818,6 +818,15 @@ nor confirms an erase.
 The app keeps its sole, Cancel-first dialog and reuses its current opening when raised.
 Settings updates reach every mounted view without moving the foreground.
 
+The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
+system only through `platform::Panels`, on the UI thread: the dock's confirmed geometry and
+whether the dock is mid-turn, the opening's frame, its input shape, whether its field lays out
+inside it, the one foreground claim, the field check, where the foreground went, the hide and
+whether the panel is shown. The Windows half
+(`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
+and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
+placed, so every opening ends `TypingEvent::Refused`.
+
 ### Open as window
 
 `surface_view::Mount` gives the panel and pop-out the same Chat, Tasks and Settings bodies and
@@ -997,7 +1006,7 @@ from the peek (from the pill on a direct open), while Kumo moves to the header. 
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
 The field installs the shape of the placement the dock confirms when that step runs, and takes the
-foreground only while that placement is still current. One owner per opening (`typing/fit.rs`)
+foreground only while that placement is still current. One owner per opening (`panel/fit.rs`)
 keeps the newest confirmed placement, the one whose region is installed, and the single shaping
 step allowed out. A placement confirmed before the frame answer is where the panel opens; a step
 that finds a newer placement shapes again instead of refusing; the opening is activated at most
