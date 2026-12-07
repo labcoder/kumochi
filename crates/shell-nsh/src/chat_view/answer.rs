@@ -16,7 +16,8 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, ClipboardWrite, InContext, IntoElement, Memo, ParentElement, SharedString, Signal,
-    Styled, open_url, provide_context, px, set_clipboard, set_timeout, signal, spawn, text, view,
+    Styled, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal, spawn,
+    text, view,
 };
 use nsh_core::geometry::Length;
 
@@ -30,6 +31,11 @@ const COPY_CODE: &str = "copy-code";
 /// The longest picture address shown: a `data:` address can run to megabytes.
 const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
+/// The share of the chat's width prose may take; code blocks and tables may take all of it.
+pub(super) const READING_WIDTH: f32 = 0.85;
+/// The parts that hold lines of prose, each held to the reading width of the block it is in. Lists
+/// and quotes are not, so a paragraph inside one is narrowed once, not once per level.
+const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading];
 
 /// What an answer says about the last press in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,8 +159,11 @@ pub(super) fn rich(
 ) -> impl IntoElement + use<> {
     let notes = Notes(signal((0, None)));
     provide_context(MarkdownPlugins::new().with(LineBreaks));
+    let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
+        parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
+    });
     provide_context(
-        TextViewParts::new()
+        parts
             .part(TextViewPart::CodeBlock, |style| {
                 let t = theme();
                 style
@@ -165,8 +174,24 @@ pub(super) fn rich(
             })
             // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
             // other ascent and descent would make that line taller.
+            // On `secondary`: the pin's chip is barely darker than Day's ground.
             .part(TextViewPart::Code, |style| {
-                style.line_height(px(length(Size::LeadingCaption, 16.0)))
+                style
+                    .line_height(px(length(Size::LeadingCaption, 16.0)))
+                    .bg(|| theme().secondary)
+            })
+            // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
+            .part(TextViewPart::Table, |style| {
+                style.line_height(px(length(Size::LeadingBody, 20.0)))
+            })
+            .part(TextViewPart::TableGrid, |style| {
+                style.border_t(px(0.0)).border_l(px(0.0))
+            })
+            .part(TextViewPart::TableHead, |style| {
+                style.bg(|| theme().background.opacity(0.0))
+            })
+            .part(TextViewPart::TableCell, |style| {
+                style.border_r(px(0.0)).pl(px(0.0)).pr(px(16.0)).py(px(6.0))
             }),
     );
     let pictures = Rc::clone(strings);

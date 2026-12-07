@@ -548,3 +548,40 @@ fn a_settled_paragraph_keeps_the_body_line_pitch() {
         );
     }
 }
+
+#[test]
+fn prose_keeps_one_reading_width_while_a_table_spans_the_answer() {
+    let m = Mounted::new(
+        "Plain words that run on long enough to wrap onto a second and a third line at this width, as an answer does.
+
+- Listed words that run on long enough to wrap onto a second line at this width, as items do.
+  - Nested words that run on long enough to wrap onto a second line at this width, as they do.
+
+> Quoted words that run on long enough to wrap onto a second line at this width, as quotes do.
+
+| Hour | Sky |
+|------|----:|
+| 7 am | clear |",
+    );
+    let place = |words: &str| {
+        let id = m
+            .text
+            .iter()
+            .find_map(|(&id, t)| t.text.starts_with(words).then_some(id))
+            .unwrap_or_else(|| panic!("{words} is mounted"));
+        let at = m.core.measure(id).expect("laid out");
+        (at.page.x.0, at.page.x.0 + at.frame.size.width.0)
+    };
+    // The answer is 420 wide: prose stops at 85% of it. Inside a list or a quote, a paragraph is
+    // narrowed once, to 85% of what its block leaves (an item at 21 has 399, so it ends at
+    // 21 + 339), not once per level, so nested prose ends near the same edge.
+    assert_eq!(place("Plain words"), (0.0, 357.0));
+    assert_eq!(
+        ["Listed words", "Nested words", "Quoted words"].map(place),
+        [(21.0, 360.0), (42.0, 363.0), (16.0, 359.0)]
+    );
+    // The first column starts on the prose's edge, and the right-aligned last one ends a cell's
+    // right padding short of the answer's full width.
+    assert_eq!(place("Hour").0, 0.0);
+    assert_eq!(place("clear").1, 404.0);
+}
