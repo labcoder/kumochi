@@ -140,7 +140,12 @@ pub(crate) fn create_model_write(path: &Path) -> Result<File, Untrusted> {
         .create_new(true)
         .open(path)
         .map_err(|_| Untrusted::Io)?;
-    checked_write(file, path)
+    // Locked first, so a refusal removes only a file no other holder has.
+    file.try_lock().map_err(|_| Untrusted::Io)?;
+    match check_marker(&file, path) {
+        Ok(()) => Ok(file),
+        Err(refused) => unlink_on_close(&file).and(Err(refused)),
+    }
 }
 
 fn checked_write(file: File, path: &Path) -> Result<File, Untrusted> {
@@ -275,6 +280,23 @@ mod tests {
             std::io::ErrorKind::NotFound
         );
         drop(scan);
+    }
+
+    #[test]
+    fn a_created_partial_that_its_check_refuses_is_removed() {
+        let scratch = Scratch::trusted("model-create-refused");
+        let dir = scratch.dir().join("part");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Everyone may append to whatever is made here, so the new partial is untrusted.
+        crate::platform::set_dacl(&dir, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x4;;;WD)")
+        });
+        let partial = dir.join("model.part");
+        assert_eq!(create_model_write(&partial).err(), Some(Untrusted::Unsafe));
+        assert_eq!(
+            std::fs::symlink_metadata(&partial).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
     }
 
     #[test]
