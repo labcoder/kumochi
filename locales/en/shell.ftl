@@ -394,6 +394,9 @@ screen-access-pending = macOS asks only once each time { $app } opens, so turn o
 screen-access-open-settings = Open Screen Recording settings
 screen-access-path = System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording if that's the label shown)
 screen-access-granted = macOS allows Screen Recording for this app.
+# macOS shows this when the app first asks for microphone access. One plain line: the Mac bundle
+# task copies it as is.
+mac-microphone-usage = Kumo hears you through the microphone while you hold to talk.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.
 voice-installed-failed = Installed · speech input unavailable
