@@ -14,7 +14,9 @@ use nsh_core::element::{
 use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
+use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -22,6 +24,8 @@ pub(super) struct ViewState {
     pub(super) draft: Signal<String>,
     writer: Signal<Writer>,
     pub(super) chat: Option<Conversation>,
+    composer: Signal<Composer>,
+    refusal: Signal<Option<Text>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -46,6 +50,43 @@ impl ViewState {
             draft: signal(String::new()),
             writer: signal(Writer::default()),
             chat,
+            composer: signal(Composer::default()),
+            refusal: signal(None),
+        }
+    }
+
+    fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
+        typing_view::BoxState {
+            draft: self.draft,
+            admitted,
+            composer: self.composer,
+            refusal: self.refusal,
+        }
+    }
+
+    pub(super) fn composer(self, composer: Composer) {
+        self.composer.set(composer);
+    }
+
+    /// The pump's answer to a send, or words it gives back, kept by [`typing::settle`] and
+    /// [`typing::restore`].
+    pub(super) fn told(self, told: Told) {
+        match told {
+            Told::Answered { sent, submission } => {
+                let mut draft = self.draft.get_untracked();
+                typing::settle(&mut draft, &sent, submission);
+                if self.draft.with_untracked(|old| *old != draft) {
+                    self.draft.set(draft);
+                }
+                let mut refusal = self.refusal.get_untracked();
+                submission.update_notice(&mut None::<()>, &mut refusal);
+                self.refusal.set(refusal);
+            }
+            Told::Restore(words) => {
+                if let Some(words) = typing::restore(&self.draft.get_untracked(), words) {
+                    self.draft.set(words.as_str().to_owned());
+                }
+            }
         }
     }
 
@@ -81,6 +122,9 @@ impl ViewState {
                 });
             }
             self.draft.set(text.to_owned());
+            if self.refusal.with_untracked(Option::is_some) {
+                self.refusal.set(None);
+            }
         }
     }
 }
@@ -162,6 +206,18 @@ pub(super) struct ChatMount {
 }
 
 impl ChatMount {
+    /// Sends the box's asks for the Chat tab this host shows now; a host without Chat sends none.
+    fn composer(mount: Option<&Self>) -> impl Fn(compose::Input) + Clone + 'static {
+        let route = mount.map(|m| (m.visit, m.natives.clone()));
+        move |input| {
+            if let Some((visit, natives)) = &route
+                && let Some(visit) = visit.get_untracked()
+            {
+                drop(natives.try_send(NativeEvent::Compose(visit, input)));
+            }
+        }
+    }
+
     fn content(self, header: Header) -> impl IntoElement {
         let Self {
             conversation,
@@ -325,7 +381,7 @@ impl Mount {
                 .and_then(WindowRef::state)
                 .is_some_and(|s| s.content_bounds.size.width >= px(720.0))
         });
-        let move_host = press.clone();
+        let (move_host, compose) = (press.clone(), ChatMount::composer(chat.as_ref()));
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -375,12 +431,15 @@ impl Mount {
                     .relative()
                     .child(body(move || inactive(Tab::Chat)).child(typing_view::field(
                         field,
-                        (state.draft, admitted),
+                        state.box_state(admitted),
                         move || wide.get(),
                         chat.map(|mount| mount.content(header)),
-                        edited,
-                        focused,
-                        dismiss,
+                        typing_view::BoxEvents {
+                            changed: edited,
+                            focused,
+                            dismiss,
+                            compose,
+                        },
                     )))
                     .child(body(move || inactive(Tab::Tasks)).child(typing_view::tasks()))
                     .children(settings_panel),
@@ -518,12 +577,15 @@ mod tests {
             view().children([(), ()].map(|()| {
                 typing_view::field(
                     element_ref(),
-                    (state.draft, signal(true)),
+                    typing_view::BoxState::fixture(state.draft, signal(true)),
                     || false,
                     (),
-                    move |text| state.edit(0, text),
-                    || {},
-                    || {},
+                    typing_view::BoxEvents {
+                        changed: move |text: &str| state.edit(0, text),
+                        focused: || {},
+                        dismiss: || {},
+                        compose: |_| {},
+                    },
                 )
             }))
         }

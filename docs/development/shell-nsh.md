@@ -854,6 +854,61 @@ the list stays within one point of the newest end. Page Up and Page Down request
 End goes to Latest, retiring any older in-flight request. A tall row keeps its relative depth
 when it rewraps.
 
+### The message box
+
+The box sits under the conversation: the field (14/20, one line growing to six, then scrolling
+inside), then a 28-point row with Send, or Stop while Kumo works. The draft is the root's, shared by
+both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
+never clears itself.
+
+```mermaid
+sequenceDiagram
+    participant Box as Message box (UI)
+    participant Pump as Shell pump
+    participant Core as shell-core typing
+    Box->>Pump: Compose(visit, Send(words))
+    Pump->>Core: decide(runs, admit(link, pair), words)
+    alt Now
+        Pump->>Core: submit
+        Pump-->>Box: Answered { sent, Sent }
+    else Ask (a task works)
+        Pump-->>Box: Composer { asking }
+        Box->>Pump: Replace(words) or NotNow
+    else Refused
+        Pump-->>Box: Answered { sent, Refused(text) }
+    else Wait
+        Note over Pump: held until TextReady on that pair
+    end
+    Note over Box: settle clears only if the box still holds exactly sent
+```
+
+- **One decision.** `presence::typing::decide` reads the pair's admission, the draft and the runs
+  and answers `Now`, `Ask`, `Wait`, `Refused` or `Ignore`. A task's box (N-4.3) asks the same
+  function. `Ask` carries F-5.4's one-use `TaskReplacement`, bound to the pair, target, working run
+  and draft; only `Runs::confirm_task_replacement` sends it, as a `ReplaceTask` naming that run.
+- **The question closes by itself.** After every pump event `compose_settle` drops it unless its
+  visit is current and `Runs::replacement_stands` holds: a finished task, another selection, a new
+  run of the task or a dropped pair closes it with nothing stopped. Leaving the Chat tab, closing
+  the panel or popping out ends the visit, so it closes then too. Not now takes the focus as it
+  opens; the field takes it back as it closes.
+- **Custody.** The pump answers each send with the words it was sent with.
+  `typing::settle` clears the box only for an accepted send of exactly what it still holds, so a
+  refusal, or an edit made meanwhile, keeps every word. A replacement the brain refuses before
+  keeping comes back through `typing::restore`, into an empty box only.
+- **Notice.** One line above the box: the refusal `typing::notice` picks, else, offline, why Send
+  can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
+- **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
+  input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc from
+  the field goes to the pump, which stops a working run (`Runs::stop`) before it dismisses, so the
+  first Esc stops and the second closes; the pop-out's Esc only stops. Buttons are nsh-base
+  buttons, which Enter and Space press.
+- **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
+  visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
+
+shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
+which needs the chat's committed choice; + has nothing to offer before "Include my screen"
+(N-8.4) and "Screen settings…" (N-6.6). The Send/Stop swap has no cross-fade.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the

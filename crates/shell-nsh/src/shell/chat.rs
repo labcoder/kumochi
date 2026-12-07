@@ -18,6 +18,9 @@ use kumochi_shell_core::threads::{HistoryEdge, Threads};
 
 use super::{Next, Owed, Page, Shell};
 
+#[path = "chat/compose.rs"]
+pub(crate) mod compose;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     Panel(u64),
@@ -83,6 +86,7 @@ struct Model {
     changed: bool,
     requests: bool,
     retry_at: Option<Instant>,
+    compose: compose::Compose,
 }
 
 impl Model {
@@ -165,6 +169,7 @@ impl Chat {
             changed: false,
             requests: false,
             retry_at: None,
+            compose: compose::Compose::default(),
         })))
     }
 
@@ -349,6 +354,7 @@ impl Shell {
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
+        self.compose_settle();
         let host = self.chat.0.borrow().visit.as_ref().map(Visit::host);
         let Some(host) = host else { return };
         if !self.admits_chat(host) {
@@ -420,11 +426,19 @@ impl Shell {
                 else {
                     return;
                 };
-                let (applied, _) =
+                let (mut applied, _) =
                     m.runs
                         .apply_run_state(run, thread, phase, error.clone(), origin);
                 if applied.credit != 0 {
                     session.grant(applied.credit);
+                }
+                if let Some(stop) = applied.stop.take()
+                    && !self.link.send_control(session, stop)
+                {
+                    tracing::warn!("couldn't send a cancelled turn's stop");
+                }
+                if let Some(text) = applied.restore.take() {
+                    m.compose.restore(text);
                 }
                 if policy::settles(&m.runs, run, phase, &applied) {
                     m.threads.settled(thread, run);

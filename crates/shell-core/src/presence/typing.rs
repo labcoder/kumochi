@@ -3,7 +3,7 @@
 use kumochi_protocol::message::Content;
 
 use crate::link::{LinkHandle, Session};
-use crate::runs::{Refused, Runs};
+use crate::runs::{Refused, Runs, TaskReplacement};
 use crate::strings::Text;
 
 /// Why a typing surface was asked to hide.
@@ -129,6 +129,48 @@ impl Submission {
             Self::Blank => {}
             Self::Refused(text) => *refusal = Some(text),
         }
+    }
+}
+
+/// What one press of Send does, decided once over the pair, the target and the working task, so
+/// Kumo's chat and a task's box ask the same question.
+#[derive(Debug)]
+pub enum Decision {
+    /// Send it now with [`submit`].
+    Now,
+    /// Sending stops this working task: ask first, naming [`TaskReplacement::working`]. Only
+    /// [`Runs::confirm_task_replacement`] sends it, and the question closes, stopping nothing,
+    /// once [`Runs::replacement_stands`] is false.
+    Ask(TaskReplacement),
+    /// The pair opens to turns at its [`crate::link::LinkEvent::TextReady`]: decide again then.
+    Wait,
+    /// Keep the draft and show this.
+    Refused(Text),
+    /// Nothing to send, or nowhere to send it: nothing changes.
+    Ignore,
+}
+
+/// Decides a send of `draft` from the pair's [`admit`] and the runs, changing nothing.
+pub fn decide(runs: &Runs, admission: Admission, draft: &str) -> Decision {
+    match (admission, runs.offer_task_replacement(draft)) {
+        (_, Err(Refused::Blank)) | (Admission::Ignore, _) => Decision::Ignore,
+        (Admission::Refused(text), _) => Decision::Refused(text),
+        (_, Err(refused)) => match Submission::from(Err(refused)) {
+            Submission::Refused(text) => Decision::Refused(text),
+            Submission::Sent | Submission::Blank => Decision::Ignore,
+        },
+        (Admission::Wait, _) => Decision::Wait,
+        (Admission::Proceed, Ok(None)) => Decision::Now,
+        (Admission::Proceed, Ok(Some(offer))) => Decision::Ask(offer),
+    }
+}
+
+/// The box's custody of its words once a send of `sent` is answered: only an accepted send of
+/// exactly what the box still holds clears it. A refusal, or an edit made while the send was out,
+/// keeps every word.
+pub fn settle(draft: &mut String, sent: &str, submission: Submission) {
+    if submission == Submission::Sent && draft == sent {
+        draft.clear();
     }
 }
 

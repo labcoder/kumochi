@@ -129,6 +129,14 @@ texts! {
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
+    MessageSend => "message-send",
+    MessageSendOffline => "message-send-offline",
+    MessageStop => "message-stop",
+    MessageOffline => "message-offline",
+    TaskReplaceAsk => "task-replace-ask",
+    TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
+    TaskReplaceNotNow => "task-replace-not-now",
+    TaskReplaceConfirm => "task-replace-confirm",
 
     // Tasks
     Threads => "threads-title",
@@ -879,6 +887,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("assistant", assistant);
         self.format(Text::BackToKumo.id(), Some(&args))
+    }
+
+    /// A line that names a task by its title.
+    pub fn with_task(&self, text: Text, task: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("task", task);
+        self.format(text.id(), Some(&args))
     }
 
     /// A screen-hold line that names the model the window goes to, as the picker shows it.

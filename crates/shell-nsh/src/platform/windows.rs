@@ -237,6 +237,8 @@ impl Component for EmptyApp {
             acts,
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
+                Next::Compose(told) => shared_view.told(told),
+                Next::Composer(composer) => shared_view.composer(composer),
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
