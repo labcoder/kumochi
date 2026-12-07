@@ -6,6 +6,7 @@ use async_channel::Receiver;
 use kumochi_protocol::message::{ControlToBrain, DataToShell, Incarnation, RunId, SceneId};
 use kumochi_render::fixture::{self, Asked, Stage};
 use kumochi_render::{Failure, Outcome, Stager};
+use kumochi_scene::Step;
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::layout::SurfaceGeometry;
 use kumochi_scene::text::Bounded;
@@ -224,6 +225,14 @@ fn begin(scene: SceneId) -> DataToShell {
         scene,
         header: header(),
     }
+}
+
+/// A rectangle with no entrance, so each change is one frame: a moving entrance owes another
+/// frame if a millisecond passes before its paint is answered.
+fn still(id: &str) -> Step {
+    step(&format!(
+        r#"{{"step":{{"id":"{id}","put":[{{"shape":{{"id":"{id}","kind":"rect","box":[0,0,10,10],"enter":"none"}}}}]}}}}"#
+    ))
 }
 
 fn shown(scene: SceneId, index: u32) -> ControlToBrain {
@@ -601,11 +610,7 @@ fn an_old_connections_late_answer_owes_no_paint_with_no_cut_pending() {
     rig.driver().connected();
     rig.driver().described(2, &Bounded::default());
     rig.frame(2, begin(B), 10);
-    // A still step: a moving entrance owes another frame whenever the clock crosses a millisecond.
-    let still = step(
-        r#"{"step":{"id":"b","put":[{"shape":{"id":"b","kind":"rect","box":[0,0,10,10],"enter":"none"}}]}}"#,
-    );
-    rig.frame(2, commit_frame(B, 0, still), 20);
+    rig.frame(2, commit_frame(B, 0, still("b")), 20);
     rig.work();
     rig.driver().settle();
     rig.heard();
