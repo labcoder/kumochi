@@ -837,23 +837,35 @@ mod tests {
         ] {
             let _ = shell.apply(event);
         }
-        let mut m = shell.chat.0.borrow_mut();
-        let seen = |m: &Model| {
+        let seen = |shell: &Shell| {
+            let m = shell.chat.0.borrow();
             let shown = m.runs.shown().unwrap();
-            (shown.part(0).0.to_owned(), rows(shown).1)
+            (shown.part(0).0.to_owned(), rows(shown).1, m.version)
         };
-        assert_eq!(seen(&m), (String::new(), Some(0)), "the sentence waits");
+        shell.chat_settle(Instant::now());
+        let (text, parts, hidden) = seen(&shell);
+        assert_eq!((text.as_str(), parts), ("", Some(0)), "the sentence waits");
         let level = Frontier {
             run,
             started: Some(SegmentId(0)),
             finished: None,
             silent: false,
         };
-        m.runs.frontier(level, Instant::now());
+        shell
+            .chat
+            .0
+            .borrow_mut()
+            .runs
+            .frontier(level, Instant::now());
+        shell.chat_settle(Instant::now());
         assert_eq!(
-            seen(&m),
-            ("Here's a soft background.".to_owned(), Some(1)),
-            "speech reached the first part, so its row must be projected"
+            seen(&shell),
+            (
+                "Here's a soft background.".to_owned(),
+                Some(1),
+                hidden.wrapping_add(1)
+            ),
+            "speech reached the first part, so its row is projected once"
         );
     }
 
