@@ -120,7 +120,15 @@ mod peek;
 pub(crate) mod voice_settings;
 #[path = "shell/welcome.rs"]
 mod welcome;
-pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
+#[cfg_attr(
+    not(windows),
+    expect(
+        unused_imports,
+        reason = "only the Windows dock paints it until the macOS root (OSC-1400)"
+    )
+)]
+pub(crate) use peek::DockPicture;
+pub(crate) use peek::{DockGeometry, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
