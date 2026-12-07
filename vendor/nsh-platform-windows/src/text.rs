@@ -3015,11 +3015,23 @@ impl Painter<'_> {
                 .map_or(&default, |s| &s.style)
         };
         // Past a line's ink (`reach`) a glyph can still rise above its font's ascent, so a
-        // line height more draws.
+        // line height more draws, and a decoration a style moves or thickens reaches further.
+        let decor = text
+            .spans
+            .iter()
+            .map(|s| &s.style)
+            .filter(|s| s.decoration.underline || s.decoration.line_through)
+            .map(|s| {
+                s.underline_offset.map_or(0.0, |o| o.0.abs())
+                    + 4.0 * s.decoration_thickness.map_or(0.0, |t| t.0)
+            })
+            .fold(0.0, f32::max);
         let near = |l: &Line| {
-            let (y, h) = (oy + l.info.y.0, l.info.height.0);
+            let (y, h) = (oy + l.info.y.0, l.info.height.0 + decor);
             let (up, down) = l.reach;
-            shown.is_none_or(|(top, bottom)| y + h + down + h >= top && y - up - h <= bottom)
+            shown.is_none_or(|(top, bottom)| {
+                y + l.info.height.0 + down + h >= top && y - up - h <= bottom
+            })
         };
         let runs = layout
             .rows()
@@ -5596,7 +5608,17 @@ pub(crate) mod tests {
             line_height: px(4.0),
             ..plain(14.0)
         };
-        for style in [plain(14.0), tight] {
+        // An underline moved several lines below its text.
+        let lowered = ResolvedTextStyle {
+            decoration: nsh_core::TextDecoration {
+                underline: true,
+                line_through: false,
+            },
+            underline_offset: Some(px(60.0)),
+            decoration_thickness: Some(px(3.0)),
+            ..plain(14.0)
+        };
+        for style in [plain(14.0), tight, lowered] {
             let t = Arc::new(text(&[(&body, style)]));
             let (laid, layout) = layout_of(&engine, &t, Some(280.0));
             let l = layout.downcast::<WinLayout>().unwrap();

@@ -2945,7 +2945,7 @@ index a7d8d35c09..2a70c858d0 100644
          let _ = CloseClipboard();
          ok
 diff --git a/src/text.rs b/src/text.rs
-index 89ceede..708723d 100644
+index 89ceede..7b1c765 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -95,6 +95,10 @@ use crate::{
@@ -3397,17 +3397,29 @@ index 89ceede..708723d 100644
      ) {
          let default = ResolvedTextStyle::default();
          let style = |index: u32| {
-@@ -2940,7 +3014,18 @@ impl Painter<'_> {
+@@ -2940,7 +3014,30 @@ impl Painter<'_> {
                  .get(span_at(&text.spans, index))
                  .map_or(&default, |s| &s.style)
          };
 -        for run in &layout.runs {
 +        // Past a line's ink (`reach`) a glyph can still rise above its font's ascent, so a
-+        // line height more draws.
++        // line height more draws, and a decoration a style moves or thickens reaches further.
++        let decor = text
++            .spans
++            .iter()
++            .map(|s| &s.style)
++            .filter(|s| s.decoration.underline || s.decoration.line_through)
++            .map(|s| {
++                s.underline_offset.map_or(0.0, |o| o.0.abs())
++                    + 4.0 * s.decoration_thickness.map_or(0.0, |t| t.0)
++            })
++            .fold(0.0, f32::max);
 +        let near = |l: &Line| {
-+            let (y, h) = (oy + l.info.y.0, l.info.height.0);
++            let (y, h) = (oy + l.info.y.0, l.info.height.0 + decor);
 +            let (up, down) = l.reach;
-+            shown.is_none_or(|(top, bottom)| y + h + down + h >= top && y - up - h <= bottom)
++            shown.is_none_or(|(top, bottom)| {
++                y + l.info.height.0 + down + h >= top && y - up - h <= bottom
++            })
 +        };
 +        let runs = layout
 +            .rows()
@@ -3417,7 +3429,7 @@ index 89ceede..708723d 100644
              let baseline = self.snap_y(oy + run.baseline);
              let rtl = run.rtl();
              let n = run.glyphs.len();
-@@ -3181,7 +3266,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3181,7 +3278,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
              });
          }
      }
@@ -3426,7 +3438,7 @@ index 89ceede..708723d 100644
          return;
      }
      let Some(res) = resources(cx.gfx) else { return };
-@@ -3195,6 +3280,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3195,6 +3292,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          scale,
          px: 1.0 / scale,
      };
@@ -3434,7 +3446,7 @@ index 89ceede..708723d 100644
      if let Some(shadow) = drawn.text.shadow
          && !shadow.color.is_transparent()
      {
-@@ -3205,6 +3291,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3205,6 +3303,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                  ox + shadow.offset_x.0,
                  oy + shadow.offset_y.0,
                  Some(shadow.color),
@@ -3442,7 +3454,7 @@ index 89ceede..708723d 100644
              );
          } else {
              draw_shadow(cx, &res, drawn, layout, shadow);
-@@ -3216,7 +3303,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
+@@ -3216,7 +3315,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
          .anim
          .color
          .or_else(|| state.live.as_ref()?.text_color());
@@ -3461,7 +3473,7 @@ index 89ceede..708723d 100644
  }
  
  /// Draws a blurred text shadow from a cached glyph recording through
-@@ -3259,6 +3356,7 @@ fn draw_shadow(
+@@ -3259,6 +3368,7 @@ fn draw_shadow(
                      drawn.content.origin.x.0,
                      drawn.content.origin.y.0,
                      Some(Color::BLACK),
@@ -3469,7 +3481,7 @@ index 89ceede..708723d 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3375,6 +3473,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3375,6 +3485,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -3501,7 +3513,7 @@ index 89ceede..708723d 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3405,6 +3528,57 @@ pub(crate) struct Selection {
+@@ -3405,6 +3540,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -3559,7 +3571,7 @@ index 89ceede..708723d 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3430,7 +3604,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3430,7 +3616,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -3568,7 +3580,7 @@ index 89ceede..708723d 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3504,6 +3678,9 @@ pub(crate) fn pointer(
+@@ -3504,6 +3690,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -3578,7 +3590,7 @@ index 89ceede..708723d 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -3627,7 +3804,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3627,7 +3816,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -3587,7 +3599,7 @@ index 89ceede..708723d 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -3636,9 +3813,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3636,9 +3825,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -3603,7 +3615,7 @@ index 89ceede..708723d 100644
                      }
                  }),
              },
-@@ -3647,6 +3827,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3647,6 +3839,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -3613,7 +3625,7 @@ index 89ceede..708723d 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -3657,7 +3840,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -3657,7 +3852,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -3625,7 +3637,7 @@ index 89ceede..708723d 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -3665,9 +3851,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -3665,9 +3863,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -3652,7 +3664,7 @@ index 89ceede..708723d 100644
      })
  }
  
-@@ -3676,6 +3878,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -3676,6 +3890,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -3670,7 +3682,7 @@ index 89ceede..708723d 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -3684,18 +3897,14 @@ pub(crate) fn key(
+@@ -3684,18 +3909,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -3692,7 +3704,7 @@ index 89ceede..708723d 100644
              }
          }
          VK_A if ctrl => {
-@@ -3797,28 +4006,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -3797,28 +4018,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -3723,9 +3735,9 @@ index 89ceede..708723d 100644
 +                lines
 +                    .iter()
 +                    .map(|l| (l, runs.get(l.runs.clone()).unwrap_or_default()))
-+            })
-+    }
-+
+             })
+     }
+ 
 +    /// Every glyph run in order.
 +    fn runs(&self) -> impl Iterator<Item = &Arc<Run>> {
 +        let settled = self.settled.as_deref().unwrap_or_default();
@@ -3744,17 +3756,17 @@ index 89ceede..708723d 100644
 +                index,
 +                rtl,
 +                sign,
-             })
++            })
 +        })
-     }
- 
++    }
++
      /// The glyphs and the attachments of `line`: what a caret sits next to.
 -    fn line_stops<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
 +    fn line_stops<'a>(&'a self, (line, runs): Row<'a>) -> impl Iterator<Item = Stop> + 'a {
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -3831,21 +4056,20 @@ impl WinLayout {
+@@ -3831,21 +4068,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -3782,7 +3794,7 @@ index 89ceede..708723d 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -3855,20 +4079,20 @@ impl WinLayout {
+@@ -3855,20 +4091,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -3813,7 +3825,7 @@ index 89ceede..708723d 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -3880,7 +4104,7 @@ impl WinLayout {
+@@ -3880,7 +4116,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -3822,7 +3834,7 @@ index 89ceede..708723d 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -3888,11 +4112,8 @@ impl WinLayout {
+@@ -3888,11 +4124,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -3836,7 +3848,7 @@ index 89ceede..708723d 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -3903,28 +4124,28 @@ impl WinLayout {
+@@ -3903,28 +4136,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -3872,7 +3884,7 @@ index 89ceede..708723d 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -3935,9 +4156,9 @@ impl WinLayout {
+@@ -3935,9 +4168,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -3884,7 +3896,7 @@ index 89ceede..708723d 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -3950,8 +4171,7 @@ impl WinLayout {
+@@ -3950,8 +4183,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -3894,7 +3906,7 @@ index 89ceede..708723d 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4002,10 +4222,10 @@ impl WinLayout {
+@@ -4002,10 +4234,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -3907,7 +3919,7 @@ index 89ceede..708723d 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4058,7 +4278,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4058,7 +4290,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -3916,7 +3928,7 @@ index 89ceede..708723d 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4220,7 +4440,7 @@ mod tests {
+@@ -4220,7 +4452,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -3925,7 +3937,7 @@ index 89ceede..708723d 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -4738,8 +4958,14 @@ mod tests {
+@@ -4738,8 +4970,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -3940,7 +3952,7 @@ index 89ceede..708723d 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -4903,6 +5129,8 @@ mod tests {
+@@ -4903,6 +5141,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
@@ -3949,7 +3961,7 @@ index 89ceede..708723d 100644
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -4931,6 +5159,247 @@ mod tests {
+@@ -4931,6 +5171,247 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -4197,7 +4209,7 @@ index 89ceede..708723d 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -4950,7 +5419,9 @@ mod tests {
+@@ -4950,7 +5431,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -4208,7 +4220,7 @@ index 89ceede..708723d 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5068,6 +5539,97 @@ mod tests {
+@@ -5068,6 +5551,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -4269,7 +4281,17 @@ index 89ceede..708723d 100644
 +            line_height: px(4.0),
 +            ..plain(14.0)
 +        };
-+        for style in [plain(14.0), tight] {
++        // An underline moved several lines below its text.
++        let lowered = ResolvedTextStyle {
++            decoration: nsh_core::TextDecoration {
++                underline: true,
++                line_through: false,
++            },
++            underline_offset: Some(px(60.0)),
++            decoration_thickness: Some(px(3.0)),
++            ..plain(14.0)
++        };
++        for style in [plain(14.0), tight, lowered] {
 +            let t = Arc::new(text(&[(&body, style)]));
 +            let (laid, layout) = layout_of(&engine, &t, Some(280.0));
 +            let l = layout.downcast::<WinLayout>().unwrap();
@@ -4306,7 +4328,7 @@ index 89ceede..708723d 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5191,7 +5753,7 @@ mod tests {
+@@ -5191,7 +5775,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
