@@ -204,15 +204,14 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 // A part's styles have no hover or focus state, its classes do. A link tints under
                 // the pointer, deepens while pressed and fills when Tab reaches it. Copy code floats
                 // in only under the pointer, so it also shows while the keyboard is on it.
+                // shortcut: the pinned Copy code button draws no focus ring of its own, so Tab shows
+                // it unringed until the fork styles the action's keyboard focus.
                 .classes(TextViewClasses {
                     link: Some(
-                        "transition-colors hover:bg-secondary active:bg-foreground/20 focus-visible:bg-primary focus-visible:text-primary-foreground"
+                        "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-primary focus-visible:text-primary-foreground"
                             .into(),
                     ),
-                    code_block_header: Some(
-                        "focus-within:opacity-100"
-                            .into(),
-                    ),
+                    code_block_header: Some("focus-within:opacity-100".into()),
                     ..TextViewClasses::default()
                 })
                 .context_menu(vec![
