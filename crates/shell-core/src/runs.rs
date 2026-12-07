@@ -18,6 +18,7 @@ pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
+pub mod pacing;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;

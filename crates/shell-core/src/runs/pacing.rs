@@ -1,0 +1,192 @@
+//! How much of one live run's reply may show while Kumo speaks it (response-flow.md §2). No
+//! clock reads and no I/O: time is passed in, and `revealed` changes only on an input or the
+//! one deadline.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use kumochi_protocol::message::SegmentId;
+
+use crate::speaker::Frontier;
+
+/// shortcut: the three fail-open waits are guesses, tuned at the desk on Rez.
+const LATE: Duration = Duration::from_secs(1);
+const STALLED: Duration = Duration::from_secs(3);
+/// The longest segment is 30 s; a started one that ends nothing for longer is stuck.
+const STUCK: Duration = Duration::from_secs(32);
+
+/// How much of one live run's delivered reply may show.
+#[derive(Debug, Default)]
+pub struct Pacing {
+    state: State,
+    /// Bytes of the run's reply received.
+    received: usize,
+    /// Announced segments not yet reached, oldest first, with when each was announced.
+    waiting: VecDeque<(SegmentId, usize, Instant)>,
+    last: Option<(SegmentId, usize)>,
+    /// The furthest reached segment's end.
+    reached: usize,
+    started: Option<SegmentId>,
+    finished: Option<SegmentId>,
+    /// When the voice last went idle, once it has spoken.
+    idle_from: Option<Instant>,
+    /// When the newest started segment began, while it plays.
+    busy_from: Option<Instant>,
+    /// Hidden text by arrival: each delta's end and when it arrived.
+    hidden: VecDeque<(usize, Instant)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    /// Nothing has arrived for the run yet.
+    #[default]
+    Start,
+    /// Text shows as playback reaches it.
+    Paced,
+    /// Everything received shows, for the rest of the run. Nothing leaves this state.
+    Open,
+}
+
+impl Pacing {
+    /// `ReplySpeech`: a spoken run says so before its first text; `false` means no more segments.
+    pub fn speech(&mut self, spoken: bool) {
+        match (self.state, spoken) {
+            (State::Start, true) => self.state = State::Paced,
+            (State::Open, _) => {}
+            _ => self.open(),
+        }
+    }
+
+    /// `AssistantText` arrived; `received` is the run's reply length so far.
+    pub fn text(&mut self, received: usize, now: Instant) {
+        self.received = self.received.max(received);
+        match self.state {
+            State::Start => self.open(),
+            State::Paced if self.received > self.revealed_paced() => {
+                self.hidden.push_back((self.received, now));
+            }
+            State::Paced | State::Open => {}
+        }
+    }
+
+    /// `ReplySegment`: a hint, checked to ascend and to stay within the text received.
+    pub fn segment(&mut self, segment: SegmentId, text_end: u32, now: Instant) {
+        if self.state != State::Paced {
+            self.open();
+            return;
+        }
+        let end = usize::try_from(text_end).unwrap_or(usize::MAX);
+        if end > self.received || self.last.is_some_and(|(id, at)| id >= segment || at > end) {
+            self.open();
+            return;
+        }
+        self.last = Some((segment, end));
+        self.waiting.push_back((segment, end, now));
+        self.reach();
+    }
+
+    /// The worker's level for this run. Before pacing begins it is only remembered.
+    pub fn frontier(&mut self, level: Frontier, now: Instant) {
+        if self.state == State::Open {
+            return;
+        }
+        if level.silent {
+            self.open();
+            return;
+        }
+        let idle = self.idle();
+        if level.started > self.started {
+            self.started = level.started;
+            self.busy_from = Some(now);
+        }
+        self.finished = self.finished.max(level.finished);
+        if self.idle() {
+            self.busy_from = None;
+            if !idle {
+                self.idle_from = Some(now);
+            }
+        }
+        if self.state == State::Paced {
+            self.reach();
+        }
+    }
+
+    /// The armed deadline fired.
+    pub fn tick(&mut self, now: Instant) {
+        if self.deadline().is_some_and(|deadline| deadline <= now) {
+            self.open();
+        }
+    }
+
+    /// `RunEnd`: the run's data ended.
+    pub fn ended(&mut self) {
+        self.open();
+    }
+
+    /// Any stop of this run's speech. Sticky, whenever it arrives.
+    pub fn stopped(&mut self) {
+        self.open();
+    }
+
+    /// Bytes of the delivered reply that may show.
+    #[must_use]
+    pub fn revealed(&self) -> usize {
+        match self.state {
+            State::Start | State::Open => self.received,
+            State::Paced => self.revealed_paced(),
+        }
+    }
+
+    /// When to call `tick` next.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        if self.state != State::Paced {
+            return None;
+        }
+        if let Some(busy) = self.busy_from {
+            return Some(busy + STUCK);
+        }
+        let after_idle = |at: Instant| self.idle_from.map_or(at, |idle| idle.max(at));
+        let late = self
+            .waiting
+            .front()
+            .map(|&(_, _, at)| after_idle(at) + LATE);
+        let stalled = self.hidden.front().map(|&(_, at)| after_idle(at) + STALLED);
+        late.into_iter().chain(stalled).min()
+    }
+
+    fn revealed_paced(&self) -> usize {
+        self.reached.min(self.received)
+    }
+
+    /// No segment has started without finishing.
+    fn idle(&self) -> bool {
+        self.started <= self.finished
+    }
+
+    /// Shows up to the furthest segment playback has reached, and forgets what that covers.
+    fn reach(&mut self) {
+        let mark = self.started.max(self.finished);
+        while let Some(&(id, end, _)) = self.waiting.front() {
+            if Some(id) > mark {
+                break;
+            }
+            self.reached = self.reached.max(end);
+            self.waiting.pop_front();
+        }
+        let shown = self.revealed_paced();
+        while self.hidden.front().is_some_and(|&(end, _)| end <= shown) {
+            self.hidden.pop_front();
+        }
+    }
+
+    fn open(&mut self) {
+        self.state = State::Open;
+        self.waiting = VecDeque::new();
+        self.hidden = VecDeque::new();
+    }
+}
+
+#[cfg(test)]
+#[path = "pacing_tests.rs"]
+mod tests;

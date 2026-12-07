@@ -1,0 +1,174 @@
+use std::time::{Duration, Instant};
+
+use kumochi_protocol::message::{RunId, SegmentId};
+
+use super::Pacing;
+use crate::speaker::Frontier;
+
+fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
+    Frontier {
+        run: RunId(1),
+        started: started.map(SegmentId),
+        finished: finished.map(SegmentId),
+        silent: false,
+    }
+}
+
+/// A spoken run that received "One. Two. " (10 bytes) and announced both sentences at `t0`.
+fn spoken(t0: Instant) -> Pacing {
+    let mut pacing = Pacing::default();
+    pacing.speech(true);
+    pacing.text(5, t0);
+    pacing.segment(SegmentId(0), 5, t0);
+    pacing.text(10, t0);
+    pacing.segment(SegmentId(1), 10, t0);
+    pacing
+}
+
+fn ms(t0: Instant, ms: u64) -> Instant {
+    t0 + Duration::from_millis(ms)
+}
+
+#[test]
+fn text_shows_as_playback_reaches_each_segment() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    assert_eq!(pacing.revealed(), 0);
+    let mut shown = Vec::new();
+    for (started, finished) in [(Some(0), None), (Some(0), Some(0)), (Some(1), Some(0))] {
+        pacing.frontier(level(started, finished), ms(t0, 100));
+        shown.push(pacing.revealed());
+    }
+    assert_eq!(shown, [5, 5, 10]);
+    pacing.text(14, ms(t0, 200));
+    assert_eq!(pacing.revealed(), 10, "text past the reached segment waits");
+}
+
+#[test]
+fn a_segment_with_no_audio_is_passed_over_and_pacing_goes_on() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(None, Some(0)), ms(t0, 100));
+    assert_eq!(
+        (pacing.revealed(), pacing.deadline()),
+        (5, Some(ms(t0, 1_000)))
+    );
+}
+
+#[test]
+fn text_before_speech_opens_the_run_and_a_late_speech_cannot_hide_it() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.text(5, t0);
+    pacing.speech(true);
+    pacing.text(9, t0);
+    pacing.segment(SegmentId(0), 9, t0);
+    assert_eq!((pacing.revealed(), pacing.deadline()), (9, None));
+}
+
+#[test]
+fn a_level_before_pacing_is_remembered_and_applied() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.frontier(level(Some(0), None), t0);
+    pacing.speech(true);
+    pacing.text(5, t0);
+    pacing.segment(SegmentId(0), 5, t0);
+    assert_eq!(pacing.revealed(), 5);
+}
+
+#[test]
+fn every_fail_open_shows_all_received_and_stays_open() {
+    let t0 = Instant::now();
+    let cases: [(&str, fn(&mut Pacing, Instant)); 8] = [
+        ("no more segments", |p, _| p.speech(false)),
+        ("the run's data ended", |p, _| p.ended()),
+        ("speech stopped", |p, _| p.stopped()),
+        ("silent playback", |p, t0| {
+            p.frontier(
+                Frontier {
+                    silent: true,
+                    ..level(None, None)
+                },
+                t0,
+            );
+        }),
+        ("a segment out of order", |p, t0| {
+            p.segment(SegmentId(1), 10, t0);
+        }),
+        ("an end past the text received", |p, t0| {
+            p.segment(SegmentId(2), 11, t0);
+        }),
+        ("an end before the last", |p, t0| {
+            p.segment(SegmentId(2), 9, t0);
+        }),
+        ("a second speech", |p, _| p.speech(true)),
+    ];
+    for (why, fail) in cases {
+        let mut pacing = spoken(t0);
+        fail(&mut pacing, t0);
+        pacing.text(12, t0);
+        pacing.frontier(level(Some(0), None), t0);
+        pacing.segment(SegmentId(2), 12, t0);
+        pacing.speech(true);
+        assert_eq!((pacing.revealed(), pacing.deadline()), (12, None), "{why}");
+    }
+}
+
+#[test]
+fn a_stop_before_the_first_frame_still_wins() {
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.stopped();
+    pacing.speech(true);
+    pacing.text(5, t0);
+    assert_eq!(pacing.revealed(), 5);
+}
+
+#[test]
+fn late_speech_opens_one_second_after_its_segment_waits_on_an_idle_voice() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(0), None), ms(t0, 200));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 200 + 32_000)), "playing");
+    pacing.frontier(level(Some(0), Some(0)), ms(t0, 1_500));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 2_500)), "idle at 1.5 s");
+    pacing.tick(ms(t0, 2_499));
+    assert_eq!(pacing.revealed(), 5);
+    pacing.tick(ms(t0, 2_500));
+    assert_eq!(pacing.revealed(), 10);
+}
+
+#[test]
+fn a_hidden_byte_waits_at_most_three_seconds_of_idle_voice() {
+    // Half a sentence arrives at 0 s, its segment at 2.9 s, and no sound comes: open at 3 s.
+    let t0 = Instant::now();
+    let mut pacing = Pacing::default();
+    pacing.speech(true);
+    pacing.text(4, t0);
+    pacing.text(9, ms(t0, 1_000));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
+    pacing.segment(SegmentId(0), 9, ms(t0, 2_900));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
+    pacing.tick(ms(t0, 3_000));
+    assert_eq!(pacing.revealed(), 9);
+}
+
+#[test]
+fn a_started_segment_that_ends_nothing_for_32_seconds_opens_the_run() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(0), None), t0);
+    pacing.tick(ms(t0, 31_999));
+    assert_eq!(pacing.revealed(), 5);
+    pacing.tick(ms(t0, 32_000));
+    assert_eq!(pacing.revealed(), 10);
+}
+
+#[test]
+fn an_idle_run_with_nothing_hidden_arms_nothing() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(1), Some(1)), t0);
+    assert_eq!((pacing.revealed(), pacing.deadline()), (10, None));
+}

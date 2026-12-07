@@ -14,13 +14,25 @@ mod tail;
 
 use std::time::Duration;
 
-use kumochi_protocol::message::RunId;
+use kumochi_protocol::message::{RunId, SegmentId};
 
 pub use tail::{FAULT, RELEASED, Snapshot, Tail, UNKNOWN};
 
 pub(crate) const DRAIN: Duration = Duration::from_millis(500);
 pub(crate) const STALL: Duration = Duration::from_millis(200);
 pub(crate) const SPEECH_GRACE: Duration = Duration::from_millis(500);
+
+/// How far playback of one run has got. It only moves forward.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Frontier {
+    pub run: RunId,
+    /// The latest segment with a due presentation observation on a physical route.
+    pub started: Option<SegmentId>,
+    /// The latest segment that is over: played, closed with no audio, or discarded.
+    pub finished: Option<SegmentId>,
+    /// The worker is pacing this run with no physical route. Once set, it stays set.
+    pub silent: bool,
+}
 
 /// Commands observed by the capture-inhibit fixtures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
