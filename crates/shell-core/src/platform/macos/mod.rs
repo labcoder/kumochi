@@ -11,6 +11,14 @@ mod child;
 )]
 mod core_dumps;
 mod instance;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Mac key row writes through it once the signed paste checks admit it"
+    )
+)]
+mod key_stage;
 mod leg;
 #[cfg(test)]
 mod link_tests;
