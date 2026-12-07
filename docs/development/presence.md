@@ -877,8 +877,8 @@ painter's numbers; the shell's `presence/ink.rs` builds the strokes from them.
 - **What a frame costs.** GPUI takes each path by value, so the line is two exactly sized
   allocations per frame, handed to GPUI like every other stroke in the overlay. A line that
   needs more vertices than the stroke scratch holds is refused, not grown.
-- **The stamp.** `Presence::acquire_stamped` takes the capture lease and then reads the
-  performance counter. Every surface was excluded before that reading, so the brain's capture
+- **The stamp.** `Presence::acquire_exclusion` takes the capture lease, and then the hold
+  owner's `covered` (`shell-core` `voice/release.rs`) reads the performance counter. Every surface was excluded before that reading, so the brain's capture
   can refuse any frame drawn before it. A reading that isn't a positive number gives the lease
   back and refuses.
 
@@ -925,10 +925,10 @@ line frames: a frame is shown only if its time to Present and its GPU work fit t
 pickup point together ([The present budget](frame-rate.md#the-present-budget)), so the
 `shortcut:` at the build, keeping the triangles between paints, wouldn't be enough alone.
 
-**At release** (`release_screen`), the line stops. If the release still owns its input,
+**At release** (`Owner::released`, applied by the shell's `cover`), the line stops. If the release still owns its input,
 `Runs::releases_screen` checks consent and the pointer read with the release picks the
-display. A release without a pointer sends nothing. `acquire_stamped` takes the lease and
-the stamp; `Runs::screen_release` builds the one `ScreenRelease`. The owner checks input and
+display. A release without a pointer sends nothing. `acquire_exclusion` takes the lease and
+`covered` the stamp; `Runs::screen_release` builds the one `ScreenRelease`. The owner checks input and
 lease ownership again before starting the watch and again before sending the message.
 `KeyUp` follows for an uncancelled hold. A stale release leaves the hold voice-only; a
 reset cancels it. Cleanup drops only the failed release's watch and lease. A release
@@ -936,7 +936,7 @@ while the preceding capture still owns its lease is refused. A successful hide n
 a replacement: the next overlay window opens with its show. A release can still open one in one
 case: when the overlay isn't showing as the line stops (its line never drew, or its show
 failed), the line's stop (`stop_line`) resamples the drawings, and a different timed drawing
-that comes due at that instant opens its window before `acquire_stamped`, which then covers
+that comes due at that instant opens its window before `acquire_exclusion`, which then covers
 it. A window opened under a held lease joins it before it is shown, as every late surface does.
 A new window's show covers it itself, so `reach_overlay` checks the lease after every show and
 hide: if the cover was refused and revoked a sent lease, the brain hears `ExclusionLapsed`
