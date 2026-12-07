@@ -175,32 +175,19 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
 /// Measures prepared Gate images, or builds the images before sampling.
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut args = args.peekable();
-    for (form, package, test) in [
-        (
-            "render",
-            "kumochi-render",
-            "tests::bench::the_hand_over_against_a_direct_present",
-        ),
-        (
-            "painter",
-            "kumochi-render",
-            "tests::bench::the_painter_against_recording_alone",
-        ),
-        (
-            "memory",
-            "kumochi-render",
-            "tests::bench::the_drawing_device_across_a_host_s_life",
-        ),
-        (
-            "voice",
-            "kumochi-shell-core",
-            "voice::level::tests::the_voice_level_per_chunk",
-        ),
+    for (form, test) in [
+        ("render", "the_hand_over_against_a_direct_present"),
+        ("painter", "the_painter_against_recording_alone"),
+        ("memory", "the_drawing_device_across_a_host_s_life"),
     ] {
         if args.next_if_eq(form).is_some() {
             ensure!(args.next().is_none(), "use bench {form}");
-            return in_crate(form, package, test);
+            return render(form, test);
         }
+    }
+    if args.next_if_eq("voice").is_some() {
+        ensure!(args.next().is_none(), "use bench voice");
+        return voice();
     }
     let (seconds, images, workload, paint_check) = options(args)?;
     let (baseline, prepared) = match images {
@@ -254,22 +241,21 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     run.finish(measured)
 }
 
-/// A measurement that can't be reached from outside its crate: the package's ignored `test`,
-/// built in release and run alone, the renderer's on the default adapter. It needs libtest's pass
-/// line, since `--exact` matching no test still exits 0.
-fn in_crate(form: &str, package: &str, test: &str) -> Result<()> {
+/// One of the renderer's measurements: its in-crate test, built in release and run on the
+/// default adapter. It needs libtest's pass line, since `--exact` matching no test still exits 0.
+fn render(form: &str, test: &str) -> Result<()> {
     let output = std::process::Command::new("cargo")
         .args([
             "test",
             "--release",
             "--locked",
             "-p",
-            package,
+            "kumochi-render",
             "--lib",
             "--",
         ])
         .args(["--ignored", "--exact", "--nocapture"])
-        .arg(test)
+        .arg(format!("tests::bench::{test}"))
         .stderr(std::process::Stdio::inherit())
         .output()
         .context("cargo starts")?;
@@ -285,6 +271,31 @@ fn in_crate(form: &str, package: &str, test: &str) -> Result<()> {
             .lines()
             .any(|line| line.starts_with("test result: ok. 1 passed")),
         "the {form} measurement ran no test, so nothing was measured"
+    );
+    Ok(())
+}
+
+/// The audio side's voice level per chunk: shell-core's `voice-level` bench, built in release
+/// and run once. It needs the largest chunk's line, since a bench that printed nothing exits 0 too.
+fn voice() -> Result<()> {
+    let output = std::process::Command::new("cargo")
+        .args(["bench", "--locked", "-p", "kumochi-shell-core"])
+        .args(["--features", "test-support", "--bench", "voice-level"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("cargo starts")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    ensure!(
+        output.status.success(),
+        "the voice measurement failed: {}",
+        output.status
+    );
+    ensure!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("voice hear samples=3840 ")),
+        "the voice measurement printed no chunk, so nothing was measured"
     );
     Ok(())
 }

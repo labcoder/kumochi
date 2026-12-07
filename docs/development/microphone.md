@@ -79,7 +79,7 @@ hold owner's `source` decides what the receipt means (voice.md). Each pending `v
 0 to 1 linear in dB from -50 to -10 dBFS RMS, read once per frame. `forward` stores it once per chunk
 the hold still owns and sends, never from a zeroized one, and clears it on a failed send and however
 it ends, a drop included. `cargo xtask bench voice` times one chunk's level in release (p50 and p99
-ns at 960 and 3,840 samples) through the ignored `voice::level::tests::the_voice_level_per_chunk`.
+ns at 960 and 3,840 samples) with shell-core's `voice-level` bench.
 Cancel/reset, session loss, permission/device
 loss, deadline, format failure and overflow use discard, not KeyUp submission.
 The transport reserves one stop slot before recognition and retains real completion until
