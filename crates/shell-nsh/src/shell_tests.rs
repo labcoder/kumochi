@@ -677,7 +677,6 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
-            Owed::Next(Next::RaiseApp { .. }) => "raise app".to_owned(),
             Owed::Next(Next::Shortcut(_)) => "shortcut".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Present(want)) => match want.panel {

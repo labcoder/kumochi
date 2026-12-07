@@ -103,7 +103,6 @@ struct Check {
 
 #[derive(Clone, Copy)]
 pub(super) enum SettingsHost {
-    App(u64),
     Panel(u64),
     Window(Generation),
     Welcome(u64),
@@ -195,9 +194,6 @@ impl Shell {
             && !self.inert()
             && self.prefs.view_generation() == Some(admission.generation)
             && match admission.host {
-                SettingsHost::App(opening) => {
-                    self.page == Page::Settings && self.opening == Some(opening)
-                }
                 SettingsHost::Panel(opening) => self
                     .panel()
                     .is_some_and(|panel| panel.activated && panel.opening.id() == opening),

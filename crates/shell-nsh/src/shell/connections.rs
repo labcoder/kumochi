@@ -15,7 +15,6 @@ use crate::platform::erase::Page;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
-    App(u64),
     Panel(u64),
     Window(kumochi_shell_core::presence::wanted::Generation),
     Welcome(u64),
@@ -24,7 +23,7 @@ pub(crate) enum Host {
 impl Host {
     fn index(self) -> usize {
         match self {
-            Self::App(_) | Self::Welcome(_) => 0,
+            Self::Welcome(_) => 0,
             Self::Panel(_) => 1,
             Self::Window(_) => 2,
         }
@@ -124,7 +123,6 @@ impl Shell {
         !self.quit
             && !self.inert()
             && match host {
-                Host::App(window) => self.page == Page::Settings && self.window == window,
                 Host::Welcome(window) => {
                     self.page == Page::Welcome(Welcome::Connect) && self.window == window
                 }

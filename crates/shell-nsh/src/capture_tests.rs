@@ -471,8 +471,16 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
 fn a_shown_app_window_refuses_a_capture_until_it_closes() {
     let now = Instant::now();
     let (mut shell, _) = connected(now);
-    shell.open_settings(None);
-    assert_eq!(shell.page, Page::Settings);
+    let mut fresh = tests::settings_at(1, kumochi_protocol::message::DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut fresh else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = false;
+    shell.apply(fresh);
+    assert_eq!(
+        shell.page,
+        Page::Welcome(kumochi_shell_core::onboarding::Welcome::Language)
+    );
     assert_eq!(
         shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::Busy)
