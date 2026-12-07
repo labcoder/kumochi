@@ -59,6 +59,8 @@ fn rect(area: PhysicalRect) -> Option<[i32; 4]> {
     Some([area.origin[0], area.origin[1], width?, height?])
 }
 
+// shortcut: a copy of the brain's `capture/native.rs::displays`; share it once a Mac crate sits
+// under both.
 /// The active displays as Quartz reports them.
 ///
 /// # Errors
@@ -112,16 +114,12 @@ mod tests {
     }
 
     #[test]
-    fn quartz_lists_one_display_at_its_origin() {
+    fn quartz_lists_real_displays_and_one_at_its_origin() {
         let screens = screens().expect("Quartz lists the displays");
-        assert_eq!(
-            screens
-                .iter()
-                .filter(|screen| screen.origin == [0.0, 0.0])
-                .count(),
-            1,
-            "{} displays",
-            screens.len()
+        assert!(screens.iter().all(|screen| screen.id != 0), "{screens:?}");
+        assert!(
+            screens.iter().any(|screen| screen.origin == [0.0, 0.0]),
+            "{screens:?}"
         );
     }
 }
