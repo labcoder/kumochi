@@ -24,7 +24,7 @@ use nsh_core::{
 };
 use nsh_platform_windows::DWriteTextEngine;
 
-use super::answer::rich;
+use super::answer::{read, rich};
 use crate::platform::app::app_capabilities;
 
 thread_local! {
@@ -46,7 +46,7 @@ impl Component for App {
             }
         });
         rich(
-            computed(move || (body.get(), false)),
+            computed(move || body.with(|s| read(s))),
             &Rc::new(Strings::english()),
         )
     }
