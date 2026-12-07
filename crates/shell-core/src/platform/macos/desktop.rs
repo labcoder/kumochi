@@ -30,35 +30,65 @@ pub enum Unreadable {
     /// `AppKit` lists no screen.
     #[error("AppKit lists no screen")]
     NoScreen,
+    /// `AppKit`'s primary screen isn't Quartz's primary display: its cached frames lag a change.
+    #[error("AppKit's primary screen doesn't match Quartz's")]
+    Lagging,
     #[error(transparent)]
     Layout(#[from] UnsupportedLayout),
 }
 
-/// The primary display's work area on physical pixels, `[x, y, width, height]`, and the
-/// desktop's one scale, read now. `AppKit` keeps the visible frame on the main thread.
+/// The primary display's [`WorkArea`], read now. `AppKit` keeps its frames on the main thread.
 ///
 /// # Errors
-/// [`Unreadable`] for displays Quartz can't list, no screen, or an arrangement or visible frame
-/// that doesn't map onto physical pixels exactly.
-pub fn primary_work_area(mtm: MainThreadMarker) -> Result<([i32; 4], u32), Unreadable> {
+/// [`Unreadable`] for displays Quartz can't list, no screen, a primary screen `AppKit` hasn't
+/// caught up with, or an arrangement or visible frame that doesn't map onto physical pixels
+/// exactly.
+pub fn primary_work_area(mtm: MainThreadMarker) -> Result<WorkArea, Unreadable> {
     let desktop = Desktop::map(&screens()?)?;
     // The first screen is the one with the menu bar, whose origin is Quartz's.
     let primary = NSScreen::screens(mtm)
         .firstObject()
         .ok_or(Unreadable::NoScreen)?;
-    let visible = primary.visibleFrame();
-    let area = desktop
-        .work_area([
-            visible.origin.x,
-            visible.origin.y,
-            visible.size.width,
-            visible.size.height,
-        ])
-        .ok_or(UnsupportedLayout)?;
-    Ok((
-        rect(area).ok_or(UnsupportedLayout)?,
-        desktop.primary().scale,
-    ))
+    let [frame, visible] = [primary.frame(), primary.visibleFrame()].map(|rect| {
+        [
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ]
+    });
+    placed(&desktop, frame, visible)
+}
+
+/// The primary display's work area on physical pixels, `[x, y, width, height]`, the desktop's one
+/// scale, and the primary display's height in points, which flips a frame back to `AppKit`'s
+/// bottom-left points; all from one read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkArea {
+    pub area: [i32; 4],
+    pub scale: u32,
+    pub primary_height: u32,
+}
+
+/// The work area of `desktop`'s primary display, whose `AppKit` frame is `frame` and visible
+/// frame `visible` (bottom-left points). A frame that isn't Quartz's primary display is lagging.
+fn placed(desktop: &Desktop, frame: [f64; 4], visible: [f64; 4]) -> Result<WorkArea, Unreadable> {
+    let primary = desktop.primary();
+    let [width, height] = primary.points.map(f64::from);
+    #[expect(
+        clippy::float_cmp,
+        reason = "both are whole points, so any difference is a different screen"
+    )]
+    let lagging = frame != [0.0, 0.0, width, height];
+    if lagging {
+        return Err(Unreadable::Lagging);
+    }
+    let area = desktop.work_area(visible).ok_or(UnsupportedLayout)?;
+    Ok(WorkArea {
+        area: rect(area).ok_or(UnsupportedLayout)?,
+        scale: primary.scale,
+        primary_height: primary.points[1],
+    })
 }
 
 /// Runs `changed` on the main thread each time the displays are plugged in, unplugged, arranged
@@ -105,7 +135,7 @@ fn rect(area: PhysicalRect) -> Option<[i32; 4]> {
 ///
 /// # Errors
 /// [`Unreadable::Displays`] when Quartz fails, or lists as many displays as it was asked for.
-pub fn screens() -> Result<Vec<Screen>, Unreadable> {
+fn screens() -> Result<Vec<Screen>, Unreadable> {
     let mut ids = [0; MAX_DISPLAYS];
     let capacity = u32::try_from(MAX_DISPLAYS).unwrap_or(0);
     let mut count = 0_u32;
@@ -151,6 +181,51 @@ mod tests {
             size: [u32::MAX, 1],
         };
         assert_eq!(rect(huge), None);
+        let widest = |width: u32| PhysicalRect {
+            origin: [0, 0],
+            size: [width, 1],
+        };
+        assert_eq!(rect(widest(2_147_483_647)), Some([0, 0, i32::MAX, 1]));
+        assert_eq!(rect(widest(2_147_483_648)), None);
+    }
+
+    fn retina() -> Desktop {
+        Desktop::map(&[Screen {
+            id: 1,
+            origin: [0.0, 0.0],
+            points: [1728.0, 1117.0],
+            pixels: [3456, 2234],
+            mirrored: false,
+        }])
+        .expect("one 2x display")
+    }
+
+    #[test]
+    fn the_visible_frame_maps_to_physical_pixels_with_the_primary_height() {
+        assert_eq!(
+            placed(
+                &retina(),
+                [0.0, 0.0, 1728.0, 1117.0],
+                [0.0, 80.0, 1728.0, 999.0]
+            ),
+            Ok(WorkArea {
+                area: [0, 76, 3456, 1998],
+                scale: 2,
+                primary_height: 1117,
+            })
+        );
+    }
+
+    #[test]
+    fn an_appkit_primary_frame_that_isnt_quartzs_is_lagging() {
+        let visible = [0.0, 80.0, 1440.0, 800.0];
+        for frame in [
+            [0.0, 0.0, 1440.0, 900.0],
+            [1728.0, 0.0, 1728.0, 1117.0],
+            [0.0, -1117.0, 1728.0, 1117.0],
+        ] {
+            assert_eq!(placed(&retina(), frame, visible), Err(Unreadable::Lagging));
+        }
     }
 
     #[test]
