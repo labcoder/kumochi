@@ -14,7 +14,10 @@ use std::{
 
 use kumochi_protocol::message::SceneId;
 use kumochi_render::{
-    BuildInput, Built, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View, record,
+    BuildInput, Built, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View,
+    fixture::round_line,
+    limits::{ROUND_POINTS, ROUND_WIDTH},
+    record,
 };
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
@@ -37,6 +40,7 @@ mod fixture;
 fn main() -> ExitCode {
     dispatch::run(&[
         ("mesh_at_limits", mesh_at_limits),
+        ("mesh_round_line", mesh_round_line),
         ("upload_at_limits", upload_at_limits),
         ("draw_at_limits", draw_at_limits),
         ("copy_labels", copy_labels),
@@ -100,6 +104,35 @@ fn mesh_at_limits() {
     );
     report("copy-at-limits", &mut copies, "");
     report("mesh-at-limits", &mut builds, &counts);
+}
+
+/// The stage's mesh build of a hold's pointer line alone, its edge and core at 8K width: 2,048
+/// points about three pixels apart, turning gently as a hand moves.
+fn mesh_round_line() {
+    let points: Vec<[f32; 2]> = std::iter::successors(Some(0.0_f32), |t| Some(t + 0.01))
+        .take(ROUND_POINTS)
+        .map(|t| [2_000.0 + 300.0 * t.cos(), 1_500.0 + 200.0 * (2.0 * t).sin()])
+        .collect();
+    let mut input = BuildInput::new();
+    let id = round_line(&mut input, &points, ROUND_WIDTH).expect("the line copies");
+    let mut mesh = Mesh::new();
+    let mut builds = Vec::with_capacity(64);
+    for run in 0..72 {
+        let timer = Instant::now();
+        mesh.begin(id);
+        mesh.extend(black_box(&input)).expect("the line builds");
+        mesh.finish().expect("in one batch");
+        let build = timer.elapsed();
+        if run >= 8 {
+            builds.push(build);
+        }
+    }
+    let counts = format!(
+        "vertices={} indices={}",
+        mesh.vertices().len(),
+        mesh.indices().len()
+    );
+    report("mesh-round-line", &mut builds, &counts);
 }
 
 /// Uploading one view's mesh at the global paint caps to the default adapter, then the
