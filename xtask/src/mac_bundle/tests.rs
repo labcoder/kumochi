@@ -1103,11 +1103,15 @@ fn the_audit_holds_the_audio_input_exception_to_the_role_that_asks_for_it() {
 
 #[test]
 fn a_catalog_line_is_one_exact_plain_message() {
-    let catalog = "mac-microphone-usage-long = Not this one.\nmac-microphone-usage = Hold to talk.\nnext = Next\n";
-    assert_eq!(
-        catalog_line(catalog, "mac-microphone-usage").expect("found"),
-        "Hold to talk."
-    );
+    for catalog in [
+        "mac-microphone-usage-long = Not this one.\nmac-microphone-usage = Hold to talk.\nnext = Next\n",
+        "mac-microphone-usage =   Hold to talk.  \r\n\r\n# A comment\n",
+    ] {
+        assert_eq!(
+            catalog_line(catalog, "mac-microphone-usage").expect("found"),
+            "Hold to talk."
+        );
+    }
     for (catalog, refusal) in [
         (
             "other = Text\n",
@@ -1122,7 +1126,15 @@ fn a_catalog_line_is_one_exact_plain_message() {
             "the shell catalog's mac-microphone-usage isn't one plain line",
         ),
         (
+            "mac-microphone-usage = Hold\n\n    to talk.\n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
             "mac-microphone-usage = \n",
+            "the shell catalog's mac-microphone-usage isn't one plain line",
+        ),
+        (
+            "mac-microphone-usage =    \n",
             "the shell catalog's mac-microphone-usage isn't one plain line",
         ),
     ] {
@@ -1131,6 +1143,48 @@ fn a_catalog_line_is_one_exact_plain_message() {
                 .expect_err("refused")
                 .to_string(),
             refusal
+        );
+    }
+}
+
+#[test]
+fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
+    assert_eq!(
+        (shell.exe, shell.background, shell.microphone),
+        (SHELL_EXE, false, Microphone::Reads)
+    );
+    assert_eq!(
+        (brain.exe, brain.background, brain.microphone),
+        (BRAIN_EXE, true, Microphone::Unused)
+    );
+    assert_eq!(
+        info(&shell).expect("info")["NSMicrophoneUsageDescription"],
+        "Kumo hears you through the microphone while you hold to talk."
+    );
+    assert!(
+        info(&brain)
+            .expect("info")
+            .get("NSMicrophoneUsageDescription")
+            .is_none()
+    );
+}
+
+#[test]
+fn every_first_light_feature_is_one_its_package_declares() {
+    for feature in FIRST_LIGHT.split(',') {
+        let (package, name) = feature.split_once('/').expect("a package's feature");
+        let manifest = match package {
+            "kumochi-brain" => include_str!("../../../crates/brain/Cargo.toml"),
+            "kumochi-shell" => include_str!("../../../crates/shell/Cargo.toml"),
+            other => panic!("no manifest listed for {other}"),
+        };
+        let manifest: toml::Table = toml::from_str(manifest).expect("a manifest");
+        assert!(
+            manifest["features"]
+                .as_table()
+                .is_some_and(|features| features.contains_key(name)),
+            "{feature} isn't declared"
         );
     }
 }

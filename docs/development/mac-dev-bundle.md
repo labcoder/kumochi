@@ -43,12 +43,12 @@ flowchart LR
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell's `Info.plist` carries
-  `NSMicrophoneUsageDescription`, the text macOS shows when hold to talk first reads the
-  microphone: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
+  `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
+  access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
   timestamp, and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
-  team entitlement is the bare team. The shell, which reads the microphone, also gets the
+  team entitlement is the bare team. The shell, which will capture the microphone, also gets the
   hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
 - **K-8 checks.** After signing, each app is checked as it will ship, reading back its own
   signature and the profile embedded in it rather than what the task asked for. `codesign -d

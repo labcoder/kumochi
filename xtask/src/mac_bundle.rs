@@ -13,6 +13,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{AppleIds, BRAIN_EXE, ProductIdentity, SHELL_EXE};
 use serde_json::{Value, json};
 
+use plist::{catalog_line, plist};
+
+mod plist;
+
 const APP_ID: &str = "com.apple.application-identifier";
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
 const GROUPS: &str = "keychain-access-groups";
@@ -92,7 +96,6 @@ struct Profile {
     certificates: Vec<String>,
 }
 
-/// One signed app: its bundle identifier, its executable and the profile that must authorize it.
 /// Whether an app reads the microphone, which the hardened runtime allows only by exception.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Microphone {
@@ -100,6 +103,7 @@ enum Microphone {
     Unused,
 }
 
+/// One signed app: its bundle identifier, its executable and the profile that must authorize it.
 struct Role<'a> {
     name: &'a str,
     id: &'a str,
@@ -116,22 +120,11 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
         decode(bytes).with_context(|| format!("decoding the {name} profile"))
     };
-    let shell = Role {
-        name: "shell",
-        id: ids.shell,
-        exe: SHELL_EXE,
-        profile: read(&args.shell_profile, "shell")?,
-        background: false,
-        microphone: Microphone::Reads,
-    };
-    let brain = Role {
-        name: "brain",
-        id: ids.brain,
-        exe: BRAIN_EXE,
-        profile: read(&args.brain_profile, "brain")?,
-        background: true,
-        microphone: Microphone::Unused,
-    };
+    let [shell, brain] = roles(
+        &ids,
+        read(&args.shell_profile, "shell")?,
+        read(&args.brain_profile, "brain")?,
+    );
     let checked = |now: &str| {
         for role in [&shell, &brain] {
             check(
@@ -196,6 +189,28 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     launch(&mut brain_run, LAUNCH_WAIT)?;
     println!("signed, verified and launched the bundle in the output folder");
     Ok(())
+}
+
+/// The shell, which captures the microphone, and the brain nested in it as a background helper.
+fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
+    [
+        Role {
+            name: "shell",
+            id: ids.shell,
+            exe: SHELL_EXE,
+            profile: shell,
+            background: false,
+            microphone: Microphone::Reads,
+        },
+        Role {
+            name: "brain",
+            id: ids.brain,
+            exe: BRAIN_EXE,
+            profile: brain,
+            background: true,
+            microphone: Microphone::Unused,
+        },
+    ]
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
@@ -589,23 +604,6 @@ fn entitlements(prefix: &str, team: &str, id: &str, group: &str, microphone: Mic
     signed
 }
 
-/// A one-line message from the shell's catalog, which holds no placeable or continuation for a
-/// bundle to resolve.
-fn catalog_line(catalog: &str, id: &str) -> Result<String> {
-    let mut lines = catalog.lines();
-    let text = lines
-        .by_ref()
-        .find_map(|line| line.strip_prefix(id)?.strip_prefix(" = "))
-        .with_context(|| format!("the shell catalog has no {id}"))?;
-    ensure!(
-        !text.is_empty()
-            && !text.contains(['{', '}'])
-            && lines.next().is_none_or(|next| !next.starts_with(' ')),
-        "the shell catalog's {id} isn't one plain line"
-    );
-    Ok(text.to_owned())
-}
-
 fn info(role: &Role<'_>) -> Result<Value> {
     let mut info = json!({
         "CFBundleIdentifier": role.id,
@@ -624,57 +622,6 @@ fn info(role: &Role<'_>) -> Result<Value> {
         )?);
     }
     Ok(info)
-}
-
-/// A property list of strings, booleans and arrays of strings, all the bundle needs.
-fn plist(value: &Value) -> Result<String> {
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    }
-    fn write(out: &mut String, value: &Value) -> Result<()> {
-        match value {
-            Value::String(text) => {
-                out.push_str("<string>");
-                out.push_str(&escape(text));
-                out.push_str("</string>");
-            }
-            Value::Bool(true) => out.push_str("<true/>"),
-            Value::Bool(false) => out.push_str("<false/>"),
-            Value::Array(items) => {
-                out.push_str("<array>");
-                for item in items {
-                    write(out, item)?;
-                }
-                out.push_str("</array>");
-            }
-            Value::Object(map) => {
-                out.push_str("<dict>");
-                for (key, item) in map {
-                    out.push_str("<key>");
-                    out.push_str(&escape(key));
-                    out.push_str("</key>");
-                    write(out, item)?;
-                }
-                out.push_str("</dict>");
-            }
-            Value::Null | Value::Number(_) => {
-                bail!("a bundle property list holds no number or null")
-            }
-        }
-        Ok(())
-    }
-    let mut out = String::from(concat!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
-        "\n",
-        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#,
-        "\n",
-        r#"<plist version="1.0">"#
-    ));
-    write(&mut out, value)?;
-    out.push_str("</plist>\n");
-    Ok(out)
 }
 
 /// The Cargo arguments of the Dev build, with `features` when given.
