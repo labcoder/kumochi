@@ -153,14 +153,22 @@ pub(super) fn rich(
 ) -> impl IntoElement + use<> {
     let notes = Notes(signal((0, None)));
     provide_context(MarkdownPlugins::new().with(LineBreaks));
-    provide_context(TextViewParts::new().part(TextViewPart::CodeBlock, |style| {
-        let t = theme();
-        style
-            .rounded(px(length(Size::RadiusCard, 10.0)))
-            .bg(t.card)
-            .text_size(px(length(Size::TextCode, 13.0)))
-            .line_height(px(length(Size::LeadingCode, 20.0)))
-    }));
+    provide_context(
+        TextViewParts::new()
+            .part(TextViewPart::CodeBlock, |style| {
+                let t = theme();
+                style
+                    .rounded(px(length(Size::RadiusCard, 10.0)))
+                    .bg(t.card)
+                    .text_size(px(length(Size::TextCode, 13.0)))
+                    .line_height(px(length(Size::LeadingCode, 20.0)))
+            })
+            // Code in a line keeps the line's pitch: at the body's leading, the monospace face's
+            // other ascent and descent would make that line taller.
+            .part(TextViewPart::Code, |style| {
+                style.line_height(px(length(Size::LeadingCaption, 16.0)))
+            }),
+    );
     let pictures = Rc::clone(strings);
     view()
         .child(

@@ -18,7 +18,7 @@ use nsh_core::platform::Os;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, MountItem, NodeId,
-    Points, PressEvent, Size, ViewKind, ViewProps,
+    Points, PressEvent, Size, TextEngine, TextLayout, ViewKind, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -58,6 +58,7 @@ struct Mounted {
     clipboard: Arc<MemoryClipboard>,
     changes: Sender<String>,
     text: HashMap<NodeId, Arc<AttributedText>>,
+    layouts: HashMap<NodeId, TextLayout>,
     props: HashMap<NodeId, Box<ViewProps>>,
     /// Every image, video or web view created, image size read, file request or URL opened.
     reached: Vec<String>,
@@ -96,6 +97,7 @@ impl Mounted {
             clipboard,
             changes,
             text: HashMap::new(),
+            layouts: HashMap::new(),
             props: HashMap::new(),
             reached: Vec::new(),
             woken,
@@ -129,8 +131,11 @@ impl Mounted {
                         command: command @ (Command::FileRequest { .. } | Command::OpenUrl { .. }),
                         ..
                     } => self.reached.push(format!("{command:?}")),
-                    MountItem::Text { id, text, .. } => {
+                    MountItem::Text {
+                        id, text, layout, ..
+                    } => {
                         self.text.insert(id, text);
+                        self.layouts.insert(id, layout);
                     }
                     MountItem::ViewProps { id, props } => {
                         self.props.insert(id, props);
@@ -422,4 +427,30 @@ Role: helper"
         m.words()
     );
     assert!(m.says("Next paragraph."));
+}
+
+#[test]
+fn a_settled_paragraph_keeps_the_body_line_pitch() {
+    let long = "Plain words that run on long enough to wrap onto a second and a third line at this width, as an answer does when it settles, and then a little further still.";
+    for answer in [
+        long.to_owned(),
+        format!("{long} With `code` inside it, it keeps the same pitch as before."),
+        format!("{long} With **bold** inside it, it keeps the same pitch as before."),
+        format!("{long} With [a link](https://x.example) inside it, it keeps the same pitch."),
+    ] {
+        let m = Mounted::new(&answer);
+        let id = m
+            .text
+            .iter()
+            .find(|(_, t)| t.text.starts_with("Plain words"))
+            .map(|(&id, _)| id)
+            .expect("the paragraph is mounted");
+        let lines = DWriteTextEngine::default().lines(&m.layouts[&id]);
+        let tops: Vec<f32> = lines.iter().map(|l| l.y.0).collect();
+        assert!(lines.len() >= 3, "{answer}: {tops:?}");
+        assert!(
+            tops.windows(2).all(|w| (w[1] - w[0] - 20.0).abs() < 0.01),
+            "{answer}: {tops:?}"
+        );
+    }
 }
