@@ -6,7 +6,6 @@ use std::time::Instant;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
@@ -105,36 +104,6 @@ impl Shell {
         true
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "OSC-1456 removes the Settings-only app page it opens"
-        )
-    )]
-    pub(super) fn open_settings(&mut self, mut target: Option<SettingsTarget>) {
-        if self.quit {
-            return;
-        }
-        match self.page {
-            Page::Hidden if self.inert() => return,
-            Page::Welcome(_) => return,
-            Page::Hidden => {
-                self.show(Page::Settings);
-                if self.opening.is_none() {
-                    self.issue_opening();
-                }
-                target.get_or_insert(SettingsTarget::Section(Section::default()));
-            }
-            Page::Maintenance => target = None,
-            Page::Settings => {}
-        }
-        self.owed.push(Owed::Next(Next::RaiseApp {
-            window: self.window,
-            target,
-        }));
-    }
-
     pub(super) fn appearance_pressed(&mut self, generation: u64, change: AppearanceChange) {
         if self.prefs.view_generation() == Some(generation)
             && !self.inert()
@@ -207,32 +176,11 @@ impl Shell {
                     self.dismiss_welcome();
                 }
             }
-            Press::Appearance { opening, change } => {
-                if self.page == Page::Settings
-                    && self.opening == Some(opening)
-                    && let Some(generation) = self.prefs.view_generation()
-                {
-                    self.appearance_pressed(generation, change);
+            Press::Close { window } if window == self.window => {
+                if matches!(self.page, Page::Welcome(_)) {
+                    self.dismiss_welcome();
                 }
             }
-            Press::Voice {
-                opening,
-                generation,
-                press,
-            } => self.voice_settings_pressed(
-                super::voice_settings::SettingsHost::App(opening),
-                generation,
-                press,
-            ),
-            Press::Close { window } if window == self.window => match self.page {
-                Page::Settings => self.page = Page::Hidden,
-                Page::Welcome(_) => self.dismiss_welcome(),
-                Page::Hidden | Page::Maintenance => {}
-            },
-            Press::Confirm {
-                opening,
-                remove_models,
-            } if self.page == Page::Settings => self.confirm_erase(opening, remove_models, now),
             Press::TryAgain { offer } => {
                 let _refused = chat.runs_mut().try_again(offer, send);
             }
@@ -244,12 +192,11 @@ impl Shell {
                         self.owed.push(Owed::Act(act));
                     }
                 }
-                Page::Settings => self.page = Page::Hidden,
                 Page::Welcome(_) => self.dismiss_welcome(),
                 Page::Hidden => {}
             },
-            // About an app window the page has since left, or a Settings it no longer shows.
-            Press::Close { .. } | Press::Unshown { .. } | Press::Confirm { .. } => {}
+            // About an app window the page has since left.
+            Press::Close { .. } | Press::Unshown { .. } => {}
         }
     }
 

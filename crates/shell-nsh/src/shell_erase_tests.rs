@@ -185,7 +185,6 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         });
         assert_eq!(shell.screen.welcome.notice, expected);
         let welcome_window = shell.screen.window;
-        open_app_settings(&mut shell);
         shell.apply(LinkEvent::State(LinkState::Reconnecting));
         welcome_input(&mut shell, 2, WelcomeInput::Continue);
         assert_eq!(shell.screen.welcome.notice, expected);
@@ -520,9 +519,40 @@ fn unshown(shell: &mut Shell) {
     press(shell, Press::Unshown { window });
 }
 
-fn open_app_settings(shell: &mut Shell) {
-    shell.open_settings(None);
+/// Opens the typing panel and activates it, the Settings host the user presses in.
+fn activated_panel(shell: &mut Shell, now: Instant) -> u64 {
+    shell.native(NativeEvent::OpenTyping, now);
+    let id = shell.panel().expect("the panel opens").opening.id();
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(id)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(id)), now);
     shell.erase_screen();
+    id
+}
+
+/// A press in panel `id`'s Settings.
+fn in_panel(shell: &mut Shell, id: u64, press: SettingsPress) {
+    let now = Instant::now();
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(id, press)), now);
+    shell.erase_screen();
+}
+
+/// The user leaves panel `id`, which hides it.
+fn leave_panel(shell: &mut Shell, id: u64) {
+    let now = Instant::now();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(id, Front::Other)),
+        now,
+    );
+    shell.native(NativeEvent::Typing(TypingEvent::Hidden(id)), now);
+    assert!(shell.panel().is_none(), "the departure closed the panel");
+}
+
+/// Connection 1's ordinary profile with its typing panel shown and activated.
+fn with_panel(now: Instant) -> (Shell, Receiver<ControlToBrain>, u64) {
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    shell.apply(settings_at(1, DockPosition::Center));
+    let panel = activated_panel(&mut shell, now);
+    (shell, heard, panel)
 }
 
 fn pick(shell: &mut Shell, pick: Pick) {
@@ -530,12 +560,11 @@ fn pick(shell: &mut Shell, pick: Pick) {
     shell.erase_screen();
 }
 
+/// The final button of a confirmation made under `opening`, as every Settings host hands it on.
 #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
-fn confirm(opening: u64, remove_models: bool) -> Press {
-    Press::Confirm {
-        opening,
-        remove_models,
-    }
+fn confirm(shell: &mut Shell, opening: u64, remove_models: bool) {
+    shell.confirm_erase(opening, remove_models, Instant::now());
+    shell.erase_screen();
 }
 
 fn erased(generation: u64, request: Option<u32>, state: EraseState) -> LinkEvent {
@@ -567,64 +596,65 @@ fn offer(shell: &Shell) -> u64 {
 /// on purpose, with `erase::OFFERED`.
 #[test]
 fn erase_is_off_in_the_shipped_shell() {
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    assert_eq!(shell.screen.page, Page::Settings);
+    let (mut shell, heard, panel) = with_panel(Instant::now());
     assert!(!shell.screen.offered, "the final button shows disabled");
     sent(&heard);
     for remove_models in [true, false, true] {
-        let opening = shell.screen.opening.expect("Settings shows an opening");
-        press(&mut shell, confirm(opening, remove_models));
+        let opening = shell
+            .screen
+            .opening
+            .expect("an open profile shows an opening");
+        in_panel(
+            &mut shell,
+            panel,
+            SettingsPress::ConfirmErase {
+                opening,
+                remove_models,
+            },
+        );
     }
     assert_eq!(sent(&heard), []);
     assert_eq!(shell.screen.status, EraseStatus::Available);
 }
 
-/// The pump issues each opening and takes one press for it: a press made before the profile
-/// opened is spent unsent, a repeat or a press from before a close or a reconnect sends nothing,
-/// and only a press for the current opening does.
+/// The pump issues an opening when the profile opens and takes one press for it: a press for
+/// another opening, a repeat or a press from before a reconnect sends nothing, and only a press
+/// for the current opening does.
 #[test]
 fn one_confirmation_per_opening_with_its_choice() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     shell.consent = Consent::On;
     connect(&mut shell, 1);
-    open_app_settings(&mut shell);
-    assert_eq!(shell.screen.opening, Some(1));
-    press(&mut shell, confirm(1, true));
-    assert_eq!(shell.screen.opening, Some(2), "spent, though not sent");
+    assert_eq!(
+        shell.opening, None,
+        "nothing to confirm before the profile opens"
+    );
     shell.apply(settings_at(1, DockPosition::Center));
-    shell.erase_screen();
-    assert_eq!(shell.screen.status, EraseStatus::Available);
+    assert_eq!(shell.erase_status(), EraseStatus::Available);
     sent(&heard);
-    press(&mut shell, confirm(1, true));
-    assert_eq!(sent(&heard), [], "that opening's press was spent");
-    close(&mut shell);
-    assert_eq!(shell.screen.page, Page::Hidden);
-    press(&mut shell, confirm(2, true));
-    assert_eq!(sent(&heard), [], "a press from the closed app window");
-    open_app_settings(&mut shell);
-    assert_eq!(shell.screen.opening, Some(3));
-    press(&mut shell, confirm(2, true));
-    assert_eq!(sent(&heard), [], "a press from before the close");
-    press(&mut shell, confirm(3, true));
+    let opening = shell.opening.expect("the open profile's opening");
+    confirm(&mut shell, opening + 1, true);
+    assert_eq!(sent(&heard), [], "not the pump's opening");
+    confirm(&mut shell, opening, true);
     assert_eq!(sent(&heard), [erase(1, true)]);
-    assert_eq!(shell.screen.status, EraseStatus::Requesting);
+    assert_eq!(shell.erase_status(), EraseStatus::Requesting);
     assert!(shell.inert(), "nothing else of the profile answers now");
-    press(&mut shell, confirm(4, false));
+    confirm(&mut shell, opening, false);
+    assert_eq!(sent(&heard), [], "that opening's press was spent");
+    let current = shell.opening.expect("a fresh opening");
+    confirm(&mut shell, current, false);
     assert_eq!(sent(&heard), [], "one per connection");
 
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     assert_eq!(shell.opening, None, "a lost connection ends the opening");
     open(&mut shell, 2);
-    shell.erase_screen();
     sent(&heard);
-    assert_eq!(shell.screen.opening, Some(6));
-    press(&mut shell, confirm(5, false));
+    let reopened = shell.opening.expect("the reopened profile's opening");
+    assert_ne!(reopened, current);
+    confirm(&mut shell, current, false);
     assert_eq!(sent(&heard), [], "a press from before the reconnect");
-    press(&mut shell, confirm(6, false));
+    confirm(&mut shell, reopened, false);
     assert_eq!(sent(&heard), [erase(1, false)], "the checkbox as it stood");
 }
 
@@ -671,10 +701,7 @@ fn restarting_ends_the_shell_once_and_never_quits() {
 /// The restart's own row shows before the shell ends, since nothing shows after.
 #[test]
 fn restarting_tells_the_window_before_it_ends() {
-    let (link, _heard) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
+    let (mut shell, _heard, _) = with_panel(Instant::now());
     shell.owed.clear();
     assert!(
         shell
@@ -693,7 +720,7 @@ fn restarting_tells_the_window_before_it_ends() {
     assert_eq!(order, ["screen Restarting", "restart"]);
 }
 
-/// A shell with its dock placed and showing at rest, its profile open and Settings shown.
+/// A shell with its dock placed and showing at rest and its profile open.
 fn placed_with_settings(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard) = super::capture_tests::connected(now);
     shell.consent = Consent::On;
@@ -706,7 +733,6 @@ fn placed_with_settings(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     )
     .expect("desktop fits");
     shell.native(NativeEvent::DockPlaced(Some(geometry)), now);
-    open_app_settings(&mut shell);
     shell.owed.clear();
     (shell, heard)
 }
@@ -719,19 +745,15 @@ fn presents(shell: &Shell) -> bool {
 }
 
 /// Delete everything confirms in the panel that showed it: only the active panel's own opening,
-/// under the pump's current erase opening, is admitted, and no panel press raises the app window.
+/// under the pump's current erase opening, is admitted.
 #[test]
 fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     let now = Instant::now();
     let (mut shell, heard) = placed_with_settings(now);
-    close(&mut shell);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.owed.clear();
-    let opening = shell
-        .screen
-        .opening
-        .expect("an open profile keeps an erase opening with the app window closed");
+    let opening = shell.opening.expect("an open profile has an erase opening");
     let delete = |opening| SettingsPress::ConfirmErase {
         opening,
         remove_models: true,
@@ -762,13 +784,6 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
     assert_eq!(sent(&heard), [], "not the pump's erase opening");
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [erase(1, true)]);
-    assert!(
-        !shell
-            .owed
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::RaiseApp { .. }))),
-        "the confirmation never moves to the app window"
-    );
     panel_press(&mut shell, 1, delete(opening));
     assert_eq!(sent(&heard), [], "one press per opening");
 }
@@ -779,7 +794,6 @@ fn only_the_active_panel_can_save_appearance_or_confirm_an_erase() {
 fn a_departed_panel_s_confirmation_erases_nothing() {
     let now = Instant::now();
     let (mut shell, heard) = placed_with_settings(now);
-    close(&mut shell);
     shell.native(NativeEvent::OpenTyping, now);
     shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
     shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
@@ -994,8 +1008,8 @@ fn an_erase_request_withdraws_the_profile_s_surfaces() {
         }
         assert!(shell.panel().is_some(), "the panel is asked or shown");
         shell.owed.clear();
-        let opening = shell.screen.opening.expect("Settings shows an opening");
-        press(&mut shell, confirm(opening, false));
+        let opening = shell.opening.expect("an open profile has an opening");
+        confirm(&mut shell, opening, false);
         let erases: Vec<_> = sent(&heard)
             .into_iter()
             .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
@@ -1013,8 +1027,8 @@ fn an_erase_request_withdraws_the_profile_s_surfaces() {
     }
 
     let (mut shell, heard) = placed_with_settings(now);
-    let opening = shell.screen.opening.expect("Settings shows an opening");
-    press(&mut shell, confirm(opening, false));
+    let opening = shell.opening.expect("an open profile has an opening");
+    confirm(&mut shell, opening, false);
     assert_eq!(
         sent(&heard)
             .into_iter()
@@ -1079,20 +1093,17 @@ fn a_quit_after_the_link_decided_a_restart_restarts() {
 }
 
 /// A maintenance page no window can show ends the shell on the bounded quit, with the erase
-/// still owed; Settings that can't show just closes.
+/// still owed; a Welcome that can't show just closes.
 #[test]
 fn a_page_no_window_shows_never_waits() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    let opening = shell.opening;
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
     unshown(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
-    assert_eq!(
-        shell.opening, opening,
-        "the profile's erase opening outlives the app window"
-    );
     assert!(!shell.quit);
 
     let mut maintenance = Shell::new(LinkHandle::detached());
@@ -1116,23 +1127,32 @@ fn a_page_no_window_shows_never_waits() {
 }
 
 /// A close or unshown press about an app window the page has since left changes nothing: the
-/// window shown after it stays, and only its own report closes it.
+/// window shown after it stays, and only its own report ends it.
 #[test]
 fn a_press_about_an_earlier_window_changes_nothing() {
     let mut shell = Shell::new(LinkHandle::detached());
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    assert_eq!(shell.screen.window, 1);
-    close(&mut shell);
-    open_app_settings(&mut shell);
-    assert_eq!(shell.screen.window, 2);
-    let opening = shell.screen.opening;
-    press(&mut shell, Press::Unshown { window: 1 });
-    press(&mut shell, Press::Close { window: 1 });
-    assert_eq!(shell.screen.page, Page::Settings);
-    assert_eq!(shell.screen.opening, opening);
+    connect(&mut shell, 1);
+    shell.apply(fresh(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Language));
+    let welcome = shell.screen.window;
+    shell.apply(erased(1, None, EraseState::Erasing));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Maintenance);
+    assert_ne!(shell.screen.window, welcome);
+    shell.owed.clear();
+    press(&mut shell, Press::Unshown { window: welcome });
+    press(&mut shell, Press::Close { window: welcome });
+    assert_eq!(shell.screen.page, Page::Maintenance);
+    let quits = |shell: &Shell| {
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::Quit)))
+    };
+    assert!(!quits(&shell));
     unshown(&mut shell);
-    assert_eq!(shell.screen.page, Page::Hidden);
+    assert!(quits(&shell));
 }
 
 /// The window's screen carries the assistant's name, so the pump's carrier prints its length.
@@ -1245,18 +1265,14 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
 }
 
 #[test]
-fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    let opening = shell.screen.opening.unwrap();
-    press(
+fn appearance_saves_require_the_current_settings_generation_and_drawable_blur() {
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    sent(&heard);
+    let appearance = |generation, change| SettingsPress::Appearance { generation, change };
+    in_panel(
         &mut shell,
-        Press::Appearance {
-            opening,
-            change: AppearanceChange::Look(Look::Day),
-        },
+        panel,
+        appearance(1, AppearanceChange::Look(Look::Day)),
     );
     assert_eq!(
         sent(&heard),
@@ -1283,30 +1299,23 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
         answer: false,
     });
     shell.erase_screen();
-    let current = shell.screen.opening.unwrap();
-    assert_ne!(current, opening);
-    press(
+    sent(&heard);
+    in_panel(
         &mut shell,
-        Press::Appearance {
-            opening,
-            change: AppearanceChange::Look(Look::Dusk),
-        },
+        panel,
+        appearance(1, AppearanceChange::Look(Look::Dusk)),
     );
-    press(
+    in_panel(
         &mut shell,
-        Press::Appearance {
-            opening: current,
-            change: AppearanceChange::Backdrop(Backdrop::Blurred),
-        },
+        panel,
+        appearance(2, AppearanceChange::Backdrop(Backdrop::Blurred)),
     );
     assert_eq!(sent(&heard), []);
     shell.native(NativeEvent::Drawable(Backdrop::Blurred), Instant::now());
-    press(
+    in_panel(
         &mut shell,
-        Press::Appearance {
-            opening: current,
-            change: AppearanceChange::Backdrop(Backdrop::Blurred),
-        },
+        panel,
+        appearance(2, AppearanceChange::Backdrop(Backdrop::Blurred)),
     );
     assert_eq!(
         sent(&heard),
@@ -1320,16 +1329,17 @@ fn appearance_saves_require_the_current_settings_opening_and_drawable_blur() {
 fn voice_choices_from_an_older_settings_generation_are_not_sent() {
     use crate::platform::settings_view::VoicePress;
 
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
+    let now = Instant::now();
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
     open(&mut shell, 2);
-    open_app_settings(&mut shell);
-    let opening = shell.screen.opening.expect("ordinary settings opening");
+    let panel = activated_panel(&mut shell, now);
+    sent(&heard);
     for generation in [1, 2] {
-        press(
+        in_panel(
             &mut shell,
-            Press::Voice {
-                opening,
+            panel,
+            SettingsPress::Voice {
                 generation,
                 press: VoicePress::UseVoice(false),
             },
@@ -1457,18 +1467,14 @@ fn a_closed_settings_host_cannot_open_microphone_privacy() {
     use super::voice_settings::{Observation, Work};
     use crate::platform::settings_view::VoicePress;
 
-    let (link, _) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    let opening = shell.screen.opening.unwrap();
-    let choose = |shell: &mut Shell, press_value| {
-        press(
+    let (mut shell, _, panel) = with_panel(Instant::now());
+    let choose = |shell: &mut Shell, press| {
+        in_panel(
             shell,
-            Press::Voice {
-                opening,
+            panel,
+            SettingsPress::Voice {
                 generation: 1,
-                press: press_value,
+                press,
             },
         );
         microphone_check_ticket(shell)
@@ -1477,9 +1483,8 @@ fn a_closed_settings_host_cannot_open_microphone_privacy() {
     shell.microphone_observed(initial, Observation::Blocked);
     let revision = shell.microphone_view().revision;
     let check = choose(&mut shell, VoicePress::MicrophonePrivacy(revision));
-    close(&mut shell);
-    open_app_settings(&mut shell);
-    assert_ne!(shell.screen.opening, Some(opening));
+    leave_panel(&mut shell, panel);
+    assert_ne!(activated_panel(&mut shell, Instant::now()), panel);
     shell.microphone_observed(check, Observation::Blocked);
     assert_eq!(
         shell.owed.iter().find_map(|owed| match owed {
@@ -1496,26 +1501,22 @@ fn a_replacement_settings_host_refreshes_after_an_old_observation() {
     use super::voice_settings::Observation;
     use crate::platform::settings_view::VoicePress;
 
-    let (link, _) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    let refresh = |shell: &mut Shell| {
-        let opening = shell.screen.opening.unwrap();
-        press(
+    let (mut shell, _, first) = with_panel(Instant::now());
+    let refresh = |shell: &mut Shell, panel| {
+        in_panel(
             shell,
-            Press::Voice {
-                opening,
+            panel,
+            SettingsPress::Voice {
                 generation: 1,
                 press: VoicePress::RefreshMicrophone,
             },
         );
     };
-    open_app_settings(&mut shell);
-    refresh(&mut shell);
+    refresh(&mut shell, first);
     let old = microphone_check_ticket(&mut shell);
-    close(&mut shell);
-    open_app_settings(&mut shell);
-    refresh(&mut shell);
+    leave_panel(&mut shell, first);
+    let second = activated_panel(&mut shell, Instant::now());
+    refresh(&mut shell, second);
     shell.microphone_observed(old, Observation::Blocked);
     shell.erase_screen();
     assert_eq!(shell.microphone_view().observed, Observation::Unknown);
@@ -1533,18 +1534,15 @@ fn microphone_save_waits_for_a_fresh_endpoint_and_the_committed_reply() {
     use crate::platform::settings_view::VoicePress;
     use kumochi_protocol::message::MicrophoneId;
 
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    let opening = shell.screen.opening.unwrap();
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    sent(&heard);
     let id = MicrophoneId::new("endpoint-sentinel").unwrap();
     let found = || microphone_found(id.clone());
     let choose = |shell: &mut Shell, intent| {
-        press(
+        in_panel(
             shell,
-            Press::Voice {
-                opening,
+            panel,
+            SettingsPress::Voice {
                 generation: 1,
                 press: intent,
             },
@@ -1643,16 +1641,14 @@ fn microphone_found(
 
 #[test]
 fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer() {
-    let (link, heard) = recording();
-    let mut shell = Shell::new(link);
-    open(&mut shell, 1);
-    open_app_settings(&mut shell);
-    let opening = shell.screen.opening.unwrap();
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    sent(&heard);
     shell.owed.clear();
-    press(
+    in_panel(
         &mut shell,
-        Press::Appearance {
-            opening,
+        panel,
+        SettingsPress::Appearance {
+            generation: 1,
             change: AppearanceChange::KumoRate(KumoRate::Uncapped),
         },
     );
@@ -1694,7 +1690,7 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
     );
 }
 
-/// A maintenance start holds the window and the profile: no Settings, no close, one Try again
+/// A maintenance start holds the window and the profile: no close, one Try again
 /// per Incomplete, the link's own Retry when it fails, and the profile opens only from an
 /// ordinary snapshot after the handover.
 #[test]
@@ -1719,11 +1715,10 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         "a maintenance connection's settings place no dock"
     );
     close(&mut shell);
-    open_app_settings(&mut shell);
     assert_eq!(
         shell.screen.page,
         Page::Maintenance,
-        "nothing reveals Settings"
+        "a close doesn't end it"
     );
     let first = offer(&shell);
     press(&mut shell, Press::TryAgain { offer: first });

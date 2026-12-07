@@ -212,6 +212,7 @@ impl Component for PanelWindow {
     }
 }
 
+/// The shared Settings content in a bare host whose appearance saves stay pending or fail.
 struct AppSettings<const OFFLINE: bool = false>;
 
 impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
@@ -222,9 +223,9 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
         use kumochi_protocol::message::KumoRate;
         use kumochi_shell_core::settings::AppearanceChange;
 
-        use crate::platform::erase::{self, Page, Screen};
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::{self, PreferencePress};
         let screen = signal(Screen {
-            page: Page::Settings,
             opening: Some(1),
             window: 1,
             appearance_generation: (!OFFLINE).then_some(1),
@@ -240,12 +241,18 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                 .saved
                 .update(|s| s.kumo_rate = KumoRate::Uncapped);
         }
-        erase::content(
-            1,
+        let section = signal(Section::Appearance);
+        let refs = settings_view::section_refs();
+        settings_view::content(
             settings,
-            signal(Section::Appearance),
-            move |press| {
-                if let erase::Press::Appearance { change, .. } = press {
+            move || section.get(),
+            (px(160.0), refs),
+            move |target| {
+                section.set(target);
+                settings_view::focus_section(refs, target);
+            },
+            move |_, press| {
+                if let PreferencePress::Appearance(change) = press {
                     screen.update(|s| {
                         if matches!(change, AppearanceChange::KumoRate(_)) {
                             s.appearance_saving.kumo_rate = true;
@@ -255,9 +262,8 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                     });
                 }
             },
-            |_, _, _, _| {},
-            || {},
-            |_| {},
+            (signal(None), |_, _| {}),
+            (|| true, |_| {}),
         )
     }
 }

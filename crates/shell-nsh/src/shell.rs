@@ -33,7 +33,6 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
-use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -471,10 +470,6 @@ pub(crate) enum Next {
     /// Write the paste's staged chunks off the UI thread.
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
-    RaiseApp {
-        window: u64,
-        target: Option<SettingsTarget>,
-    },
     Shortcut(ShortcutSection),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
