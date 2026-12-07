@@ -1,6 +1,7 @@
 //! The worker's side of Mac capture: published cycles leave the ring in order, through the
-//! shared acceptance edge and copy, into the packetizer. Every cycle in the ring was copied while
-//! collecting, so each must carry a whole, forward sample time and a host time.
+//! shared acceptance edge, into the packetizer. Every cycle in the ring was copied while
+//! collecting, so each must carry a whole, forward sample time and a host time, and key-up keeps
+//! it: only a cancel, session loss or deadline discards what the block already committed.
 
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -11,30 +12,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::Positions;
 use crate::platform::macos::ring::Ring;
-use crate::platform::microphone::stream::{Packet, copy_packet};
 use crate::platform::microphone::{
     Format, Generation, MicError, PacketBoundary, PacketStatus, Packetizer,
 };
-
-/// One published cycle, borrowed from its slot for the shared copy.
-struct Cycle<'a> {
-    status: PacketStatus,
-    bytes: &'a [u8],
-}
-
-impl Packet for Cycle<'_> {
-    fn status(&self) -> PacketStatus {
-        self.status
-    }
-
-    fn samples(&self) -> Result<Option<&[u8]>, MicError> {
-        Ok(Some(self.bytes))
-    }
-
-    fn release(self) -> Result<(), MicError> {
-        Ok(())
-    }
-}
 
 /// The capture worker's drain state for one hold: one pinned cycle of staging and the next
 /// position each cycle must reach.
@@ -84,15 +64,15 @@ impl Drain {
                     discontinuity: false,
                     timestamp_error: false,
                 };
-                copy_packet(
-                    token,
-                    session,
-                    boundary,
-                    *format,
-                    Cycle { status, bytes },
-                    raw,
-                    now,
-                )
+                if !boundary.packet(token.committed_cutoff(session), status)? {
+                    return Ok(0);
+                }
+                if bytes.len() != raw.len() {
+                    return Err(MicError::Overflow);
+                }
+                raw.copy_from_slice(bytes);
+                boundary.kept(status, now);
+                Ok(bytes.len())
             }) else {
                 return Ok(());
             };
@@ -112,7 +92,7 @@ impl Drain {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use kumochi_protocol::message::{GestureId, MicPcm};
 
@@ -148,17 +128,25 @@ mod tests {
 
     /// Drains `ring` for one collecting hold, then finishes it on success.
     fn drained(ring: &Ring, drain: &mut Drain) -> Result<Vec<MicPcm>, MicError> {
-        drained_into(ring, drain, Packetizer::new(GestureId(3), FORMAT).unwrap())
+        drained_into(
+            ring,
+            drain,
+            Packetizer::new(GestureId(3), FORMAT).unwrap(),
+            |_, _, _| {},
+        )
     }
 
+    /// Drains `ring` after `end` acts on the collecting hold, then finishes it on success.
     fn drained_into(
         ring: &Ring,
         drain: &mut Drain,
         mut packets: Packetizer,
+        end: impl FnOnce(&CollectionGate, &Generation, &AtomicBool),
     ) -> Result<Vec<MicPcm>, MicError> {
         let gate = CollectionGate::default();
         let token = Generation::collecting_for_tests(&gate, GestureId(3), EDGE).unwrap();
         let session = AtomicBool::new(true);
+        end(&gate, &token, &session);
         let (output, received) = async_channel::bounded(8);
         drain.run(
             ring,
@@ -171,6 +159,9 @@ mod tests {
         packets.finish(&output)?;
         Ok(std::iter::from_fn(|| received.try_recv().ok()).collect())
     }
+
+    /// What happens to the hold before a drain.
+    type End = fn(&CollectionGate, &Generation, &AtomicBool);
 
     fn ring() -> Ring {
         Ring::new(FORMAT.rate, 1, FRAMES).unwrap()
@@ -224,10 +215,41 @@ mod tests {
         assert_eq!(finished.finish(&output), Ok(0));
         let mut drain = Drain::new(FORMAT, FRAMES).unwrap();
         assert_eq!(
-            drained_into(&ring, &mut drain, finished),
+            drained_into(&ring, &mut drain, finished, |_, _, _| {}),
             Err(MicError::Overflow)
         );
         assert!(drain.raw.iter().all(|&byte| byte == 0));
         assert_eq!(ring.pop(|_, _| ()), None);
+    }
+
+    #[test]
+    fn key_up_keeps_committed_cycles_and_a_cancel_or_lost_session_wipes_them() {
+        let ring = ring();
+        publish(&ring, EDGE, 0.0, 0.5);
+        let mut drain = Drain::new(FORMAT, FRAMES).unwrap();
+        let fresh = || Packetizer::new(GestureId(3), FORMAT).unwrap();
+        let kept = drained_into(&ring, &mut drain, fresh(), |gate, _, _| {
+            gate.release(GestureId(3));
+        })
+        .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].last, &kept[0].samples), (true, &vec![16_384; 8]));
+        let ends: [(&str, End); 2] = [
+            ("cancelled", |_, token, _| token.cancel()),
+            ("session lost", |_, _, session| {
+                session.store(false, Ordering::Release);
+            }),
+        ];
+        for (why, end) in ends {
+            publish(&ring, EDGE, 0.0, 0.5);
+            let mut drain = Drain::new(FORMAT, FRAMES).unwrap();
+            assert_eq!(
+                drained_into(&ring, &mut drain, fresh(), end),
+                Ok(vec![]),
+                "{why}"
+            );
+            assert_eq!(ring.pop(|_, _| ()), None, "{why}");
+            assert!(drain.raw.iter().all(|&byte| byte == 0), "{why}");
+        }
     }
 }

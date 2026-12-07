@@ -38,8 +38,11 @@ mod first_light_tests {
     #[test]
     fn first_lights_link_is_unsupported_before_any_worker() {
         let (events, _) = async_channel::unbounded();
-        let prepared =
-            crate::link::prepare_first_light(events, crate::link::AtReady::new(|| Ok(())));
+        let prepared = crate::link::prepare_first_light(
+            events,
+            kumochi_protocol::message::AudioSession::QueuedRequired,
+            crate::link::AtReady::new(|| Ok(())),
+        );
         assert_eq!(
             prepared.map(drop).map_err(|error| error.kind()),
             Err(std::io::ErrorKind::Unsupported)
