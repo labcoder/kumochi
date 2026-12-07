@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use kumochi_protocol::message::{ErrorKey, PartState};
+use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
@@ -17,9 +17,36 @@ thread_local! {
 pub(crate) struct PeekCopy {
     pub first: String,
     pub state_end: Option<usize>,
+    /// At rest, the shortcut hint that takes the state's place.
+    pub hint: Option<Hint>,
     pub second: String,
+    /// The glance row's word says voice is on, so it gets its dot.
+    pub dot: bool,
+    pub model: String,
     pub retry: Option<u64>,
     pub destructive: bool,
+}
+
+/// The shortcut hint's words around its keycaps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hint {
+    pub before: String,
+    pub keys: Vec<String>,
+    /// What stands between two keycaps.
+    pub join: String,
+    pub after: String,
+}
+
+impl Hint {
+    /// The line as one sentence, for screen readers.
+    pub(crate) fn sentence(&self) -> String {
+        let keys = self.keys.join(&format!(" {} ", self.join));
+        [self.before.clone(), keys, self.after.clone()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 impl fmt::Debug for PeekCopy {
@@ -42,6 +69,11 @@ impl PeekCopy {
         self.state_end
             .and_then(|end| self.first.split_at_checked(end))
             .unwrap_or((&self.first, ""))
+    }
+
+    /// Whether the second line stands on its own: under a hint, the hint's column carries it.
+    pub(crate) fn glance(&self) -> bool {
+        self.hint.is_none() && (!self.second.is_empty() || !self.model.is_empty())
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {
@@ -120,6 +152,7 @@ impl<'a> Glance<'a> {
 #[derive(PartialEq, Eq)]
 pub(super) struct Key<'a> {
     first: Text,
+    hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
     model: Cow<'a, str>,
@@ -146,6 +179,7 @@ impl<'a> Key<'a> {
     fn mood(mood: Mood) -> Self {
         Self {
             first: mood.word(),
+            hint: None,
             second: None,
             detail: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
@@ -210,6 +244,12 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
+            if matches!(mood, Mood::Ready | Mood::Quiet) {
+                // shortcut: outside Settings only the default chord is heard yet
+                // (docs/development/input.md); show the stored chord once custom ones are global.
+                let chord = ShortcutChord::DEFAULT;
+                key.hint = Some((hint_line(glance.voice, chord), chord));
+            }
         }
         key
     }
@@ -259,24 +299,55 @@ impl<'a> Key<'a> {
                 first = sentence;
                 end
             };
-            let mut second = self.second.map_or_else(String::new, |word| words.get(word));
-            if !self.model.is_empty() {
-                let model = words.with_model(Text::PeekDefaultModel, &self.model);
-                second = if second.is_empty() {
-                    model
-                } else {
-                    words.peek_pair(&second, &model)
-                };
-            }
+            let hint = self.hint.map(|(line, chord)| {
+                let (before, after) = words.around_keys(line);
+                Hint {
+                    before,
+                    keys: keycaps(words, chord),
+                    join: words.get(Text::KeycapJoin),
+                    after,
+                }
+            });
             PeekCopy {
                 first,
                 state_end,
-                second,
+                hint,
+                second: self.second.map_or_else(String::new, |word| words.get(word)),
+                dot: self.second == Some(Text::PeekVoiceConfigured),
+                model: self.model.clone().into_owned(),
                 retry: self.retry,
                 destructive: self.destructive,
             }
         })
     }
+}
+
+/// Both halves when voice is on and the keys are few; a longer shortcut drops the second half.
+fn hint_line(voice: Option<Text>, chord: ShortcutChord) -> Text {
+    let keys = chord.modifiers().count_ones() + u32::from(chord.function().is_some());
+    match (voice == Some(Text::PeekVoiceConfigured), keys) {
+        (false, _) => Text::PeekHintWrite,
+        (true, ..=2) => Text::PeekHint,
+        (true, _) => Text::PeekHintHold,
+    }
+}
+
+/// A left key by its plain name, a right one by its side, then the function key.
+fn keycaps(words: &Strings, chord: ShortcutChord) -> Vec<String> {
+    let caps = [
+        (1, Text::KeycapCtrl),
+        (2, Text::KeycapRightCtrl),
+        (4, Text::KeycapAlt),
+        (16, Text::KeycapShift),
+        (32, Text::KeycapRightShift),
+        (64, Text::KeycapWin),
+        (128, Text::KeycapRightWin),
+    ];
+    caps.into_iter()
+        .filter(|(bit, _)| chord.modifiers() & bit != 0)
+        .map(|(_, cap)| words.get(cap))
+        .chain(chord.function().map(|key| words.function_key(key)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -297,7 +368,13 @@ mod tests {
     fn shell() -> Shell {
         let mut shell = Shell::new(LinkHandle::detached());
         shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
-        assert_lines(&mut shell, "Ready", "", None, false);
+        assert_lines(
+            &mut shell,
+            "Double tap Ctrl + Alt to write",
+            "",
+            None,
+            false,
+        );
         shell
     }
 
@@ -321,17 +398,27 @@ mod tests {
         second: &str,
         retry: Option<u64>,
         destructive: bool,
-    ) {
+    ) -> PeekCopy {
         let row = lines(shell).expect("changed copy");
+        let shown = row
+            .hint
+            .as_ref()
+            .map_or_else(|| row.first.clone(), Hint::sentence);
+        let voice = if row.dot {
+            format!("● {}", row.second)
+        } else {
+            row.second.clone()
+        };
+        let glance = [voice.as_str(), row.model.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
         assert_eq!(
-            (
-                row.first.as_str(),
-                row.second.as_str(),
-                row.retry,
-                row.destructive
-            ),
+            (shown.as_str(), glance.as_str(), row.retry, row.destructive),
             (first, second, retry, destructive)
         );
+        row
     }
 
     #[expect(
@@ -367,34 +454,47 @@ mod tests {
         shell.apply(settings(1, "first", true));
         assert_lines(
             &mut shell,
-            "Ready",
-            "Voice configured · Default: first",
+            "Hold Ctrl + Alt to speak, double tap to write",
+            "● Voice on | first",
             None,
             false,
         );
         shell.apply(LinkEvent::Connected(Session::detached(2, Incarnation(1))));
-        assert_lines(&mut shell, "Ready", "", None, false);
+        assert_lines(
+            &mut shell,
+            "Double tap Ctrl + Alt to write",
+            "",
+            None,
+            false,
+        );
         shell.apply(settings(1, "stale", true));
         shell.apply(voice(1, PartState::Ready));
         assert_eq!(lines(&mut shell), None);
         shell.apply(settings(2, "current", true));
-        assert_lines(&mut shell, "Ready", "Default: current", None, false);
+        assert_lines(
+            &mut shell,
+            "Double tap Ctrl + Alt to write",
+            "current",
+            None,
+            false,
+        );
         shell.apply(voice(2, PartState::NotInstalled));
         assert_lines(
             &mut shell,
-            "Ready",
-            "Voice not installed · Default: current",
+            "Double tap Ctrl + Alt to write",
+            "Voice not installed | current",
             None,
             false,
         );
         shell.apply(settings(2, "current", false));
-        assert_lines(
+        let quiet = assert_lines(
             &mut shell,
-            "Quiet",
-            "Voice off · Default: current",
+            "Double tap Ctrl + Alt to write",
+            "Voice off | current",
             None,
             false,
         );
+        assert_eq!(quiet.first, "Quiet", "the hint stands in for Quiet's word");
         shell.apply(voice(2, PartState::Ready));
         shell.native(NativeEvent::Tick, Instant::now());
         assert_eq!(lines(&mut shell), None);
@@ -473,7 +573,7 @@ mod tests {
         assert_lines(
             &mut shell,
             "Done · private-sentinel",
-            "Default: private-sentinel",
+            "private-sentinel",
             None,
             false,
         );
@@ -482,7 +582,7 @@ mod tests {
         assert_lines(
             &mut shell,
             "Needs you · Other task",
-            "Default: private-sentinel",
+            "private-sentinel",
             None,
             false,
         );
@@ -540,8 +640,46 @@ mod tests {
     fn gate_examples_use_both_lines_but_not_the_live_defaults_or_recovery_action() {
         let need = PeekCopy::preset(Mood::NeedsYou);
         assert_eq!(need.first, "Needs you · Example task");
-        assert_eq!(need.second, "Voice configured · Default: Example model");
+        assert_eq!(
+            (
+                need.hint,
+                need.dot,
+                need.second.as_str(),
+                need.model.as_str()
+            ),
+            (None, true, "Voice on", "Example model")
+        );
+        let rest = PeekCopy::preset(Mood::Ready)
+            .hint
+            .expect("the hint at rest");
+        assert_eq!(
+            (rest.before.as_str(), rest.keys, rest.after.as_str()),
+            (
+                "Hold",
+                vec!["Ctrl".to_owned(), "Alt".to_owned()],
+                "to speak, double tap to write"
+            )
+        );
         assert_eq!(PeekCopy::preset(Mood::Failed).retry, None);
         assert_eq!(PeekCopy::default().second, "");
+    }
+
+    #[test]
+    fn a_longer_shortcut_drops_the_hint_s_second_half_and_names_each_side() {
+        let words = Strings::english();
+        let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(
+            [
+                hint_line(Some(Text::PeekVoiceConfigured), ShortcutChord::DEFAULT),
+                hint_line(Some(Text::PeekVoiceConfigured), three),
+                hint_line(Some(Text::PeekVoiceNotInstalled), ShortcutChord::DEFAULT),
+            ],
+            [Text::PeekHint, Text::PeekHintHold, Text::PeekHintWrite]
+        );
+        assert_eq!(keycaps(&words, three), ["Right Ctrl", "Win", "F9"]);
+        assert_eq!(
+            words.around_keys(Text::PeekHintHold),
+            ("Hold".to_owned(), "to speak".to_owned())
+        );
     }
 }

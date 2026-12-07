@@ -9,6 +9,7 @@ use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
+use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::{
     Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
     timer, view,
@@ -118,7 +119,10 @@ impl Component for Peek {
         let copy = signal(PeekCopy {
             first: "Test failure".into(),
             state_end: None,
+            hint: None,
             second: "Retry".into(),
+            dot: false,
+            model: String::new(),
             retry: Some(7),
             destructive: true,
         });
@@ -278,7 +282,23 @@ fn layers(items: &[MountItem]) -> Vec<Option<Vec<u32>>> {
         .collect()
 }
 
-/// The words on screen, in order.
+/// The full hint at rest, word by word as its row lays it out, then the glance row it carries.
+const HINT: [&str; 12] = [
+    "Hold",
+    "Ctrl",
+    "+",
+    "Alt",
+    "to",
+    "speak,",
+    "double",
+    "tap",
+    "to",
+    "write",
+    "Voice on",
+    "Example model",
+];
+
+/// The words mounted, in mount order.
 fn texts(items: &[MountItem]) -> Vec<&str> {
     items
         .iter()
@@ -334,10 +354,11 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
     let fills = |preset| {
         let (_, items) = mount(preset, &[]);
         let card = card_id(&items);
+        let lines = lines_subtree(&items);
         items
             .iter()
             .filter_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id != card => {
+                MountItem::ViewStyle { id, style } if *id != card && !lines.contains(id) => {
                     assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "{preset}");
                     let fill = style.background_color.0.to_be_bytes();
                     (fill[3] != 0).then_some(fill)
@@ -368,10 +389,7 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
 #[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
     let (mut peek, first) = mount("working", &[]);
-    assert_eq!(
-        texts(&first),
-        ["Working", "Voice configured · Default: Example model"]
-    );
+    assert_eq!(texts(&first), ["Voice on", "Working", "Example model"]);
     let [Some(mut shown)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
@@ -417,7 +435,17 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
     let (mut peek, first) = mount("quiet", &[]);
     assert_eq!(
         texts(&first),
-        ["Quiet", "Voice off · Default: Example model"]
+        [
+            "Double",
+            "tap",
+            "Ctrl",
+            "+",
+            "Alt",
+            "to",
+            "write",
+            "Voice off",
+            "Example model"
+        ]
     );
     let drawn: Vec<(usize, Vec<bool>)> = (0..120)
         .filter_map(|step| {
@@ -457,10 +485,7 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
     let (mut peek, first) = mount_after_launch("done:still", vec![], Duration::from_secs(10));
     assert_eq!(
         texts(&first),
-        [
-            "Done · Example task",
-            "Voice configured · Default: Example model"
-        ]
+        ["Voice on", "Done · Example task", "Example model"]
     );
     let end = peek.at + Duration::from_millis(1500);
     assert_eq!(
@@ -468,7 +493,7 @@ fn a_cold_start_cannot_spend_the_done_presets_visible_interval() {
         Vec::<&str>::new()
     );
     assert_eq!(peek.core.next_task_timer(), Some(end));
-    assert_eq!(texts(&peek.step_by(Duration::from_millis(1))), ["Ready"]);
+    assert_eq!(texts(&peek.step_by(Duration::from_millis(1))), HINT);
 }
 
 #[test]
@@ -513,10 +538,7 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     );
     assert_eq!(
         texts(&first),
-        [
-            "Done · Example task",
-            "Voice configured · Default: Example model"
-        ]
+        ["Voice on", "Done · Example task", "Example model"]
     );
     let sentence = first
         .iter()
@@ -545,7 +567,46 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     }
     assert_eq!(peek.core.next_task_timer(), Some(ends));
     let ready = peek.step();
-    assert_eq!(texts(&ready), ["Ready"]);
+    assert_eq!(texts(&ready), HINT);
+    assert!(
+        ready
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.accessible == Some(true)
+                && props.accessibility.label.as_deref()
+                    == Some("Hold Ctrl + Alt to speak, double tap to write"))),
+        "the hint is one element read as its sentence"
+    );
+    let row = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref()
+                    == Some("Hold Ctrl + Alt to speak, double tap to write") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the hint row");
+    let column = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == row => Some(*parent),
+            _ => None,
+        })
+        .expect("the hint's column");
+    let voice = ready
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if &*text.text == "Voice on" => Some(*id),
+            _ => None,
+        })
+        .expect("the glance row's word");
+    assert!(
+        subtree(&ready, [column].into()).contains(&voice),
+        "the glance row follows the hint in flow, so a wrapped hint pushes it down"
+    );
     assert!(
         announcements(&ready).is_empty(),
         "the mounted polite region owns updates"
@@ -562,6 +623,49 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
     assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// The peek's words, whose keycaps and dot are not Kumo's fills.
+fn lines_subtree(items: &[MountItem]) -> std::collections::HashSet<u32> {
+    let open = Strings::english().with_app(Text::OpenApp);
+    let ids: std::collections::HashSet<u32> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Group
+                    && props
+                        .accessibility
+                        .label
+                        .as_deref()
+                        .is_some_and(|label| label == open) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 1, "one canvas holds the peek's lines");
+    subtree(items, ids)
+}
+
+/// The views under `ids`, by the inserts that mounted them.
+fn subtree(
+    items: &[MountItem],
+    mut ids: std::collections::HashSet<u32>,
+) -> std::collections::HashSet<u32> {
+    loop {
+        let before = ids.len();
+        for item in items {
+            if let MountItem::Insert { parent, child, .. } = item
+                && ids.contains(parent)
+            {
+                ids.insert(*child);
+            }
+        }
+        if ids.len() == before {
+            return ids;
+        }
+    }
 }
 
 fn card_id(items: &[MountItem]) -> u32 {
@@ -771,7 +875,7 @@ fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
 #[test]
 fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
     let (_, items) = mount("", &[]);
-    assert_eq!(texts(&items), ["Test failure", "Retry"]);
+    assert_eq!(texts(&items), ["Retry", "Test failure"]);
     assert!(items.iter().any(|i| matches!(i, MountItem::ViewProps { props, .. }
         if props.accessibility.role == AccessibilityRole::Group && props.accessibility.label.as_deref() == Some("Kumo"))));
     let first = items

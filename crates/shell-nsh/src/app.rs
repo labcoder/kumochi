@@ -20,7 +20,6 @@ use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::{Section, SettingsTarget};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
@@ -288,7 +287,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let (show, raise_app) = app_shower(root, natives.clone(), settings, asker(&owner));
+        let show = app_shower(root, natives.clone(), settings, asker(&owner));
         hear_quits(asker(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
@@ -368,7 +367,6 @@ impl Component for EmptyApp {
                     }));
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
-                Next::RaiseApp { window, target } => raise_app(window, target),
                 Next::Shortcut(next) => {
                     Os::route(next.route);
                     shortcut.set(next);
@@ -437,25 +435,11 @@ fn app_shower(
     natives: Sender<NativeEvent>,
     settings: Settings,
     leave: impl Fn() + Clone + 'static,
-) -> (impl Fn(Screen), impl Fn(u64, Option<SettingsTarget>)) {
+) -> impl Fn(Screen) {
     let screen = settings.screen;
-    let section = signal(Section::default());
     let app: AppWindow = Rc::default();
     let tried = Rc::new(std::cell::Cell::new(0_u64));
-    let window = Rc::clone(&app);
-    let raise = move |id, target| {
-        let app = window.borrow();
-        if app.as_ref().is_some_and(|(current, _)| *current != id) {
-            return;
-        }
-        if let Some(SettingsTarget::Section(target)) = target {
-            section.set(target);
-        }
-        if let Some((_, window)) = app.as_ref() {
-            window.focus();
-        }
-    };
-    let show = move |next: Screen| {
+    move |next: Screen| {
         let (page, id) = (next.page, next.window);
         if page == Page::Maintenance
             && screen.with_untracked(|s| s.page != page)
@@ -469,12 +453,11 @@ fn app_shower(
             (page, id),
             root,
             (&app, &tried),
-            (settings, section),
+            settings,
             &natives,
             leave.clone(),
         );
-    };
-    (show, raise)
+    }
 }
 
 /// Opens the app window for `page` under the pump's `id`, or closes it for
@@ -484,7 +467,7 @@ fn show_app(
     (page, id): (Page, u64),
     root: Owner,
     (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
-    (settings, section): (Settings, Signal<Section>),
+    settings: Settings,
     natives: &Sender<NativeEvent>,
     leave: impl Fn() + Clone + 'static,
 ) {
@@ -544,7 +527,6 @@ fn show_app(
             erase_view::content(
                 id,
                 settings,
-                section,
                 tell.clone(),
                 onboard.clone(),
                 leave.clone(),

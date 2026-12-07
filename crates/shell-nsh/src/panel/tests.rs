@@ -212,9 +212,10 @@ impl Component for PanelWindow {
     }
 }
 
-struct AppSettings<const OFFLINE: bool = false>;
+/// The shared Settings content in a bare host whose appearance saves stay pending or fail.
+struct BareSettings<const OFFLINE: bool = false>;
 
-impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
+impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -222,9 +223,9 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
         use kumochi_protocol::message::KumoRate;
         use kumochi_shell_core::settings::AppearanceChange;
 
-        use crate::platform::erase::{self, Page, Screen};
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::{self, PreferencePress};
         let screen = signal(Screen {
-            page: Page::Settings,
             opening: Some(1),
             window: 1,
             appearance_generation: (!OFFLINE).then_some(1),
@@ -240,12 +241,18 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                 .saved
                 .update(|s| s.kumo_rate = KumoRate::Uncapped);
         }
-        erase::content(
-            1,
+        let section = signal(Section::Appearance);
+        let refs = settings_view::section_refs();
+        settings_view::content(
             settings,
-            signal(Section::Appearance),
-            move |press| {
-                if let erase::Press::Appearance { change, .. } = press {
+            move || section.get(),
+            (px(160.0), refs),
+            move |target| {
+                section.set(target);
+                settings_view::focus_section(refs, target);
+            },
+            move |_, press| {
+                if let PreferencePress::Appearance(change) = press {
                     screen.update(|s| {
                         if matches!(change, AppearanceChange::KumoRate(_)) {
                             s.appearance_saving.kumo_rate = true;
@@ -255,16 +262,128 @@ impl<const OFFLINE: bool> Component for AppSettings<OFFLINE> {
                     });
                 }
             },
-            |_, _, _, _| {},
-            || {},
-            |_| {},
+            |_, _| {},
+            (|| true, |_| {}),
         )
     }
 }
 
+thread_local! {
+    static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The shared Settings content on Privacy, in a build that may send a confirmation, recording
+/// what the final button hands on.
+struct OfferedPrivacy;
+
+impl Component for OfferedPrivacy {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view;
+        use kumochi_shell_core::runs::EraseStatus;
+        let settings = Settings {
+            screen: signal(Screen {
+                status: EraseStatus::Available,
+                link: kumochi_shell_core::link::LinkState::Connected,
+                offered: true,
+                opening: Some(7),
+                appearance_generation: Some(1),
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::Privacy,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |_, _| {},
+            |opening, remove_models| {
+                CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
+            },
+            (|| true, |_| {}),
+        )
+    }
+}
+
+fn labelled(items: &[MountItem], label: &str) -> NodeId {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(label)
+                    && props.accessibility.role != AccessibilityRole::AlertDialog =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+}
+
+/// The final press hands on the checkbox as it stood, though the press closes the dialog that
+/// showed it.
+#[test]
+fn the_final_delete_press_hands_on_the_checkbox_as_it_stood() {
+    CONFIRMED.with(|c| c.borrow_mut().clear());
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+    };
+    press(&mut core, labelled(&items, "Delete everything, Delete…"));
+    items.extend(core.commit().expect("the dialog opens").items);
+    let checkbox = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == AccessibilityRole::Checkbox =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the dialog's one checkbox");
+    press(&mut core, checkbox);
+    items.extend(core.commit().map_or_default(|batch| batch.items));
+    let role = |node| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => Some(props.accessibility.role),
+            _ => None,
+        })
+    };
+    let confirm = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Delete everything" => Some(*id),
+            _ => None,
+        })
+        .find_map(|text| {
+            path_from_root(&items, text)
+                .into_iter()
+                .rev()
+                .find(|&node| role(node) == Some(AccessibilityRole::Button))
+        })
+        .expect("the dialog's final button");
+    press(&mut core, confirm);
+    let _closed = core.commit();
+    assert_eq!(CONFIRMED.with(|c| c.borrow().clone()), [(7, true)]);
+}
+
 #[test]
 fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control() {
-    let (mut core, items) = mount::<AppSettings>();
+    let (mut core, items) = mount::<BareSettings>();
     let radio = appearance_radio(&items, "Dusk");
     assert!(core.component_event(radio, EventKind::Focus, &EventPayload::None));
     activate_tab(&mut core, radio);
@@ -307,7 +426,7 @@ fn rate_radios(items: &[MountItem]) -> (NodeId, NodeId) {
 
 #[test]
 fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
-    let (mut core, mut items) = mount::<AppSettings>();
+    let (mut core, mut items) = mount::<BareSettings>();
     let (balanced, uncapped) = rate_radios(&items);
     let look = appearance_radio(&items, "Dusk");
     activate_tab(&mut core, uncapped);
@@ -336,7 +455,7 @@ fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
 
 #[test]
 fn an_offline_rate_row_still_draws_its_saved_selection() {
-    let (_, items) = mount::<AppSettings<true>>();
+    let (_, items) = mount::<BareSettings<true>>();
     let (balanced, uncapped) = rate_radios(&items);
     let fill = |node| {
         items
@@ -408,11 +527,11 @@ fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
-fn both_settings_hosts_offer_the_shortcut_controls() {
+fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
     let (mut panel, mut panel_items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
     panel_items.extend(panel.commit().expect("panel Settings opened").items);
-    for (mut core, items) in [(panel, panel_items), mount::<AppSettings>()] {
+    for (mut core, items) in [(panel, panel_items), mount::<BareSettings>()] {
         activate_tab(&mut core, tab_node(&items, "Shortcut"));
         let section = core.commit().expect("Shortcut section opened");
         assert!(shortcut_try_label(&section.items).is_some());
@@ -427,7 +546,7 @@ fn shortcut_try_label(items: &[MountItem]) -> Option<NodeId> {
 }
 
 fn mounted_dusk_shortcut() -> Vec<MountItem> {
-    let (mut core, items) = mount::<AppSettings>();
+    let (mut core, items) = mount::<BareSettings>();
     core.set_appearance(crate::ui::theme::appearance(
         kumochi_protocol::message::Look::Dusk,
     ));
@@ -599,7 +718,7 @@ fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
     let (mut panel, mut items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&items, "Settings"));
     items.extend(panel.commit().expect("Settings selected").items);
-    for (mut core, mut items) in [(panel, items), mount::<AppSettings>()] {
+    for (mut core, mut items) in [(panel, items), mount::<BareSettings>()] {
         let previous = tab_node(&items, "Appearance");
         let selected = tab_node(&items, "Privacy");
         assert!(core.component_event(previous, EventKind::Focus, &EventPayload::None));
@@ -1175,4 +1294,146 @@ fn an_opening_without_a_frame_is_refused_once() {
     );
     panel.finish(1, TypingEvent::Activated(1), Instant::now());
     assert!(reports.is_empty(), "a refused opening reports nothing more");
+}
+
+/// Settings in the asking shell's last frame, as the brain's `Restarting` ends it.
+struct DeletingSettings;
+
+impl Component for DeletingSettings {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view;
+        use kumochi_shell_core::runs::EraseStatus;
+        let settings = Settings {
+            screen: signal(Screen {
+                status: EraseStatus::Requesting,
+                link: kumochi_shell_core::link::LinkState::Restarting,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::Privacy,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |_, _| {},
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// The fresh shell's window while a retry erases (`true`), or after an attempt left something.
+struct MaintenanceWindow<const ERASING: bool>;
+
+impl<const ERASING: bool> Component for MaintenanceWindow<ERASING> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::{Page, Screen};
+        use kumochi_protocol::message::{Category, Remaining};
+        use kumochi_shell_core::runs::{EraseStatus, Maintenance};
+        let mut remaining = Remaining::default();
+        remaining.add(Category::ClaudeSignIn);
+        let settings = Settings {
+            screen: signal(Screen {
+                window: 1,
+                page: Page::Maintenance,
+                status: EraseStatus::Maintenance(if ERASING {
+                    Maintenance::Erasing
+                } else {
+                    Maintenance::Incomplete {
+                        remaining,
+                        retry: Some(2),
+                    }
+                }),
+                link: kumochi_shell_core::link::LinkState::Connected,
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, || {}, |_| {})
+    }
+}
+
+#[test]
+fn the_deleting_row_reads_the_same_on_both_sides_of_the_restart() {
+    let texts = |items: &[MountItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let disabled = |items: &[MountItem], label: &str| {
+        let node = labelled(items, label);
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == node => {
+                Some(props.accessibility.state.disabled)
+            }
+            _ => None,
+        })
+    };
+    let row = |items: &[MountItem], line: &str| {
+        let texts = texts(items);
+        ["Your data", "Delete everything", line].map(|text| texts.iter().any(|t| t == text))
+    };
+    let (_settings, settings) = mount::<DeletingSettings>();
+    let (_window, window) = mount::<MaintenanceWindow<true>>();
+    for (side, items) in [
+        ("the asking shell", &settings),
+        ("the window during a retry", &window),
+    ] {
+        assert_eq!(row(items, "Deleting…"), [true; 3], "{side}");
+        assert_eq!(
+            disabled(items, "Delete everything, Delete…"),
+            Some(true),
+            "{side}"
+        );
+    }
+    let (_window, incomplete) = mount::<MaintenanceWindow<false>>();
+    assert_eq!(
+        row(&incomplete, "Couldn’t finish deleting this profile."),
+        [true; 3]
+    );
+    let try_again = items_text(&incomplete, "Try again");
+    let button = path_from_root(&incomplete, try_again)
+        .into_iter()
+        .rev()
+        .find_map(|node| {
+            incomplete.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if *id == node && props.accessibility.role == AccessibilityRole::Button =>
+                {
+                    Some(props.accessibility.state.disabled)
+                }
+                _ => None,
+            })
+        });
+    assert_eq!(button, Some(false), "Try again, in Delete…'s place");
+    assert!(
+        !incomplete.iter().any(|item| matches!(
+            item,
+            MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("Delete everything, Delete…")
+        )),
+        "no Delete… beside Try again"
+    );
+}
+
+fn items_text(items: &[MountItem], text: &str) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text: t, .. } if t.text == text => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text {text}"))
 }

@@ -114,10 +114,6 @@ impl VoiceDisplay {
             idle: value.free_memory_when_idle.into(),
         }
     }
-
-    pub(crate) fn sample_active(&self) -> bool {
-        self.sample.active
-    }
 }
 
 pub(super) fn content(

@@ -14,7 +14,7 @@ use nsh_core::element::{
 };
 use nsh_core::geometry::Axis;
 
-use super::erase::{Screen, row};
+use super::erase::{self, Screen, row};
 use super::shell::connections::{Input, Projection};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, clear};
@@ -88,7 +88,7 @@ pub(super) fn content(
     sidebar: (impl IntoReactive<nsh_core::element::Length>, SectionRefs),
     select: impl Fn(Section) + Clone + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
-    delete: impl Fn() + Clone + 'static,
+    erase: impl Fn(u64, bool) + Clone + 'static,
     (visible, connect): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn(Input) + Clone + 'static,
@@ -105,6 +105,7 @@ pub(super) fn content(
     let active = move || visible() && section() == Section::Connections;
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
+    let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -180,11 +181,12 @@ pub(super) fn content(
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
-                        Section::Privacy => privacy(screen, delete.clone()).into_element(),
+                        Section::Privacy => privacy(screen, delete).into_element(),
                     }
                 }))),
         )
         .child(confirmation)
+        .child(erase_confirmation)
 }
 
 fn section_tabs(
@@ -409,33 +411,18 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
         screen.with(|screen| (screen.status, screen.link, screen.assistant.clone()));
     let row_state = row(status, link);
     let gap = || px(length(Size::GapGroupHeader, 8.0));
+    let under = row_state.status.map_or_else(
+        || muted(strings.get(Text::EraseRowHelp)).into_element(),
+        |status| erase::status_line(erase::Line::Status(status)),
+    );
     let erase_row = view()
         .gap(gap)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .child(
-                    view()
-                        .flex_1()
-                        .child(body(strings.get(Text::EraseTitle)))
-                        .child(muted(strings.get(Text::EraseRowHelp))),
-                )
-                .children(row_state.open.map(|enabled| {
-                    action(
-                        strings.get(Text::EraseOpen),
-                        Kind::Danger,
-                        move || !enabled,
-                        open,
-                    )
-                    .accessibility_label(format!(
-                        "{}, {}",
-                        strings.get(Text::EraseTitle),
-                        strings.get(Text::EraseOpen)
-                    ))
-                })),
-        )
+        .child(erase::erase_row(
+            under,
+            row_state
+                .open
+                .map(|enabled| erase::delete_button(move || !enabled, open)),
+        ))
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)

@@ -1,5 +1,5 @@
-//! Delete everything in the app window: Settings → Privacy's "Your data" group with its
-//! confirmation, and the maintenance page. What each says is a plain projection of shell-core's
+//! Delete everything: Settings → Privacy's "Your data" group with the confirmation each Settings
+//! host shows, and the app window's maintenance page. What each says is a plain projection of shell-core's
 //! erase status and the link's state, tested without `NativeShell`; the views only lay it out.
 
 use std::{fmt, sync::Arc};
@@ -7,19 +7,18 @@ use std::{fmt, sync::Arc};
 use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
-use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
+use kumochi_shell_core::settings::AppearanceSaving;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    Interactive, IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic,
-    element_ref, px, scroll, signal, text, view, when, window,
+    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px,
+    scroll, signal, text, view, when, window,
 };
 
-use super::settings_view::{self, Settings, VoiceDisplay, VoicePress};
+use super::settings_view::{Settings, VoiceDisplay, VoicePress};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
@@ -32,12 +31,13 @@ use crate::ui::theme::{Size, length};
 pub(crate) enum Page {
     #[default]
     Hidden,
-    Settings,
     Maintenance,
+    /// The brain refused an erase whose Settings host has since closed.
+    Refused,
     Welcome(Welcome),
 }
 
-/// Everything the app window shows, as the pump last decided it.
+/// The app window's page and what the Settings hosts read, as the pump last decided them.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Screen {
     pub(crate) page: Page,
@@ -47,8 +47,8 @@ pub(crate) struct Screen {
     pub(crate) retry: Option<u64>,
     /// This build may send a confirmation. While it can't, the final button stays disabled.
     pub(crate) offered: bool,
-    /// The opening a confirmation made now is for: the pump issues one per Settings shown on an
-    /// open ordinary profile, and a new connection or a spent press ends it.
+    /// The opening a confirmation made now is for: the pump issues one when an ordinary profile
+    /// opens and at each Settings host's visit, and a new connection or a spent press ends it.
     pub(crate) opening: Option<u64>,
     /// The app window this is for: the pump issues one each time the page leaves `Hidden`, and a
     /// close or unshown press about an earlier one changes nothing.
@@ -107,16 +107,6 @@ impl fmt::Debug for Screen {
 /// What the user did in the app window.
 #[derive(Debug)]
 pub(crate) enum Press {
-    /// An appearance choice from the current ordinary Settings opening.
-    Appearance {
-        opening: u64,
-        change: AppearanceChange,
-    },
-    Voice {
-        opening: u64,
-        generation: u64,
-        press: VoicePress,
-    },
     /// A Voice press from the Welcome window's Voice page.
     WelcomeVoice {
         window: u64,
@@ -129,11 +119,6 @@ pub(crate) enum Press {
     },
     FinishLater {
         window: u64,
-    },
-    /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
-    Confirm {
-        opening: u64,
-        remove_models: bool,
     },
     /// Try again on the retry offer the page showed.
     TryAgain {
@@ -149,38 +134,48 @@ pub(crate) enum Press {
     },
 }
 
-/// The Delete everything row's control and the lines under it.
+/// The Delete everything row's control, the line under its title and the lines under it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     /// Delete…, enabled or not; `None` once a status replaces it.
     pub(crate) open: Option<bool>,
+    /// Said under the title in place of its help, as the maintenance window says it after the
+    /// restart.
+    pub(crate) status: Option<Text>,
     pub(crate) lines: Vec<Text>,
 }
 
 pub(crate) fn row(status: EraseStatus, link: LinkState) -> Row {
-    let (open, lines) = match status {
-        _ if link == LinkState::Restarting => (None, vec![Text::EraseRestarting]),
-        EraseStatus::Available => (Some(true), vec![]),
-        EraseStatus::NotSent(NotSent::Busy) => (Some(true), vec![Text::EraseLocalBusy]),
-        EraseStatus::NotSent(NotSent::Unsent) => (Some(true), vec![Text::EraseUnsent]),
-        EraseStatus::Offline => (Some(false), vec![Text::EraseOffline]),
-        EraseStatus::InUse => (Some(false), vec![Text::EraseInUse]),
-        EraseStatus::Requesting => (None, vec![Text::EraseRequesting]),
-        EraseStatus::Refused(Refusal::Busy) => (None, vec![Text::EraseBusy]),
-        EraseStatus::Refused(Refusal::Failed) => (None, vec![Text::EraseFailed]),
+    let (open, status, lines) = match status {
+        // The asking shell's last frame, which the fresh shell's window carries on.
+        _ if link == LinkState::Restarting => (Some(false), Some(Text::EraseErasing), vec![]),
+        EraseStatus::Requesting => (Some(false), Some(Text::EraseRequesting), vec![]),
+        EraseStatus::Available => (Some(true), None, vec![]),
+        EraseStatus::NotSent(NotSent::Busy) => (Some(true), None, vec![Text::EraseLocalBusy]),
+        EraseStatus::NotSent(NotSent::Unsent) => (Some(true), None, vec![Text::EraseUnsent]),
+        EraseStatus::Offline => (Some(false), None, vec![Text::EraseOffline]),
+        EraseStatus::InUse => (Some(false), None, vec![Text::EraseInUse]),
+        EraseStatus::Refused(Refusal::Busy) => (None, None, vec![Text::EraseBusy]),
+        EraseStatus::Refused(Refusal::Failed) => (None, None, vec![Text::EraseFailed]),
         EraseStatus::Refused(Refusal::TooOld) => {
-            (None, vec![Text::EraseTooOld, Text::EraseOldHelp])
+            (None, None, vec![Text::EraseTooOld, Text::EraseOldHelp])
         }
-        EraseStatus::Maintenance(_) => (None, vec![]),
+        EraseStatus::Maintenance(_) => (None, None, vec![]),
     };
-    Row { open, lines }
+    Row {
+        open,
+        status,
+        lines,
+    }
 }
 
-/// One line of the maintenance page, in reading order.
+/// One line of the maintenance window, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Line {
-    /// The status, under the page's heading.
+    /// The status, under the row's title.
     Status(Text),
+    /// A status that says something went wrong, under the row's title.
+    Problem(Text),
     Body(Text),
     /// One reported category.
     Item(Text),
@@ -212,7 +207,11 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
         Maintenance::Starting | Maintenance::Opening => {
             return Status {
-                lines: vec![Line::Status(link_text(link))],
+                lines: vec![if failed {
+                    Line::Problem(link_text(link))
+                } else {
+                    Line::Status(link_text(link))
+                }],
                 try_again: None,
                 retry: retry.filter(|_| failed),
                 quit: true,
@@ -220,9 +219,9 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         }
         Maintenance::Erasing => (vec![Line::Status(Text::EraseErasing), owed], None),
         Maintenance::Retrying => (vec![Line::Status(Text::EraseRetryPending), owed], None),
-        Maintenance::Busy => (vec![Line::Status(Text::EraseMaintBusy), owed], None),
+        Maintenance::Busy => (vec![Line::Problem(Text::EraseMaintBusy), owed], None),
         Maintenance::Incomplete { remaining, retry } => {
-            let mut lines = vec![Line::Status(Text::EraseIncomplete)];
+            let mut lines = vec![Line::Problem(Text::EraseIncomplete)];
             let items: Vec<Line> = Category::ALL
                 .into_iter()
                 .filter(|&category| remaining.contains(category))
@@ -247,17 +246,6 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
     }
 }
 
-/// What the page says of the link while it has no erase state to show.
-fn link_text(link: LinkState) -> Text {
-    match link {
-        LinkState::Failed => Text::Failed,
-        LinkState::StoreFull => Text::StoreFull,
-        LinkState::OutputUnavailable => Text::OutputUnavailable,
-        LinkState::Connecting | LinkState::Connected => Text::Connecting,
-        LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
-    }
-}
-
 fn label(category: Category) -> Text {
     match category {
         Category::History => Text::EraseRemHistory,
@@ -271,14 +259,19 @@ fn label(category: Category) -> Text {
 }
 
 /// A checkbox with its help line under it, which screen readers read after its name.
-fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElement {
+fn choice(
+    checked: impl Fn() -> bool + Copy + 'static,
+    check: impl Fn(bool) + 'static,
+    label: String,
+    help: String,
+) -> impl IntoElement {
     let described = element_ref();
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(
             checkbox()
-                .checked(move || checked.get())
-                .on_change(move |next: &bool| checked.set(*next))
+                .checked(checked)
+                .on_change(move |next: &bool| check(*next))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -293,7 +286,7 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
                         .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
                 })
                 .indicator(
-                    text(move || if checked.get() { "✓" } else { "" })
+                    text(move || if checked() { "✓" } else { "" })
                         .text_color(|| theme().primary_foreground),
                 )
                 .accessibility_described_by(move || Option::<ElementTarget>::from(described))
@@ -306,7 +299,6 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
 pub(crate) fn content(
     window: u64,
     settings: Settings,
-    section: Signal<Section>,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
     quit: impl Fn() + Clone + 'static,
@@ -323,15 +315,11 @@ pub(crate) fn content(
         })
     });
     let pad = || px(length(Size::PadWindow, 28.0));
-    // The opening the shown confirmation was made under; a new one from the pump closes it.
-    let consent = signal(None::<u64>);
-    let tell_page = tell.clone();
     view()
         .size_full()
         .bg(|| theme().background)
-        .on_key_down(stop_sample_key(window, screen, consent, tell.clone()))
         .child(dynamic(move || {
-            let tell = tell_page.clone();
+            let tell = tell.clone();
             match page.get() {
                 Page::Maintenance => scroll()
                     .size_full()
@@ -348,145 +336,68 @@ pub(crate) fn content(
                     .p(pad)
                     .child(welcome(step, window, settings, tell, onboard.clone()))
                     .into_element(),
+                Page::Refused => scroll()
+                    .size_full()
+                    .child(view().p(pad).child(refused_page(screen, move || {
+                        tell(Press::Close { window });
+                    })))
+                    .into_element(),
                 Page::Hidden => view().into_element(),
-                Page::Settings => {
-                    let refs = settings_view::section_refs();
-                    let connect = tell.clone();
-                    view()
-                        .size_full()
-                        .p(pad)
-                        .gap(px(12.0))
-                        .child(heading(
-                            Strings::english().get(Text::Settings),
-                            Size::TextHeading,
-                            Size::LeadingHeading,
-                        ))
-                        .child(settings_view::content(
-                            settings,
-                            move || section.get(),
-                            (px(160.0), refs),
-                            move |target| {
-                                section.set(target);
-                                settings_view::focus_section(refs, target);
-                            },
-                            preference_at(window, screen, tell),
-                            move || {
-                                consent.set(
-                                    screen.with_untracked(|s| {
-                                        s.opening.filter(|_| s.window == window)
-                                    }),
-                                );
-                            },
-                            (
-                                move || page.get() == Page::Settings,
-                                move |input| {
-                                    connect(Press::Connections {
-                                        host: connections::Host::App(window),
-                                        input,
-                                    });
-                                },
-                            ),
-                        ))
-                        .into_element()
-                }
             }
         }))
-        .child(when(
-            move || screen.with(|screen| confirms_erase(window, screen, consent.get())),
-            move || confirmation(screen, consent, tell.clone()),
-        ))
 }
 
-fn preference_at(
-    window: u64,
+/// The confirmation a host shows: the opening Delete… took and the checkbox as it stands. The
+/// final press sends this value, so nothing reads the dialog after it closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pending {
+    opening: u64,
+    remove_models: bool,
+}
+
+/// Delete everything confirms in the Settings host where Delete… was pressed: Delete… (the first
+/// half) takes the pump's current opening, the dialog (the second) shows while that opening is
+/// current and the host shows Settings, and a host leaving Settings cancels it.
+pub(super) fn consent(
     screen: Signal<Screen>,
-    tell: impl Fn(Press) + Clone,
-) -> impl Fn(u64, settings_view::PreferencePress) + Clone {
-    move |generation, press| {
-        let opening = screen.with_untracked(|screen| {
-            screen.opening.filter(|_| {
-                screen.window == window && screen.appearance_generation == Some(generation)
-            })
-        });
-        if let Some(opening) = opening {
-            tell(match press {
-                settings_view::PreferencePress::Appearance(change) => {
-                    Press::Appearance { opening, change }
-                }
-                settings_view::PreferencePress::Voice(press) => Press::Voice {
-                    opening,
-                    generation,
-                    press,
-                },
-            });
+    visible: impl Fn() -> bool + Copy + 'static,
+    confirm: impl Fn(u64, bool) + Clone + 'static,
+) -> (impl Fn() + Copy + 'static, impl IntoElement) {
+    let consent = signal(None::<Pending>);
+    effect(move || {
+        if !visible() && consent.get_untracked().is_some() {
+            consent.set(None);
         }
-    }
-}
-
-fn confirms_erase(window: u64, screen: &Screen, consent: Option<u64>) -> bool {
-    screen.window == window
-        && screen.page == Page::Settings
-        && consent.is_some()
-        && consent == screen.opening
-}
-
-#[test]
-fn abandoned_erase_consent_does_not_claim_escape_in_reopened_settings() {
-    let screen = Screen {
-        window: 2,
-        page: Page::Settings,
-        opening: Some(3),
-        ..Screen::default()
+    });
+    let shows = move || {
+        let held = consent.get().map(|pending| pending.opening);
+        visible() && held.is_some() && held == screen.with(|s| s.opening)
     };
-    assert!(confirms_erase(2, &screen, Some(3)));
-    assert!(!confirms_erase(2, &screen, Some(1)));
-    assert!(!confirms_erase(1, &screen, Some(3)));
-    assert!(!confirms_erase(2, &screen, None));
+    (
+        move || {
+            if visible() {
+                // Unchecked at every opening.
+                consent.set(screen.with_untracked(|s| s.opening).map(|opening| Pending {
+                    opening,
+                    remove_models: false,
+                }));
+            }
+        },
+        when(shows, move || {
+            confirmation(screen, consent, confirm.clone())
+        }),
+    )
 }
 
-fn stop_sample_key(
-    window: u64,
-    screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
-    tell: impl Fn(Press),
-) -> impl Fn(&nsh_core::KeyEvent) {
-    move |event| {
-        if event.key != "Escape"
-            || event.repeat
-            || event.default_prevented
-            || event.modifiers != nsh_core::keymap::Modifiers::default()
-        {
-            return;
-        }
-        if let Some((opening, generation)) = screen.with_untracked(|screen| {
-            (screen.window == window
-                && screen.page == Page::Settings
-                && !confirms_erase(window, screen, consent.get_untracked())
-                && screen
-                    .voice
-                    .as_deref()
-                    .is_some_and(VoiceDisplay::sample_active))
-            .then(|| screen.opening.zip(screen.appearance_generation))
-            .flatten()
-        }) {
-            tell(Press::Voice {
-                opening,
-                generation,
-                press: VoicePress::StopSample,
-            });
-        }
-    }
-}
-
+/// Delete everything's Cancel-first confirmation for what `consent` holds; `confirm` gets that
+/// opening and the checkbox once, and the dialog closes.
 fn confirmation(
     screen: Signal<Screen>,
-    consent: Signal<Option<u64>>,
-    tell: impl Fn(Press) + 'static,
+    consent: Signal<Option<Pending>>,
+    confirm: impl Fn(u64, bool) + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
     let (assistant, offered) = screen.with(|screen| (screen.assistant.clone(), screen.offered));
-    // Unchecked at every opening: the dialog is made anew for each.
-    let remove_models = signal(false);
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
@@ -531,7 +442,14 @@ fn confirmation(
                                     .children(scope.into_iter().map(body))
                                     .child(muted(strings.get(Text::EraseOutside)))
                                     .child(choice(
-                                        remove_models,
+                                        move || consent.get().is_some_and(|p| p.remove_models),
+                                        move |checked| {
+                                            consent.update(|pending| {
+                                                if let Some(pending) = pending {
+                                                    pending.remove_models = checked;
+                                                }
+                                            });
+                                        },
                                         strings.get(Text::EraseModelsChoice),
                                         strings.get(Text::EraseModelsHelp),
                                     ))
@@ -560,18 +478,107 @@ fn confirmation(
                                     move || {
                                         // Taken before anything re-renders, so a second press finds
                                         // nothing to confirm.
-                                        if let Some(opening) = consent.get() {
+                                        if let Some(pending) = consent.get() {
                                             consent.set(None);
-                                            tell(Press::Confirm {
-                                                opening,
-                                                remove_models: remove_models.get(),
-                                            });
+                                            confirm(pending.opening, pending.remove_models);
                                         }
                                     },
                                 )),
                         ),
                 ),
         )
+}
+
+/// The brain's refusal of an erase whose Settings host has closed, with the row's own lines.
+fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElement {
+    let strings = Strings::english();
+    let (status, link) = screen.with(|screen| (screen.status, screen.link));
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
+    view()
+        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .child(heading(
+            strings.get(Text::EraseTitle),
+            Size::TextHeading,
+            Size::LeadingHeading,
+        ))
+        .child(
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .gap(gap)
+                .children(
+                    row(status, link)
+                        .lines
+                        .into_iter()
+                        .map(|line| body(strings.with_app(line))),
+                ),
+        )
+        .child(view().flex_row().child(action(
+            strings.get(Text::EraseClose),
+            Kind::Plain,
+            || false,
+            close,
+        )))
+        .into_element()
+}
+
+/// What the window says of the link while it has no erase state to show.
+fn link_text(link: LinkState) -> Text {
+    match link {
+        LinkState::Failed => Text::Failed,
+        LinkState::StoreFull => Text::StoreFull,
+        LinkState::OutputUnavailable => Text::OutputUnavailable,
+        LinkState::Connecting | LinkState::Connected => Text::Connecting,
+        LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
+    }
+}
+
+/// The Delete everything row as both sides of the restart draw it: Settings until the asking
+/// shell exits, then the fresh shell's maintenance window, so the hand-off reads as one row.
+pub(super) fn erase_row(under: AnyElement, control: Option<AnyElement>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .child(
+            view()
+                .flex_1()
+                .child(body(Strings::english().get(Text::EraseTitle)))
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(under),
+                ),
+        )
+        .children(control)
+}
+
+/// The row's line under its title.
+pub(super) fn status_line(line: Line) -> AnyElement {
+    let strings = Strings::english();
+    match line {
+        Line::Problem(problem) => text(strings.with_app(problem))
+            .text_size(|| px(length(Size::TextBody, 14.0)))
+            .line_height(|| px(length(Size::LeadingBody, 20.0)))
+            .text_color(|| theme().destructive)
+            .into_element(),
+        Line::Status(status) => muted(strings.with_app(status)).into_element(),
+        Line::Body(text) | Line::Item(text) => body(strings.with_app(text)).into_element(),
+    }
+}
+
+/// Delete…, which stays in the row, disabled, while the profile is deleting.
+pub(super) fn delete_button(
+    disabled: impl Fn() -> bool + Clone + 'static,
+    open: impl Fn() + 'static,
+) -> AnyElement {
+    let strings = Strings::english();
+    action(strings.get(Text::EraseOpen), Kind::Danger, disabled, open)
+        .accessibility_label(format!(
+            "{}, {}",
+            strings.get(Text::EraseTitle),
+            strings.get(Text::EraseOpen)
+        ))
+        .into_element()
 }
 
 fn maintenance_page(
@@ -587,43 +594,52 @@ fn maintenance_page(
     };
     let page = maintenance(state, link, offer);
     let gap = || px(length(Size::GapGroupHeader, 8.0));
-    let mut lines = view()
+    let mut lines = page.lines.into_iter();
+    let under = lines
+        .next()
+        .map_or_else(|| view().into_element(), status_line);
+    let control = match page.try_again {
+        Some(offer) => action(
+            strings.get(Text::EraseTryAgain),
+            Kind::Plain,
+            || false,
+            move || tell(Press::TryAgain { offer }),
+        )
+        .into_element(),
+        None => delete_button(|| true, || {}),
+    };
+    let mut below = view()
         .accessibility_live_region(|| LiveRegion::Polite)
         .gap(gap);
     // The reported categories read as one list, in the page's order.
     let mut items = Vec::new();
-    for line in page.lines.into_iter().map(Some).chain([None]) {
+    for line in lines.map(Some).chain([None]) {
         if let Some(Line::Item(text)) = line {
             items.push(body(format!("• {}", strings.with_app(text))).into_element());
             continue;
         }
         if !items.is_empty() {
             let list = view().role(AccessibilityRole::List).gap(gap);
-            lines = lines.child(list.children(std::mem::take(&mut items)));
+            below = below.child(list.children(std::mem::take(&mut items)));
         }
-        lines = match line {
-            Some(Line::Status(status)) => lines.child(
-                heading(
-                    strings.with_app(status),
-                    Size::TextTitle,
-                    Size::LeadingTitle,
-                )
-                .into_element(),
-            ),
-            Some(Line::Body(text) | Line::Item(text)) => {
-                lines.child(body(strings.with_app(text)).into_element())
-            }
-            None => lines,
-        };
+        if let Some(line) = line {
+            below = below.child(status_line(line));
+        }
     }
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
         .child(heading(
-            strings.get(Text::EraseTitle),
-            Size::TextHeading,
-            Size::LeadingHeading,
+            strings.get(Text::Privacy),
+            Size::TextTitle,
+            Size::LeadingTitle,
         ))
-        .child(lines)
+        .child(
+            view()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(muted(strings.get(Text::EraseGroup)))
+                .child(erase_row(under, Some(control))),
+        )
+        .child(below)
         .child(
             view()
                 .flex_row()
@@ -638,14 +654,6 @@ fn maintenance_page(
                         Kind::Plain,
                         || false,
                         move || retry(id),
-                    )
-                }))
-                .children(page.try_again.map(|offer| {
-                    action(
-                        strings.get(Text::EraseTryAgain),
-                        Kind::Plain,
-                        || false,
-                        move || tell(Press::TryAgain { offer }),
                     )
                 })),
         )
@@ -683,7 +691,6 @@ mod tests {
                 Some(true),
                 vec![Text::EraseLocalBusy],
             ),
-            (EraseStatus::Requesting, None, vec![Text::EraseRequesting]),
             (
                 EraseStatus::Refused(Refusal::Busy),
                 None,
@@ -700,15 +707,37 @@ mod tests {
                 vec![Text::EraseTooOld, Text::EraseOldHelp],
             ),
         ] {
-            assert_eq!(row(status, link), Row { open, lines }, "{status:?}");
+            assert_eq!(
+                row(status, link),
+                Row {
+                    open,
+                    status: None,
+                    lines
+                },
+                "{status:?}"
+            );
         }
+        // Under the title, with Delete… still there, disabled: the request, then Paper's
+        // "Deleting…" as the asking shell's last frame.
         assert_eq!(
-            row(EraseStatus::Requesting, LinkState::Restarting),
+            row(EraseStatus::Requesting, LinkState::Connected),
             Row {
-                open: None,
-                lines: vec![Text::EraseRestarting]
+                open: Some(false),
+                status: Some(Text::EraseRequesting),
+                lines: vec![]
             }
         );
+        for status in [EraseStatus::Requesting, EraseStatus::Available] {
+            assert_eq!(
+                row(status, LinkState::Restarting),
+                Row {
+                    open: Some(false),
+                    status: Some(Text::EraseErasing),
+                    lines: vec![]
+                },
+                "{status:?}"
+            );
+        }
     }
 
     /// The reported categories in the order the user reads them, Other last, and the Connections help only while Connections is reported.
@@ -732,7 +761,7 @@ mod tests {
             page,
             Status {
                 lines: vec![
-                    Line::Status(Text::EraseIncomplete),
+                    Line::Problem(Text::EraseIncomplete),
                     Line::Body(Text::EraseRemaining),
                     Line::Item(Text::EraseRemHistory),
                     Line::Item(Text::EraseRemConnections),
@@ -757,7 +786,7 @@ mod tests {
         assert_eq!(
             logs.lines,
             [
-                Line::Status(Text::EraseIncomplete),
+                Line::Problem(Text::EraseIncomplete),
                 Line::Body(Text::EraseRemaining),
                 Line::Item(Text::EraseRemLogs),
                 Line::Body(Text::EraseOwed),
@@ -778,10 +807,38 @@ mod tests {
         assert_eq!(
             none.lines,
             [
-                Line::Status(Text::EraseIncomplete),
+                Line::Problem(Text::EraseIncomplete),
                 Line::Body(Text::EraseOwed)
             ],
             "no empty list or its label"
+        );
+    }
+
+    /// What went wrong reads as the row's problem line; a reconnect or a connection still coming
+    /// keeps the link's own words.
+    #[test]
+    fn failures_read_as_the_row_s_problem() {
+        for (link, line) in [
+            (LinkState::Failed, Line::Problem(Text::Failed)),
+            (LinkState::StoreFull, Line::Problem(Text::StoreFull)),
+            (LinkState::Connecting, Line::Status(Text::Connecting)),
+            (
+                LinkState::OutputUnavailable,
+                Line::Status(Text::OutputUnavailable),
+            ),
+        ] {
+            assert_eq!(
+                maintenance(Maintenance::Starting, link, None).lines,
+                [line],
+                "{link:?}"
+            );
+        }
+        assert_eq!(
+            maintenance(Maintenance::Busy, LinkState::Connected, None).lines,
+            [
+                Line::Problem(Text::EraseMaintBusy),
+                Line::Body(Text::EraseOwed)
+            ]
         );
     }
 
@@ -803,7 +860,7 @@ mod tests {
             assert_eq!(
                 maintenance(state, LinkState::Failed, Some(3)),
                 Status {
-                    lines: vec![Line::Status(Text::Failed)],
+                    lines: vec![Line::Problem(Text::Failed)],
                     try_again: None,
                     retry: Some(3),
                     quit: true,

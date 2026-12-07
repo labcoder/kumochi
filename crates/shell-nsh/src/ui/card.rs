@@ -7,14 +7,16 @@ use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETR
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, BoxShadow, FontWeight, Interactive, Memo, ParentElement, SharedString, Signal,
-    Styled, View, cleanup, color, computed, effect, px, run_on_main_thread, text, view, when,
+    Accessible, AnyElement, BoxShadow, FontWeight, Interactive, IntoElement, Memo, ParentElement,
+    SharedString, Signal, Styled, View, cleanup, color, computed, dynamic, effect, px,
+    run_on_main_thread, text, view, when,
 };
 use nsh_core::{AccessibilityRole, WindowsBackdrop};
 
-use crate::platform::shell::{DockGeometry, PeekCopy};
+use crate::platform::shell::{DockGeometry, Hint, PeekCopy};
+use crate::ui::keycap::keycap;
 use crate::ui::motion::Reveal;
-use crate::ui::theme::{Backdrop, Size, Tone};
+use crate::ui::theme::{Backdrop, Size, Tone, length};
 
 fn surface(layer: View, reveal: Reveal) -> View {
     layer.absolute().style_with(move |s| {
@@ -98,6 +100,71 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
         })
 }
 
+/// The hint's words and keycaps as items of one row, so a narrow peek or larger text wraps
+/// between words. The glance row follows it in flow, so a wrapped hint pushes it down and the
+/// card's clip lets it give way instead of overlapping.
+fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
+    let words = |part: &str| {
+        part.split_whitespace()
+            .map(|word| text(word.to_owned()).into_element())
+            .collect::<Vec<AnyElement>>()
+    };
+    let mut keys = Vec::new();
+    for (index, key) in hint.keys.iter().enumerate() {
+        if index > 0 {
+            keys.push(text(hint.join.clone()).into_element());
+        }
+        keys.push(keycap(key.clone()).into_element());
+    }
+    let row = view()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap(px(4.0))
+        .accessible(true)
+        .label(hint.sentence())
+        .text_size(|| px(length(Size::TextBody, 14.0)))
+        .line_height(|| px(length(Size::LeadingBody, 20.0)))
+        .text_color(|| theme().foreground)
+        .children(words(&hint.before))
+        .children(keys)
+        .children(words(&hint.after));
+    let word = text(move || copy.with(|c| c.second.clone()))
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground);
+    let glance = view()
+        .mt(|| px(RETRY_TOP - 27.0 - length(Size::LeadingBody, 20.0)))
+        .h(px(RETRY_HEIGHT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(voice(copy, word))
+        .child(when(
+            move || copy.with(|c| !c.model.is_empty()),
+            move || model(copy),
+        ));
+    view()
+        .absolute()
+        .top(px(27.0))
+        .left(px(12.0))
+        .right(px(12.0))
+        .child(row)
+        .child(glance)
+}
+
+fn first_line(copy: Memo<PeekCopy>) -> AnyElement {
+    let hint = computed(move || copy.with(|c| c.hint.clone()));
+    dynamic(move || {
+        hint.with(|hint| hint.as_ref().map(|hint| hint_line(hint, copy)))
+            .map_or_else(
+                || state_line(copy).into_element(),
+                IntoElement::into_element,
+            )
+    })
+}
+
 fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
         .font_weight(FontWeight::NORMAL)
@@ -123,6 +190,92 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .child(detail)
 }
 
+/// The glance row's first word, after its dot while voice is on.
+fn voice(copy: Memo<PeekCopy>, word: nsh_core::element::Text) -> View {
+    let dot = when(
+        move || copy.with(|c| c.dot),
+        || {
+            view()
+                .w(px(6.0))
+                .h(px(6.0))
+                .rounded_full()
+                .bg(|| theme().primary)
+        },
+    );
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .gap(px(6.0))
+        .child(dot)
+        .child(word)
+}
+
+fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
+    text(move || copy.with(|c| c.model.clone()))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .truncate()
+        .text_size(|| px(length(Size::TextCaption, 12.0)))
+        .line_height(|| px(length(Size::LeadingCaption, 16.0)))
+        .text_color(|| theme().muted_foreground)
+        .style_with(move |s| {
+            if copy.with(|c| c.second.is_empty()) {
+                s
+            } else {
+                s.pl(px(16.0))
+            }
+        })
+}
+
+/// The glance row, or the recovery link in its place.
+fn glance_row(
+    copy: Memo<PeekCopy>,
+    card: Memo<Option<[f32; 3]>>,
+    retry: Memo<Option<u64>>,
+    retry_name: SharedString,
+    retry_hint: SharedString,
+) -> View {
+    let second = text(move || copy.with(|c| c.second.clone()))
+        .role(AccessibilityRole::Text)
+        .optional_label(move || retry.get().map(|_| retry_name.clone()))
+        .optional_hint(move || retry.get().map(|_| retry_hint.clone()))
+        .text_center()
+        .truncate()
+        .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
+        .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
+        .style_with(move |s| {
+            if copy.with(|c| c.retry.is_some()) {
+                s.text_color(theme().primary).underline()
+            } else {
+                s.text_color(theme().muted_foreground)
+            }
+        });
+    view()
+        .absolute()
+        .top(px(RETRY_TOP))
+        .h(px(RETRY_HEIGHT))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .style_with(move |s| {
+            if copy.with(|c| c.retry.is_some()) {
+                let width = card.get().map_or(0.0, |[_, _, width]| width);
+                s.left(px((width - RETRY_WIDTH) * 0.5)).w(px(RETRY_WIDTH))
+            } else {
+                s.left(px(12.0)).right(px(12.0))
+            }
+        })
+        .children([
+            voice(copy, second).into_element(),
+            when(
+                move || copy.with(|c| !c.model.is_empty()),
+                move || model(copy),
+            )
+            .into_element(),
+        ])
+}
+
 pub(crate) fn lines(
     card: Memo<Option<[f32; 3]>>,
     copy: Memo<PeekCopy>,
@@ -146,7 +299,7 @@ pub(crate) fn lines(
                 && (left..left + across).contains(&(x + width * 0.5))
                 && (top..top + down).contains(&(y + 37.0))
         },
-        move || state_line(copy),
+        move || first_line(copy),
     );
     let retry = computed(move || {
         let id = copy.with(|c| (!c.second.is_empty()).then_some(c.retry).flatten())?;
@@ -158,7 +311,7 @@ pub(crate) fn lines(
             .then_some(id)
     });
     let row = when(
-        move || copy.with(|c| !c.second.is_empty() && (c.retry.is_none() || retry.get().is_some())),
+        move || copy.with(|c| c.glance() && (c.retry.is_none() || retry.get().is_some())),
         move || {
             effect(move || {
                 if let Some(id) = retry.get() {
@@ -168,37 +321,7 @@ pub(crate) fn lines(
                     drop(run_on_main_thread(move || publish(offer)));
                 }
             });
-            let retry_name = retry_name.clone();
-            let retry_hint = retry_hint.clone();
-            let second = text(move || copy.with(|c| c.second.clone()))
-                .role(AccessibilityRole::Text)
-                .optional_label(move || retry.get().map(|_| retry_name.clone()))
-                .optional_hint(move || retry.get().map(|_| retry_hint.clone()))
-                .text_center()
-                .truncate()
-                .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
-                .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
-                .style_with(move |s| {
-                    if copy.with(|c| c.retry.is_some()) {
-                        s.text_color(theme().primary).underline()
-                    } else {
-                        s.text_color(theme().muted_foreground)
-                    }
-                });
-            view()
-                .absolute()
-                .top(px(RETRY_TOP))
-                .h(px(RETRY_HEIGHT))
-                .justify_center()
-                .style_with(move |s| {
-                    if copy.with(|c| c.retry.is_some()) {
-                        let width = card.get().map_or(0.0, |[_, _, width]| width);
-                        s.left(px((width - RETRY_WIDTH) * 0.5)).w(px(RETRY_WIDTH))
-                    } else {
-                        s.left(px(12.0)).right(px(12.0))
-                    }
-                })
-                .child(second)
+            glance_row(copy, card, retry, retry_name.clone(), retry_hint.clone())
         },
     );
     let canvas = view()

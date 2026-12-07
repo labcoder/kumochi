@@ -33,7 +33,6 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
-use kumochi_shell_core::presence::navigation::SettingsTarget;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -110,7 +109,7 @@ pub(crate) enum Pick {
 
 #[path = "shell/copy.rs"]
 mod copy;
-pub(crate) use copy::PeekCopy;
+pub(crate) use copy::{Hint, PeekCopy};
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
@@ -326,7 +325,8 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::VoicePress,
     },
-    OpenPrivacy,
+    /// Delete everything's final button, under the erase opening its dialog was made for.
+    ConfirmErase { opening: u64, remove_models: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,10 +465,6 @@ pub(crate) enum Next {
     /// Write the paste's staged chunks off the UI thread.
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
-    RaiseApp {
-        window: u64,
-        target: Option<SettingsTarget>,
-    },
     Shortcut(ShortcutSection),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),

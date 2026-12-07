@@ -1497,10 +1497,12 @@ The shell (`presence/voice.rs`, `voice/source.rs`) samples windows, settings and
 the GPUI tasks, timers and microphone worker, applies each step, and reads the state again after
 anything that changes it: a screen release checks the Hold, its pair and its lease again after
 showing the display and again after telling the screen watch, right before the send, each time
-through `permits`, which reads the input, Esc trust and lease fresh and never caches them. Packet
-forwarding, zeroizing a rejected packet and the order "proof to the gate, then
-`VoiceHoldStopped`, then the receipt's step" stay on the source's own task. The capture
-inhibit's gates below and their dispatcher's decisions live in shell-core.
+through `permits`, which reads the input, Esc trust and lease fresh and never caches them. The
+order "proof to the gate, then `VoiceHoldStopped`, then the receipt's step" stays on the source's
+own task. What the source's events decide (a failed start, the near-limit warning, a lost mode, a
+refused running receipt, the receipt and the `KeyUp` after it) is the hold owner's `source` in
+shell-core's `voice/source.rs`, beside `forward`, which forwards packets and zeroizes a rejected
+one. The capture inhibit's gates below and their dispatcher's decisions live in shell-core.
 
 Key-down, recognition, the brain's status and a hold's end go through shell-core's hold owner
 (`voice/owner.rs`), which borrows the state, gates, link, session and runs for one call. It
@@ -1511,6 +1513,19 @@ calls `fenced`, or reads the screen offer and calls `begin`. So the steps now ap
 call's own writes, in the same update: an end's cancel and drain come before its line stops and
 its marks drop, and `begin`'s queued-speech check and `State::begin` before its marks change and
 its line starts. Nothing observes either order.
+
+A hold's ends go through the owner too: `cancel`, `revoked`, `quit`, `lose`, `run` and
+`screen_changed` return steps the same way. Every path that clears the pending hold returns one
+`TurnEnded`: `end` (which cancel, Esc and a refused or early run reach), `quit`, and the run that
+takes the hold over. Session loss ends it through the cancel that follows `lose`.
+
+A release goes through the owner's `released` (`voice/release.rs`). A hold that still shows the
+screen comes back as a `Cover`: the shell stops the line and covers presence, and `covered` reads
+the input counter after the cover, then returns a `Watch`. The shell starts the screen watch only
+if `holds` still passes, and `watched` rechecks and sends the one `ScreenRelease`. Both rechecks
+read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease. A
+`Cover` answered after its hold ended only gives its lease back. GPUI answers both tickets in the
+same update, so the order is unchanged.
 
 ```mermaid
 flowchart LR
