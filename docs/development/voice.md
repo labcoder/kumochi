@@ -1502,6 +1502,15 @@ forwarding, zeroizing a rejected packet and the order "proof to the gate, then
 `VoiceHoldStopped`, then the receipt's step" stay on the source's own task. The capture
 inhibit's gates below live in shell-core; their dispatcher stays in the shell for now.
 
+Key-down, recognition, the brain's status and a hold's end go through shell-core's hold owner
+(`voice/owner.rs`), which borrows the state, gates, link, session and runs for one call. It
+decides and writes to the link in today's order, and returns at most eight `Step`s the shell
+applies in order: notices, view refreshes, the line and marks. What needs the whole shell comes
+back as a `Ticket`: the shell hides the panels and calls `dismissed`, fences a spoken run and
+calls `fenced`, or reads the screen offer and calls `begin`. So a replaced hold's notice,
+line and marks now apply after the call, in the same update, while its link writes still come
+before the new recognition's.
+
 ```mermaid
 flowchart LR
   in["recognition, status<br/>release, receipt<br/>run state, end<br/>lost brain, Esc press"] --> shell["presence/voice.rs<br/>samples facts"]
