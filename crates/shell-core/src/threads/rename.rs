@@ -78,6 +78,7 @@ mod tests {
             kind,
             choice: None,
             task: None,
+            last_line: String::new(),
         })
         .to_vec();
         state.show_for(Some(thread));

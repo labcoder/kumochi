@@ -22,7 +22,8 @@ use kumochi_protocol::message::{
     DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
     Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
     RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
+    TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
+    VoicePreviewState,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -267,6 +268,11 @@ pub enum LinkEvent {
         generation: u64,
         task: Option<Box<ThreadRow>>,
         completed: Option<Box<ThreadRow>>,
+    },
+    /// The current pair's task counts for the Tasks tab.
+    TaskCounts {
+        generation: u64,
+        counts: TaskCounts,
     },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
@@ -3181,6 +3187,14 @@ fn watch(
                         task,
                         completed,
                     })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::TaskCounts(counts))) => {
+                if events
+                    .send_blocking(LinkEvent::TaskCounts { generation, counts })
                     .is_err()
                 {
                     return;
