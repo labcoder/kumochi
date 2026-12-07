@@ -28,6 +28,8 @@ const COPY_CODE: &str = "copy-code";
 /// The longest picture address shown: a `data:` address can run to megabytes.
 const ADDRESS_CHARS: usize = 80;
 const NOTE_FOR: Duration = Duration::from_secs(3);
+/// How much a code block's Copy code shows at rest; under the pointer or the keyboard it shows in full.
+pub(super) const COPY_AT_REST: f32 = 0.6;
 /// The share of the chat's width prose may take; code blocks and tables may take all of it.
 pub(super) const READING_WIDTH: f32 = 0.85;
 /// The parts that hold lines of prose, each held to the reading width of the block it is in. Lists
@@ -163,6 +165,9 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
     });
     provide_context(
         parts
+            .part(TextViewPart::CodeBlockHeader, |style| {
+                style.opacity(COPY_AT_REST)
+            })
             .part(TextViewPart::CodeBlock, |style| {
                 let t = theme();
                 style
@@ -205,16 +210,17 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .selectable(true)
                 .links(TextViewLinks::Report)
                 // A part's styles have no hover or focus state, its classes do. A link tints under
-                // the pointer, deepens while pressed and fills when Tab reaches it. Copy code floats
-                // in only under the pointer, so it also shows while the keyboard is on it.
-                // shortcut: the pinned Copy code button draws no focus ring of its own, so Tab shows
-                // it unringed until the fork styles the action's keyboard focus.
+                // the pointer, deepens while pressed and fills when Tab reaches it. Copy code shows
+                // quietly at rest, in full under the pointer, and in full and ringed on the keyboard.
                 .classes(TextViewClasses {
                     link: Some(
                         "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-primary focus-visible:text-primary-foreground"
                             .into(),
                     ),
-                    code_block_header: Some("focus-within:opacity-100".into()),
+                    code_block_header: Some(
+                        "rounded-md focus-within:opacity-100 focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2"
+                            .into(),
+                    ),
                     ..TextViewClasses::default()
                 })
                 .context_menu(vec![

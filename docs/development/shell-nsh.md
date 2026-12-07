@@ -354,7 +354,9 @@ Every pressable control takes its states from `ui::control::Pressable`, set once
 
 Text views can't take that trait, so their classes carry the same states. A link tints under the
 pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
-Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
+Copy code always shows: at 60% at rest, in full under the pointer, and in full with the focus ring
+while the keyboard is on it. A press says Copied or Copy failed in the answer's note; the button
+itself can't say it on the pinned text view (OSC-1477).
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
