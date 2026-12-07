@@ -78,8 +78,7 @@ pub(super) fn present(want: Presentation) {
     let mut picture = PICTURE.get();
     picture.request(want);
     PICTURE.set(picture);
-    // A dock the pump wants hidden draws no preview.
-    if want.peek.is_none() {
+    if want.ends_drag() {
         pointer::cancel();
     }
     moved();
@@ -116,11 +115,7 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
 
 /// The dock placed as `g` where it shows now: at the bar's preview, keeping its place.
 fn shown(g: DockGeometry) -> Option<DockGeometry> {
-    let preview = pointer::preview();
-    let mut shown = DockGeometry::new(preview.unwrap_or(g.position), g.area, g.scale, None)?;
-    shown.position = g.position;
-    shown.preview = preview;
-    Some(shown)
+    DockGeometry::shown(g.position, pointer::preview(), g.area, g.scale, None)
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
@@ -270,8 +265,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     ))
 }
 
-/// The dock's geometry at `position` in `area` at `scale` for a Place, which replays the bar's
-/// drop or overrides its drag, so it ends both.
+/// The dock's geometry at `position` in `area` at `scale` for a Place, which ends the bar's drag.
 fn placing(position: Position, area: [i32; 4], scale: f32) -> Option<DockGeometry> {
     pointer::cancel();
     DockGeometry::new(position, area, scale, None)
@@ -518,10 +512,29 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_presentation_ends_the_drag() {
+    fn another_button_mid_drag_puts_the_dock_back() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         pointer::drag(BAR, SIDE);
+        pointer::press_other();
+        assert_eq!(pointer::preview(), None);
+        assert_eq!(
+            heard_placements(&heard),
+            [
+                Some(opened(placed, 1)),
+                Some(previewing(placed)),
+                Some(opened(placed, 2))
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_hidden_presentation_ends_the_drag() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        pointer::drag(BAR, SIDE);
+        present(OPEN);
+        assert_eq!(pointer::preview(), Some(LEFT_HALF), "the peek still wanted");
         present(Presentation::default());
         assert_eq!(pointer::preview(), None);
         assert_eq!(

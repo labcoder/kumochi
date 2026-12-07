@@ -649,7 +649,8 @@ nothing settles.
 - **The cover.** `exclude(host, lease)` and `restore(host, lease)` need the host not yet proved
   gone, so a restore still reaches a host whose retire left a window; one of each is out at a
   time, and a second is refused, not held. `unproved()` names that host from the moment its
-  open is sent until a report proves it gone, so a snapshot of the drawing surface never reads
+  open is sent until a report proves it gone (a failed open, a retire or a `Stopped` that left no
+  window), so a snapshot of the drawing surface never reads
   it as absent while an open is in flight. The painter passes all three through and changes
   nothing on `Excluded` or `Restored`.
 - **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing

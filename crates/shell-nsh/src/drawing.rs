@@ -17,11 +17,10 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, LeaseGeneration, MAX_VISIBLE_SCENES, MaxFrameRate,
-    SceneDescriptorV1,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Open, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
@@ -32,7 +31,7 @@ use kumochi_scene::theme::Theme;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::drawing_host::machine::{
-    DrawingHost, HostError, HostPort, Opened, Terms,
+    DrawingHost, HostError, Lease, Opened, Terms,
 };
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presence::geometry::Layout;
@@ -42,9 +41,14 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::settings::Settings;
 
+use crate::platform::capture::Reply;
 use crate::platform::shell::{Act, DockGeometry, NativeEvent};
 
+mod cover;
 mod prepare;
+
+pub(crate) use cover::Bound;
+use cover::{Covers, HostDriver, answer};
 
 pub(crate) use prepare::text_profiles;
 
@@ -219,6 +223,12 @@ pub(crate) struct Drawings {
     mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
+    /// The capture lease the host is opened and counted under, as the capture owner last set it.
+    lease: Option<Lease>,
+    /// The capture asks whose exclude and restore are out, keyed by the renderer's request.
+    covers: Covers,
+    /// What the host's drawing slot owes the capture owner, oldest first.
+    bound: Vec<Bound>,
 }
 
 impl Drawings {
@@ -244,6 +254,9 @@ impl Drawings {
             host_scale: None,
             mismatch: None,
             acts: Vec::new(),
+            lease: None,
+            covers: Covers::default(),
+            bound: Vec::new(),
         }
     }
 
@@ -338,19 +351,21 @@ impl Drawings {
         self.sample = Some(sample);
         let terms = self.terms(Instant::now());
         let frames = self.presenter.frames();
-        let opened = self
-            .host
-            .sync(&mut HostDriver(&mut self.painter), &frames, sample, terms);
+        let opened = self.host.sync(
+            &mut HostDriver(&mut self.painter, &mut self.bound),
+            &frames,
+            sample,
+            terms,
+        );
         assert_eq!(opened, Ok(()), "the open is sent");
     }
 
-    /// What the host machine is called with now: no lease, until the drawing slot is bound to the
-    /// host (OSC-1378).
+    /// What the host machine is called with now.
     fn terms(&self, now: Instant) -> Terms {
         Terms {
             now,
             behind: self.anchor,
-            lease: None,
+            lease: self.lease,
         }
     }
 }
@@ -363,44 +378,6 @@ fn footprint(g: &DockGeometry) -> Layout {
         panel: g.shapes.kumo(),
         overlay: g.envelope,
     }
-}
-
-/// The host machine's port onto the renderer's painter.
-struct HostDriver<'a>(&'a mut Painter);
-
-impl HostPort for HostDriver<'_> {
-    type Host = HostId;
-
-    fn open(
-        &mut self,
-        now: Instant,
-        behind: Option<WindowRef>,
-        lease: Option<LeaseGeneration>,
-    ) -> Option<HostId> {
-        self.0
-            .open_with(now, Open { behind, lease })
-            .map(|(host, _)| host)
-    }
-
-    fn retire(&mut self, now: Instant, host: HostId) -> bool {
-        self.0.retire(host, now).is_some()
-    }
-
-    fn shown(&mut self, host: HostId) {
-        self.0.shown(host);
-    }
-
-    fn hidden(&mut self, host: HostId) {
-        self.0.hidden(host);
-    }
-
-    // shortcut: no lease is passed, so bind and revoke never run, and gone has no slot to free;
-    // binding the drawing slot to the host under a lease is OSC-1378, before drawings switch on.
-    fn bind(&mut self, _host: HostId, _lease: LeaseGeneration) {}
-
-    fn revoke(&mut self, _lease: LeaseGeneration) {}
-
-    fn gone(&mut self, _now: Instant, _host: HostId) {}
 }
 
 /// shell-core's `owner::Port` over this shell: the link, its session and settings, and the drawing
@@ -598,7 +575,7 @@ impl Driver<'_> {
         let drawings = &mut *self.drawings;
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
-        let port = &mut HostDriver(&mut drawings.painter);
+        let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         drawings.host.sync(port, &frames, sample, terms)
     }
 
@@ -609,7 +586,7 @@ impl Driver<'_> {
         let terms = drawings.terms(now);
         let frames = drawings.presenter.frames();
         let host = &mut drawings.host;
-        let port = &mut HostDriver(&mut drawings.painter);
+        let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         let done = match report {
             Report::Opened {
                 host: opened,
@@ -653,6 +630,22 @@ impl Driver<'_> {
                 host.stopped(port, &frames, stopped, gone, terms);
                 Err(HostError::Lost)
             }
+            Report::Excluded {
+                request,
+                host: covered,
+                lease,
+                ok,
+            } => {
+                host.excluded(port, &frames, covered, lease, ok, terms);
+                let reply = if ok { Reply::Done } else { Reply::Failed };
+                answer(&mut drawings.covers.exclude, request, reply, port.1);
+                Ok(())
+            }
+            Report::Restored { request, ok, .. } => {
+                let reply = if ok { Reply::Done } else { Reply::Failed };
+                answer(&mut drawings.covers.restore, request, reply, port.1);
+                Ok(())
+            }
             _ => Ok(()),
         };
         drawings.refuse |= done.is_err();
@@ -664,7 +657,7 @@ impl Driver<'_> {
         let drawings = &mut *self.drawings;
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
-        let port = &mut HostDriver(&mut drawings.painter);
+        let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         drawings.host.stopped(port, &frames, None, false, terms);
         drawings.refuse = true;
     }
@@ -723,7 +716,7 @@ impl Driver<'_> {
         let drawings = &mut *self.drawings;
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
-        let port = &mut HostDriver(&mut drawings.painter);
+        let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         drawings.host.quit(port, &frames, terms);
     }
 
@@ -904,7 +897,7 @@ impl Port for Driver<'_> {
         };
         let terms = drawings.terms(now);
         let frames = drawings.presenter.frames();
-        let port = &mut HostDriver(&mut drawings.painter);
+        let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
         drawings.host.overdue(port, &frames, late, terms)
     }
 }
