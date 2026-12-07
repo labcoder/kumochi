@@ -103,15 +103,16 @@ impl Pacing {
             self.open();
             return;
         }
-        let idle = self.idle();
+        let (idle, started) = (self.idle(), self.started);
         if level.started > self.started {
             self.started = level.started;
             self.busy_from = Some(now);
         }
         self.finished = self.finished.max(level.finished);
+        // A segment that started and finished between two reads still ended a busy voice.
         if self.idle() {
             self.busy_from = None;
-            if !idle {
+            if !idle || self.started > started {
                 self.idle_from = Some(now);
             }
         }

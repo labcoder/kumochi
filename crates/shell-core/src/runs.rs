@@ -175,7 +175,8 @@ impl Shown {
             .text
             .floor_char_boundary(range.end.min(self.pacing.revealed()));
         let text = self.text.get(range.start.min(end)..end).unwrap_or_default();
-        (text, self.cut && range.end > self.text.len())
+        let reached = self.pacing.revealed() >= self.text.len();
+        (text, self.cut && reached && range.end > self.text.len())
     }
 }
 

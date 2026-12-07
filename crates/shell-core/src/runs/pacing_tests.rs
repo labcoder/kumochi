@@ -82,8 +82,7 @@ fn a_level_before_pacing_is_remembered_and_applied() {
 #[test]
 fn every_fail_open_shows_all_received_and_stays_open() {
     let t0 = Instant::now();
-    let cases: [Case; 8] = [
-        ("no more segments", |p, _| p.ended()),
+    let cases: [Case; 7] = [
         ("the run's data ended", |p, _| p.ended()),
         ("speech stopped", |p, _| p.stopped()),
         ("silent playback", |p, t0| {
@@ -153,6 +152,14 @@ fn a_hidden_byte_waits_at_most_three_seconds_of_idle_voice() {
     assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
     pacing.tick(ms(t0, 3_000));
     assert_eq!(pacing.revealed(), 9);
+}
+
+#[test]
+fn a_segment_that_starts_and_ends_between_two_reads_still_restarts_the_idle_clocks() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(0), Some(0)), ms(t0, 2_000));
+    assert_eq!(pacing.deadline(), Some(ms(t0, 3_000)));
 }
 
 #[test]
@@ -271,8 +278,34 @@ mod ingress {
 
     #[test]
     fn every_stop_and_the_lost_link_show_all_received() {
-        let stops: [Stop; 4] = [
+        let stops: [Stop; 7] = [
             ("Esc", |runs| drop(runs.stop())),
+            ("Esc on its own speech", |runs| {
+                drop(runs.stop_owned(crate::runs::RunTail {
+                    run: RUN,
+                    thread: ThreadId(1),
+                    control_closed: false,
+                    data_ended: false,
+                }));
+            }),
+            ("no more segments", |runs| {
+                runs.apply_data(
+                    DataToShell::ReplySpeech {
+                        run: RUN,
+                        spoken: false,
+                    },
+                    1,
+                );
+            }),
+            ("the worker stopped playing", |runs| {
+                runs.frontier(
+                    crate::speaker::Frontier {
+                        silent: true,
+                        ..level(None, None)
+                    },
+                    Instant::now(),
+                );
+            }),
             ("a hold over the run", |runs| drop(runs.fence_run(RUN))),
             ("the brain revoked speech", |runs| runs.speech_stopped(RUN)),
             ("the hidden text stalled", |runs| {

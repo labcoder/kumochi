@@ -876,7 +876,8 @@ brain's revoke, a stopped worker), silent playback, a bad hint, 1 s of idle voic
 segment waiting, 3 s of idle voice with text hidden, or 32 s with a segment started and nothing
 finishing. The output owner's changes wake the pump with a `Tick`; every settle reads the
 session's frontier and the run's one deadline, and asks to be woken at it. A run with no
-`ReplySpeech` streams as before.
+`ReplySpeech` streams as before. Not yet: while Kumochi speaks a reply, a screen reader still hears its paced
+reveals, so it can hear the reply twice.
 
 A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 [chat-rows.md](chat-rows.md#a-turns-work)): NativeShell's `collapsible` under a `button` whose

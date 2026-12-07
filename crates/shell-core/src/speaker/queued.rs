@@ -170,7 +170,7 @@ impl Speech {
     pub(crate) fn frontier(&self, run: RunId) -> crate::speaker::Frontier {
         let packed = self.frontier.load(Ordering::Acquire);
         let mark = |bits: u64| {
-            u32::try_from(bits & 0x7fff_ffff)
+            u32::try_from(bits & 0xffff_ffff)
                 .ok()
                 .and_then(|id| id.checked_sub(1))
                 .map(SegmentId)
@@ -178,7 +178,7 @@ impl Speech {
         crate::speaker::Frontier {
             run,
             started: mark(packed),
-            finished: mark(packed >> 32),
+            finished: mark(packed >> 32 & 0x7fff_ffff),
             silent: packed >> 63 == 1,
         }
     }

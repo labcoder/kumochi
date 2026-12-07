@@ -353,14 +353,17 @@ impl Shell {
     fn pace(&mut self, now: Instant) {
         let level = self.session.as_ref().and_then(Session::frontier);
         let mut m = self.chat.0.borrow_mut();
-        let shown = |m: &Model| m.runs.shown().map(rows);
+        let shown = |m: &Model| m.runs.shown().map(|s| (rows(s), s.pacing.revealed()));
         let before = shown(&m);
         if let Some(level) = level {
             m.runs.frontier(level, now);
         }
         m.runs.pace(now);
-        if shown(&m) != before {
+        let after = shown(&m);
+        if after.map(|(rows, _)| rows) != before.map(|(rows, _)| rows) {
             m.refresh();
+        } else if after != before {
+            m.changed |= m.visit.is_some();
         }
         let at = m.runs.pace_deadline();
         if std::mem::replace(&mut m.pace_at, at) != at
@@ -553,12 +556,18 @@ impl Shell {
     }
 }
 
-/// What the turn's rows show: its work, and while paced, how far its text shows, since a part
-/// appears only once some of it does.
+/// What the turn's rows show: its work, and while paced, how many of its parts have begun to
+/// show, since a part's row appears only once some of its text does.
 fn rows(shown: &Shown) -> (u32, Option<usize>) {
+    let revealed = shown.pacing.revealed();
     (
         shown.turn.rows(),
-        shown.pacing.paced().then(|| shown.pacing.revealed()),
+        shown.pacing.paced().then(|| {
+            shown
+                .turn
+                .groups()
+                .partition_point(|&(at, _)| at < revealed)
+        }),
     )
 }
 
