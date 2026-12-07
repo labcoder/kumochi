@@ -373,6 +373,73 @@ async fn model_review_acquisition_refusal_preserves_an_earlier_invalid_final() {
 
 #[cfg(windows)]
 #[tokio::test]
+async fn a_cancel_once_the_partials_are_held_keeps_an_earlier_invalid_final() {
+    let server = Server::start(vec![Reply::full()]);
+    let (_scratch, downloader) = server.downloader();
+    let target = final_path(&downloader);
+    seed(&target, b"xxxxxx");
+    let second = ModelFile {
+        name: "second.bin",
+        ..MODEL
+    };
+    let (cancel, receiver) = watch::channel(false);
+    crate::platform::pause_after_check(
+        target.with_file_name("second.bin.part"),
+        Box::new(move || {
+            cancel.send_replace(true);
+        }),
+    );
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    assert_eq!(
+        downloader
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
+            .await,
+        Err(DownloadError::Cancelled)
+    );
+    assert_eq!(fs::read(target).unwrap(), b"xxxxxx");
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_cancel_after_an_earlier_publish_keeps_a_later_invalid_final() {
+    let server = Server::start(vec![Reply::full()]);
+    let (_scratch, downloader) = server.downloader();
+    let later = final_path(&downloader).with_file_name("second.bin");
+    seed(&later, b"xxxxxx");
+    let second = ModelFile {
+        name: "second.bin",
+        ..MODEL
+    };
+    let (cancel, receiver) = watch::channel(false);
+    crate::platform::pause_after_check(
+        later.clone(),
+        Box::new(move || {
+            cancel.send_replace(true);
+        }),
+    );
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    assert_eq!(
+        downloader
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
+            .await,
+        Err(DownloadError::Cancelled)
+    );
+    assert_eq!(fs::read(final_path(&downloader)).unwrap(), b"abcdef");
+    assert_eq!(fs::read(later).unwrap(), b"xxxxxx");
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn model_review_h2_preserves_a_replacement_between_hash_and_discard() {
     let server = Server::start(vec![Reply::full()]);
     let (scratch, downloader) = server.downloader();

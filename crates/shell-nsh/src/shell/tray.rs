@@ -1,0 +1,273 @@
+//! The pump's admission for the tray's native menu and the working-task quit question.
+
+use std::time::{Duration, Instant};
+
+use kumochi_protocol::message::DEFAULT_WARN_ON_WORKING_QUIT;
+use kumochi_shell_core::settings::{QuitWarningAnswer, Save};
+
+use super::{Next, Owed, Pick, Request, Shell};
+
+const SAVE_BY: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ticket(u64);
+
+impl Ticket {
+    pub(crate) fn new(serial: u64) -> Self {
+        Self(serial)
+    }
+
+    pub(crate) fn serial(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Cancel,
+    Quit { suppress: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    MenuClosed(Ticket, Option<Pick>),
+    Answer(Ticket, Decision),
+    QuestionClosed(Ticket),
+    QuestionUnproved(Ticket),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ask {
+    Menu(Ticket, [i32; 2]),
+    Question(Ticket),
+    Saving(Ticket),
+    SaveFailed(Ticket),
+    Dismiss(Ticket),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Question {
+    Waiting,
+    Open,
+    Saving { generation: u64, until: Instant },
+    SaveFailed,
+    Closing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    Menu(Option<[i32; 2]>),
+    Quit(Question),
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Tray {
+    serial: u64,
+    pending: Option<(Ticket, Flow)>,
+    unproved: bool,
+}
+
+impl Tray {
+    fn start(&mut self, flow: Flow) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        let Some(serial) = self.serial.checked_add(1) else {
+            return false;
+        };
+        self.serial = serial;
+        self.pending = Some((Ticket::new(serial), flow));
+        true
+    }
+
+    pub(super) fn blocks_capture(&self) -> bool {
+        self.pending.is_some() || self.unproved
+    }
+}
+
+impl Shell {
+    pub(super) fn ask_tray_menu(&mut self, at: [i32; 2]) {
+        if !self.quit && self.tray.start(Flow::Menu(Some(at))) {
+            self.capture.revoke();
+        }
+    }
+
+    pub(super) fn ask_tray_quit(&mut self) {
+        if self.tray.pending.is_some() {
+            return;
+        }
+        if self.needs_quit_question() {
+            if self.tray.start(Flow::Quit(Question::Waiting)) {
+                self.capture.revoke();
+            }
+        } else {
+            self.accept_tray_quit();
+        }
+    }
+
+    pub(super) fn tray_reply(&mut self, reply: Reply, now: Instant) -> Option<Request> {
+        let (current, flow) = self.tray.pending?;
+        match (reply, flow) {
+            (Reply::MenuClosed(ticket, pick), Flow::Menu(None)) if current == ticket => {
+                self.tray.pending = None;
+                pick.and_then(|pick| self.picked(pick, now))
+            }
+            (Reply::QuestionClosed(ticket), Flow::Quit(_)) if current == ticket => {
+                self.tray.pending = None;
+                None
+            }
+            (Reply::QuestionUnproved(ticket), Flow::Quit(_)) if current == ticket => {
+                self.tray.pending = None;
+                self.tray.unproved = true;
+                None
+            }
+            (
+                Reply::Answer(ticket, Decision::Cancel),
+                Flow::Quit(Question::Open | Question::Saving { .. } | Question::SaveFailed),
+            ) if current == ticket => {
+                self.tray.pending = Some((ticket, Flow::Quit(Question::Closing)));
+                self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
+                None
+            }
+            (
+                Reply::Answer(ticket, Decision::Quit { suppress: true }),
+                Flow::Quit(Question::Open),
+            ) if current == ticket => {
+                self.save_quit_choice(ticket, now);
+                None
+            }
+            (
+                Reply::Answer(ticket, Decision::Quit { suppress: false }),
+                Flow::Quit(Question::Open | Question::SaveFailed),
+            ) if current == ticket => {
+                self.accept_tray_quit();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn save_quit_choice(&mut self, ticket: Ticket, now: Instant) {
+        let pair = self.session.as_ref().filter(|session| session.open());
+        let sent = pair.filter(|session| {
+            self.prefs
+                .apply_save(
+                    Save::SuppressQuitWarning(ticket.0),
+                    Some((&self.link, session)),
+                )
+                .result
+                == Ok(true)
+        });
+        if let Some(session) = sent {
+            let until = now + SAVE_BY;
+            self.tray.pending = Some((
+                ticket,
+                Flow::Quit(Question::Saving {
+                    generation: session.generation(),
+                    until,
+                }),
+            ));
+            self.owed.extend([
+                Owed::Next(Next::Tray(Ask::Saving(ticket))),
+                Owed::Next(Next::Wake(until)),
+            ]);
+        } else {
+            self.quit_save_failed(ticket);
+        }
+    }
+
+    fn quit_save_failed(&mut self, ticket: Ticket) {
+        self.tray.pending = Some((ticket, Flow::Quit(Question::SaveFailed)));
+        self.owed
+            .push(Owed::Next(Next::Tray(Ask::SaveFailed(ticket))));
+    }
+
+    pub(super) fn quit_warning_answered(
+        &mut self,
+        generation: u64,
+        answer: QuitWarningAnswer,
+        now: Instant,
+    ) {
+        if let Some((
+            ticket,
+            Flow::Quit(Question::Saving {
+                generation: current,
+                until,
+            }),
+        )) = self.tray.pending
+            && ticket.0 == answer.request
+            && current == generation
+            && now < until
+        {
+            if answer.saved {
+                self.accept_tray_quit();
+            } else {
+                self.quit_save_failed(ticket);
+            }
+        }
+    }
+
+    fn warn_on_working_quit(&self) -> bool {
+        self.session
+            .as_ref()
+            .filter(|session| {
+                session.open() && Some(session.generation()) == self.prefs.view_generation()
+            })
+            .and_then(|_| self.prefs.view())
+            .map_or(DEFAULT_WARN_ON_WORKING_QUIT, |view| {
+                view.warn_on_working_quit
+            })
+    }
+
+    fn needs_quit_question(&self) -> bool {
+        self.attention.working().is_some() && self.warn_on_working_quit()
+    }
+
+    pub(super) fn advance_tray(&mut self, now: Instant) {
+        let Some((ticket, flow)) = self.tray.pending else {
+            return;
+        };
+        if self.quit {
+            return;
+        }
+        match flow {
+            Flow::Quit(Question::Saving { generation, until })
+                if now >= until
+                    || !self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.generation() == generation && s.open()) =>
+            {
+                self.quit_save_failed(ticket);
+            }
+            _ if self.capture.has_published_capture(now) => {}
+            Flow::Menu(Some(at)) => {
+                self.tray.pending = Some((ticket, Flow::Menu(None)));
+                self.owed
+                    .push(Owed::Next(Next::Tray(Ask::Menu(ticket, at))));
+            }
+            Flow::Quit(Question::Waiting) => {
+                if self.needs_quit_question() {
+                    self.tray.pending = Some((ticket, Flow::Quit(Question::Open)));
+                    self.owed
+                        .push(Owed::Next(Next::Tray(Ask::Question(ticket))));
+                } else {
+                    self.accept_tray_quit();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn accept_tray_quit(&mut self) {
+        if let Some((
+            ticket,
+            Flow::Quit(Question::Open | Question::Saving { .. } | Question::SaveFailed),
+        )) = self.tray.pending.take()
+        {
+            self.owed.push(Owed::Next(Next::Tray(Ask::Dismiss(ticket))));
+        }
+        let act = self.ask_quit();
+        self.owed.extend(act.map(Owed::Act));
+    }
+}

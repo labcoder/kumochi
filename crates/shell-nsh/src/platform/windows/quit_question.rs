@@ -1,0 +1,308 @@
+//! The quit question's native admission, keyboard focus, and withdrawal receipt.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use async_channel::Sender;
+use kumochi_shell_core::strings::{Strings, Text};
+use nsh_base::{checkbox, theme};
+use nsh_core::JsonValue;
+use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
+use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
+use nsh_core::element::{
+    ComponentBuilder, Element, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled,
+    effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
+};
+
+use super::{APP_SHOWN_BY, binding};
+use crate::platform::settings_view::{Kind, action_button, body, focus_ring, heading, muted};
+use crate::platform::shell::NativeEvent;
+use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
+use crate::ui::theme::Size;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Opening,
+    Ready,
+    Saving,
+    SaveFailed,
+    Closing,
+}
+
+/// The question's frame: fixed in size, its close press and Escape answered as Cancel.
+pub(super) fn attributes() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
+    attributes.title = Some(Strings::english().with_app(Text::QuitQuestion));
+    attributes.resizable = Some(false);
+    attributes.minimizable = Some(false);
+    attributes.close_on_press = Some(false);
+    attributes.close_on_escape = Some(false);
+    attributes
+}
+
+pub(super) struct QuitQuestion {
+    root: Owner,
+    natives: Sender<NativeEvent>,
+    window: RefCell<Option<WindowRef>>,
+    status: Signal<Option<(Ticket, Status)>>,
+    suppress: Signal<bool>,
+}
+
+impl QuitQuestion {
+    pub(super) fn new(root: Owner, natives: Sender<NativeEvent>) -> Rc<Self> {
+        Rc::new(Self {
+            root,
+            natives,
+            window: RefCell::default(),
+            status: signal(None),
+            suppress: signal(false),
+        })
+    }
+
+    pub(super) fn ask(self: &Rc<Self>, ask: Ask) {
+        match ask {
+            Ask::Menu(..) => unreachable!("the root sends menus to the tray proxy"),
+            Ask::Question(ticket) => self.open(ticket),
+            Ask::Saving(ticket) => self.set(ticket, Status::Saving),
+            Ask::SaveFailed(ticket) => {
+                if self.current(ticket).is_some() {
+                    self.suppress.set(false);
+                    self.set(ticket, Status::SaveFailed);
+                }
+            }
+            Ask::Dismiss(ticket) => self.dismiss(ticket),
+        }
+    }
+
+    fn open(self: &Rc<Self>, ticket: Ticket) {
+        if self.status.get_untracked().is_some() {
+            return;
+        }
+        self.suppress.set(false);
+        self.status.set(Some((ticket, Status::Opening)));
+        let dialog = window()
+            .id(format!("working-quit-{}", ticket.serial()))
+            .kind(WindowKind::Dialog)
+            .attributes(attributes())
+            .default_size(size(px(380.0), px(272.0)))
+            .default_position(WindowPosition::Center);
+        let dialog = if let Some(primary) = displays().into_iter().find(|display| display.primary) {
+            dialog.display(primary.id)
+        } else {
+            dialog
+        };
+        let this = Rc::clone(self);
+        let close = Rc::clone(self);
+        let Some(window) = open_window(
+            dialog
+                .on_close_press(move |_| close.answer(ticket, Decision::Cancel))
+                .content(move || this.content(ticket)),
+        ) else {
+            self.closed(ticket);
+            return;
+        };
+        self.window.replace(Some(window));
+        let this = Rc::clone(self);
+        self.root.run(|| {
+            spawn(async move {
+                timer(APP_SHOWN_BY).await;
+                if this.current(ticket) == Some(Status::Opening) {
+                    this.dismiss(ticket);
+                }
+            })
+        });
+    }
+
+    fn current(&self, ticket: Ticket) -> Option<Status> {
+        self.status
+            .get_untracked()
+            .filter(|(id, _)| *id == ticket)
+            .map(|(_, status)| status)
+    }
+
+    fn set(&self, ticket: Ticket, status: Status) {
+        if self.current(ticket).is_some() {
+            self.status.set(Some((ticket, status)));
+        }
+    }
+
+    fn answer(&self, ticket: Ticket, decision: Decision) {
+        match (self.current(ticket), decision) {
+            (Some(Status::Ready | Status::SaveFailed), _)
+            | (Some(Status::Opening | Status::Saving), Decision::Cancel) => {
+                self.tell(Reply::Answer(ticket, decision));
+            }
+            _ => {}
+        }
+    }
+
+    fn dismiss(self: &Rc<Self>, ticket: Ticket) {
+        if self
+            .current(ticket)
+            .is_none_or(|status| status == Status::Closing)
+        {
+            return;
+        }
+        self.set(ticket, Status::Closing);
+        let Some(window) = self.window.take() else {
+            self.unproved(ticket);
+            return;
+        };
+        window.hide();
+        let this = Rc::clone(self);
+        super::ask(
+            move || binding::quit_hidden(ticket.serial()).then_some(()),
+            Some(Instant::now() + super::ANSWER),
+            self.root,
+            move |receipt| {
+                window.close();
+                if receipt == Some(Some(())) {
+                    this.closed(ticket);
+                } else {
+                    let root = this.root;
+                    super::ask(
+                        move || binding::quit_hidden(ticket.serial()).then_some(()),
+                        Some(Instant::now() + super::ANSWER),
+                        root,
+                        move |receipt| {
+                            if receipt == Some(Some(())) {
+                                this.closed(ticket);
+                            } else {
+                                this.unproved(ticket);
+                            }
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    fn closed(&self, ticket: Ticket) {
+        self.status.set(None);
+        self.tell(Reply::QuestionClosed(ticket));
+    }
+
+    fn unproved(&self, ticket: Ticket) {
+        drop(self.natives.try_send(NativeEvent::Noted(
+            "the quit question did not prove it withdrew",
+        )));
+        self.status.set(None);
+        self.tell(Reply::QuestionUnproved(ticket));
+    }
+
+    fn tell(&self, reply: Reply) {
+        drop(self.natives.try_send(NativeEvent::Tray(reply)));
+    }
+
+    /// Readies the shown question and gives Cancel the keyboard once Windows focuses the window.
+    fn take_keyboard(self: &Rc<Self>, ticket: Ticket, window: WindowRef, cancel: ElementRef) {
+        let this = Rc::clone(self);
+        // Windows may refuse the question the foreground; a shown question still answers.
+        let (asked, keyboard) = (Cell::new(false), Cell::new(false));
+        effect(move || {
+            let Some(state) = window.state().filter(|state| state.visible) else {
+                return;
+            };
+            if this.current(ticket) == Some(Status::Opening) {
+                this.set(ticket, Status::Ready);
+            }
+            if !state.focused && !asked.get() {
+                asked.set(binding::activate_quit(ticket.serial()));
+            }
+            if state.focused && !keyboard.replace(true) {
+                cancel.focus();
+            }
+        });
+    }
+
+    fn content(self: &Rc<Self>, ticket: Ticket) -> impl IntoElement + use<> {
+        let strings = Strings::english();
+        let window = current_window();
+        let adopted = window.clone();
+        let cancel = element_ref();
+        self.take_keyboard(ticket, window, cancel);
+        let escape = Rc::clone(self);
+        on_key("escape", move |_| escape.answer(ticket, Decision::Cancel));
+        let (cancelled, quitting) = (Rc::clone(self), Rc::clone(self));
+        let (state, suppress) = (self.status, self.suppress);
+        let can_quit = move || matches!(state.get(), Some((id, Status::Ready | Status::SaveFailed)) if id == ticket);
+        view()
+            .size_full()
+            .p(px(20.0))
+            .flex_col()
+            .gap(px(14.0))
+            .bg(|| theme().background)
+            .child(
+                native(binding::QUIT_MARKER)
+                    .prop(binding::ADOPTED, move || {
+                        if adopted.state().is_some() {
+                            JsonValue::from(ticket.serial())
+                        } else {
+                            JsonValue::Null
+                        }
+                    })
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+            )
+            .child(heading(
+                strings.with_app(Text::QuitQuestion),
+                Size::TextTitle,
+                Size::LeadingTitle,
+            ))
+            .child(body(strings.get(Text::QuitWorking)))
+            .child(
+                checkbox()
+                    .checked(move || suppress.get())
+                    .disabled(move || state.get() != Some((ticket, Status::Ready)))
+                    .on_change(move |value: &bool| suppress.set(*value))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .focus_visible(focus_ring)
+                    .indicator_style(|s| {
+                        s.size(px(18.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .border_2()
+                            .border_color(|| theme().input)
+                            .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+                    })
+                    .indicator(
+                        text(move || if suppress.get() { "✓" } else { "" })
+                            .text_color(|| theme().primary_foreground),
+                    )
+                    .child(body(strings.get(Text::QuitSuppress))),
+            )
+            .child(when(
+                move || state.get() == Some((ticket, Status::SaveFailed)),
+                || muted(Strings::english().get(Text::QuitSaveFailed)),
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        action_button(strings.get(Text::QuitCancel), Kind::Plain, || false)
+                            .element_ref(&cancel)
+                            .on_press(move || cancelled.answer(ticket, Decision::Cancel)),
+                    )
+                    .child(
+                        action_button(strings.get(Text::Quit), Kind::Destructive, move || {
+                            !can_quit()
+                        })
+                        .on_press(move || {
+                            quitting.answer(
+                                ticket,
+                                Decision::Quit {
+                                    suppress: suppress.get_untracked(),
+                                },
+                            );
+                        }),
+                    ),
+            )
+    }
+}
