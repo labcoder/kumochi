@@ -181,8 +181,7 @@ pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
 
-/// The shared windows' asks of the system, on the UI thread. Where an answer is `None`, the
-/// dock is in a turn of its own: ask again.
+/// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
     /// Whether the pop-out's window is confirmed hidden; `false` leaves the hide unconfirmed.
     fn popout_hidden() -> bool;
@@ -191,14 +190,15 @@ pub(crate) trait Panels {
     /// confirmed shown and in front.
     fn popout_restore(current: impl Fn() -> bool) -> bool;
 
-    /// The panel geometry the placed dock confirms for `opening`, if it still does.
+    /// The panel geometry the placed dock confirms for `opening`; `None` once it doesn't.
     fn dock_geometry(opening: u64) -> Option<DockGeometry>;
 
     /// Whether the dock is inside a turn of its own, which the panel's asks wait out.
     fn dock_busy() -> bool;
 
     /// Serves `opening` from now, and gives the panel's frame against the dock placed at
-    /// `position`; `Some(None)` when there is no dock to measure.
+    /// `position`; `Some(None)` when there is no dock to measure. `None` to ask again: inside a
+    /// dock turn, or while the previous opening still holds or is taking the foreground.
     #[expect(
         clippy::option_option,
         reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
@@ -206,14 +206,16 @@ pub(crate) trait Panels {
     fn frame(opening: u64, position: Position) -> Option<Option<Placement>>;
 
     /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
-    /// is shown and moved to it.
+    /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`
+    /// to ask again: inside a dock turn, or until the panel is identified, shown, passive and fits.
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped>;
 
     /// Whether the laid-out `node` sits inside the identified panel.
     fn lays_out_in_panel(node: NodeId) -> bool;
 
     /// Gives the visible panel the keyboard, once per opening: `Activated` once it is read back
-    /// in front, `Refused` when it can't be, `Shown` for an opening already tried.
+    /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
+    /// again inside a dock turn.
     fn show(opening: u64) -> Option<TypingEvent>;
 
     /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
@@ -222,7 +224,9 @@ pub(crate) trait Panels {
     /// Where the foreground went while `opening` is lost; `None` once it isn't served.
     fn depart(opening: u64) -> Option<Location>;
 
-    /// Stops serving the hide's opening, first handing the keyboard back for a `restore`.
+    /// Stops serving the hide's opening, first handing the keyboard back for a `restore`: `true`
+    /// once done, `false` for an opening not served. `None` to ask again: inside a dock turn, or
+    /// while the foreground is changing.
     fn hide(ask: &TypingAsk) -> Option<bool>;
 
     /// Whether the identified panel is shown; `None` when no panel is identified.

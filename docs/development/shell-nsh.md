@@ -820,8 +820,9 @@ Settings updates reach every mounted view without moving the foreground.
 
 The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code. It reaches the
 system only through `platform::Panels`, on the UI thread: the dock's confirmed geometry and
-whether the dock is mid-turn, the opening's frame, its input shape, the one foreground claim, the
-field check, where the foreground went, the hide and whether the panel is shown. The Windows half
+whether the dock is mid-turn, the opening's frame, its input shape, whether its field lays out
+inside it, the one foreground claim, the field check, where the foreground went, the hide and
+whether the panel is shown. The Windows half
 (`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
 and the tray menu's continuity. Where no backend runs, the frame answers that no dock is
 placed, so every opening ends `TypingEvent::Refused`.

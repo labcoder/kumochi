@@ -1156,19 +1156,15 @@ fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal
     }
 }
 
-/// Without a backend no dock is placed, so the system's frame refuses the opening, exactly once.
-#[cfg(not(windows))]
+/// An opening with no frame to open at is refused exactly once.
 #[test]
-fn an_opening_without_a_backend_is_refused_once() {
-    use crate::platform::Panels;
-    type System = crate::platform::Os;
-
+fn an_opening_without_a_frame_is_refused_once() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let (send, reports) = async_channel::unbounded();
     let panel = Panel::new(send, Owner::detached());
     let (arrival, _stopped) = panel.begin(1, Instant::now());
-    panel.open(1, System::frame(1, Position::BottomCenter).flatten());
+    panel.open(1, None);
     assert!(matches!(
         reports.try_recv(),
         Ok(NativeEvent::Typing(TypingEvent::Refused(1)))
