@@ -21,6 +21,8 @@ use crate::drawing::tests::{Jobs, queued, staged};
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
+const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
+const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
 /// Counts its wakes.
 #[derive(Default)]
@@ -828,7 +830,7 @@ fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
 }
 
 /// The plain Esc asks the next settle owes.
-fn escape_asks(shell: &mut Shell) -> Vec<bool> {
+fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
     shell.escape_settle();
     shell
         .owed
@@ -840,8 +842,8 @@ fn escape_asks(shell: &mut Shell) -> Vec<bool> {
         .collect()
 }
 
-fn key_escape(shell: &mut Shell, front: bool) -> Vec<String> {
-    let effect = KeyEffect::Escape { front };
+fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
+    let effect = KeyEffect::Escape(owner);
     let next = shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
     assert!(next.is_none(), "a key asks no request of the binding");
     owed(shell)
@@ -850,23 +852,32 @@ fn key_escape(shell: &mut Shell, front: bool) -> Vec<String> {
 #[test]
 fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismisses() {
     let jobs = Jobs::default();
-    let (mut shell, heard, stage) = presented(&jobs);
-    assert_eq!(escape_asks(&mut shell), [true], "a shown drawing holds Esc");
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(
+        escape_asks(&mut shell),
+        [EscapeAsk::Hold],
+        "a shown drawing holds Esc"
+    );
     assert_eq!(escape_asks(&mut shell), [], "asked once");
-    assert_eq!(key_escape(&mut shell, false), Vec::<String>::new());
-    assert_eq!(controls(&heard), [stopped(A, 1)], "the first press stops it");
-    assert_eq!(key_escape(&mut shell, false), Vec::<String>::new());
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(
+        controls(&heard),
+        [stopped(A, 1)],
+        "the first press stops it"
+    );
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
     assert_eq!(
         controls(&heard),
         [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
         "the second clears it"
     );
-    while let Some(event) = stage.answer(Outcome::Presented, None) {
-        shell.stage(event);
-        shell.drawn();
-    }
-    assert_eq!(escape_asks(&mut shell), [false], "nothing shown, Esc goes back");
-    assert_eq!(key_escape(&mut shell, false), Vec::<String>::new());
+    shell.drawn();
+    assert_eq!(
+        escape_asks(&mut shell),
+        [EscapeAsk::Release],
+        "nothing shown, Esc goes back"
+    );
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
@@ -877,20 +888,21 @@ fn plain_escape_from_the_typing_panel_in_front_is_the_panel_s_own() {
     open(&mut shell);
     active(&mut shell, 1);
     drop(controls(&heard));
-    assert_eq!(key_escape(&mut shell, true), Vec::<String>::new());
+    assert_eq!(key_escape(&mut shell, PANEL), Vec::<String>::new());
     assert_eq!(controls(&heard), [stopped(A, 1)]);
-    assert_eq!(key_escape(&mut shell, true), Vec::<String>::new());
+    assert_eq!(key_escape(&mut shell, PANEL), Vec::<String>::new());
     assert_eq!(
         controls(&heard),
         [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
     );
+    shell.drawn();
     assert_eq!(
-        key_escape(&mut shell, false),
+        key_escape(&mut shell, OUTSIDE),
         Vec::<String>::new(),
         "from outside the panel, nothing left to stop or clear: ignored"
     );
     assert_eq!(
-        key_escape(&mut shell, true),
+        key_escape(&mut shell, PANEL),
         ["Hide { opening: 1, restore: true }"],
         "the panel in front dismisses last"
     );

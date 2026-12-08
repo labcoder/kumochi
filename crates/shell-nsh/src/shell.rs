@@ -17,6 +17,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
+use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -285,8 +286,18 @@ pub(crate) enum KeyEffect {
     CheckedHold(ShortcutLease, GestureId),
     /// A hold ended, released or cancelled.
     Ended(GestureId),
-    /// Plain Esc, held for a drawing, was pressed; `front` when the typing panel was in front.
-    Escape { front: bool },
+    /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
+    Escape(SpeechEscapeOwner),
+}
+
+/// What the pump asks of the dock's plain Esc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EscapeAsk {
+    /// A drawing is shown: hold it.
+    Hold,
+    /// Give it back.
+    #[default]
+    Release,
 }
 
 /// The dock's keys as the pump follows them.
@@ -298,8 +309,8 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
-    /// Plain Esc was last asked for, while a drawing is shown.
-    escape: bool,
+    /// What plain Esc was last asked.
+    escape: EscapeAsk,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -473,7 +484,7 @@ pub(crate) enum Next {
     Microphone(voice_settings::Work),
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
-    Escape(bool),
+    Escape(EscapeAsk),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -1221,7 +1232,7 @@ impl Shell {
                 self.request_capture(CaptureFor::Gesture(gesture), refused, now)
                     .ok();
             }
-            KeyEffect::Escape { front } => self.key_escape(front, now),
+            KeyEffect::Escape(owner) => self.key_escape(owner, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {

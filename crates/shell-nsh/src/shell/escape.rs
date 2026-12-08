@@ -4,10 +4,10 @@
 
 use std::time::Instant;
 
-use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel};
+use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
-use super::{Next, Owed, Scenes, Shell, TypingEvent};
+use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
@@ -30,8 +30,8 @@ impl Shell {
 
     /// The held plain Esc's press: the typing panel's own Esc when it was in front, else the
     /// pop-out's, which never dismisses.
-    pub(super) fn key_escape(&mut self, front: bool, now: Instant) {
-        match self.panel().filter(|_| front) {
+    pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
+        match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
             Some(panel) => self.typed(TypingEvent::Escape(panel.opening.id()), now),
             None => {
                 self.escape(Panel::Closed);
@@ -45,12 +45,17 @@ impl Shell {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return;
         };
-        let wanted = !self.keys.failed
+        let shown = !self.keys.failed
             && (drawings.presenter().drawn()
                 || (self.chat.runs().drawing() && self.panel().is_some()));
-        if wanted != self.keys.escape {
-            self.keys.escape = wanted;
-            self.owed.push(Owed::Next(Next::Escape(wanted)));
+        let ask = if shown {
+            EscapeAsk::Hold
+        } else {
+            EscapeAsk::Release
+        };
+        if ask != self.keys.escape {
+            self.keys.escape = ask;
+            self.owed.push(Owed::Next(Next::Escape(ask)));
         }
     }
 

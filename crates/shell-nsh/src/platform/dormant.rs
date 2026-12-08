@@ -21,7 +21,8 @@ use super::panel::{Location, Placement, Shaped};
 use super::shell::tray::{self, Ticket};
 use super::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 use super::shell::{
-    Announcement, DockGeometry, NativeEvent, Presentation, TypingAsk, TypingEvent, WatchAsk,
+    Announcement, DockGeometry, EscapeAsk, NativeEvent, Presentation, TypingAsk, TypingEvent,
+    WatchAsk,
 };
 use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 
@@ -149,7 +150,7 @@ impl<T: Dormant> Keys for T {
     fn route(_to: Route) {}
 
     /// Nothing listens, so no Esc is held.
-    fn escape(_want: bool) {}
+    fn escape(_ask: EscapeAsk) {}
 
     /// Dropped, as Windows drops a press before its key listener is wired: none is wired here.
     fn press(

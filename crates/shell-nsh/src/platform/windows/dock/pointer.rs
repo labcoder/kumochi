@@ -716,7 +716,8 @@ mod tests {
         )
         .expect("fits");
         pointer.set(Some(g));
-        let _taken = native::escape(HWND::default(), &pointer.escape).expect("test takes Esc first");
+        let _taken =
+            native::escape(HWND::default(), &pointer.escape).expect("test takes Esc first");
         for (press, y, click) in [
             (
                 Press {
@@ -778,7 +779,7 @@ mod tests {
         .expect("fits");
         pointer.set(Some(g));
         pointer.escape.arm(HWND::default());
-        pointer.escape.draw(true);
+        pointer.escape.draw(crate::platform::shell::EscapeAsk::Hold);
         let id = plain_id(&pointer.keys).expect("the drawing holds Esc");
         let bar = Press {
             hit: Hit::Bar,
@@ -795,7 +796,11 @@ mod tests {
             "the drag takes the press first"
         );
         assert_eq!(pointer.rules.held_stamp(), None, "and is cancelled");
-        assert_eq!(plain_id(&pointer.keys), Some(id), "the drawing keeps its Esc");
+        assert_eq!(
+            plain_id(&pointer.keys),
+            Some(id),
+            "the drawing keeps its Esc"
+        );
     }
 
     #[test]

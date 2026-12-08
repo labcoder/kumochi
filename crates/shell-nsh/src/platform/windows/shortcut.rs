@@ -84,8 +84,8 @@ impl crate::platform::Keys for super::Windows {
         request(to);
     }
 
-    fn escape(want: bool) {
-        super::keys::escape(want);
+    fn escape(ask: crate::platform::shell::EscapeAsk) {
+        super::keys::escape(ask);
     }
 
     fn press(
