@@ -1,7 +1,14 @@
-//! Protected model storage and Claude Code's private paths.
+//! The brain's protected operations, one set on every target: kumochi-storage's on Windows; on
+//! macOS its chain checks, with the rest unsupported until activation; unsupported elsewhere.
 
 #[cfg(windows)]
-pub(crate) use kumochi_storage::Untrusted;
+pub(crate) use kumochi_storage::{
+    Untrusted, check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
+    hold_chain as hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain,
+    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
+    owner_only_dir, private_dir, publish_model, remove_model_tree, remove_tree, resume_model_write,
+    unmark, validate_model_path,
+};
 
 /// Why a path can't be trusted. It carries no path.
 #[cfg(not(windows))]
@@ -84,7 +91,22 @@ mod unsupported {
     use std::fs::File;
     use std::path::Path;
 
+    #[cfg(target_os = "macos")]
+    use kumochi_storage::Marker;
+
     use super::Untrusted;
+
+    /// No marker is ever found where nothing can read one.
+    #[cfg(not(target_os = "macos"))]
+    #[derive(Debug)]
+    pub(crate) enum Marker {}
+
+    #[cfg(not(target_os = "macos"))]
+    impl Marker {
+        pub(crate) fn len(&self) -> Result<u64, Untrusted> {
+            match *self {}
+        }
+    }
 
     pub(crate) fn validate_model_path(_: &Path) -> Result<(), Untrusted> {
         Err(Untrusted::Unsupported)
@@ -128,14 +150,14 @@ mod unsupported {
 
     /// No marker reads as none, so a profile that never owed anything opens; one that exists
     /// can't be trusted here, so it never reads as nothing owed.
-    pub(crate) fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
+    pub(crate) fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
         match std::fs::symlink_metadata(path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             _ => Err(Untrusted::Unsupported),
         }
     }
 
-    pub(crate) fn unmark(_: File) -> Result<(), Untrusted> {
+    pub(crate) fn unmark(_: Marker) -> Result<(), Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -241,7 +263,6 @@ mod unsupported {
                 publish_model(file(), &parent, &absent),
                 discard_model(file(), &parent, &kept),
                 keep_model_final(&file(), &kept),
-                unmark(file()),
                 remove_model_tree(root.path()),
                 remove_tree(root.path()),
             ] {
