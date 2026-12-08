@@ -403,11 +403,15 @@ fn refusals_before_any_request_ask_nothing_of_the_framework() {
     mixed.screens.push(second);
     let mixed = Arc::new(mixed);
     let plain = Arc::new(Fake::new());
+    let spent = Arc::new(Fake::new());
+    spent.spend();
     let cases = [
         (&oversized, 9, 3, Refusal::Invalid),
         (&mixed, 9, 3, Refusal::Layout),
         (&plain, 0, 3, Refusal::Excluded),
         (&plain, 9, 0, Refusal::Expired),
+        // A wake clock paused through sleep still reads the grant as live; only the stamp is spent.
+        (&spent, 9, 3, Refusal::Expired),
     ];
     for (fake, shell, excluded, refusal) in cases {
         assert_eq!(
