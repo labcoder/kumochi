@@ -399,7 +399,7 @@ fn check_not_reparse(opened: &File) -> Result<(), Untrusted> {
 }
 
 /// The attributes of what `opened` is open on.
-pub fn attributes(opened: &File) -> Result<u32, Untrusted> {
+pub(super) fn attributes(opened: &File) -> Result<u32, Untrusted> {
     let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
     let size = u32::try_from(size_of::<FILE_ATTRIBUTE_TAG_INFO>()).map_err(|_| Untrusted::Io)?;
     // SAFETY: `info` is writable for `size` bytes and the handle is open for the call.
