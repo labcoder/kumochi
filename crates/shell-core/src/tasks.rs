@@ -76,7 +76,6 @@ pub struct Overview<'a> {
     /// The brain's counts: the tab's number and "Show sleeping"; none before they arrive.
     pub counts: Option<TaskCounts>,
     pub list: List,
-    pub searching: bool,
     /// The sleeping tasks this page holds and Sleeping hides.
     pub hidden: u32,
 }
@@ -143,7 +142,6 @@ pub fn overview<'a>(
         groups,
         counts: attention.counts(),
         list,
-        searching,
         hidden,
     }
 }

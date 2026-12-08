@@ -13,6 +13,7 @@ credential-store-macos = your keychain
 credential-store-other = your key store
 action-retry = Retry
 action-stop = Stop
+action-clear = Clear
 action-quit = Quit
 action-open-app = Open { $app }
 action-quit-app = Quit { $app }
@@ -70,6 +71,7 @@ peek-check-shortcut = Check your shortcut settings.
 peek-check-connections = Check your connections.
 peek-keyboard-open = Double-tap the shortcut, or choose Open { $app } in the notification area menu.
 peek-keyboard-retry = Choose Retry in the notification area menu.
+peek-keyboard-escape = Stops what’s moving, or clears the drawing.
 peek-store-full = No room in { $store }.
 peek-reply-failed = The reply failed.
 peek-chatgpt-signed-out = ChatGPT is signed out.
@@ -296,6 +298,11 @@ tasks-hide-sleeping = Hide
 tasks-hide-sleeping-all = Hide sleeping
 # The Tasks search field's placeholder; its accessible name is threads-search.
 tasks-search = Search
+# A Needs you card's reply field, named for its task.
+tasks-reply = Reply to { $task }
+# A task card's accessible name: its title, its state, then the line it shows.
+tasks-card = { $task }, { $state }
+tasks-card-line = { $task }, { $state }, { $line }
 # A card's time: how long ago its task last moved.
 tasks-ago-now = Now
 tasks-ago-minutes = { $count } min

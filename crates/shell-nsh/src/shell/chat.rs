@@ -76,6 +76,11 @@ pub(crate) enum TasksInput {
     Search(String),
     /// Show sleeping or Hide.
     Sleeping(Sleeping),
+    /// A Needs you card's reply.
+    Answer {
+        thread: ThreadId,
+        words: String,
+    },
 }
 
 impl fmt::Debug for TasksInput {
@@ -85,6 +90,11 @@ impl fmt::Debug for TasksInput {
             Self::Leave => f.write_str("Leave"),
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
+            Self::Answer { thread, words } => f
+                .debug_struct("Answer")
+                .field("thread", thread)
+                .field("len", &words.len())
+                .finish(),
         }
     }
 }
@@ -358,6 +368,8 @@ impl Chat {
             TasksInput::Leave => m.leave_tasks(),
             TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
+            // The Shell answers it, since it sends on the pair.
+            TasksInput::Answer { .. } => return None,
         }
         m.overview.dirty = true;
         due
@@ -497,9 +509,12 @@ impl Shell {
     }
 
     pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
-        if (input == TasksInput::Leave || self.admits_chat(visit.host()))
-            && let Some(at) = self.chat.tasks_input(visit, input, now)
-        {
+        if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
+            return;
+        }
+        if let TasksInput::Answer { thread, words } = input {
+            self.answer_in_place(&visit, thread, words);
+        } else if let Some(at) = self.chat.tasks_input(visit, input, now) {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
     }

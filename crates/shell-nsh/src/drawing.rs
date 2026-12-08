@@ -17,7 +17,7 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, Look, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -238,15 +238,36 @@ pub(crate) struct Drawings {
     /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
     /// stopped.
     warmed: bool,
+    /// What picks the palette of drawings begun next.
+    look: PaletteLook,
+    /// The palette of the look as shown, which a Gate preset's look takes.
+    shown: Arc<Theme>,
+    /// Whether the system's apps are dark now, which Match system takes.
+    system_dark: fn() -> bool,
+}
+
+/// What picks the palette of drawings begun next.
+#[derive(Clone, Copy)]
+enum PaletteLook {
+    /// The saved look, as soon as settings bring it.
+    Saved(Look),
+    /// The look as shown, which a Gate preset holds for the launch.
+    Shown,
 }
 
 impl Drawings {
-    /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too.
+    /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too;
+    /// `system_dark` reads the system's scheme, which Match system takes.
     /// The painter's stage makes its device now, off this thread, and holds it for the session,
     /// so no first ink waits for it.
-    pub(crate) fn new(presenter: Presenter, mut painter: Painter, spawn: Spawn) -> Self {
+    pub(crate) fn new(
+        presenter: Presenter,
+        mut painter: Painter,
+        spawn: Spawn,
+        system_dark: fn() -> bool,
+    ) -> Self {
         painter.warm();
-        Self {
+        let mut drawings = Self {
             presenter,
             frames: FrameLoop::default(),
             watchdog: None,
@@ -271,7 +292,12 @@ impl Drawings {
             covers: Covers::default(),
             bound: Vec::new(),
             warmed: false,
-        }
+            look: PaletteLook::Saved(Look::MatchSystem),
+            shown: Arc::new(Theme::default()),
+            system_dark,
+        };
+        drawings.retheme();
+        drawings
     }
 
     /// Whether a first frame would wait for no warm: the stage has done it, made the device or left
@@ -287,6 +313,7 @@ impl Drawings {
     /// The OS refused a preparation thread, so drawings are refused.
     pub(crate) fn started(
         report: Roles,
+        system_dark: fn() -> bool,
         natives: &Sender<NativeEvent>,
     ) -> Option<io::Result<(Self, Events)>> {
         if !draws::<GATE_IDENTITY>(report) {
@@ -294,18 +321,20 @@ impl Drawings {
         }
         let natives = natives.clone();
         // A closed route means the pump has ended, and nothing is left to settle the completion.
-        Some(Self::start(move |done| {
+        Some(Self::start(system_dark, move |done| {
             drop(natives.try_send(NativeEvent::Prepared(Box::new(done))));
         }))
     }
 
     /// A presenter on the overlay surface staged by the renderer's `Stager`, a painter that shapes
     /// labels in the measure's family and posts to the returned route, and the preparation
-    /// threads, whose completions go to `done`.
+    /// threads, whose completions go to `done`. Match system reads the system's scheme with
+    /// `system_dark`.
     ///
     /// # Errors
     /// The OS refused a preparation thread.
     pub(crate) fn start(
+        system_dark: fn() -> bool,
         done: impl Fn(Completion) + Clone + Send + 'static,
     ) -> io::Result<(Self, Events)> {
         let spawn = prepare::workers(done)?;
@@ -316,7 +345,41 @@ impl Drawings {
         let presenter =
             Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
         let painter = Painter::new(Box::new(sink), prepare::FAMILY);
-        Ok((Self::new(presenter, painter, spawn), events))
+        Ok((Self::new(presenter, painter, spawn, system_dark), events))
+    }
+
+    /// The palette of the look as shown changed; under Match system, the system's scheme may have.
+    pub(crate) fn palette(&mut self, shown: Arc<Theme>) {
+        self.shown = shown;
+        self.retheme();
+    }
+
+    /// Settings saved `look`: Day and Dusk pick their palette now, before the window shows them.
+    pub(crate) fn saved_look(&mut self, look: Look) {
+        if let PaletteLook::Saved(saved) = &mut self.look {
+            *saved = look;
+            self.retheme();
+        }
+    }
+
+    /// A Gate preset holds the look as shown for the launch, whatever is saved.
+    pub(crate) fn hold_shown_look(&mut self) {
+        self.look = PaletteLook::Shown;
+        self.retheme();
+    }
+
+    /// Drawings begun from now on take the palette; a shown one keeps its own.
+    fn retheme(&mut self) {
+        let theme = match self.look {
+            PaletteLook::Saved(Look::Dusk) => Arc::new(Theme::default()),
+            // Read here, not taken from the window, which reports only after it applies the look.
+            PaletteLook::Saved(Look::MatchSystem) if (self.system_dark)() => {
+                Arc::new(Theme::default())
+            }
+            PaletteLook::Saved(Look::Day | Look::MatchSystem) => Arc::new(Theme::light()),
+            PaletteLook::Shown => Arc::clone(&self.shown),
+        };
+        self.presenter.set_theme(theme);
     }
 
     /// What is drawn and moving, for Esc's decision.

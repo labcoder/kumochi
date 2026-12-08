@@ -1,3 +1,11 @@
+//! Model storage on a held chain: a model folder, its partial writes, their publication and the
+//! tree's deletion, built from the chain check in [`super::protected`], which documents the
+//! threat model.
+#![expect(
+    clippy::missing_errors_doc,
+    reason = "every error is an Untrusted, which names the check that refused"
+)]
+
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -14,12 +22,14 @@ use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
 };
 
-use super::{
-    Kind, Trusted, Untrusted, check, check_marker, hold_chain, hold_file, open, owner_only_dir,
-    unlink_on_close,
+use super::files::{check_marker, hold_file, names, unlink_on_close};
+use super::protected::{
+    Kind, Trusted, attributes, check, hold_chain, open, owner_only_dir, same_final_path,
 };
+use crate::platform::Untrusted;
 
-pub(crate) fn validate_model_path(path: &Path) -> Result<(), Untrusted> {
+/// Refuses a model path that isn't absolute and normalized on a local drive.
+pub fn validate_model_path(path: &Path) -> Result<(), Untrusted> {
     validate_path(path, |root| {
         // SAFETY: `root` is a live NUL-terminated drive-root string.
         unsafe { GetDriveTypeW(root.as_ptr()) }
@@ -54,7 +64,8 @@ fn validate_path(path: &Path, drive_kind: impl FnOnce(&[u16; 4]) -> u32) -> Resu
     Ok(())
 }
 
-pub(crate) fn create_model_dir(path: &Path) -> Result<Vec<File>, Untrusted> {
+/// Holds `path`'s chain, creating each missing folder owner-only.
+pub fn create_model_dir(path: &Path) -> Result<Vec<File>, Untrusted> {
     validate_model_path(path)?;
     let mut missing = Vec::new();
     let mut parent = path;
@@ -74,7 +85,8 @@ pub(crate) fn create_model_dir(path: &Path) -> Result<Vec<File>, Untrusted> {
     Ok(held)
 }
 
-pub(crate) fn model_file(path: &Path) -> Result<File, Untrusted> {
+/// A held model file for loading.
+pub fn model_file(path: &Path) -> Result<File, Untrusted> {
     let file = hold_file(path)?;
     if !file.metadata().map_err(|_| Untrusted::Io)?.is_file() {
         return Err(Untrusted::Unsafe);
@@ -82,7 +94,8 @@ pub(crate) fn model_file(path: &Path) -> Result<File, Untrusted> {
     Ok(file)
 }
 
-pub(crate) fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
+/// The checked folder `path`, held while a model is created in it.
+pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
     let bound = File::options()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
         .share_mode(FILE_SHARE_READ)
@@ -93,14 +106,16 @@ pub(crate) fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
     Ok(bound)
 }
 
-pub(crate) fn open_model_write(path: &Path) -> Result<File, Untrusted> {
+/// Reopens a partial for writing, locked.
+pub fn open_model_write(path: &Path) -> Result<File, Untrusted> {
     let file = open(path, Kind::File, FILE_GENERIC_WRITE | DELETE)?;
     check_marker(&file, path)?;
     file.try_lock().map_err(|_| Untrusted::Io)?;
     Ok(file)
 }
 
-pub(crate) fn model_final(path: &Path) -> Result<File, Untrusted> {
+/// A published final, held so it can be deleted.
+pub fn model_final(path: &Path) -> Result<File, Untrusted> {
     let file = open(path, Kind::File, DELETE)?;
     check(&file, path, Kind::File, &Trusted::new()?)?;
     if !file.metadata().map_err(|_| Untrusted::Io)?.is_file() {
@@ -109,30 +124,25 @@ pub(crate) fn model_final(path: &Path) -> Result<File, Untrusted> {
     Ok(file)
 }
 
-pub(crate) fn check_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
+/// Checks a held final as a marker.
+pub fn check_model_final(file: &File, path: &Path) -> Result<(), Untrusted> {
     check_marker(file, path)
 }
 
 /// A valid final is kept as it is: its held handle denies renaming and deleting it already.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the macOS adapter's keep re-checks the name and can fail"
-)]
-pub(crate) fn keep_model_final(_: &File, _: &Path) -> Result<(), Untrusted> {
+/// Fallible like the macOS adapter's keep, which re-checks the name.
+pub fn keep_model_final(_: &File, _: &Path) -> Result<(), Untrusted> {
     Ok(())
 }
 
 /// An opened partial is already writable: Windows opens it so, and a stopped publish leaves
-/// nothing sealed.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the macOS adapter unseals a stopped publish's partial here and can fail"
-)]
-pub(crate) fn resume_model_write(file: File, _: &Path) -> Result<File, Untrusted> {
+/// nothing sealed. Fallible like the macOS adapter, which unseals a stopped publish's partial.
+pub fn resume_model_write(file: File, _: &Path) -> Result<File, Untrusted> {
     Ok(file)
 }
 
-pub(crate) fn create_model_write(path: &Path) -> Result<File, Untrusted> {
+/// Creates a new partial for writing, locked, and removes it again if its check refuses.
+pub fn create_model_write(path: &Path) -> Result<File, Untrusted> {
     let file = File::options()
         .write(true)
         .access_mode(
@@ -152,13 +162,14 @@ pub(crate) fn create_model_write(path: &Path) -> Result<File, Untrusted> {
 }
 
 /// Deletes through the held handle, which already guards the name, so the parent and name go unused.
-pub(crate) fn discard_model(file: File, _: &File, _: &Path) -> Result<(), Untrusted> {
+pub fn discard_model(file: File, _: &File, _: &Path) -> Result<(), Untrusted> {
     unlink_on_close(&file)?;
     drop(file);
     Ok(())
 }
 
-pub(crate) fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
+/// Deletes a model tree after checking every entry; a missing tree is already gone.
+pub fn remove_model_tree(path: &Path) -> Result<(), Untrusted> {
     let mut held = Vec::new();
     match collect_model_tree(path, &Trusted::new()?, &mut held) {
         Ok(()) => {}
@@ -178,7 +189,7 @@ fn collect_model_tree(
     held: &mut Vec<File>,
 ) -> Result<(), Untrusted> {
     let entry = open(path, Kind::Folder, DELETE | FILE_LIST_DIRECTORY)?;
-    let attributes = super::attributes(&entry)?;
+    let attributes = attributes(&entry)?;
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Untrusted::Reparse);
     }
@@ -189,7 +200,7 @@ fn collect_model_tree(
     };
     check(&entry, path, kind, trusted)?;
     if kind == Kind::Folder {
-        for name in super::names(&entry)? {
+        for name in names(&entry)? {
             match collect_model_tree(&path.join(name), trusted, held) {
                 Ok(()) | Err(Untrusted::Missing) => {}
                 Err(error) => return Err(error),
@@ -202,9 +213,10 @@ fn collect_model_tree(
     Ok(())
 }
 
-pub(crate) fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
+/// Renames the held partial to `target` under the held `parent`, never replacing an arrival.
+pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
     validate_model_path(target)?;
-    if !super::same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
+    if !same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
         return Err(Untrusted::Reparse);
     }
     let name = target.file_name().ok_or(Untrusted::Unsafe)?;
@@ -254,14 +266,27 @@ pub(crate) fn publish_model(file: File, parent: &File, target: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::Scratch;
+    use crate::known_folder;
+    use crate::scratch::Scratch;
     use std::io::Write as _;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+    use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
+
+    /// A case folder, which nothing creates until a test does, under a trusted root; other
+    /// accounts may change the temp folder.
+    fn trusted(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::under(
+            &known_folder(FOLDERID_LocalAppData).expect("local app data"),
+            name,
+        );
+        let case = scratch.join("case");
+        (scratch, case)
+    }
 
     #[test]
     fn a_model_tree_is_deleted_while_another_handle_reads_a_file() {
-        let scratch = Scratch::trusted("model-delete-held");
-        let part = scratch.dir().join("part");
+        let (_scratch, case) = trusted("model-delete-held");
+        let part = case.join("part");
         std::fs::create_dir_all(&part).unwrap();
         let model = part.join("model.bin");
         std::fs::write(&model, b"fixture").unwrap();
@@ -281,11 +306,11 @@ mod tests {
 
     #[test]
     fn a_created_partial_that_its_check_refuses_is_removed() {
-        let scratch = Scratch::trusted("model-create-refused");
-        let dir = scratch.dir().join("part");
+        let (_scratch, case) = trusted("model-create-refused");
+        let dir = case.join("part");
         std::fs::create_dir_all(&dir).unwrap();
         // Everyone may append to whatever is made here, so the new partial is untrusted.
-        crate::platform::set_dacl(&dir, |user| {
+        crate::set_dacl(&dir, |user| {
             format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x4;;;WD)")
         });
         let partial = dir.join("model.part");
@@ -315,13 +340,14 @@ mod tests {
             Err(Untrusted::Unsafe)
         );
     }
+
     #[test]
     fn model_paths_publish_the_held_partial_without_replacing_an_unexpected_arrival() {
-        let scratch = Scratch::trusted("model-publication");
-        let held = create_model_dir(scratch.dir()).unwrap();
+        let (_scratch, case) = trusted("model-publication");
+        let held = create_model_dir(&case).unwrap();
         let parent = held.last().unwrap();
-        let source = scratch.dir().join("fixture.part");
-        let target = scratch.dir().join("fixture.bin");
+        let source = case.join("fixture.part");
+        let target = case.join("fixture.bin");
         let mut file = create_model_write(&source).unwrap();
         file.write_all(b"verified").unwrap();
         file.sync_all().unwrap();
@@ -330,7 +356,7 @@ mod tests {
                 .map_err(|error| error.raw_os_error()),
             Err(Some(32))
         );
-        let other = scratch.dir().join("other");
+        let other = case.join("other");
         std::fs::create_dir(&other).unwrap();
         assert_eq!(
             publish_model(file, parent, &other.join("fixture.bin")),
@@ -361,5 +387,30 @@ mod tests {
             std::fs::symlink_metadata(source).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn the_default_local_app_data_chain_passes_the_existing_boundary() {
+        let (_scratch, root) = trusted("local-app-data-chain");
+        drop(owner_only_dir(&root).expect("an owner-only folder"));
+        let roaming_profile = root.join("Profile");
+        let local = roaming_profile.join("AppData").join("Local");
+        std::fs::create_dir_all(&local).expect("ordinary profile chain");
+        validate_model_path(&local).expect("ordinary local profile drive");
+
+        let moved = root.join("Moved");
+        let held = hold_chain(&local).expect("ordinary local application data");
+        assert!(
+            std::fs::rename(&roaming_profile, &moved).is_err(),
+            "a held ancestor cannot move"
+        );
+        assert!(
+            local.is_dir(),
+            "a refused move preserves the original chain"
+        );
+        assert!(!moved.exists());
+        drop(held);
+        std::fs::rename(&roaming_profile, &moved).expect("releasing the chain allows the move");
+        assert!(moved.join("AppData").join("Local").is_dir());
     }
 }

@@ -703,6 +703,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
             Owed::Next(Next::Tasks(_)) => "tasks".to_owned(),
+            Owed::Next(Next::Answered(..)) => "answered".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
@@ -2622,7 +2623,7 @@ fn a_chat_failure_changes_kumos_state_without_opening_a_surface() {
                 ..
             },
             then: None
-        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.retry.is_none()
+        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.action.is_none()
     ));
     shell.owed.clear();
     shell.apply(failed(1));

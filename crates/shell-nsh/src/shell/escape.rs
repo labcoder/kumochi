@@ -46,12 +46,9 @@ impl Shell {
     /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
     /// the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
-        let Scenes::Drawn(drawings) = &self.scenes else {
+        let Some(shown) = self.escape_wanted() else {
             return;
         };
-        let shown = !self.keys.failed
-            && (drawings.presenter().drawn()
-                || (self.chat.runs().drawing() && self.panel().is_some()));
         let ask = if shown {
             EscapeAsk::Hold
         } else {
@@ -61,6 +58,33 @@ impl Shell {
             self.keys.escape = ask;
             self.owed.push(Owed::Next(Next::Escape(ask)));
         }
+    }
+
+    /// Whether plain Esc is wanted for a drawing; none while drawings are refused.
+    fn escape_wanted(&self) -> Option<bool> {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return None;
+        };
+        Some(
+            !self.keys.failed
+                && (drawings.presenter().drawn()
+                    || (self.chat.runs().drawing() && self.panel().is_some())),
+        )
+    }
+
+    /// The peek's Esc control while Windows refuses the plain Esc a drawing wants: what a press
+    /// of it does, `Stop` or `Clear`, as [`Self::escape`] decides it for the key.
+    /// None while an open question or a playing voice sample would take the press first.
+    pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
+        if !self.keys.refused
+            || self.escape_wanted() != Some(true)
+            || self.asking()
+            || self.sample_view().active
+        {
+            return None;
+        }
+        Some(self.escape_decision(Panel::Closed, now))
+            .filter(|decision| matches!(decision, Escape::Stop | Escape::Clear))
     }
 
     pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {

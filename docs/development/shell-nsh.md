@@ -139,9 +139,9 @@ is open, and the band alone once a panel grew from the peek, so they never cover
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
-`PeekPointer` over shell-core's `hit_with_retry`, as on Windows: entering and
-leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
-`PeekClicked`, and one on a live Retry offer `Pick::Retry`. A mouse is never a touch, so the bar
+`PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
+shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one
+on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
 is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
@@ -150,7 +150,7 @@ included where it lies outside them.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
-pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+pointer goes, so the Mac needs no capture. Moving or leaving between panels during
 the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
 moves the dock's own window to the preview's envelope and confirms it with the saved `position`
 and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
@@ -161,8 +161,20 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. There's no Esc during the drag, since the panels never take the
-keyboard.
+panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
+through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+`platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
+so a press queued before Esc went back, or for an earlier hold, is dropped. A press
+ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
+drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
+second check in a row that finds the left one up for the same drag, with no release waiting in the
+event queue (peeked, not taken), ends it. A release still on its way, or waiting while the main
+thread is busy, arrives and drops as usual. When the system refuses Esc (another app holds it), the drag goes on without
+it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
+while another process holds Esc, and registering again after a release are measured in a
+command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
+light.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -278,12 +290,13 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)` | UI |
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
@@ -291,7 +304,11 @@ What a backend reports from the UI thread, which writes no log, is a `Log`: the 
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
 type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
 
-`dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
+Each backend answers `Scheme` itself: Windows reads the registry value its windows follow for
+Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which the app's own
+appearance leaves alone, and `Unsupported` says dark, the palette's default.
+
+`dormant.rs` answers every trait but `Host` and `Scheme` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
@@ -391,6 +408,14 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking. Gate capture presets can override display,
 but never write the choices to disk.
+Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
+a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
+applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
+Match system the owner reads the system's scheme through `Scheme` at start, when settings bring
+it and whenever the root reports a change of the look as shown, so a drawing begun before the
+window catches up still takes the system's palette. For a Gate preset's look the owner takes the
+palette of the look as shown, which the root sends at start and on each change. A drawing already
+shown keeps its palette, and the next one takes the new palette.
 The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
@@ -818,8 +843,9 @@ and the tray's status word without opening the peek. A new failure opens it brie
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
-or the card requests the Chat field, except on its Retry link. Rounded-corner gaps pass through
-even during the 260 ms leave grace: crossing the gap needn't close the card. A recognized hold
+or the card requests the Chat field, except on its button: a Retry link, or Esc's Stop or
+Clear. Rounded-corner gaps pass through even during the 260 ms leave grace: crossing the gap
+needn't close the card. A recognized hold
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
@@ -1190,8 +1216,9 @@ A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'
 message cursor moves between messages only. It has no title (the owner's
 call): while a call runs it names it ("Drawing"), and otherwise it counts what happened ("2 tool
-calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text, then calls with
-their outcome and drawing steps; arguments, results and error text never reach the shell. The
+calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text and calls with
+their outcome, in order; arguments, results and error text never reach the shell. Drawing
+steps are said once, in the line, so a row of steps alone is a plain line, not a button. The
 reader's open and closed rows are kept per key until the reading life ends. The chat takes
 `Work` frames from the pump like reply text; a note fragment republishes the open live row
 without reprojecting the list. A stored row reads its entries when it opens and again only when
@@ -1328,9 +1355,21 @@ sequenceDiagram
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
-  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
-  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
-  shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
+  is logged and tried again on the next change. The lease itself (its two holders, a drag that
+  arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
+  conformance tests that run on every system; each system supplies only the registration. As in
+  D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
+  sees it only once the drawing is gone.
+- **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
+  has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
+  which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
+  refusal, the peek's second line becomes a Stop or Clear button, worded by the same decision a
+  press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
+  Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
+  the key would, only while the control still shows that word; once nothing is left to stop or
+  clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
+  peek, and keys that failed to arm show no control; follow-ups mirror it in the tray menu and
+  cover lost keys.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
@@ -1383,7 +1422,49 @@ Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat mod
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
 tray also read.
 
-shortcut: a card isn't pressed yet. Answering a Needs you card in place is the next change, and
+#### Answering in place
+
+Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
+Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
+own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
+wait or ask: `Wait` becomes a `TurnBusy` refusal, and `Ask` becomes "One task works at a time."
+Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
+they move nothing.
+`Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
+the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
+forgets held texts.
+
+```mermaid
+sequenceDiagram
+    participant V as Card
+    participant P as Pump
+    participant R as Runs
+    participant B as Brain
+    V->>P: Answer { thread, words }
+    P->>R: select_thread(task), submit
+    R->>B: TextSubmit for the task
+    P->>V: Next::Answered (Sent: the field closes)
+    B->>P: RunState naming the run, or TurnRefused
+    P->>R: turn_owed() is false, so back_to_kumo()
+```
+
+Release rules, in `tasks_settle`:
+
+- Once `Runs::turn_owed` is false (the run was named, the turn refused, nothing was sent, or the
+  pair dropped), the target returns to Kumo, unless something else, such as a confirmed delete,
+  already moved it.
+- Until then a hold goes to the task, not Kumo; Kumo's box and a second reply are refused as busy
+  rather than sent to the task.
+- Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
+
+The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
+keeps them with its notice under the field, and a reply sent as it still reads closes the field.
+Closing and reopening the same card keeps a refused reply's words; opening another card clears them.
+A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
+by then (a shortcut in `tasks_settle`).
+
+shortcut: a reply while another task works says "One task works at a time." instead of asking to
+stop it, until cards get the one-task question (OSC-945). The reply field's "Open the task",
 opening a task and New task come with a task open (OSC-877 PR 4); deleting shows on cards with
 OSC-877 PR 5. The overview shows Browse's first page; card times refresh with each change or
 visit, not on a timer.
@@ -1913,7 +1994,8 @@ machine stretches them.
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
   2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
-  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  the dock's window following the preview, the drag's points while its panel moves under it, and
+plain Esc reaching the drag. The tests drive the pointer's rules and the
   preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release

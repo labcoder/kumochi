@@ -1,7 +1,8 @@
 //! Palette resolution shared by preparation and the renderer.
 use crate::record::{Color, Rgb, Token};
 
-/// The host-selected scene palette and default text size.
+/// The host-selected scene palette and default text size: [`Theme::default`] is the dark one, for
+/// Dusk, and [`Theme::light`] is Day's. Both keep the same size, so a palette never moves layout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     /// Main foreground.
@@ -18,6 +19,8 @@ pub struct Theme {
     pub accent: Rgb,
     /// Callout backdrop.
     pub halo: Rgb,
+    /// Categorical colors in order, which the named hues share.
+    pub series: [Rgb; 8],
     /// Default font size in logical pixels.
     pub font_size: f32,
 }
@@ -34,11 +37,47 @@ impl Default for Theme {
             line: rgb(0x008d_88a0),
             accent: rgb(0x007a_a2ff),
             halo: rgb(0x000d_0c12),
+            series: [
+                0x007a_a2ff,
+                0x005f_d39a,
+                0x00f5_c15c,
+                0x00ff_6b7d,
+                0x00b2_8cff,
+                0x004f_d1d9,
+                0x00ff_9a5c,
+                0x00f3_8bc8,
+            ]
+            .map(rgb),
             font_size: 15.0,
         }
     }
 }
 impl Theme {
+    /// Day's palette: dark ink on light surfaces, each hue deepened to keep AA contrast on the
+    /// backings drawings paint. The spotlight's scrim stays the dark default's.
+    // shortcut: ink with no backing (free text, lines, paths) meets whatever is behind the overlay, so its contrast isn't measured; give it a halo or outline (OSC-1492).
+    pub fn light() -> Self {
+        Self {
+            fg: rgb(0x001b_1a2b),
+            muted: rgb(0x0055_536b),
+            surface: rgb(0x00fa_f9ff),
+            surface_raised: rgb(0x00ff_ffff),
+            line: rgb(0x0062_5f74),
+            accent: rgb(0x004f_48c9),
+            series: [
+                0x002d_5ac6,
+                0x0017_6e45,
+                0x0084_5900,
+                0x00b2_2c38,
+                0x006f_42cd,
+                0x000d_6b71,
+                0x00a0_4617,
+                0x00a9_2e70,
+            ]
+            .map(rgb),
+            ..Self::default()
+        }
+    }
     /// Resolves a typed color without parsing strings or allocating.
     pub fn resolve(&self, color: &Color) -> Rgb {
         let token = match color {
@@ -51,31 +90,21 @@ impl Theme {
             Token::Muted => self.muted,
             Token::Accent => self.accent,
             Token::Surface => self.surface_raised,
-            Token::Blue => rgb(0x007a_a2ff),
-            Token::Green => rgb(0x005f_d39a),
-            Token::Red => rgb(0x00ff_6b7d),
-            Token::Orange => rgb(0x00ff_9a5c),
-            Token::Amber => rgb(0x00f5_c15c),
-            Token::Purple => rgb(0x00b2_8cff),
-            Token::Teal => rgb(0x004f_d1d9),
-            Token::Pink => rgb(0x00f3_8bc8),
-            Token::Gray => rgb(0x008d_88a0),
+            Token::Blue => self.series[0],
+            Token::Green => self.series[1],
+            Token::Amber => self.series[2],
+            Token::Red => self.series[3],
+            Token::Purple => self.series[4],
+            Token::Teal => self.series[5],
+            Token::Orange => self.series[6],
+            Token::Pink => self.series[7],
+            Token::Gray => self.line,
             Token::Black => rgb(0x0015_141b),
         }
     }
     /// Deterministic categorical color, cycling after the eight series colors.
     pub fn series(&self, index: usize) -> Rgb {
-        const COLORS: [u32; 8] = [
-            0x007a_a2ff,
-            0x005f_d39a,
-            0x00f5_c15c,
-            0x00ff_6b7d,
-            0x00b2_8cff,
-            0x004f_d1d9,
-            0x00ff_9a5c,
-            0x00f3_8bc8,
-        ];
-        rgb(COLORS[index % COLORS.len()])
+        self.series[index % self.series.len()]
     }
 }
 
@@ -98,5 +127,87 @@ mod tests {
             0x00ab_cdef
         );
         assert_eq!(theme.series(9).get(), 0x005f_d39a);
+    }
+
+    /// A color's 8-bit sRGB channels.
+    fn channels(color: Rgb) -> [f64; 3] {
+        [16, 8, 0].map(|shift| f64::from((color.get() >> shift) & 0xff))
+    }
+
+    /// `top` painted at `alpha` over `bottom`, as the painter blends in sRGB.
+    fn over(top: [f64; 3], alpha: f64, bottom: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
+    }
+
+    /// WCAG 2's contrast ratio of two sRGB colors.
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let luminance = |color: [f64; 3]| {
+            let [r, g, b] = color.map(|channel| {
+                let v = channel / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn both_palettes_keep_aa_contrast_on_the_backings_drawings_paint() {
+        let (black, white) = ([0.0; 3], [255.0; 3]);
+        assert!((contrast(black, white) - 21.0).abs() < 1e-9);
+        for (name, theme) in [("dark", Theme::default()), ("light", Theme::light())] {
+            let inks = [(theme.fg, 4.5), (theme.muted, 4.5), (theme.accent, 4.5)]
+                .into_iter()
+                .chain(theme.series.map(|hue| (hue, 4.5)))
+                .chain([(theme.line, 3.0)]);
+            for (ink, least) in inks {
+                let ink = channels(ink);
+                for desktop in [black, white] {
+                    let table = over(channels(theme.surface), 0.95, desktop);
+                    // A chart's frame, a node, and a table row tinted with the ink's own hue.
+                    for backing in [
+                        over(channels(theme.surface), 0.92, desktop),
+                        over(channels(theme.surface_raised), 0.95, desktop),
+                        over(ink, 0.1, table),
+                    ] {
+                        let ratio = contrast(ink, backing);
+                        assert!(
+                            ratio >= least,
+                            "{name}: {ink:?} on {backing:?} is {ratio:.2}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_palette_keeps_the_layout_and_recolors_every_hue() {
+        let (dark, light) = (Theme::default(), Theme::light());
+        assert_eq!(light.font_size.to_bits(), dark.font_size.to_bits());
+        for (token, index) in [
+            (Token::Blue, 0),
+            (Token::Green, 1),
+            (Token::Amber, 2),
+            (Token::Red, 3),
+            (Token::Purple, 4),
+            (Token::Teal, 5),
+            (Token::Orange, 6),
+            (Token::Pink, 7),
+        ] {
+            let color = Color::Token(token);
+            assert_eq!(light.resolve(&color), light.series(index));
+            assert_ne!(light.resolve(&color), dark.resolve(&color), "{token:?}");
+        }
+        assert_eq!(light.resolve(&Color::Token(Token::Gray)).get(), 0x0062_5f74);
+        assert_eq!(
+            light.resolve(&Color::Token(Token::White)).get(),
+            0x00f3_f1f8
+        );
     }
 }

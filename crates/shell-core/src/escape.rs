@@ -16,6 +16,10 @@ use crate::presenter::{Broken, Effect, Presenter};
 use crate::runs::Runs;
 use crate::settings::Field;
 
+mod lease;
+
+pub use lease::{DragEscape, EscapeAsk, EscapeLease};
+
 /// Which surface received the press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeechEscapeOwner {
@@ -502,7 +506,7 @@ impl Press {
     }
 }
 
-/// Holds global Esc while it's wanted, and shows Stop instead when Windows refuses it.
+/// Holds global Esc while it's wanted; a refusal shows Stop where its holder has one.
 #[derive(Debug)]
 pub struct EscapeHold<H> {
     hotkey: Option<H>,
@@ -531,7 +535,7 @@ impl<H> EscapeHold<H> {
                 self.stop = false;
             }
             Err(error) => {
-                tracing::warn!(%error, "can't hold Esc; showing Stop instead");
+                tracing::warn!(%error, "can't hold Esc");
                 self.stop = true;
             }
         }

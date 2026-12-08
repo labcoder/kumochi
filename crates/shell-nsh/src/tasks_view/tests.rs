@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 
 use kumochi_protocol::message::{TaskCounts, ThreadId};
-use nsh_core::element::{Component, NoEvent, Root, Scope};
+use kumochi_shell_core::presence::typing::Submission;
+use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
 use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
 
 use super::*;
@@ -34,8 +35,8 @@ fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
     }
 }
 
-fn said(cards: &Cards, words: &str) -> (String, String) {
-    status(cards, words, &Strings::english())
+fn said(cards: &Cards) -> (String, String) {
+    status(cards, &Strings::english())
 }
 
 #[test]
@@ -45,41 +46,41 @@ fn the_list_says_its_state_and_the_empty_line_only_once_a_page_shows_nothing() {
         list: List::Loading,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&loading, ""), ("Loading tasks…".into(), String::new()));
+    assert_eq!(said(&loading), ("Loading tasks…".into(), String::new()));
     let offline = Cards {
         list: List::Offline,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&offline, "").0, "Reconnect to load tasks.");
+    assert_eq!(said(&offline).0, "Reconnect to load tasks.");
     assert_eq!(
-        said(&ready(Vec::new(), 0), ""),
+        said(&ready(Vec::new(), 0)),
         (
             "No tasks yet".into(),
             "Start one for anything you'd like kept apart from our chat.".into()
         )
     );
     assert_eq!(
-        said(&ready(Vec::new(), 2), ""),
+        said(&ready(Vec::new(), 2)),
         none(),
         "only sleeping tasks: Show sleeping speaks for them"
     );
     let searched = Cards {
-        searching: true,
+        searched: Some("zebra".into()),
         hidden: 0,
         ..ready(Vec::new(), 2)
     };
     assert_eq!(
-        said(&searched, " zebra "),
+        said(&searched),
         ("Nothing matches “zebra”.".into(), String::new())
     );
     let listed = ready(vec![(Group::Done, vec![card(2, "Clouds deck", None)])], 0);
-    assert_eq!(said(&listed, ""), none());
+    assert_eq!(said(&listed), none());
     let too_long = Cards {
         too_long: true,
         list: List::Loading,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&too_long, "").0, "That search is too long to send.");
+    assert_eq!(said(&too_long).0, "That search is too long to send.");
 }
 
 struct Overview;
@@ -258,7 +259,7 @@ fn sleeping(choice: Sleeping, groups: Vec<(Group, Vec<Card>)>) -> Cards {
 
 fn searched(cards: Cards) -> Cards {
     Cards {
-        searching: true,
+        searched: Some("clouds".into()),
         ..cards
     }
 }
@@ -378,4 +379,148 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
         _ => None,
     });
     assert_eq!(label.as_deref(), Some("Search tasks"));
+}
+
+#[test]
+fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    let told = |submission| Told::Answered {
+        sent: "21 to 25".into(),
+        submission,
+    };
+    state.answered(ThreadId(2), told(Submission::Refused(Text::TurnBusy)));
+    assert_eq!(state.reply.get_untracked(), "21 to 25");
+    assert_eq!(state.notice.get_untracked(), Some(Text::TurnBusy));
+    assert_eq!(state.answering.get_untracked(), Some(ThreadId(2)));
+    state.answered(ThreadId(3), told(Submission::Sent));
+    assert_eq!(
+        state.reply.get_untracked(),
+        "21 to 25",
+        "another card's answer leaves this field"
+    );
+    state.answered(ThreadId(2), told(Submission::Sent));
+    assert_eq!(state.reply.get_untracked(), "");
+    assert_eq!(state.notice.get_untracked(), None);
+    assert_eq!(state.answering.get_untracked(), None);
+}
+
+#[test]
+fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    state.answered(
+        ThreadId(2),
+        Told::Answered {
+            sent: "21 to 25".into(),
+            submission: Submission::Refused(Text::TurnBusy),
+        },
+    );
+    state.toggle(ThreadId(2));
+    assert_eq!(state.answering.get_untracked(), None);
+    state.toggle(ThreadId(2));
+    assert_eq!(
+        (state.reply.get_untracked(), state.notice.get_untracked()),
+        ("21 to 25".to_owned(), Some(Text::TurnBusy))
+    );
+    state.toggle(ThreadId(3));
+    assert_eq!(state.reply.get_untracked(), "", "another card starts empty");
+}
+
+#[test]
+fn a_reply_closed_before_its_answer_still_settles_its_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    state.toggle(ThreadId(2));
+    state.answered(
+        ThreadId(2),
+        Told::Answered {
+            sent: "21 to 25".into(),
+            submission: Submission::Sent,
+        },
+    );
+    state.toggle(ThreadId(2));
+    assert_eq!(
+        (state.reply.get_untracked(), state.notice.get_untracked()),
+        (String::new(), None),
+        "sent words don't come back"
+    );
+}
+
+thread_local! {
+    static REPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Replying;
+
+impl Component for Replying {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(shown());
+        state.toggle(ThreadId(2));
+        content(state, |input| {
+            if let TasksInput::Answer { thread, words } = input {
+                REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
+            }
+        })
+    }
+}
+
+#[test]
+fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Replying>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let editors: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let [_search, field] = editors[..] else {
+        panic!("{} editors", editors.len());
+    };
+    let label = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == field => props.accessibility.label.clone(),
+        _ => None,
+    });
+    assert_eq!(label.as_deref(), Some("Reply to Trip to Lisbon"));
+    let card = "Trip to Lisbon, Needs you, Which dates work?";
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some(card))),
+        "the card is named for its task, its state and its line"
+    );
+    for words in ["  ", "21 to 25"] {
+        let typed = EventPayload::Text {
+            text: words.into(),
+            count: 1,
+        };
+        core.component_event(field, EventKind::ChangeText, &typed);
+        core.component_event(field, EventKind::SubmitEditing, &typed);
+    }
+    assert_eq!(
+        REPLIED.with_borrow(Clone::clone),
+        ["2: 21 to 25"],
+        "Enter on blank words sends nothing, as Send can't"
+    );
 }

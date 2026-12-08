@@ -27,6 +27,11 @@ mod core_dumps;
     reason = "reads Quartz's display list and watches AppKit's display changes"
 )]
 pub mod desktop;
+#[expect(
+    unsafe_code,
+    reason = "holds plain Esc as a Carbon hot key and hears its presses"
+)]
+pub mod escape;
 mod instance;
 #[cfg_attr(
     not(any(test, feature = "key-paste-acceptance")),

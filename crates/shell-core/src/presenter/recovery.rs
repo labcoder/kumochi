@@ -10,7 +10,7 @@ use std::{
 use kumochi_protocol::message::SceneId;
 use kumochi_scene::{
     Frame, GlobalBudget, SceneBinding, SceneEvent, deferred::Deferred, display::PaintWork,
-    layout::SceneRecovery, limits::MAX_RESIDENT_BYTES,
+    layout::SceneRecovery, limits::MAX_RESIDENT_BYTES, theme::Theme,
 };
 
 use super::{
@@ -39,6 +39,8 @@ pub(super) struct Recovery {
     pub(super) scenes: Vec<(SceneId, u32, u32)>,
     /// The batch until a worker slot frees for it; none once its job is sent.
     pub(super) waiting: Option<Deferred<Vec<Source>>>,
+    /// The palette when the batch arrived, which every recovered scene keeps.
+    pub(super) theme: Arc<Theme>,
 }
 
 impl Presenter {
@@ -102,6 +104,7 @@ impl Presenter {
             cancel: Arc::new(AtomicBool::new(false)),
             scenes,
             waiting: Some(sources),
+            theme: Arc::clone(&self.theme),
         });
         self.dispatch_recovery(now, out)
     }
@@ -130,7 +133,7 @@ impl Presenter {
             recovery.id,
             sources,
             self.surface,
-            Arc::clone(&self.theme),
+            Arc::clone(&recovery.theme),
             Arc::clone(&recovery.cancel),
             Arc::clone(&self.slots),
         )));
@@ -191,7 +194,10 @@ impl Presenter {
             let bytes = state.attributed_bytes();
             let state =
                 SceneBinding::bind(Deferred::new(state, bytes), &mut self.global).expect(BOUND);
-            self.install(scene, state, rest, retained, view, frame, cache, activation);
+            let theme = Arc::clone(&recovery.theme);
+            self.install(
+                scene, state, rest, retained, view, frame, cache, activation, theme,
+            );
         }
         for (scene, ..) in recovery.scenes {
             if !self.scenes.contains_key(&scene) {

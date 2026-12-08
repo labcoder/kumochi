@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{CallOutcome, DataToShell, Phase, RunId, ThreadId, Tool, Work};
 
-use super::{Entry, Turn};
+use super::{Entry, Tally, Turn};
 use crate::runs::Runs;
 
 fn text(delta: &str) -> DataToShell {
@@ -254,5 +254,28 @@ fn the_rows_change_on_each_frame_but_a_continued_note_or_growing_text() {
         [
             false, true, true, false, true, false, true, true, true, false
         ]
+    );
+}
+
+#[test]
+fn an_opened_row_has_something_to_list_only_with_a_note_or_a_call() {
+    let lists = |steps, calls, notes| {
+        Tally {
+            steps,
+            calls,
+            notes,
+            ..Tally::default()
+        }
+        .lists()
+    };
+    assert_eq!(
+        [
+            lists(0, 0, 0),
+            lists(3, 0, 0),
+            lists(0, 1, 0),
+            lists(0, 0, 1),
+            lists(3, 1, 1)
+        ],
+        [false, false, true, true, true]
     );
 }

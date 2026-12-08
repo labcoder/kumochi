@@ -10,13 +10,20 @@ use kumochi_shell_core::presence::role::Report;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 
-use super::Host;
 use super::dormant::{Dormant, DormantDock, DormantPanels, DormantSurfaces};
+use super::{Host, Scheme};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
 
 impl Dormant for Unsupported {}
+
+impl Scheme for Unsupported {
+    /// No system scheme is read here, so the palette's default, Dusk's dark.
+    fn system_dark() -> bool {
+        true
+    }
+}
 
 impl DormantSurfaces for Unsupported {}
 

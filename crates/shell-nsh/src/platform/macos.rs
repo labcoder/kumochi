@@ -17,12 +17,13 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2_foundation::{NSUserDefaults, ns_string};
 use nsh_platform_macos::{
     ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
 };
 
-use super::Host;
 use super::dormant::Dormant;
+use super::{Host, Scheme};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
@@ -37,6 +38,17 @@ static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
 pub(crate) struct Mac;
 
 impl Dormant for Mac {}
+
+impl Scheme for Mac {
+    /// The system's appearance as System Settings keeps it, which the app's own appearance, set
+    /// by the look, leaves alone; light when the key is absent.
+    // shortcut: unchecked on a Mac (Auto appearance, how soon a change is seen, agreement with the window's System); check before the Mac's Drawing role turns on.
+    fn system_dark() -> bool {
+        NSUserDefaults::standardUserDefaults()
+            .stringForKey(ns_string!("AppleInterfaceStyle"))
+            .is_some_and(|style| style.to_string() == "Dark")
+    }
+}
 
 impl Host for Mac {
     /// The dock's window only: the pump fails the keys and the screen watch, and render has no

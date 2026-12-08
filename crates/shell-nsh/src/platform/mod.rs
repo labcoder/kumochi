@@ -246,8 +246,8 @@ pub(crate) trait Dock {
     /// Drops the cleanup reports' sender, once a dock still held by a turn has its own.
     fn finish_cleanup();
 
-    /// Keeps the peek's visible Retry `offer`, so the dock's pointer can press it while it lives.
-    fn peek_retry(offer: Weak<u64>);
+    /// Keeps the peek's visible button, so the dock's pointer can press it while it lives.
+    fn peek_action(offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>);
 }
 
 /// What the dock watches on the system, on the UI thread.
@@ -278,6 +278,12 @@ pub(crate) trait Watch {
 
     /// Ends the backdrop's subscription.
     fn backdrop_stop();
+}
+
+/// The system's own color scheme, which drawings under Match system take.
+pub(crate) trait Scheme {
+    /// Whether the system's apps are dark now, whatever look the app's windows show; any thread.
+    fn system_dark() -> bool;
 }
 
 /// What the system lends a person beyond the windows: a screen reader's announcements and the
