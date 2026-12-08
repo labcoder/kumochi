@@ -351,11 +351,13 @@ fn pausing_or_retiring_the_stream_clears_what_it_played() {
     let Ok(Reply::Opened(1, Some(transport))) = replies.recv_timeout(WAIT) else {
         panic!("the fake stream opens");
     };
+    // A full-scale buffer stores the whole level, 1.
     let step = |request, played: bool| {
-        spoken.play_for_tests(&[0.1; 8]);
+        spoken.play_for_tests(&[1.0; 8]);
         requests.send(request).unwrap();
         replies.recv_timeout(WAIT).unwrap();
-        assert_eq!(spoken.read() > 0.0, played);
+        let expected = if played { 1.0f32 } else { 0.0 };
+        assert_eq!(spoken.read().to_bits(), expected.to_bits());
     };
     step(Request::Power(1, Power::Playing), true);
     step(Request::Power(1, Power::Paused), false);

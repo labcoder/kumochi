@@ -116,7 +116,7 @@ fn serve<S>(
     mut open: impl FnMut(&Arc<Control>, Instant) -> OpenResult<S>,
     apply_power: fn(&S, Power) -> bool,
 ) {
-    let mut stream: Option<(u64, S, Native, Quiet)> = None;
+    let mut stream: Option<(u64, S, Quiet, Native)> = None;
     while let Ok(request) = requests.recv() {
         let reply = match request {
             Request::Open(generation, control) => {
@@ -126,7 +126,7 @@ fn serve<S>(
                     && !control.stopped()
                     && apply_power(&opened, Power::Playing)
                 {
-                    stream = Some((generation, opened, permit, Quiet(control)));
+                    stream = Some((generation, opened, Quiet(control), permit));
                     Some(transport)
                 } else {
                     None
@@ -135,7 +135,7 @@ fn serve<S>(
             }
             Request::Power(generation, power) => Reply::Powered(
                 generation,
-                stream.as_ref().is_some_and(|(current, stream, _, quiet)| {
+                stream.as_ref().is_some_and(|(current, stream, quiet, _)| {
                     let applied = *current == generation && apply_power(stream, power);
                     if applied && power == Power::Paused {
                         quiet.0.quiet();

@@ -387,7 +387,7 @@ impl Presence {
             ..Facts::READY
         }
         .mood(now);
-        if self.kumo.read(cx).mood == mood {
+        if self.kumo.read(cx).mood() == mood {
             return;
         }
         let heard = self

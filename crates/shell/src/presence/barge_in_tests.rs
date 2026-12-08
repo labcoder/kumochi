@@ -376,7 +376,7 @@ fn kumo_speaks_while_the_reply_plays_and_stops_once_it_falls_silent(cx: &mut Tes
     let kumo = |reply: &Speaking, cx: &mut TestAppContext| {
         reply.owner.read_with(cx, |owner, cx| {
             let kumo = owner.kumo.read(cx);
-            (kumo.mood, kumo.voice_level().to_bits())
+            (kumo.mood(), kumo.voice_level().to_bits())
         })
     };
     let mut samples = [0.0; 48];

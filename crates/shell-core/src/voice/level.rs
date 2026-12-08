@@ -41,7 +41,7 @@ impl VoiceLevel {
         self.hear(samples);
     }
 
-    /// [`Self::play`] for the benchmark, which stands in for the speaker's callback.
+    /// [`Self::play`] for tests and the benchmark, which stand in for the speaker's callback.
     #[cfg(any(test, feature = "test-support"))]
     pub fn play_for_tests(&self, out: &[f32]) {
         self.play(out);

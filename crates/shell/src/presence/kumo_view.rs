@@ -37,7 +37,7 @@ pub(super) struct KumoView {
     bake: Option<Task<()>>,
     animator: Animator,
     /// The mood last set, which picks the level the face follows.
-    pub(super) mood: Mood,
+    mood: Mood,
     /// The pending hold's level while it listens.
     heard: VoiceLevel,
     /// What the speaker plays while Kumo speaks.
@@ -210,6 +210,11 @@ impl KumoView {
         if self.wants_frame() {
             cx.emit(WantsFrames);
         }
+    }
+
+    /// The mood last set.
+    pub(super) fn mood(&self) -> Mood {
+        self.mood
     }
 
     /// The level the face follows now, picked by the mood last set.

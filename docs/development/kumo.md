@@ -352,8 +352,9 @@ orbits, and blinks recur on a seeded schedule. The level is `presence::kumo::voi
 mood `set_mood` last gave: the pending hold's `VoiceLevel` while listening, the speaker's
 (`OutputOwner::spoken_level`) while speaking, and 0 otherwise. Presence picks the mood from
 `Facts` whenever the hold's status or its speech lease changes: Speaking while the output
-presents a reply, and Listening over it when a hold collects during one. Each shaded frame reads it once, so it
-asks for no frame of its own. Idle and thinking hold their pose. There's no
+presents a reply, and Listening over it when a hold collects during one. Each shaded frame
+reads the level once, so the level asks for no frame of its own. Idle and thinking hold their
+pose. There's no
 idle timer: the owner asks GPUI for a frame only while `is_animating` is true, and draws every
 frame it asks for. A change that the next frame must show (a cut blink, a reduced-motion switch,
 a mood change) keeps it true for exactly that frame, and an ease snaps to its target pose on its

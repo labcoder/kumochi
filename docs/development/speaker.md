@@ -23,8 +23,12 @@ unknown. Neither filler nor the ramp advances the source cursor.
 After each fill the callback stores the level of its whole buffer, silence included, in the
 output owner's `VoiceLevel` (`OutputOwner::spoken_level`), for Kumo to follow while it speaks:
 one pass over the buffer and one relaxed store, with no allocation or lock. A stopped callback
-stores 0 instead of its fade, and the backend thread stores 0 once a stream pauses or is dropped,
-since no callback follows to say so. Every run's stream writes the same level.
+stores 0 instead of its fade. The backend thread stores 0 after a pause and after it drops the
+stream, since no callback may follow to say so. Dropping the stream joins its callback thread,
+so that 0 is last. A pause isn't: cpal's WASAPI `pause` only queues a command for the stream's
+thread, so a callback already running can still store its level after the clear. At worst that
+leaves a small tail level showing during the speech lease's grace. Every run's stream writes the
+same level.
 
 The `speaker::queued` state keeps one bounded source queue per run. Admission or stale
 discard returns ingress byte credit once; consumption or discard frees source capacity.

@@ -3385,7 +3385,7 @@ fn a_listening_hold_outranks_kumos_own_voice_and_kumo_follows_the_one_it_shows(
             owner.speech.set(Some((pair, RunId(1), until)));
             owner.refresh_mood(cx);
             let kumo = owner.kumo.read(cx);
-            (kumo.mood, kumo.voice_level())
+            (kumo.mood(), kumo.voice_level())
         })
     };
     let (mood, level) = presenting(cx);
@@ -3423,6 +3423,9 @@ fn a_listening_hold_outranks_kumos_own_voice_and_kumo_follows_the_one_it_shows(
             cx,
         );
     });
+    let (mood, level) = presenting(cx);
+    assert_eq!(mood, Mood::Speaking, "the reply shows again once the hold ends");
+    assert!((level - 0.75).abs() < 1e-4, "{level}");
     finish.send(()).unwrap();
     until(cx, |cx| {
         owner.read_with(cx, |o, _| {
