@@ -232,16 +232,14 @@ impl Pointer {
         moved
     }
 
-    /// Checks the held bar against the mouse `buttons` down now. The first check that finds the
-    /// left one up may still have the release queued, so a second in a row for the same drag ends
-    /// it.
-    // shortcut: a main-thread stall of over 0.1 s after the first up check can cancel a real drop
-    // (the dock goes back, Esc too); peek the event queue for the release if first light sees it.
-    fn watch(&mut self, buttons: usize) -> Watch {
+    /// Checks the held bar against the `left` button now. Only a second check in a row that finds
+    /// it up with no release waiting, for the same drag, ends it: a release still on its way, or
+    /// waiting while the main thread is busy, is let arrive.
+    fn watch(&mut self, left: Left) -> Watch {
         let Some(stamp) = self.rules.held_stamp() else {
             return Watch::Stop;
         };
-        if buttons & LEFT != 0 {
+        if left != Left::Up {
             self.up = None;
             return Watch::Again;
         }
@@ -331,13 +329,20 @@ enum Watch {
     Lost(bool),
 }
 
-/// The left button's bit in `AppKit`'s pressed mouse buttons.
-const LEFT: usize = 1;
+/// The left mouse button, as a check of the held bar finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    Down,
+    /// Up, with its release waiting in the queue.
+    Released,
+    /// Up, and no release waiting.
+    Up,
+}
 
-/// Checks the held bar against the mouse `buttons` down now, and ends a drag whose release never
-/// came, with its Esc; whether to check again.
-fn watched(buttons: usize) -> bool {
-    match POINTER.with_borrow_mut(|pointer| pointer.watch(buttons)) {
+/// Checks the held bar against the `left` button now, and ends a drag whose release never came,
+/// with its Esc; whether to check again.
+fn watched(left: Left) -> bool {
+    match POINTER.with_borrow_mut(|pointer| pointer.watch(left)) {
         Watch::Again => true,
         Watch::Stop => false,
         Watch::Lost(moved) => {
@@ -405,7 +410,7 @@ pub(super) fn retry(offer: Weak<u64>) {
 #[cfg(not(test))]
 #[expect(
     unsafe_code,
-    reason = "the pointer panel's own view class, the view's initializer, its tracking area and its delayed check"
+    reason = "the pointer panel's own view class, the view's initializer, its tracking area, its delayed check and the run loop mode it peeks in"
 )]
 mod native {
     use std::cell::{Cell, RefCell};
@@ -416,12 +421,12 @@ mod native {
         AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
     use nsh_platform_macos::objc2_app_kit::{
-        NSBackingStoreType, NSColor, NSEvent, NSPanel, NSResponder, NSStatusWindowLevel,
-        NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
-        NSWindowStyleMask,
+        NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask,
+        NSEventTrackingRunLoopMode, NSPanel, NSResponder, NSStatusWindowLevel, NSTrackingArea,
+        NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
     };
     use nsh_platform_macos::objc2_foundation::{
-        NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect,
+        NSDate, NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect,
     };
 
     pub(super) use kumochi_shell_core::platform::macos::escape::{
@@ -429,7 +434,9 @@ mod native {
     };
 
     use super::super::dock;
-    use super::{Contact, DockGeometry, POINTER, act, escape_pressed, owned, physical, watched};
+    use super::{
+        Contact, DockGeometry, Left, POINTER, act, escape_pressed, owned, physical, watched,
+    };
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
@@ -503,7 +510,7 @@ mod native {
             /// Checks the held bar's button, until the bar isn't held.
             #[unsafe(method(watchRelease))]
             fn watch_release(&self) {
-                let again = watched(NSEvent::pressedMouseButtons());
+                let again = watched(left(self.mtm()));
                 WATCHING.set(again);
                 if again {
                     watch_later(self);
@@ -624,6 +631,28 @@ mod native {
         if !WATCHING.get() && POINTER.with_borrow(|pointer| pointer.rules.held_stamp().is_some()) {
             WATCHING.set(true);
             watch_later(view);
+        }
+    }
+
+    /// The left mouse button now: down, or up with its release waiting in the queue (peeked, not
+    /// taken), or up.
+    fn left(mtm: MainThreadMarker) -> Left {
+        if NSEvent::pressedMouseButtons() & 1 != 0 {
+            return Left::Down;
+        }
+        // SAFETY: AppKit's constant, read on the main thread.
+        let mode = unsafe { NSEventTrackingRunLoopMode };
+        let release = NSApplication::sharedApplication(mtm)
+            .nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::LeftMouseUp,
+                Some(&NSDate::distantPast()),
+                mode,
+                false,
+            );
+        if release.is_some() {
+            Left::Released
+        } else {
+            Left::Up
         }
     }
 

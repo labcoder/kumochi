@@ -14,10 +14,6 @@ const ENTERED: Option<Told> = Some(Told::Entered);
 const LEFT: Option<Told> = Some(Told::Left);
 const CLICKED: Option<Told> = Some(Told::Clicked);
 const MOVED: Option<Told> = Some(Told::Moved);
-/// No mouse button down.
-const UP: usize = 0;
-/// The left mouse button down.
-const PRESSED: usize = 1;
 /// On the left side, halfway down.
 const SIDE: [i32; 2] = [5, 450];
 
@@ -553,8 +549,8 @@ fn esc_or_a_cancel_ends_the_shared_pointer_s_drag_and_gives_esc_back() {
     assert!(cancel());
     assert_eq!((escapes(), preview()), (0, None));
     drag(BAND, SIDE);
-    assert!(watched(UP), "its release may be queued");
-    assert!(!watched(UP));
+    assert!(watched(Left::Up), "its release may be queued");
+    assert!(!watched(Left::Up));
     assert_eq!((escapes(), preview()), (0, None), "a lost release ends it");
 }
 
@@ -594,21 +590,25 @@ fn dropped_at_side(stamp: u64) -> Told {
 #[test]
 fn a_drag_whose_release_never_comes_ends_at_the_second_check_in_a_row_that_finds_the_button_up() {
     let mut rest = pointer(Visibility::Rest);
-    assert_eq!(rest.watch(UP), Watch::Stop, "no drag");
+    assert_eq!(rest.watch(Left::Up), Watch::Stop, "no drag");
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
-    assert_eq!(rest.watch(PRESSED), Watch::Again);
-    assert_eq!(rest.watch(UP), Watch::Again, "its release may be queued");
-    assert_eq!(rest.watch(PRESSED), Watch::Again, "held again");
-    assert_eq!(rest.watch(UP), Watch::Again);
+    assert_eq!(rest.watch(Left::Down), Watch::Again);
+    assert_eq!(
+        rest.watch(Left::Up),
+        Watch::Again,
+        "its release may be queued"
+    );
+    assert_eq!(rest.watch(Left::Down), Watch::Again, "held again");
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
     assert_eq!(escapes(), 1);
-    assert_eq!(rest.watch(UP), Watch::Lost(true));
+    assert_eq!(rest.watch(Left::Up), Watch::Lost(true));
     assert_eq!(
         (escapes(), rest.rules.held_stamp(), rest.rules.preview()),
         (0, None, None)
     );
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
-    assert_eq!(rest.watch(UP), Watch::Stop);
+    assert_eq!(rest.watch(Left::Up), Watch::Stop);
 }
 
 #[test]
@@ -616,10 +616,27 @@ fn a_release_heard_after_one_check_drops_and_an_earlier_drag_s_check_counts_for_
     let mut rest = pointer(Visibility::Rest);
     rest.at(Contact::Down(BAND), AWAY);
     rest.at(Contact::Dragged(SIDE), AWAY);
-    assert_eq!(rest.watch(UP), Watch::Again);
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
     replayed(&mut rest);
     rest.at(Contact::Down(BAND), AWAY);
-    assert_eq!(rest.watch(UP), Watch::Again, "a new drag");
+    assert_eq!(rest.watch(Left::Up), Watch::Again, "a new drag");
     assert_eq!(escapes(), 1);
+}
+
+#[test]
+fn a_release_waiting_behind_a_busy_main_thread_is_let_arrive() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
+    assert_eq!(
+        rest.watch(Left::Released),
+        Watch::Again,
+        "its release waits"
+    );
+    assert_eq!(rest.watch(Left::Released), Watch::Again, "still waiting");
+    assert_eq!(escapes(), 1);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+    assert_eq!(escapes(), 0, "the drop gives Esc back");
 }
