@@ -90,7 +90,7 @@ impl Build<'_> {
     /// The halo under ink with no backing: the palette's surface, faded so it softens rather
     /// than boxes what it meets.
     pub(super) fn halo(&self) -> crate::display::Paint {
-        crate::display::Paint::from(self.theme.surface).faded(0.75)
+        crate::display::Paint::from(self.theme.surface).faded(crate::theme::HALO_OPACITY)
     }
 
     pub(super) fn color(&self, color: Option<&Color>) -> crate::display::Paint {

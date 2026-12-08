@@ -61,8 +61,6 @@ pub enum Shape {
         points: Span,
         /// Fill colour.
         color: Color,
-        /// The halo painted around its outline.
-        halo: Option<Color>,
     },
     /// A stroked polyline.
     Line {

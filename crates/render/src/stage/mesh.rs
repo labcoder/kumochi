@@ -314,19 +314,8 @@ impl Mesh {
                 }
                 Ok(())
             }
-            Shape::Fill {
-                points,
-                color,
-                halo,
-            } => {
+            Shape::Fill { points, color } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                if let Some(halo) = halo {
-                    let outline = Polyline {
-                        points,
-                        closed: true,
-                    };
-                    self.line(outline, HALO * 2.0, Ends::Scene, stroke(halo, Layer::Halo))?;
-                }
                 self.fill(points.iter().copied(), color)
             }
             Shape::Line {

@@ -1,6 +1,10 @@
 //! Palette resolution shared by preparation and the renderer.
 use crate::record::{Color, Rgb, Token};
 
+/// How opaque the palette's surface is in the halo under ink with no backing: the least that keeps
+/// every ink at AA over a black or a white desktop in both palettes.
+pub(crate) const HALO_OPACITY: f32 = 0.9;
+
 /// The host-selected scene palette and default text size: [`Theme::default`] is the dark one, for
 /// Dusk, and [`Theme::light`] is Day's. Both keep the same size, so a palette never moves layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,11 +173,13 @@ mod tests {
                 let ink = channels(ink);
                 for desktop in [black, white] {
                     let table = over(channels(theme.surface), 0.95, desktop);
-                    // A chart's frame, a node, and a table row tinted with the ink's own hue.
+                    // A chart's frame, a node, a table row tinted with the ink's own hue, and the
+                    // halo under ink with no backing.
                     for backing in [
                         over(channels(theme.surface), 0.92, desktop),
                         over(channels(theme.surface_raised), 0.95, desktop),
                         over(ink, 0.1, table),
+                        over(channels(theme.surface), f64::from(HALO_OPACITY), desktop),
                     ] {
                         let ratio = contrast(ink, backing);
                         assert!(

@@ -121,7 +121,6 @@ impl BuildInput {
             } => Shape::Fill {
                 points: self.push_points(points.iter().map(|at| [at.x, at.y]))?,
                 color: color(*paint),
-                halo,
             },
             Prim::Line {
                 points,
