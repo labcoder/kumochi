@@ -21,7 +21,8 @@ pub struct Turn {
     ended: bool,
 }
 
-/// One run of consecutive work, in the order it happened.
+/// One run of consecutive work's notes and calls, in the order they happened. Drawing steps are
+/// only counted, so an opened row never repeats its line.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WorkGroup {
     entries: Vec<Entry>,
@@ -37,8 +38,6 @@ pub enum Entry {
         tool: Tool,
         outcome: Option<CallOutcome>,
     },
-    /// Consecutive drawing steps.
-    Steps(u32),
 }
 
 /// Counted facts about a group, for its collapsed summary.
@@ -202,12 +201,6 @@ impl WorkGroup {
                     tool,
                     outcome: Some(outcome),
                 }),
-                PageEventKind::SceneStep | PageEventKind::NoVisual { .. } => {
-                    match group.entries.last_mut() {
-                        Some(Entry::Steps(count)) => *count += 1,
-                        _ => group.entries.push(Entry::Steps(1)),
-                    }
-                }
                 _ => {}
             }
         }
@@ -225,7 +218,6 @@ impl WorkGroup {
         for entry in &self.entries {
             match entry {
                 Entry::Note(_) => tally.notes += 1,
-                Entry::Steps(count) => tally.steps += count,
                 Entry::Call { outcome, .. } => tally.call(*outcome),
             }
         }
@@ -247,6 +239,12 @@ impl WorkGroup {
 }
 
 impl Tally {
+    /// Whether the opened row has a note or a call to list.
+    #[must_use]
+    pub fn lists(&self) -> bool {
+        self.calls > 0 || self.notes > 0
+    }
+
     /// Counts one stored event, when it is work.
     pub fn count(&mut self, kind: PageEventKind) {
         match kind {
@@ -311,7 +309,6 @@ impl fmt::Debug for Entry {
                 .field("tool", tool)
                 .field("outcome", outcome)
                 .finish(),
-            Self::Steps(count) => f.debug_tuple("Steps").field(count).finish(),
         }
     }
 }

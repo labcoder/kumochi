@@ -1976,6 +1976,50 @@ fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_through_handoff_
     row_is(&reopened, true);
 }
 
+/// The desk's "3 drawing steps" row said its count again when opened; with nothing else to list,
+/// it is a line, not a button.
+#[test]
+fn a_row_of_drawing_steps_alone_is_a_line_not_a_button() {
+    const LINE: &str = "3 drawing steps";
+    let run = RunId(7);
+    let event = |id, kind, text: &str| PageEvent {
+        id: EventId(10 + id),
+        created_ms: 0,
+        run: Some(run),
+        kind,
+        text: text.into(),
+        cut: false,
+    };
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        let events = vec![
+            event(4, PageEventKind::AssistantText, "Done."),
+            event(3, PageEventKind::SceneStep, ""),
+            event(2, PageEventKind::SceneStep, ""),
+            event(1, PageEventKind::SceneStep, ""),
+            event(0, PageEventKind::AssistantText, "Here's a sketch."),
+        ];
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert!(m.button(LINE).is_none(), "{:?}", m.words());
+    assert_eq!(
+        m.words().iter().filter(|word| **word == LINE).count(),
+        1,
+        "{:?}",
+        m.words()
+    );
+}
+
 #[test]
 fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
     use kumochi_protocol::message::{CallOutcome, Tool, Work};

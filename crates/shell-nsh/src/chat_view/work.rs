@@ -2,7 +2,6 @@
 //! the notes and calls are read only while it is open, and only notes are model text.
 
 use kumochi_shell_core::runs::turn::{Entry, WorkGroup};
-use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::threads::chat::{RowKey, WorkRow, stored_work};
 use nsh_base::{button, collapsible, theme};
 use nsh_core::element::{
@@ -30,6 +29,13 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
         || strings.work_summary(work.tally),
         |tool| strings.work_now(tool),
     );
+    if !work.tally.lists() {
+        return view()
+            .self_start()
+            .px(px(6.0))
+            .py(px(2.0))
+            .child(caption(line));
+    }
     let visit = list.visit.get();
     let trigger = button()
         .accessibility_label(Some(line.clone().into()))
@@ -109,9 +115,6 @@ fn entries(c: Conversation, key: RowKey, work: WorkRow) -> View {
                     .into_element(),
                 Entry::Call { tool, outcome, .. } => {
                     caption(strings.work_call(*tool, *outcome)).into_element()
-                }
-                Entry::Steps(count) => {
-                    caption(strings.counted(Text::WorkSteps, *count)).into_element()
                 }
             })
         })

@@ -1190,8 +1190,9 @@ A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'
 message cursor moves between messages only. It has no title (the owner's
 call): while a call runs it names it ("Drawing"), and otherwise it counts what happened ("2 tool
-calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text, then calls with
-their outcome and drawing steps; arguments, results and error text never reach the shell. The
+calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text and calls with
+their outcome, in order; arguments, results and error text never reach the shell. Drawing
+steps are said once, in the line, so a row of steps alone is a plain line, not a button. The
 reader's open and closed rows are kept per key until the reading life ends. The chat takes
 `Work` frames from the pump like reply text; a note fragment republishes the open live row
 without reprojecting the list. A stored row reads its entries when it opens and again only when
