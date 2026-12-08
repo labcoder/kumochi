@@ -303,7 +303,13 @@ mod tests {
 
     #[test]
     fn no_role_but_the_docks_window_is_wired() {
-        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
+        for role in [
+            Role::Pointer,
+            Role::Dock,
+            Role::Tray,
+            Role::Keys,
+            Role::Escape,
+        ] {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),

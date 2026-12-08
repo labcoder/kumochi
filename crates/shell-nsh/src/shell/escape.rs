@@ -66,7 +66,7 @@ impl Shell {
             return None;
         };
         Some(
-            !self.keys.failed
+            !self.keys.escape_failed
                 && (drawings.presenter().drawn()
                     || (self.chat.runs().drawing() && self.panel().is_some())),
         )
