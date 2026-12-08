@@ -15,7 +15,7 @@ button. They pick a kind, and a size where the place is dense.
 |---|---|
 | `Primary` | The one commitment in a decision area: Continue, Send, Save shortcut. At most one per area. Settings rows have none, since they save themselves. |
 | `Secondary` | Ordinary actions, every Cancel, and every opener that isn't destructive. |
-| `Quiet` | Lower emphasis with a visible boundary: GPUI's header controls (Close settings, Close tasks, Back to Kumo), Refresh, and Try again on a chat recovery notice, which sends. Never destructive. |
+| `Quiet` | Lower emphasis with a visible boundary: GPUI's header controls (Close settings, Close tasks, Back to Kumo), Refresh, and Retry on a chat recovery notice, which sends. Never destructive. |
 | `Destructive` | Anything that deletes or can't be undone, openers included: Delete…, Delete everything, Quit while Kumo works, and every confirm that deletes. |
 | `Link` | Text alone, for a low-commitment action inside content or beside the status it answers: Try again in a chat row, Older messages, Back and Finish later in onboarding, Not now, Rename, Check connection, Copy code, Dismiss. |
 
