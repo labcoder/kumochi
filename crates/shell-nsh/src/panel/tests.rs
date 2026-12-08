@@ -456,6 +456,28 @@ fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply
     let (mut core, mut items) = mount::<BareSettings<false, true>>();
     let (trigger, disabled, value) = rate_dropdown(&items);
     assert_eq!((disabled, value.as_deref()), (false, Some("Balanced")));
+    let notes = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == trigger => {
+                props.accessibility.described_by
+            }
+            _ => None,
+        })
+        .expect("the rate's notes describe it");
+    let described: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+                Some(&*text.text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        described,
+        ["Balanced is 60 when Kumo has your attention, 30 otherwise"]
+    );
     assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
     items.extend(core.commit().expect("the trigger takes the focus").items);
     // Typeahead on the focused, closed trigger picks without opening the list.
