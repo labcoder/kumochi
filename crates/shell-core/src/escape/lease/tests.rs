@@ -10,11 +10,17 @@ struct System {
     tries: RefCell<Vec<u8>>,
     held: Cell<usize>,
     refuses: Cell<bool>,
+    told: RefCell<Vec<bool>>,
 }
 
 impl System {
     fn tries(&self) -> Vec<u8> {
         self.tries.borrow().clone()
+    }
+
+    /// The refusals told since the last look.
+    fn told(&self) -> Vec<bool> {
+        self.told.take()
     }
 }
 
@@ -30,16 +36,63 @@ type Lease = EscapeLease<u8, Registered, &'static str>;
 
 fn lease() -> (Rc<System>, Rc<Lease>) {
     let system = Rc::new(System::default());
-    let seen = Rc::clone(&system);
-    let lease = EscapeLease::new(move |target| {
-        seen.tries.borrow_mut().push(target);
-        if seen.refuses.get() {
-            return Err("refused");
-        }
-        seen.held.set(seen.held.get() + 1);
-        Ok(Registered(Rc::clone(&seen)))
-    });
+    let (seen, told) = (Rc::clone(&system), Rc::clone(&system));
+    let lease = EscapeLease::new(
+        move |target| {
+            seen.tries.borrow_mut().push(target);
+            if seen.refuses.get() {
+                return Err("refused");
+            }
+            seen.held.set(seen.held.get() + 1);
+            Ok(Registered(Rc::clone(&seen)))
+        },
+        move |refused| told.told.borrow_mut().push(refused),
+    );
     (system, lease)
+}
+
+#[test]
+fn the_drawing_s_refusal_is_told_once_per_change_and_a_drag_s_never() {
+    let (system, lease) = lease();
+    system.refuses.set(true);
+    lease.arm(1);
+    assert!(lease.drag(2).is_none());
+    assert_eq!(system.told(), [false; 0], "a refused drag alone isn't told");
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.told(), [true]);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.told(), [false; 0], "still refused, so nothing new");
+    system.refuses.set(false);
+    lease.draw(EscapeAsk::Release);
+    assert_eq!(system.told(), [false]);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        (system.held.get(), system.told()),
+        (1, vec![]),
+        "a held Esc was never refused"
+    );
+    system.refuses.set(true);
+    lease.draw(EscapeAsk::Release);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.told(), [true]);
+    system.refuses.set(false);
+    let drag = lease.drag(2).expect("Esc for the drag");
+    assert_eq!(
+        system.told(),
+        [false],
+        "the drag's registration holds the drawing's Esc too"
+    );
+    drop(drag);
+    system.refuses.set(true);
+    lease.draw(EscapeAsk::Release);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.told(), [true]);
+    lease.disarm();
+    assert_eq!(
+        system.told(),
+        [false],
+        "the target going gives the refusal back with its Esc"
+    );
 }
 
 #[test]

@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
+use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
@@ -24,7 +26,8 @@ pub(crate) struct PeekCopy {
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
-    pub retry: Option<u64>,
+    /// The second line is this button.
+    pub action: Option<Action>,
     pub destructive: bool,
 }
 
@@ -53,7 +56,7 @@ impl Hint {
 impl fmt::Debug for PeekCopy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PeekCopy")
-            .field("retry", &self.retry)
+            .field("action", &self.action)
             .field("destructive", &self.destructive)
             .finish_non_exhaustive()
     }
@@ -158,7 +161,7 @@ pub(super) struct Key<'a> {
     second: Option<Text>,
     detail: Cow<'a, str>,
     model: Cow<'a, str>,
-    retry: Option<u64>,
+    action: Option<Action>,
     destructive: bool,
 }
 
@@ -185,7 +188,7 @@ impl<'a> Key<'a> {
             second: None,
             detail: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
-            retry: None,
+            action: None,
             destructive: mood == Mood::Failed,
         }
     }
@@ -240,7 +243,7 @@ impl<'a> Key<'a> {
                 && let Offer::Shown(id) = offer
             {
                 key.second = Some(Text::Retry);
-                key.retry = Some(id);
+                key.action = Some(Action::Retry(id));
             }
         } else if keys.failed {
             key.first = Text::PeekShortcutFailed;
@@ -262,6 +265,24 @@ impl<'a> Key<'a> {
             }
         }
         key
+    }
+
+    /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance or a
+    /// Retry link: Windows refuses plain Esc while a drawing is shown, so nothing else on screen can
+    /// stop or clear it, and Retry stays in the tray.
+    pub(super) fn escape(self, control: Option<Escape>) -> Self {
+        let word = match control {
+            Some(Escape::Stop) => Text::Stop,
+            Some(Escape::Clear) => Text::Clear,
+            _ => return self,
+        };
+        Self {
+            hint: None,
+            second: Some(word),
+            model: Cow::Borrowed(""),
+            action: control.map(Action::Escape),
+            ..self
+        }
     }
 
     pub(super) fn changed(self, previous: &mut Key<'static>) -> Option<PeekCopy> {
@@ -325,7 +346,7 @@ impl<'a> Key<'a> {
                 second: self.second.map_or_else(String::new, |word| words.get(word)),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: self.model.clone().into_owned(),
-                retry: self.retry,
+                action: self.action,
                 destructive: self.destructive,
             }
         })
@@ -407,8 +428,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert_eq!(
-            (shown.as_str(), glance.as_str(), row.retry, row.destructive),
-            (first, second, retry, destructive)
+            (shown.as_str(), glance.as_str(), row.action, row.destructive),
+            (first, second, retry.map(Action::Retry), destructive)
         );
         row
     }
@@ -647,7 +668,7 @@ mod tests {
                 "to speak, double tap to write"
             )
         );
-        assert_eq!(PeekCopy::preset(Mood::Failed).retry, None);
+        assert_eq!(PeekCopy::preset(Mood::Failed).action, None);
         assert_eq!(PeekCopy::default().second, "");
     }
 

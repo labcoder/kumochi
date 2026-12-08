@@ -234,6 +234,12 @@ impl Shell {
         self.sample.view
     }
 
+    /// A voice sample playing, as a started one would be.
+    #[cfg(test)]
+    pub(super) fn sample_plays(&mut self) {
+        self.sample.view.active = true;
+    }
+
     pub(super) fn sample_available(&self) -> bool {
         !self.sample.view.active
             && self.chat.runs_mut().stoppable().is_none()

@@ -139,9 +139,9 @@ is open, and the band alone once a panel grew from the peek, so they never cover
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
-`PeekPointer` over shell-core's `hit_with_retry`, as on Windows: entering and
-leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
-`PeekClicked`, and one on a live Retry offer `Pick::Retry`. A mouse is never a touch, so the bar
+`PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
+shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one
+on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
 is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
@@ -290,7 +290,7 @@ registers its own components under them in `Host::run`.
 | | `link(events)`, `quit_requests()` | engine |
 | | `release()`, the one quit's last step | blocking pool |
 | `Surfaces` | `watch(route)`, `answer(request, node) -> Option<Receipt>`, `exclude(slot, op, held) -> Reply` | UI |
-| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_retry(offer)` | UI |
+| `Dock` | `present(want)`, `settle(id)`, `offer(id) -> Option<bool>`, `watch_cleanup(reports)`, `finish_cleanup()`, `peek_action(offer)` | UI |
 | | `tooltip(text, natives)` (the root's effect, from its mount), `tray_menu(ticket, at, root, natives)` | engine |
 | `Keys` | `watch(link, route)`, `wire(route)`, `press(..)` | UI |
 | | `route(to)` | engine |
@@ -843,8 +843,9 @@ and the tray's status word without opening the peek. A new failure opens it brie
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
-or the card requests the Chat field, except on its Retry link. Rounded-corner gaps pass through
-even during the 260 ms leave grace: crossing the gap needn't close the card. A recognized hold
+or the card requests the Chat field, except on its button: a Retry link, or Esc's Stop or
+Clear. Rounded-corner gaps pass through even during the 260 ms leave grace: crossing the gap
+needn't close the card. A recognized hold
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
@@ -1215,8 +1216,9 @@ A turn's work shows in an activity row (`chat_view/work.rs`, projected in
 expanded state screen readers hear. Enter and Space toggle it. Tab reaches it; the arrow keys'
 message cursor moves between messages only. It has no title (the owner's
 call): while a call runs it names it ("Drawing"), and otherwise it counts what happened ("2 tool
-calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text, then calls with
-their outcome and drawing steps; arguments, results and error text never reach the shell. The
+calls · 1 ended in an error · 1 note"). Open, it lists notes as selectable text and calls with
+their outcome, in order; arguments, results and error text never reach the shell. Drawing
+steps are said once, in the line, so a row of steps alone is a plain line, not a button. The
 reader's open and closed rows are kept per key until the reading life ends. The chat takes
 `Work` frames from the pump like reply text; a note fragment republishes the open live row
 without reprojecting the list. A stored row reads its entries when it opens and again only when
@@ -1362,7 +1364,16 @@ sequenceDiagram
   conformance tests that run on every system; each system supplies only the registration. As in
   D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
   sees it only once the drawing is gone.
-  shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
+- **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
+  has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
+  which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
+  refusal, the peek's second line becomes a Stop or Clear button, worded by the same decision a
+  press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
+  Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
+  the key would, only while the control still shows that word; once nothing is left to stop or
+  clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
+  peek, and keys that failed to arm show no control; follow-ups mirror it in the tray menu and
+  cover lost keys.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
