@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use super::private::{LIMITS, list, look};
+use super::private::{LIMITS, kind, list, look, sync, unlink, vanished};
 use super::protected::{ObjectKind, inspect_private};
 use super::shell_files::{Directories, admit_support};
 use crate::Untrusted;
@@ -593,13 +593,6 @@ fn existing(
     Ok(file)
 }
 
-fn kind(seen: &libc::stat, expected: libc::mode_t) -> Result<(), Untrusted> {
-    match seen.st_mode & libc::S_IFMT {
-        found if found == expected => Ok(()),
-        libc::S_IFLNK => Err(Untrusted::Reparse),
-        _ => Err(Untrusted::Unsafe),
-    }
-}
 
 /// A file the look found: this user's, with one name, on its folder's volume.
 fn plain(seen: &libc::stat, folder: &File, user: libc::uid_t) -> Result<(), Untrusted> {
@@ -632,22 +625,7 @@ fn rename(folder: &File, from: &CStr, to: &CStr) -> Result<(), Untrusted> {
     Ok(())
 }
 
-fn unlink(folder: &File, name: &CStr, flags: libc::c_int) -> Result<(), Untrusted> {
-    // SAFETY: folder is held and name a validated component just compared; it isn't followed.
-    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) } != 0 {
-        return Err(Untrusted::Io);
-    }
-    Ok(())
-}
 
-/// `fsync` of a held folder, which records its entries.
-fn sync(folder: &File) -> Result<(), Untrusted> {
-    // SAFETY: folder is a held descriptor this call doesn't consume.
-    if unsafe { libc::fsync(folder.as_raw_fd()) } != 0 {
-        return Err(Untrusted::Io);
-    }
-    Ok(())
-}
 
 fn untrusted(error: AcquisitionError) -> Untrusted {
     match error {
@@ -657,13 +635,6 @@ fn untrusted(error: AcquisitionError) -> Untrusted {
     }
 }
 
-/// Something the look found that's gone by the open.
-fn vanished(error: Untrusted) -> Untrusted {
-    match error {
-        Untrusted::Missing => Untrusted::Io,
-        error => error,
-    }
-}
 
 #[cfg(test)]
 mod tests;
