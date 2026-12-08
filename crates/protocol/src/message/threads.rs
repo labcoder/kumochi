@@ -16,7 +16,7 @@ pub const MAX_SLUG_BYTES: usize = 64;
 pub const MAX_MODELS: usize = 200;
 /// The longest model display name, in Unicode scalar values [local policy].
 pub const MAX_MODEL_NAME_CHARS: usize = 80;
-/// Every listed model is treated as able to call tools [local policy, the Captain's pick (b)]:
+/// Every listed model is treated as able to call tools [local policy]:
 /// the model list doesn't say, so a provider's refusal shows at run time instead.
 pub const LISTED_MODELS_CALL_TOOLS: bool = true;
 

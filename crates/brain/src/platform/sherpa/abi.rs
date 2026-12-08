@@ -1,6 +1,7 @@
 //! sherpa-onnx v2.0.1's offline recognizer structs, transcribed field for field from its
 //! `c-api.h`. The header is the authority: the size, alignment and offset assertions below pin
-//! this transcription, and `measure_sherpa_layout` checks them against the header on Rez.
+//! this transcription, and `measure_sherpa_layout` checks them against the header on the reference
+//! machine.
 
 use std::ffi::c_char;
 

@@ -9,7 +9,7 @@ use kumochi_protocol::message::SegmentId;
 
 use crate::speaker::Frontier;
 
-/// shortcut: the three fail-open waits are guesses, tuned at the desk on Rez.
+/// shortcut: the three fail-open waits are guesses, tuned at the desk on the reference machine.
 const LATE: Duration = Duration::from_secs(1);
 const STALLED: Duration = Duration::from_secs(3);
 /// The longest segment is 30 s; a started one that ends nothing for longer is stuck.

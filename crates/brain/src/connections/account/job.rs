@@ -377,7 +377,7 @@ impl<S: CredentialStore> Worker<S> {
             .then(|| self.now_for_age_out())
             .flatten();
         // Never before this process's own time, so a clock set back then corrected can't age an
-        // entry out early (CAPS-130). shortcut: with no wall time an entry never ages out; only a
+        // entry out early. shortcut: with no wall time an entry never ages out; only a
         // confirmed revocation or a sign-out removes it.
         let now = self.clock.unix_seconds();
         let added_at = now

@@ -500,7 +500,7 @@ fn a_list_of_only_kumo_ends_there_and_a_full_first_page_counts_it() {
     assert_eq!(next, None);
 }
 
-/// CAPS-65 H1: pinning Kumo must not cost the first page its task.
+/// Pinning Kumo must not cost the first page its task.
 #[test]
 fn an_impossible_title_after_kumo_is_shortened_and_the_list_goes_on() {
     let scratch = Scratch::new("main-title");
@@ -567,7 +567,7 @@ fn a_user_title_always_wins_and_a_model_title_only_replaces_first_words() {
     assert_eq!(title(&store, b), Some(titled("User again", "user")));
 }
 
-/// CAPS-65 M4: a model title from before a deletion never lands.
+/// A model title from before a deletion never lands.
 #[test]
 fn a_model_title_from_another_generation_or_after_a_delete_changes_nothing() {
     let scratch = Scratch::new("titles-deleted");
@@ -701,7 +701,7 @@ fn an_unknown_stored_effort_keeps_the_saved_model_on_pages() {
     );
 }
 
-/// CAPS-152: a row whose slug no build writes still fails the page, even when its effort is one
+/// A row whose slug no build writes still fails the page, even when its effort is one
 /// this build doesn't know, since the slug is checked first.
 #[test]
 fn a_bad_slug_fails_the_page_even_with_an_unknown_effort() {
@@ -725,7 +725,7 @@ fn a_bad_slug_fails_the_page_even_with_an_unknown_effort() {
     ));
 }
 
-/// CAPS-65 H2: deleting a task's row takes its title and model with it, and the purge's copy
+/// Deleting a task's row takes its title and model with it, and the purge's copy
 /// carries the kept rows' columns over.
 #[test]
 fn a_deleted_tasks_title_and_model_leave_the_files_and_a_kept_choice_survives() {

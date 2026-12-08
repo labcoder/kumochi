@@ -313,9 +313,9 @@ impl Session {
         self.or_abort(armed.map_err(anyhow::Error::from).and(feel))
     }
 
-    /// Waits, sending nothing, until Rez has had no input for `away`, then makes the fixture
-    /// foreground with its one guarded, tagged EDIT click. The quiet second follows as after
-    /// Ready, except that any input before it opens is terminal.
+    /// Waits, sending nothing, until the machine has had no input for `away`, then makes the
+    /// fixture foreground with its one guarded, tagged EDIT click. The quiet second follows as
+    /// after Ready, except that any input before it opens is terminal.
     pub(crate) fn await_idle(&mut self, deadline: Instant, away: Duration) -> Result<()> {
         let result = self
             .activate(deadline.min(self.end), away)

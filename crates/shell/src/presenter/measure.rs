@@ -128,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "manual quiet-Rez real-font worker measurement, no window or input"]
+    #[ignore = "manual quiet-machine real-font worker measurement, no window or input"]
     fn measure_native_fonts_on_the_gpui_background_executor() {
         use std::{
             sync::mpsc,

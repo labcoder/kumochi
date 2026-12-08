@@ -11,7 +11,7 @@ mod maximal_content;
 use super::{GENERATION, RUN, Shaper, begin, commit, controls, live, only_job, step};
 
 #[test]
-#[ignore = "release reducer timing on quiet Rez, no concurrent builds"]
+#[ignore = "release reducer timing on a quiet reference machine, no concurrent builds"]
 #[expect(
     clippy::too_many_lines,
     reason = "construct and verify full histories with bounded read-ahead outside the timers"
@@ -324,7 +324,7 @@ fn consume_timed(presenter: &mut super::Presenter, scene: SceneId, now: Instant)
 }
 
 #[test]
-#[ignore = "run with --exact --ignored alone under the quiet-Rez lock; no window or input"]
+#[ignore = "run with --exact --ignored alone on a quiet machine; no window or input"]
 #[expect(
     clippy::too_many_lines,
     reason = "keep ownership measurement in one worker"

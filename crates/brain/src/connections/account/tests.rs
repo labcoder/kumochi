@@ -920,7 +920,7 @@ fn an_unusable_response_that_named_a_refresh_token_lists_it() {
     assert_eq!(h.marker(), marker(&["sweep"]));
 }
 
-/// CAPS-116: a set whose tokens fit their field bounds but escape past what a record holds is
+/// A set whose tokens fit their field bounds but escape past what a record holds is
 /// refused where it arrives, so no save that can never land is offered for Retry.
 #[test]
 fn a_set_too_long_once_escaped_is_refused_where_it_arrives() {
@@ -1494,7 +1494,7 @@ fn a_pending_sign_out_fences_the_account_and_starts_nothing() {
     assert_eq!(h.revoking.len(), 1, "only the resumed sign-out's own run");
 }
 
-/// CAPS-117 M2: a patient load tries a busy session lock exactly five times in all.
+/// A patient load tries a busy session lock exactly five times in all.
 #[test]
 fn a_patient_load_tries_a_busy_lock_five_times_in_all() {
     for (busy, opened) in [(4, true), (5, false)] {

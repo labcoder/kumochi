@@ -474,35 +474,35 @@ fn capture_fill_rules_then_hide() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "manual quiet-Rez fixed 60 s production item painter at all paint caps, no input"]
+#[ignore = "manual quiet-machine fixed 60 s production item painter at all paint caps, no input"]
 fn measure_primary_overlay_at_paint_caps() {
     run(Mode::Capped);
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "manual quiet-Rez fixed 60 s resting overlay through production paint_item, no input"]
+#[ignore = "manual quiet-machine fixed 60 s resting overlay through production paint_item, no input"]
 fn measure_primary_overlay_at_rest() {
     run(Mode::Rest);
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "manual quiet-Rez fixed 60 s diagnostic-only animated painter fixture, no input"]
+#[ignore = "manual quiet-machine fixed 60 s diagnostic-only animated painter fixture, no input"]
 fn measure_primary_overlay_animated() {
     run(Mode::Animated);
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "manual quiet-Rez fixed 60 s animated painter fixture, four copies at a 144 cap, no input"]
+#[ignore = "manual quiet-machine fixed 60 s animated painter fixture, four copies at a 144 cap, no input"]
 fn measure_primary_overlay_animated_four_at_full_rate() {
     run(Mode::FullRate);
 }
 
 #[cfg(windows)]
 #[test]
-#[ignore = "manual quiet-Rez fixed 60 s production item painter at all paint caps, capped at 144, no input"]
+#[ignore = "manual quiet-machine fixed 60 s production item painter at all paint caps, capped at 144, no input"]
 fn measure_primary_overlay_at_paint_caps_at_full_rate() {
     run(Mode::CappedFullRate);
 }

@@ -138,7 +138,7 @@ fn a_wall_clock_jump_suspends_age_out_until_the_next_start() {
     assert_eq!(h.listening.len(), 1);
 }
 
-/// H1 (CAPS-131): every committed listing counts, so the list fills to exactly four and the
+/// Every committed listing counts, so the list fills to exactly four and the
 /// fifth sign-in is refused before anything is sent.
 #[test]
 fn a_list_filled_one_sign_in_at_a_time_refuses_the_fifth() {
@@ -165,7 +165,7 @@ fn a_list_filled_one_sign_in_at_a_time_refuses_the_fifth() {
     assert_eq!(h.sent.len(), 4, "no fifth request");
 }
 
-/// H1 (CAPS-131): an entry listed while another pass runs counts at once, not when that pass's
+/// An entry listed while another pass runs counts at once, not when that pass's
 /// rewrite lands.
 #[test]
 fn a_listing_during_an_active_pass_counts_at_once() {
@@ -193,7 +193,7 @@ fn a_listing_during_an_active_pass_counts_at_once() {
     assert_eq!(h.sent.len(), 1);
 }
 
-/// M1 (CAPS-131): Cancel during a full list's age check means the sign-in waiting on it never
+/// Cancel during a full list's age check means the sign-in waiting on it never
 /// starts, though the check itself still finishes. The earlier attempt, whose browser finished,
 /// goes on.
 #[test]
@@ -224,7 +224,7 @@ fn cancel_during_the_age_check_never_starts_the_waiting_sign_in() {
     assert_eq!(h.refresh_token().as_deref(), Some("refresh-new"));
 }
 
-/// M1 (CAPS-131): a sign-in that starts while an older one waits for its age check replaces
+/// A sign-in that starts while an older one waits for its age check replaces
 /// it, so the check's end doesn't start the older one over it.
 #[test]
 fn a_sign_in_started_during_the_age_check_keeps_its_attempt() {
@@ -282,7 +282,7 @@ fn retry_on_a_full_list_runs_a_pass_that_can_free_a_slot() {
     assert_eq!(h.listening.len(), 1, "the freed slot admits the sign-in");
 }
 
-/// H2 (CAPS-130): emptying the list survives a crash after, or a refusal of, each of its writes
+/// Emptying the list survives a crash after, or a refusal of, each of its writes
 /// and deletes. A restart or Retry finishes the cleanup, and sign-in proceeds.
 #[test]
 fn empty_list_cleanup_recovers_from_a_crash_or_refusal_at_every_step() {
@@ -343,7 +343,7 @@ fn empty_list_cleanup_recovers_from_a_crash_or_refusal_at_every_step() {
     }
 }
 
-/// H3 (CAPS-130's trace): a token listed while the wall clock is 33 days behind is stamped no
+/// A token listed while the wall clock is 33 days behind is stamped no
 /// earlier than this process's own time, so correcting the clock doesn't age it out.
 #[test]
 fn a_token_listed_during_a_backward_clock_excursion_never_ages_out_early() {

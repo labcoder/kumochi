@@ -255,7 +255,7 @@ async fn a_worker_whose_grant_is_refused_still_starts_contained() {
 }
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
-/// run it while measuring.
+/// run it during a measurement.
 #[tokio::test]
 #[ignore = "needs a discrete GPU and the pinned files: loads LFM3-Audio on the GPU"]
 async fn measure_real_voice() {

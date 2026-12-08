@@ -138,7 +138,7 @@ fn a_half_pair_or_a_profile_outside_local_app_data_is_refused() {
             "profile folders must be absolute paths on a local drive"
         );
     }
-    // The checkout is outside Local AppData on Rez and in CI.
+    // The checkout is outside Local AppData on the reference machine and in CI.
     let outside = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     assert_eq!(
         startup::profile(variables(outside, [true, true]))

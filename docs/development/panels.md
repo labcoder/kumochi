@@ -108,6 +108,9 @@ stays on Kumo's thread, so its reading position survives a tab switch. Browse li
 while a host shows the Tasks tab:
 - The mount tells the pump when a Tasks visit begins and ends, as it does for Chat. Entering shows
   Browse and leaving hides it, so a hidden list reads nothing.
+- A visit reads its host as admission arrives. The host isn't memoized, because the panel keeps
+  its opening and draft stamp in cells that no signal tracks. A memoized host kept the `None` it
+  saw before activation, so no visit began until typing changed the draft.
 - The pump sends each member's `pump_requests`: Kumo's page first, then Browse's list page and,
   once a task is open, its page. NativeShell never reads issue cards.
 - A reply goes to the member that owns its request, and its whole frame is credited back, as it

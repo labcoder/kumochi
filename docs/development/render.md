@@ -146,9 +146,9 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   product never uploads that fast, and the frame loop's own measurement decides whether they stay.
 - **Descriptor heap.** The device asks for `max_non_sampler_bindings` of 1,024. Direct3D 12
   makes a shader-visible heap that many descriptors deep when the device opens, and wgpu's
-  default is a million; the stage binds a few per uploaded geometry. On Rez the default heap
-  cost 31.6 MiB of dedicated GPU memory and as much committed memory, for as long as the device
-  lived ("Memory across a host's life", below).
+  default is a million; the stage binds a few per uploaded geometry. On the reference machine the
+  default heap cost 31.6 MiB of dedicated GPU memory and as much committed memory, for as long as
+  the device lived ("Memory across a host's life", below).
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
@@ -615,10 +615,10 @@ nothing settles.
   fails closes both queues and `open` answers none. A renderer whose wake can't be made comes
   back already closed. Starting late lets a replacement be built at once and opened only after
   the old thread's `Shutdown::is_finished`, so two devices never share the process.
-- **Warm.** Making the device is most of a first open: about 300 ms on Rez, against well under
-  20 ms for the window, its surface and its show (`open_device` and `open_host` below). So
-  `warm()` asks the stage to make the device and the label raster before any open and hold
-  them for the renderer's life, past the last host; the warm also starts the thread, so a
+- **Warm.** Making the device is most of a first open: about 300 ms on the reference machine,
+  against well under 20 ms for the window, its surface and its show (`open_device` and `open_host`
+  below). So `warm()` asks the stage to make the device and the label raster before any open and
+  hold them for the renderer's life, past the last host; the warm also starts the thread, so a
   replacement is warmed only after the old thread's `Shutdown::is_finished`, as it is opened. The wish
   is a flag the stage reads at the top of each turn, not a control, so it takes no control slot;
   once it has made the device and the raster, or left one it couldn't make to the next open, the
@@ -1287,7 +1287,7 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 The hand-over can't be reached from outside the crate, so its measurement is an ignored test,
 `tests::bench::the_hand_over_against_a_direct_present`, which `cargo xtask bench render` builds
-in release and runs on the default adapter with a hidden host. Run it under the measuring lock.
+in release and runs on the default adapter with a hidden host. Run it on a quiet machine.
 On the four views at the global object cap, paced at the refresh, it interleaves three arms in
 1,440-frame blocks, ten seconds each after a 600-frame warm-up round, and rotates their order:
 A presents directly with `Gpu::present`, B sends the same frame through a thread-less
@@ -1307,7 +1307,7 @@ A presents directly with `Gpu::present`, B sends the same frame through a thread
 The device's memory across a host's life is measured by another ignored test,
 `tests::bench::the_drawing_device_across_a_host_s_life`, which `cargo xtask bench memory` builds
 in release and runs on the default adapter. It shows a click-through host for about two minutes,
-so it runs with the owner away, under the measuring lock. It first opens a second device as
+so it runs with the owner away, on a quiet machine. It first opens a second device as
 NativeShell's shader renderer opens its own (Direct3D 12, low power, its limits and memory hint)
 and draws one pipeline once, so the runtime, driver and compiler state the shell already holds
 is in the process before the drawing device. Then, twice, it opens a host through
@@ -1319,12 +1319,12 @@ to the first picture's `Presented` answer.
 
 ## Memory across a host's life
 
-What the process holds once the last host is gone, from that test on Rez (RTX 3090, 2560 by
-1440 at 100%, owner away, two interleaved runs each, 5 December 2026). Committed memory is
-against the shader device with a renderer handle and no stage thread; GPU memory is against the
-shader device alone. "Shown" is the settled sample with the four views at the cap on screen. The
-shader device stands in for NativeShell's shader Kumo, so these are not the integrated shell's
-numbers, and the fixture draws no labels, so the label raster and its page are never made.
+What the process holds once the last host is gone, from that test on the reference machine (RTX
+3090, 2560 by 1440 at 100%, owner away, two interleaved runs each, 5 December 2026). Committed
+memory is against the shader device with a renderer handle and no stage thread; GPU memory is
+against the shader device alone. "Shown" is the settled sample with the four views at the cap on
+screen. The shader device stands in for NativeShell's shader Kumo, so these are not the integrated
+shell's numbers, and the fixture draws no labels, so the label raster and its page are never made.
 
 | Lifetime | Committed, shown | GPU dedicated, shown | Committed 10 s after the retire | GPU dedicated, shared then | First present, second open |
 |---|---|---|---|---|---|

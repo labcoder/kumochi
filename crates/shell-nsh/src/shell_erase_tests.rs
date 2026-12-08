@@ -1258,6 +1258,45 @@ fn a_page_no_window_shows_never_waits() {
     assert_eq!(sent(&heard), []);
 }
 
+/// Closing the maintenance window is the one quit, even while the page offers the link's Retry:
+/// the erase stays owed for the brain's next start, nothing is asked of the brain, and the offer
+/// is spent.
+#[test]
+fn closing_maintenance_quits_and_leaves_the_erase_owed() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(erased(1, None, EraseState::Erasing));
+    shell.erase_screen();
+    shell.apply(LinkEvent::State(LinkState::Failed));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Maintenance);
+    let retry = shell
+        .screen
+        .retry
+        .expect("the page offers the link's Retry");
+    shell.owed.clear();
+    close(&mut shell);
+    assert!(shell.quit);
+    assert_eq!(
+        shell
+            .owed
+            .iter()
+            .filter(|owed| matches!(owed, Owed::Act(Act::Quit)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        shell.erase_status(),
+        EraseStatus::Maintenance(Maintenance::Starting),
+        "the erase stays owed"
+    );
+    assert_eq!(sent(&heard), []);
+    shell.owed.clear();
+    pick(&mut shell, Pick::Retry(retry));
+    assert!(shell.owed.is_empty(), "the Retry went with the quit");
+}
+
 /// A close or unshown press about an app window the page has since left changes nothing: the
 /// window shown after it stays, and only its own report ends it.
 #[test]
@@ -1822,11 +1861,10 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
     );
 }
 
-/// A maintenance start holds the window and the profile: no close, one Try again
-/// per Incomplete, the link's own Retry when it fails, and the profile opens only from an
-/// ordinary snapshot after the handover.
+/// A maintenance start holds the profile: one Try again per Incomplete, the link's own Retry
+/// when it fails, and the profile opens only from an ordinary snapshot after the handover.
 #[test]
-fn maintenance_holds_the_window_until_the_new_profile_opens() {
+fn maintenance_holds_the_profile_until_the_new_one_opens() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
     connect(&mut shell, 1);
@@ -1845,12 +1883,6 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         shell.prefs.view_generation(),
         None,
         "a maintenance connection's settings place no dock"
-    );
-    close(&mut shell);
-    assert_eq!(
-        shell.screen.page,
-        Page::Maintenance,
-        "a close doesn't end it"
     );
     let first = offer(&shell);
     press(&mut shell, Press::TryAgain { offer: first });

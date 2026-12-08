@@ -607,13 +607,13 @@ fn measure_open(session: &mut Session, images: &Images, output: &Path, end: Inst
     idle_open(session, images, output, end)
 }
 
-/// Rez must have had no input for this long before the idle opener arms.
+/// The machine must have had no input for this long before the idle opener arms.
 const AWAY: Duration = Duration::from_secs(600);
 
 /// Opens injection only after `AWAY` with no input, then the unchanged guarded quiet second.
 fn idle_open(session: &mut Session, _: &Images, output: &Path, end: Instant) -> Result<()> {
     println!(
-        "Injection is disabled until Rez has had no input for {} minutes; any input after that stops the run.",
+        "Injection is disabled until the machine has had no input for {} minutes; any input after that stops the run.",
         AWAY.as_secs() / 60
     );
     let open_end = end

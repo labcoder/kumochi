@@ -2018,7 +2018,7 @@ async fn under_tls_bytes_held_in_rustls_count_as_not_sent() {
 }
 
 #[tokio::test]
-#[ignore = "a measurement for a quiet Rez: cargo test -p kumochi-brain --release measure_ -- --ignored --nocapture"]
+#[ignore = "a measurement for a quiet reference machine: cargo test -p kumochi-brain --release measure_ -- --ignored --nocapture"]
 async fn measure_the_exchange_against_the_reader_and_a_handshake() {
     use std::time::Instant;
 
