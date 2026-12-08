@@ -9,6 +9,11 @@ use super::{ChordEdge, Edge, Effect, Phase, PhysicalKey, TalkHeld, Timing};
 pub mod binding;
 pub mod capture;
 
+/// The chord the talk key answers outside Settings, which the peek and the message box name.
+// shortcut: outside Settings only the default chord is heard yet (docs/development/input.md);
+// name the stored chord once custom ones are global.
+pub const HEARD: ShortcutChord = ShortcutChord::DEFAULT;
+
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
