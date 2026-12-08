@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use kumochi_protocol::constants::{self, CREDENTIAL_SERVICE};
+use kumochi_protocol::constants::{self, ANTHROPIC_GENERATION_KIND, CREDENTIAL_SERVICE};
 use kumochi_protocol::message::{KeyRejection, KeyStageId, KeyStagePlan, validate_anthropic_key};
 use zeroize::Zeroizing;
 
@@ -127,8 +127,12 @@ pub(crate) fn write_stage(
     let mut offset = 0;
     for index in 0..layout.chunks() {
         let end = offset + layout.chunk_len(index);
-        let target =
-            constants::generation_target(CREDENTIAL_SERVICE, "anthropic", &generation, index);
+        let target = constants::generation_target(
+            CREDENTIAL_SERVICE,
+            ANTHROPIC_GENERATION_KIND,
+            &generation,
+            index,
+        );
         store(&target, &bytes[offset..end])?;
         offset = end;
     }

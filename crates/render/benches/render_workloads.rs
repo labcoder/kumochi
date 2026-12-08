@@ -9,12 +9,17 @@
 use std::{
     hint::black_box,
     process::ExitCode,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 use kumochi_protocol::message::SceneId;
 use kumochi_render::{
-    BuildInput, Built, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View, record,
+    BuildInput, Built, Cursor, Event, EventSink, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache,
+    Renderer, Report, Stager, View,
+    fixture::round_line,
+    limits::{self, ROUND_POINTS, ROUND_WIDTH},
+    record,
 };
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
@@ -37,11 +42,79 @@ mod fixture;
 fn main() -> ExitCode {
     dispatch::run(&[
         ("mesh_at_limits", mesh_at_limits),
+        ("mesh_round_line", mesh_round_line),
         ("upload_at_limits", upload_at_limits),
         ("draw_at_limits", draw_at_limits),
         ("copy_labels", copy_labels),
         ("record_frame", record_frame),
+        ("open_device", open_device),
+        ("open_host", open_host),
+        ("open_host_warmed", open_host_warmed),
     ])
+}
+
+fn ms(span: Duration) -> f64 {
+    span.as_secs_f64() * 1e3
+}
+
+/// The process's first device, then a second once the first is dropped: a cold open and a
+/// warm one. Run it in a fresh process each time.
+fn open_device() {
+    let timer = Instant::now();
+    drop(Gpu::open(limits::GPU_BUDGET).expect("a Direct3D 12 device"));
+    let cold = timer.elapsed();
+    let timer = Instant::now();
+    drop(Gpu::open(limits::GPU_BUDGET).expect("a Direct3D 12 device"));
+    let warm = timer.elapsed();
+    println!(
+        "workload=open_device cold_ms={:.1} warm_ms={:.1}",
+        ms(cold),
+        ms(warm)
+    );
+}
+
+struct Route(mpsc::Sender<Event>);
+
+impl EventSink for Route {
+    fn post(&self, event: Event) -> Result<(), Event> {
+        self.0.send(event).map_err(|failed| failed.0)
+    }
+}
+
+/// The process's first host, from the open to its receipt: its window, device, surface and
+/// show. It shows topmost and empty for as long as the stage thread takes to end.
+fn open_host() {
+    let (opened, span) = first_host();
+    println!("workload=open_host opened={opened} ms={:.1}", ms(span));
+}
+
+/// As [`open_host`], after the process has opened and dropped a device of its own, so the
+/// driver is already loaded.
+fn open_host_warmed() {
+    drop(Gpu::open(limits::GPU_BUDGET).expect("a Direct3D 12 device"));
+    let (opened, span) = first_host();
+    println!(
+        "workload=open_host_warmed opened={opened} ms={:.1}",
+        ms(span)
+    );
+}
+
+fn first_host() -> (bool, Duration) {
+    let (sink, events) = mpsc::channel();
+    let mut renderer = Renderer::new(Box::new(Route(sink)), "Segoe UI");
+    let timer = Instant::now();
+    renderer.open().expect("an open");
+    let opened = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the open's receipt");
+        if let Report::Opened { result, .. } = event.as_report() {
+            break result.is_ok();
+        }
+    };
+    let span = timer.elapsed();
+    let _ended = renderer.shutdown().wait();
+    (opened, span)
 }
 
 fn render(cache: &dyn SceneCache) -> &RenderCache {
@@ -100,6 +173,35 @@ fn mesh_at_limits() {
     );
     report("copy-at-limits", &mut copies, "");
     report("mesh-at-limits", &mut builds, &counts);
+}
+
+/// The stage's mesh build of a hold's pointer line alone, its edge and core at 8K width: 2,048
+/// points about three pixels apart, turning gently as a hand moves.
+fn mesh_round_line() {
+    let points: Vec<[f32; 2]> = std::iter::successors(Some(0.0_f32), |t| Some(t + 0.01))
+        .take(ROUND_POINTS)
+        .map(|t| [2_000.0 + 300.0 * t.cos(), 1_500.0 + 200.0 * (2.0 * t).sin()])
+        .collect();
+    let mut input = BuildInput::new();
+    let id = round_line(&mut input, &points, ROUND_WIDTH).expect("the line copies");
+    let mut mesh = Mesh::new();
+    let mut builds = Vec::with_capacity(64);
+    for run in 0..72 {
+        let timer = Instant::now();
+        mesh.begin(id);
+        mesh.extend(black_box(&input)).expect("the line builds");
+        mesh.finish().expect("in one batch");
+        let build = timer.elapsed();
+        if run >= 8 {
+            builds.push(build);
+        }
+    }
+    let counts = format!(
+        "vertices={} indices={}",
+        mesh.vertices().len(),
+        mesh.indices().len()
+    );
+    report("mesh-round-line", &mut builds, &counts);
 }
 
 /// Uploading one view's mesh at the global paint caps to the default adapter, then the

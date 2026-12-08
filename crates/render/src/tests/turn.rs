@@ -94,12 +94,15 @@ pub(super) struct Rig {
     renderer: u64,
     #[cfg(windows)]
     signal: Arc<Signal>,
+    /// The owner's end of the warm wish.
+    #[cfg(windows)]
+    pub(super) warm: Arc<AtomicBool>,
     pub(super) stage: Stage,
     events: Receiver<Event>,
     _lock: Lock,
 }
 
-fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
+pub(super) fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
     rig_on(sink, events, FAMILY)
 }
 
@@ -113,6 +116,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
     let lock = ();
     let renderer = fresh();
     let (frames, controls, inbox) = queues(renderer);
+    #[cfg(windows)]
+    let warm = inbox.warmth();
     let signal = Arc::new(Signal::new().expect("an event"));
     let timer = Timer::new().expect("a timer");
     #[cfg_attr(
@@ -128,6 +133,8 @@ fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Ri
         renderer,
         #[cfg(windows)]
         signal,
+        #[cfg(windows)]
+        warm,
         stage,
         events,
         _lock: lock,
@@ -157,7 +164,7 @@ impl Rig {
     }
 
     /// Queues a frame for `host` listing each `(scene, view, hold)` whole.
-    fn list(
+    pub(super) fn list(
         &self,
         host: HostId,
         pictures: &[(u64, &RenderCache, Option<Instant>)],
@@ -186,7 +193,7 @@ impl Rig {
     }
 
     /// A batch of each view from the first primitive.
-    fn batch(&self, views: &[&RenderCache]) -> BatchLease {
+    pub(super) fn batch(&self, views: &[&RenderCache]) -> BatchLease {
         let mut batch = BatchLease::new(self.renderer);
         for view in views {
             assert_eq!(batch.add(view, Cursor::START), Ok(None), "the view fits");
@@ -238,7 +245,7 @@ fn reports(events: &Receiver<Event>) -> Vec<Report> {
 }
 
 /// A one-object geometry staged as `id`: a bordered square.
-fn shape(id: u64) -> RenderCache {
+pub(super) fn shape(id: u64) -> RenderCache {
     super::cache(id, 1, &[super::bordered([4.0, 4.0], 0.0, 1.0)])
 }
 
@@ -537,7 +544,7 @@ pub(super) fn opened() -> (Rig, HostId, HWND) {
 
 /// Opens a host on `rig`'s stage.
 #[cfg(windows)]
-fn open(rig: &mut Rig) -> (HostId, HWND) {
+pub(super) fn open(rig: &mut Rig) -> (HostId, HWND) {
     let host = HostId::next();
     rig.send(Control::Open {
         open: Open::default(),
@@ -1361,7 +1368,7 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_the_next_ho
 /// and a wait of 50 ms then ends on its timer: a marker reached before the stage slept leaves
 /// the wake raised, and it is taken here, so the next wake is one the test causes.
 #[cfg(windows)]
-fn settle(rig: &mut Rig) {
+pub(super) fn settle(rig: &mut Rig) {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         let now = Instant::now();
@@ -1386,7 +1393,7 @@ fn settle(rig: &mut Rig) {
 
 /// Sleeps with nothing sent, a two-second backstop apart, then takes one turn. What woke it.
 #[cfg(windows)]
-fn unasked(rig: &mut Rig) -> Option<Woke> {
+pub(super) fn unasked(rig: &mut Rig) -> Option<Woke> {
     let now = Instant::now();
     let woke = rig.stage.sleep(Some(now + Duration::from_secs(2)), now);
     rig.turn();
@@ -1397,7 +1404,7 @@ fn unasked(rig: &mut Rig) -> Option<Woke> {
 /// after a lost one was torn down, and presents one picture: one answer, and the new swap chain's
 /// one present.
 #[cfg(windows)]
-fn redraws(rig: &mut Rig) {
+pub(super) fn redraws(rig: &mut Rig) {
     let (next, _) = open(rig);
     let one = shape(1);
     rig.list(next, &[(1, &one, None)], Some(rig.batch(&[&one])));
@@ -2440,6 +2447,34 @@ impl Watched {
             self.alive.load(Ordering::Relaxed),
         )
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_warm_starts_the_stage_thread_and_reports_it_warmed() {
+    let _lock = super::gpu::shared();
+    let (sink, watched) = Watched::new();
+    let mut renderer = Renderer::new(sink, FAMILY);
+    let cold = renderer.thread().is_some();
+    renderer.warm();
+    let warm = renderer.thread().is_some();
+    let exit = joined(renderer.shutdown());
+    assert_eq!(
+        (cold, warm, watched.rest(), exit),
+        (
+            false,
+            true,
+            vec![
+                Report::Warmed,
+                Report::Stopped {
+                    host: None,
+                    gone: true
+                }
+            ],
+            Exit::Ended
+        ),
+        "the warm's report, then the stop, is all the route hears"
+    );
 }
 
 #[cfg(windows)]

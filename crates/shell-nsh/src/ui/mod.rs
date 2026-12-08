@@ -4,6 +4,7 @@
 pub(crate) mod button;
 pub(crate) mod card;
 pub(crate) mod control;
+pub(crate) mod dropdown;
 pub(crate) mod keycap;
 pub(crate) mod kumo;
 #[expect(
@@ -11,5 +12,9 @@ pub(crate) mod kumo;
     reason = "the panel and window motion tokens are reserved for their surfaces"
 )]
 pub(crate) mod motion;
+pub(crate) mod radio;
+pub(crate) mod setting;
+pub(crate) mod switch;
+pub(crate) mod tab;
 pub(crate) mod text;
 pub(crate) mod theme;

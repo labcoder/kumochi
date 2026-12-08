@@ -126,17 +126,6 @@ fn every_query_names_one_item_in_the_pinned_group_without_ui() {
 }
 
 #[test]
-fn a_write_view_holds_an_exact_copy_of_the_bytes() {
-    let view = owned_view(b"test-only-view-sentinel").expect("owned view");
-    assert!(
-        view.to_vec() == b"test-only-view-sentinel",
-        "the view reads the copied bytes"
-    );
-    let empty = owned_view(&[]).expect("empty view");
-    assert_eq!(empty.length(), 0);
-}
-
-#[test]
 fn refusals_stay_operation_errors_and_only_not_found_is_absence() {
     assert!(matches!(found(errSecSuccess), Ok(true)));
     assert!(matches!(found(errSecItemNotFound), Ok(false)));

@@ -341,6 +341,15 @@ Code names a token and never writes a raw colour, length or timing:
 Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
 `ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
+Settings is drawn as Paper lays it out, from five more:
+- `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
+  control on the right, and a `border` divider below.
+- `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
+  while the thumb slides to its end, without the slide under reduced motion.
+- `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
+  that shows the choice. Its items are named by their place in the list.
+- `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
+  fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 
 Every pressable control takes its states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
@@ -670,6 +679,15 @@ flowchart LR
   once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
   yet measured) after agreement was lost, the drawings are refused, and again each wait while
   they disagree, so a dock that never settles again can't leave a drawing pending.
+- **Held device.** `Drawings::new` warms the painter's stage (render's `Renderer::warm`), so
+  the stage thread makes its device and label raster after launch and holds them for the
+  session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
+  matches D1's. The hold costs the shell about 80 MiB of private bytes at rest (138 to 217 MiB)
+  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on Rez with the release
+  shell before and after, four interleaved 60-second samples on 7 December 2026; the brain and
+  its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
+  the fixture draws no labels, so it makes no label raster or Direct2D device, and the gap
+  hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
@@ -693,7 +711,8 @@ flowchart LR
   - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
     this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
-  `ask_fixture` sends once its pair admits turns, through `typing::submit` as a typed send
+  `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed` (or
+  stopped, so a refusal still shows), so step 0 times first ink in a session already up, through `typing::submit` as a typed send
   does but with no box to answer ([offline drawing timing](input.md#offline-drawing-timing)).
 
 ## The hidden window's binding
@@ -1376,7 +1395,8 @@ confirmed Chat handoff or a separate temporary menu window takes foreground for 
 
 The header is first in the panel's focus tree; only the active body follows it. Chat has
 the draft field, Tasks adds no stop, and Settings has the section sidebar and its controls.
-The selected tab label stays underlined when focus moves into the body; an outer ring
+The selected tab keeps its `accent` pill and `foreground` label (the others are muted) when focus
+moves into the body; an outer ring
 marks keyboard focus on the tab itself.
 The editor's focused outline uses the theme's primary color, two logical pixels wide with a
 two-pixel gap. Escape outside composition may restore the previous window only if the panel

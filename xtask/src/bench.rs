@@ -18,6 +18,7 @@ use kumochi_protocol::constants::SHELL_EXE;
 use crate::hermetic::{self, Folders, Prebuilt, Profile, Run};
 use crate::platform::{self, Process};
 use crate::session::{self, Startup, unchanged};
+use crate::stage_nsh;
 
 #[derive(Debug)]
 pub(crate) struct GateCpu {
@@ -154,16 +155,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
         }
     }
     ensure!(
-        !(workload == Workload::Panel && baseline.is_some()),
-        "--panel requires the current shell"
-    );
-    ensure!(
         prepared.is_none() || baseline.is_none(),
         "--prebuilt cannot be combined with --baseline"
     );
     ensure!(
         !paint_check || baseline.is_none(),
         "--paint-check cannot be combined with --baseline"
+    );
+    ensure!(
+        prepared.is_some() || (workload != Workload::Panel && !paint_check),
+        "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt GPUI images"
     );
     let images = match prepared {
         Some(pins) => Images::Prepared(pins),
@@ -223,12 +224,18 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             );
             return session::combine([measured, pins.verify(&release)]);
         }
-        let (release, build) = hermetic::build(
-            &["kumochi-shell", "kumochi-brain"],
+        let (images, build) = hermetic::build(
+            &["kumochi-shell-nsh", "kumochi-brain"],
             Profile::Release,
             baseline.as_deref(),
         )?;
         println!("build_seconds={:.1}", build.as_secs_f64());
+        let release = folders
+            .local
+            .parent()
+            .context("missing owned launch directory")?
+            .join("bin");
+        stage_nsh::stage(&images, &release)?;
         idle(
             &release.join(SHELL_EXE),
             &folders,
@@ -324,13 +331,8 @@ fn idle(
     let deadline = Instant::now() + Duration::from_secs(seconds + 60);
     let mut tracked = Vec::new();
     let measurement = measure(child.id(), seconds, &mut tracked, None, cycle_rate);
-    let close = if baseline.is_some() {
-        platform::close_shell_window(&mut child).context("closing baseline shell window")
-    } else {
-        Ok(())
-    };
     let cleanup = wait_for_exit(&mut child, &tracked, deadline);
-    let errors = [measurement, close, cleanup]
+    let errors = [measurement, cleanup]
         .into_iter()
         .filter_map(Result::err)
         .map(|error| format!("{error:#}"))
@@ -686,10 +688,33 @@ mod tests {
                 "invalid options must fail"
             );
         }
+        let pin = "1".repeat(64);
         assert_eq!(
-            options(["idle", "--panel"].into_iter().map(str::to_owned)).unwrap(),
-            (60, Images::Build(None), Workload::Panel, false)
+            options(
+                ["idle", "--panel", "--prebuilt", &pin, &pin]
+                    .into_iter()
+                    .map(str::to_owned)
+            )
+            .unwrap(),
+            (
+                60,
+                Images::Prepared(Prebuilt {
+                    shell_sha256: pin.clone(),
+                    brain_sha256: pin.clone()
+                }),
+                Workload::Panel,
+                false
+            )
         );
+        for args in [vec!["idle", "--panel"], vec!["idle", "--paint-check"]] {
+            assert_eq!(
+                options(args.into_iter().map(str::to_owned))
+                    .unwrap_err()
+                    .to_string(),
+                "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt GPUI images",
+                "the built NativeShell has neither flag"
+            );
+        }
         assert_eq!(
             options(
                 ["idle", "--onboarding", "--baseline", "a"]
@@ -729,8 +754,9 @@ mod tests {
         let baseline = args(&["idle", "--baseline", "old"]);
         assert_eq!(current, baseline);
         assert_eq!(current.len(), 0);
+        let pin = "1".repeat(64);
         assert_eq!(
-            args(&["idle", "--paint-check"]),
+            args(&["idle", "--paint-check", "--prebuilt", &pin, &pin]),
             [
                 OsString::from("--input-diagnostics=dock paints.txt"),
                 OsString::from("--settle-after-ms=30000"),

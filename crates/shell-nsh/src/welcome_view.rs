@@ -5,7 +5,7 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::Notice;
 use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{SelectEvent, SelectItem, select, theme};
+use nsh_base::{SelectEvent, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, Interactive, IntoElement, KeyEvent,
@@ -19,6 +19,7 @@ use super::settings_view::Settings;
 use crate::platform::shell::connections::Host;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
+use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, length, text_input};
 
@@ -321,32 +322,13 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> im
         .children(lines)
         .child(body(label.clone()))
         .child(
-            select()
-                .items(vec![SelectItem::new("en", english.clone())])
-                .value(Some("en".into()))
-                .accessibility_label(label)
-                .on_open_change(move |event: &SelectEvent| {
+            dropdown(label, vec![english], || Some(0), || false, |_| {}).on_open_change(
+                move |event: &SelectEvent| {
                     if let SelectEvent::OpenChange(shown, _) = event {
                         open.set(*shown);
                     }
-                })
-                .offset(px(4.0))
-                .popup_class("p-1 rounded-md border border-border bg-popover shadow-md")
-                .item_class("px-2 py-1.5 rounded-md focus:bg-accent selected:font-medium")
-                .trigger(
-                    view()
-                        .min_h(px(40.0))
-                        .px(px(12.0))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(|| theme().input)
-                        .focus_visible(focus_ring)
-                        .child(body(english))
-                        .child(muted("⌄".to_owned())),
-                ),
+                },
+            ),
         )
 }
 

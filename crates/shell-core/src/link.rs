@@ -893,6 +893,15 @@ impl QuitOutcome {
 }
 
 impl Shared {
+    /// A prepared link's state, ordering its spawns against the process's one spawn word.
+    fn prepared(narration: Narration) -> Self {
+        Self {
+            narrated: narration == Narration::Conducted,
+            spawn: platform::SpawnWord::process(),
+            ..Self::default()
+        }
+    }
+
     fn close_legacy_voice(&self, generation: u64) {
         let _previous =
             self.legacy_voice
@@ -2108,10 +2117,7 @@ fn prepare_with(
         brain: platform::brain_path(&exe)?,
         session,
         audio,
-        shared: Arc::new(Shared {
-            narrated: narration == Narration::Conducted,
-            ..Shared::default()
-        }),
+        shared: Arc::new(Shared::prepared(narration)),
         relaunch,
         at_ready,
     };

@@ -28,6 +28,7 @@ mod painter;
 mod profile;
 #[cfg(windows)]
 mod raster;
+mod round;
 #[cfg(windows)]
 mod shape;
 mod show;
@@ -36,6 +37,8 @@ mod transport;
 mod turn;
 #[cfg(windows)]
 mod wait;
+#[cfg(windows)]
+mod warm;
 
 use std::{any::Any, sync::Arc};
 

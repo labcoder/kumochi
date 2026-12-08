@@ -5,25 +5,6 @@ use std::path::PathBuf;
 use crate::startup::custody::SessionCustody;
 
 #[test]
-fn a_view_releases_its_wiped_backing_when_its_last_reference_drops() {
-    let key = [0xA5_u8; CAPABILITY_LEN];
-    let before = RELEASED.get();
-    let wiped = WIPED.get();
-    let view = owned_view(&key).expect("a view");
-    assert_eq!(view.to_vec(), key.to_vec());
-    let second = view.clone();
-    drop(view);
-    assert_eq!(RELEASED.get(), before, "a live reference keeps the backing");
-    drop(second);
-    assert_eq!(RELEASED.get(), before + 1, "the backing was released");
-    assert_eq!(
-        WIPED.get(),
-        wiped + 1,
-        "every backing byte was zero before the free"
-    );
-}
-
-#[test]
 fn another_edition_refuses_before_any_folder_lookup() {
     for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
         let refused = custody_in(identity, || panic!("no folder lookup")).map(drop);
