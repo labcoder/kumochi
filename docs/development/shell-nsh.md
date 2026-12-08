@@ -1311,8 +1311,11 @@ The Tasks tab opens on the overview: a search field, then one group per state in
 `shell-core::tasks::overview` sets (Needs you, Working, Done, Earlier, then Sleeping). Each group has its
 header with its mark and card count; each card has its mark, title, its line and a time
 (`tasks::ago`). Working holds one card at most, with "One task works at a time." under it.
-Sleeping is hidden until "Show sleeping · n", and Hide beside its header puts it away; the
-choice lives in the pump for the session, so the panel and the window share it. Before or
+Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
+(`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
+it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
+while Sleeping is hidden, with no Hide. The choice lives in the pump for the session, so the panel
+and the window share it. Before or
 instead of cards the list says it is offline, failed, loading, has no tasks yet, or that nothing
 matches the search.
 
@@ -1335,7 +1338,12 @@ The projection runs once per pump turn and only after a change, never per stream
 posted only when it differs from the last. It runs whether or not the tab shows, since the tab's
 count does. The count is the brain's `needs_you`, so sleeping tasks never count; none shows no chip,
 and the tab's accessible name says "Tasks, n need you". A typed search is read once typing rests
-for 150 ms (`defer_search` and a pump wake).
+for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
+`Threads::search` clear them for the new read.
+
+A card's time is read against `Cards::shown_ms`, the projection's clock. A later clock alone
+doesn't post the overview, but entering the tab forgets what was told, so each visit posts it again
+and its times are read then.
 
 Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the

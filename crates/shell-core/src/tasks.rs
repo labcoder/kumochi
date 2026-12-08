@@ -77,6 +77,8 @@ pub struct Overview<'a> {
     pub counts: Option<TaskCounts>,
     pub list: List,
     pub searching: bool,
+    /// The sleeping tasks this page holds and Sleeping hides.
+    pub hidden: u32,
 }
 
 /// The overview of the current pair's listed tasks, newest activity first within each group.
@@ -90,6 +92,7 @@ pub fn overview<'a>(
     sleeping: Sleeping,
 ) -> Overview<'a> {
     let searching = browse.searching();
+    let mut hidden = 0_u32;
     let mut cards: Vec<(Group, Card<'a>)> = browse
         .rows
         .iter()
@@ -107,7 +110,11 @@ pub fn overview<'a>(
             };
             Some((group, Card { row, line, pending }))
         })
-        .filter(|(group, _)| *group != Group::Sleeping || sleeping == Sleeping::Shown || searching)
+        .filter(|(group, _)| {
+            let shown = *group != Group::Sleeping || sleeping == Sleeping::Shown || searching;
+            hidden += u32::from(!shown);
+            shown
+        })
         .collect();
     cards.sort_by_key(|(group, card)| {
         let activity = card
@@ -137,6 +144,7 @@ pub fn overview<'a>(
         counts: attention.counts(),
         list,
         searching,
+        hidden,
     }
 }
 
