@@ -150,7 +150,7 @@ included where it lies outside them.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
-pointer goes, so the Mac needs no capture or timer. Moving or leaving between panels during
+pointer goes, so the Mac needs no capture. Moving or leaving between panels during
 the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
 moves the dock's own window to the preview's envelope and confirms it with the saved `position`
 and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
@@ -166,7 +166,10 @@ through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 `platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
-drag gives Esc back. When the system refuses Esc (another app holds it), the drag goes on without
+drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
+second check in a row that finds the left one up for the same drag ends it, since the first may
+still have the release queued. When the system refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
 while another process holds Esc, and registering again after a release are measured in a
 command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first

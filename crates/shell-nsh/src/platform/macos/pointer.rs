@@ -47,6 +47,8 @@ struct Pointer {
     retry: Weak<u64>,
     escape: Rc<EscapeLease>,
     held: Option<DragEscape>,
+    /// The held bar's stamp the last check found its button up for.
+    up: Option<u64>,
 }
 
 impl Default for Pointer {
@@ -57,6 +59,7 @@ impl Default for Pointer {
             retry: Weak::new(),
             escape: EscapeLease::new(native::escape),
             held: None,
+            up: None,
         }
     }
 }
@@ -229,6 +232,25 @@ impl Pointer {
         moved
     }
 
+    /// Checks the held bar against the mouse `buttons` down now. The first check that finds the
+    /// left one up may still have the release queued, so a second in a row for the same drag ends
+    /// it.
+    fn watch(&mut self, buttons: usize) -> Watch {
+        let Some(stamp) = self.rules.held_stamp() else {
+            self.up = None;
+            return Watch::Stop;
+        };
+        if buttons & LEFT != 0 {
+            self.up = None;
+            return Watch::Again;
+        }
+        if self.up.replace(stamp) != Some(stamp) {
+            return Watch::Again;
+        }
+        self.up = None;
+        Watch::Lost(self.interrupt())
+    }
+
     /// Gives plain Esc back once the bar isn't held.
     fn give_back(&mut self) {
         if self.rules.held_stamp().is_none() {
@@ -298,6 +320,35 @@ pub(super) fn cancel() -> bool {
     })
 }
 
+/// What a check of the held bar's button found.
+#[derive(Debug, PartialEq, Eq)]
+enum Watch {
+    /// The bar isn't held: checking stops.
+    Stop,
+    /// Check again.
+    Again,
+    /// The button went up and no release came: the drag ended, and whether its preview did.
+    Lost(bool),
+}
+
+/// The left button's bit in `AppKit`'s pressed mouse buttons.
+const LEFT: usize = 1;
+
+/// Checks the held bar against the mouse `buttons` down now, and ends a drag whose release never
+/// came, with its Esc; whether to check again.
+fn watched(buttons: usize) -> bool {
+    match POINTER.with_borrow_mut(|pointer| pointer.watch(buttons)) {
+        Watch::Again => true,
+        Watch::Stop => false,
+        Watch::Lost(moved) => {
+            if moved {
+                dock::moved();
+            }
+            false
+        }
+    }
+}
+
 /// Plain Esc was pressed: it ends the bar's drag, and the dock shows at its place again.
 fn escape_pressed() {
     if POINTER.with_borrow_mut(Pointer::interrupt) {
@@ -362,27 +413,31 @@ mod native {
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::{AnyObject, NSObjectProtocol};
     use nsh_platform_macos::objc2::{
-        AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
     };
     use nsh_platform_macos::objc2_app_kit::{
         NSBackingStoreType, NSColor, NSEvent, NSPanel, NSResponder, NSStatusWindowLevel,
         NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowCollectionBehavior,
         NSWindowStyleMask,
     };
-    use nsh_platform_macos::objc2_foundation::{NSObject, NSPoint, NSRect};
+    use nsh_platform_macos::objc2_foundation::{
+        NSObject, NSObjectNSDelayedPerforming, NSPoint, NSRect,
+    };
 
     pub(super) use kumochi_shell_core::platform::macos::escape::{
         MacEscape as Escape, MacEscapeRefused as EscapeRefused,
     };
 
     use super::super::dock;
-    use super::{Contact, DockGeometry, POINTER, act, escape_pressed, owned, physical};
+    use super::{Contact, DockGeometry, POINTER, act, escape_pressed, owned, physical, watched};
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
         static PANELS: RefCell<[Option<Retained<NSPanel>>; 2]> = const { RefCell::new([None, None]) };
         /// The primary display's height in points the panels were framed with.
         static PRIMARY: Cell<f64> = const { Cell::new(0.0) };
+        /// A check of the held bar's button is pending.
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
     }
 
     define_class!(
@@ -443,6 +498,16 @@ mod native {
             #[unsafe(method(mouseExited:))]
             fn mouse_exited(&self, event: &NSEvent) {
                 heard(self, Contact::Moved, event);
+            }
+
+            /// Checks the held bar's button, until the bar isn't held.
+            #[unsafe(method(watchRelease))]
+            fn watch_release(&self) {
+                let again = watched(NSEvent::pressedMouseButtons());
+                WATCHING.set(again);
+                if again {
+                    watch_later(self);
+                }
             }
         }
     );
@@ -554,6 +619,18 @@ mod native {
         if let Some(heard) = heard {
             act(heard);
         }
+        // A release the panels never hear, as when the screen locks mid-drag, would keep the
+        // drag and its Esc; the button tells.
+        if !WATCHING.get() && POINTER.with_borrow(|pointer| pointer.rules.held_stamp().is_some()) {
+            WATCHING.set(true);
+            watch_later(view);
+        }
+    }
+
+    /// Checks the held bar's button from `view` a tenth of a second from now.
+    fn watch_later(view: &View) {
+        // SAFETY: the view's own `watchRelease`, which takes no argument.
+        unsafe { view.performSelector_withObject_afterDelay(sel!(watchRelease), None, 0.1) };
     }
 }
 
