@@ -237,6 +237,7 @@ impl Hold {
             self.send(NativeEvent::Hold { stamp: at, key });
         };
         let qpc = || u64::try_from(performance_counter()).unwrap_or_default();
+        self.fence_input(event, &delivery.intents, &hold, qpc());
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 Intent::Warm(gesture) => {
@@ -274,8 +275,6 @@ impl Hold {
                     effect
                 }
                 Intent::End { gesture, cancelled } => {
-                    // A cancel fences its queued PCM here, not when the pump gets to it.
-                    let _revoked = cancelled && self.link.revoke_input_of(gesture);
                     self.release_talk();
                     hold(HoldKey::End {
                         gesture,
@@ -305,6 +304,37 @@ impl Hold {
         state.deadline()
     }
 
+    /// Fences queued PCM here, not when the pump gets to it: a cancelled end revokes its own
+    /// hold's input, and a reset the microphone generation's, which a released hold's tail may
+    /// hold after a newer chord warmed; the pump hears that hold ended cancelled.
+    fn fence_input(
+        &self,
+        event: Event,
+        intents: &[Option<Intent>],
+        hold: impl Fn(HoldKey),
+        qpc: u64,
+    ) {
+        let ends = || {
+            intents.iter().flatten().filter_map(|intent| match intent {
+                Intent::End { gesture, cancelled } => Some((*gesture, *cancelled)),
+                _ => None,
+            })
+        };
+        for (gesture, cancelled) in ends() {
+            let _revoked = cancelled && self.link.revoke_input_of(gesture);
+        }
+        if matches!(event, Event::Reset | Event::Escape)
+            && let Some(gesture) = self.link.revoke_current_input()
+            && !ends().any(|(ended, _)| ended == gesture)
+        {
+            hold(HoldKey::End {
+                gesture,
+                cancelled: true,
+                qpc,
+            });
+        }
+    }
+
     /// Tells the pump `event`. A route that fails loses the hold.
     fn send(&self, event: NativeEvent) {
         if self.lost.get() || self.route.try_send(event).is_ok() {
@@ -316,9 +346,7 @@ impl Hold {
     /// Gives the talk Esc back; the hold delivers nothing more, and no later dock gets keys.
     fn lose(&self) {
         self.lost.set(true);
-        if let Some(gesture) = self.talking.get() {
-            self.link.revoke_input_of(gesture);
-        }
+        self.link.revoke_current_input();
         self.release_talk();
         self.draw(EscapeAsk::Release);
     }
@@ -687,6 +715,56 @@ pub(super) mod tests {
             heard(&told),
             [(1, Recognized(GestureId(2))), (1, Ended(GestureId(2)))]
         );
+    }
+
+    /// A reset after hold 1's release and chord 2's warm revokes hold 1's tail, the microphone's
+    /// current generation, and tells the pump hold 1 ended cancelled. Mutation: a reset revokes
+    /// only its own end's input.
+    #[test]
+    fn a_reset_revokes_a_released_hold_s_tail_and_tells_the_pump() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        let later = due + LATER;
+        keys.deliver(key(Key::LeftControl, Edge::Down), later);
+        keys.deliver(key(Key::LeftAlt, Edge::Down), later);
+        keys.deliver(Event::Reset, later);
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
+        let ended = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
+            NativeEvent::Hold {
+                key:
+                    HoldKey::End {
+                        gesture,
+                        cancelled: true,
+                        ..
+                    },
+                ..
+            } => Some(gesture),
+            _ => None,
+        });
+        assert_eq!(ended.collect::<Vec<_>>(), [GestureId(1), GestureId(2)]);
+    }
+
+    /// The route lost after hold 1's release revokes its tail, though its keys are up. Mutation:
+    /// revoke only the hold that still has the talk Esc.
+    #[test]
+    fn a_lost_route_revokes_a_released_hold_s_tail() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        assert!(told.close());
+        for held in [Key::LeftControl, Key::LeftAlt] {
+            keys.deliver(key(held, Edge::Down), due + LATER);
+        }
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
     }
 
     #[test]

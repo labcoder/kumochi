@@ -3429,11 +3429,12 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
     ));
 }
 
-/// A native cancel revokes its hold's input while the writer holds a frame, so the frame never
-/// crosses, though the pump's cancel comes later. Mutation: `revoke_input_of` revokes nothing.
+/// A reset revokes the microphone generation's input while the writer holds its frame, so the
+/// frame never crosses, though the pump's cancel comes later: a data reply behind it proves the
+/// pipe passed it. Mutations: drop the writer's final check; revoke nothing.
 #[cfg(debug_assertions)]
 #[test]
-fn a_revoked_hold_s_queued_pcm_never_crosses_before_its_cancel() {
+fn a_reset_s_revoked_queued_pcm_never_crosses_before_its_cancel() {
     use kumochi_protocol::message::{GestureId, HoldStatus, MicPcm};
 
     let _device = serialize_playback();
@@ -3462,6 +3463,7 @@ fn a_revoked_hold_s_queued_pcm_never_crosses_before_its_cancel() {
         thread::sleep(Duration::from_millis(2));
     }
     handle.track_input(gesture);
+    let _armed = handle.microphone_gate().arm(gesture).expect("armed");
     assert!(handle.send_control(
         &session,
         ControlToBrain::VoiceHoldRecognized {
@@ -3490,9 +3492,27 @@ fn a_revoked_hold_s_queued_pcm_never_crosses_before_its_cancel() {
         assert!(Instant::now() < until && session.open());
         thread::sleep(Duration::from_millis(1));
     }
-    assert!(handle.revoke_input_of(gesture));
+    assert_eq!(handle.revoke_current_input(), Some(gesture));
     writer.store(0, std::sync::atomic::Ordering::Release);
-    assert!(!handle.send_data(&session, packet(gesture)));
+    assert!(handle.send_data(
+        &session,
+        DataToBrain::PageRequest {
+            request: 37,
+            page: PageOf::Threads {
+                search: None,
+                after: None
+            },
+        }
+    ));
+    loop {
+        if let LinkEvent::Data { message, bytes, .. } = next(&events) {
+            session.grant(bytes);
+            if matches!(message, DataToShell::ThreadList { request: 37, .. }) {
+                break;
+            }
+        }
+    }
+    assert_eq!(probe.received_mic(), 0, "its frame never crossed");
     assert!(handle.send_control(&session, ControlToBrain::GestureCancel { gesture }));
     expect_status(HoldStatus::Cancelled);
     assert!(handle.voice_stop_pending());

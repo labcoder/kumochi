@@ -1405,6 +1405,12 @@ impl LinkHandle {
             .revoke_input_if(|input| input == u64::from(gesture.0))
             .is_some()
     }
+    /// Revokes the input of the microphone's current generation, the one a reset or a loss
+    /// cancels, whichever chord's keys were down last.
+    pub fn revoke_current_input(&self) -> Option<GestureId> {
+        let gesture = GestureId(u32::try_from(self.shared.microphone.latest()).ok()?);
+        self.revoke_input_of(gesture).then_some(gesture)
+    }
     pub fn cancel_input(&self) -> bool {
         self.cancel_input_gesture().is_some()
     }
