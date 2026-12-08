@@ -1,8 +1,10 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
+use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
+use kumochi_shell_core::settings::AppearanceChange;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
@@ -213,32 +215,24 @@ impl Component for PanelWindow {
 }
 
 /// The shared Settings content in a bare host whose appearance saves stay pending or fail.
-struct BareSettings<
-    const OFFLINE: bool = false,
-    const GENERAL: bool = false,
-    const SAVING: bool = false,
->;
+struct BareSettings<const OFFLINE: bool = false, const GENERAL: bool = false>;
 
-impl<const OFFLINE: bool, const GENERAL: bool, const SAVING: bool> Component
-    for BareSettings<OFFLINE, GENERAL, SAVING>
-{
+thread_local! {
+    /// The appearance changes `BareSettings` was asked to save.
+    static CHOSEN: std::cell::Cell<Vec<AppearanceChange>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLINE, GENERAL> {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        use kumochi_protocol::message::KumoRate;
-        use kumochi_shell_core::settings::AppearanceChange;
-
         use crate::platform::erase::Screen;
         use crate::platform::settings_view::{self, PreferencePress};
         let screen = signal(Screen {
             opening: Some(1),
             window: 1,
             appearance_generation: (!OFFLINE).then_some(1),
-            appearance_saving: kumochi_shell_core::settings::AppearanceSaving {
-                kumo_rate: SAVING,
-                ..Default::default()
-            },
             ..Screen::default()
         });
         let settings = Settings {
@@ -267,11 +261,16 @@ impl<const OFFLINE: bool, const GENERAL: bool, const SAVING: bool> Component
             },
             move |_, press| {
                 if let PreferencePress::Appearance(change) = press {
+                    CHOSEN.with(|chosen| {
+                        let mut all = chosen.take();
+                        all.push(change);
+                        chosen.set(all);
+                    });
                     screen.update(|s| {
                         if matches!(change, AppearanceChange::KumoRate(_)) {
                             s.appearance_saving.kumo_rate = true;
                         } else {
-                            s.appearance_error = true;
+                            s.appearance_error.look = true;
                         }
                     });
                 }
@@ -454,12 +453,34 @@ fn rate_dropdown(items: &[MountItem]) -> (NodeId, bool, Option<String>) {
 
 #[test]
 fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply() {
-    let (_, items) = mount::<BareSettings<false, true>>();
-    let (_, disabled, value) = rate_dropdown(&items);
+    let (mut core, mut items) = mount::<BareSettings<false, true>>();
+    let (trigger, disabled, value) = rate_dropdown(&items);
     assert_eq!((disabled, value.as_deref()), (false, Some("Balanced")));
-    // shortcut: the list opens in its own popup, which a headless core doesn't mount, so the
-    // pending save is seeded instead of picked; a popup-driving fixture would pick it.
-    let (_, items) = mount::<BareSettings<false, true, true>>();
+    assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
+    items.extend(core.commit().expect("the trigger takes the focus").items);
+    // Typeahead on the focused, closed trigger picks without opening the list.
+    let u = Keystroke::parse("u", Os::Windows).expect("a key");
+    let binding = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Keymap(map) => match map.find(u, false, false) {
+                KeyMatch::Fire(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the focused trigger takes typeahead");
+    assert!(core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    items.extend(core.commit().expect("render the pending rate save").items);
+    assert_eq!(
+        CHOSEN.take(),
+        [AppearanceChange::KumoRate(KumoRate::Uncapped)]
+    );
     let (_, disabled, value) = rate_dropdown(&items);
     assert_eq!((disabled, value.as_deref()), (true, Some("Balanced")));
     assert!(items.iter().any(|item| matches!(

@@ -597,7 +597,9 @@ the UI thread.
 
 NativeShell saves Theme, Backdrop and Kumo's frame rate independently and renders only confirmed
 saves. A pending group shows Saving and keeps the confirmed selection visible while its
-controls are disabled. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
+controls are disabled. `Settings::appearance_saving` and `appearance_not_saved` both report
+`AppearanceFields`, one flag per choice, so a refusal shows under the choice it was for: Theme or
+Backdrop in Appearance, the frame rate in General. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
 saving one choice leaves the rest of the file intact. The drawable backdrop can fall back to
 Solid and hide the control when blur is unavailable, without changing the saved choice.
 

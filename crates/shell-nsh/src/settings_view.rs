@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
@@ -294,13 +294,15 @@ fn appearance_section(
                     .child(muted(Strings::english().get(Text::AppearanceBackdropNote)))
             },
         ))
-        .child(not_saved(screen))
+        .child(not_saved(screen, |refused| {
+            refused.look || refused.backdrop
+        }))
 }
 
-/// The appearance save's refusal, said where the choice was made.
-fn not_saved(screen: Signal<Screen>) -> impl IntoElement {
+/// The refusal of a save of the choices `mine` picks, said where they are made.
+fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl IntoElement {
     when(
-        move || screen.with(|screen| screen.appearance_error),
+        move || screen.with(|screen| mine(screen.appearance_error)),
         move || {
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
@@ -343,7 +345,7 @@ fn frame_rate(
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(muted(Strings::english().get(Text::SettingsSaving)))
         }))
-        .child(not_saved(screen));
+        .child(not_saved(screen, |refused| refused.kumo_rate));
     setting::row(
         label.clone(),
         notes,
@@ -370,7 +372,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
     help: Option<Text>,
     choices: [(T, Text); N],
     selected: impl Fn() -> T + Copy + 'static,
-    pending: fn(AppearanceSaving) -> bool,
+    pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
