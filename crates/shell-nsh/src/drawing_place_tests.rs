@@ -310,7 +310,7 @@ fn a_new_scene_after_a_removal_takes_the_best_stage_and_a_stale_frame_places_not
 fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     kumochi_scene::deferred::start().expect("the dropper starts");
     let (answered, answers) = std::sync::mpsc::channel();
-    let (mut drawings, _events) = Drawings::start(move |done| {
+    let (mut drawings, _events) = Drawings::start(system_dark, move |done| {
         answered.send(done).ok();
     })
     .expect("the preparation threads start");

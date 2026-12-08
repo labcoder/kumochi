@@ -499,3 +499,149 @@ fn a_screen_point_falls_in_the_physical_pixel_under_it() {
     assert_eq!(physical(NSPoint::new(1e12, 0.0), 1.0, 900.0), None);
     assert_eq!(physical(NSPoint::new(f64::NAN, 0.0), 1.0, 900.0), None);
 }
+
+fn escapes() -> u32 {
+    native::ESCAPES.get()
+}
+
+#[test]
+fn a_bar_drag_holds_plain_esc_until_it_ends_whichever_way_it_ends() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1, "the bar's press takes it");
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(escapes(), 1, "once");
+    rest.at(Contact::Up(SIDE), AWAY);
+    assert_eq!(escapes(), 0, "a drop gives it back");
+    replayed(&mut rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1);
+    assert_eq!(rest.at(Contact::Up(BAND), AWAY), None, "a mouse tap");
+    assert_eq!(escapes(), 0, "gives it back too");
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.at(Contact::Other, AWAY), MOVED);
+    assert_eq!(escapes(), 0, "and a lost drag");
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.to(None, None), None);
+    assert_eq!(escapes(), 0, "and no dock");
+    assert_eq!(rest.to(Some(placed(Visibility::Rest)), None), None);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert!(rest.interrupt(), "Esc ends the preview");
+    assert_eq!(escapes(), 0, "and the drag's Esc");
+    assert_eq!(
+        (rest.rules.held_stamp(), rest.rules.preview()),
+        (None, None)
+    );
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+}
+
+#[test]
+fn esc_or_a_cancel_ends_the_shared_pointer_s_drag_and_gives_esc_back() {
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+    drag(BAND, SIDE);
+    assert_eq!((escapes(), preview().is_some()), (1, true));
+    escape_pressed();
+    assert_eq!((escapes(), preview()), (0, None));
+    drag(BAND, SIDE);
+    assert!(cancel());
+    assert_eq!((escapes(), preview()), (0, None));
+    drag(BAND, SIDE);
+    assert!(watched(Left::Up), "its release may be queued");
+    assert!(!watched(Left::Up));
+    assert_eq!((escapes(), preview()), (0, None), "a lost release ends it");
+}
+
+#[test]
+fn a_refused_esc_leaves_the_drag_going_without_it() {
+    let mut rest = pointer(Visibility::Rest);
+    native::REFUSE.set(true);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(rest.rules.held_stamp(), Some(1), "the bar is held");
+    assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+    assert_eq!(native::ASKED.get(), 1, "the drag asked once");
+    replayed(&mut rest);
+    native::REFUSE.set(false);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1, "the next drag asks again");
+}
+
+#[test]
+fn esc_with_no_drag_in_progress_leaves_a_press_alone() {
+    let mut open = pointer(Visibility::Open);
+    assert_eq!(open.at(Contact::Down(CARD), AWAY), None);
+    assert!(!open.interrupt());
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), CLICKED);
+    assert_eq!(native::ASKED.get(), 0, "only the bar's press asks for Esc");
+}
+
+/// The top-centre bar let go on the left side, under `stamp`.
+fn dropped_at_side(stamp: u64) -> Told {
+    Told::Dropped {
+        from: Position::TopCenter,
+        position: DockPosition::MiddleLeft,
+        stamp,
+    }
+}
+
+#[test]
+fn a_drag_whose_release_never_comes_ends_at_the_second_check_in_a_row_that_finds_the_button_up() {
+    let mut rest = pointer(Visibility::Rest);
+    assert_eq!(rest.watch(Left::Up), Watch::Stop, "no drag");
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.watch(Left::Down), Watch::Again);
+    assert_eq!(
+        rest.watch(Left::Up),
+        Watch::Again,
+        "its release may be queued"
+    );
+    assert_eq!(rest.watch(Left::Down), Watch::Again, "held again");
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
+    assert_eq!(escapes(), 1);
+    assert_eq!(rest.watch(Left::Up), Watch::Lost(true));
+    assert_eq!(
+        (escapes(), rest.rules.held_stamp(), rest.rules.preview()),
+        (0, None, None)
+    );
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+    assert_eq!(rest.watch(Left::Up), Watch::Stop);
+}
+
+#[test]
+fn a_release_heard_after_one_check_drops_and_an_earlier_drag_s_check_counts_for_nothing() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+    replayed(&mut rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(rest.watch(Left::Up), Watch::Again, "a new drag");
+    assert_eq!(escapes(), 1);
+}
+
+#[test]
+fn a_release_waiting_behind_a_busy_main_thread_is_let_arrive() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.watch(Left::Up), Watch::Again);
+    assert_eq!(
+        rest.watch(Left::Released),
+        Watch::Again,
+        "its release waits"
+    );
+    assert_eq!(rest.watch(Left::Released), Watch::Again, "still waiting");
+    assert_eq!(
+        rest.watch(Left::Up),
+        Watch::Again,
+        "a waiting release starts the count again"
+    );
+    assert_eq!(escapes(), 1);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+    assert_eq!(escapes(), 0, "the drop gives Esc back");
+}

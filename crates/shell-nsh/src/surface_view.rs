@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
+use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, SettingsTarget};
 use kumochi_shell_core::presence::wanted::Tab;
@@ -94,10 +95,15 @@ impl ViewState {
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
-                        (Some(Target::Task(_)), Opened::Task { title, .. }) => {
+                        (Some(Target::Task(_)), Opened::Task { title, .. })
+                            if !title.is_empty() =>
+                        {
                             strings.with_task(Text::MessageHintTask, title)
                         }
-                        (Some(Target::New), _) => strings.get(Text::MessageHintNew),
+                        // A task just named has no title until Browse lists it.
+                        (Some(Target::Task(_) | Target::New), _) => {
+                            strings.get(Text::MessageHintNew)
+                        }
                         _ => strings.get(Text::MessageHint),
                     },
                 )
@@ -255,6 +261,8 @@ pub(super) struct ChatMount {
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
     fresh: Memo<bool>,
+    /// The conversation reads what the box addresses.
+    caught_up: Memo<bool>,
 }
 
 impl ChatMount {
@@ -282,10 +290,15 @@ impl ChatMount {
             natives,
             converses,
             fresh,
+            caught_up,
             ..
         } = self;
         let active = move || {
-            header.admitted.get() && converses.get() && !fresh.get() && visit.with(Option::is_some)
+            header.admitted.get()
+                && converses.get()
+                && !fresh.get()
+                && caught_up.get()
+                && visit.with(Option::is_some)
         };
         view()
             .size_full()
@@ -322,6 +335,12 @@ impl Header {
                 .with(|c| addressed(navigation.get().tab(), &c.open))
                 == Some(Target::New)
         });
+        let caught_up = computed(move || {
+            let reads = conversation.thread();
+            tasks
+                .cards
+                .with(|c| caught_up(addressed(navigation.get().tab(), &c.open), &c.open, reads))
+        });
         let listing = computed(move || navigation.get().tab() == Tab::Tasks);
         // Read on each admission, never memoized: a host's cells change with no signal.
         let host = Rc::new(host);
@@ -356,6 +375,7 @@ impl Header {
             natives,
             converses,
             fresh,
+            caught_up,
         }
     }
 }
@@ -371,22 +391,41 @@ fn addressed(tab: Tab, open: &Opened) -> Option<Target> {
     }
 }
 
+/// Whether the conversation reads what the box addresses: the pump's page follows a tab switch a
+/// turn later, showing the other thread's rows until then. Offline it reads nothing.
+fn caught_up(to: Option<Target>, open: &Opened, reads: Option<ThreadId>) -> bool {
+    let Some(reads) = reads else {
+        return true;
+    };
+    match to {
+        Some(Target::Task(id)) => reads == id,
+        Some(Target::Kumo) => open.task() != Some(reads),
+        Some(Target::New) => false,
+        None => true,
+    }
+}
+
 /// Keeps the box's words with what it addresses (M4): each target's words are parked while
-/// another shows, so words typed to Kumo never reach a task. A new task named, or refused back to
-/// New, keeps its words.
+/// another shows, so words typed to Kumo never reach a task. A new task the pump names, or refuses
+/// back to New, keeps its words.
+// shortcut: words sent and switched away from before the pump answers are parked as they read,
+// and the answer settles the box now shown, so they come back on return; key answers by target
+// if that is seen.
 fn keep_drafts(navigation: Signal<Navigation>, cards: Signal<Cards>, draft: Signal<String>) {
     let held = RefCell::new((Some(Target::Kumo), Vec::<(Target, String)>::new()));
     effect(move || {
-        let to = cards.with(|c| addressed(navigation.get().tab(), &c.open));
+        let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
         let mut held = held.borrow_mut();
         let (from, parked) = &mut *held;
         if *from == to {
             return;
         }
-        let named = matches!(
-            (*from, to),
-            (Some(Target::New), Some(Target::Task(_))) | (Some(Target::Task(_)), Some(Target::New))
-        );
+        let named = named
+            && matches!(
+                (*from, to),
+                (Some(Target::New), Some(Target::Task(_)))
+                    | (Some(Target::Task(_)), Some(Target::New))
+            );
         if !named {
             if let Some(from) = *from {
                 parked.retain(|(key, _)| *key != from);
@@ -916,6 +955,27 @@ mod tests {
         state.told(Told::Ready("hello".into()));
         assert_eq!(state.replay.get_untracked(), Some("hello".into()));
     }
+    #[test]
+    fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
+        let (kumo, task) = (ThreadId(1), ThreadId(4));
+        let open = Opened::Task {
+            id: task,
+            title: String::new(),
+            group: None,
+        };
+        let on_task = Some(Target::Task(task));
+        assert!(caught_up(on_task, &open, Some(task)));
+        assert!(!caught_up(on_task, &open, Some(kumo)), "Kumo's rows");
+        assert!(caught_up(Some(Target::Kumo), &open, Some(kumo)));
+        assert!(
+            !caught_up(Some(Target::Kumo), &open, Some(task)),
+            "the task's rows"
+        );
+        assert!(!caught_up(Some(Target::New), &Opened::New, Some(kumo)));
+        assert!(caught_up(Some(Target::New), &Opened::New, None));
+        assert!(caught_up(on_task, &open, None), "offline, nothing comes");
+    }
+
     /// Words typed to Kumo stay Kumo's: each target's box keeps its own, and a new task named
     /// keeps the words its box held.
     #[test]
@@ -959,8 +1019,30 @@ mod tests {
         open(task(9));
         assert_eq!(
             state.draft.get_untracked(),
+            "",
+            "a task the pump didn't name is another target"
+        );
+        open(Opened::Overview);
+        open(Opened::New);
+        assert_eq!(state.draft.get_untracked(), "more about it");
+        let named = |open| {
+            state.tasks.cards.set(Cards {
+                open,
+                named: true,
+                ..Cards::default()
+            });
+        };
+        named(task(9));
+        assert_eq!(
+            state.draft.get_untracked(),
             "more about it",
             "named, the same task"
+        );
+        named(Opened::New);
+        assert_eq!(
+            state.draft.get_untracked(),
+            "more about it",
+            "refused back to New"
         );
         let _ = state.selected(Tab::Chat);
         assert_eq!(state.draft.get_untracked(), "for kumo");

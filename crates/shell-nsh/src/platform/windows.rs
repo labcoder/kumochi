@@ -38,6 +38,8 @@ mod dock;
 )]
 mod fullscreen;
 mod keys;
+#[expect(unsafe_code, reason = "reads the apps' color scheme from the registry")]
+mod scheme;
 mod shortcut;
 #[expect(
     unsafe_code,

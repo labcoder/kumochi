@@ -170,6 +170,11 @@ impl Conversation {
         }
     }
 
+    /// The thread the conversation reads now, if any.
+    pub(crate) fn thread(self) -> Option<ThreadId> {
+        self.life.get().map(|(_, thread)| thread)
+    }
+
     fn page(chat: &Chat) -> Page {
         let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();

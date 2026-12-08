@@ -308,7 +308,7 @@ tasks-card = { $task }, { $state }
 tasks-card-line = { $task }, { $state }, { $line }
 # A task open: back to the overview, and on to the next task that needs you.
 tasks-all = All tasks
-tasks-next = Next: { $task }
+tasks-next = Next: { $task } ›
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # A new task, before its first message names it.
