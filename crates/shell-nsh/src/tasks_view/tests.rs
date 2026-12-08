@@ -433,6 +433,29 @@ fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
     assert_eq!(state.reply.get_untracked(), "", "another card starts empty");
 }
 
+#[test]
+fn a_reply_closed_before_its_answer_still_settles_its_words() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    state.toggle(ThreadId(2));
+    state.answered(
+        ThreadId(2),
+        Told::Answered {
+            sent: "21 to 25".into(),
+            submission: Submission::Sent,
+        },
+    );
+    state.toggle(ThreadId(2));
+    assert_eq!(
+        (state.reply.get_untracked(), state.notice.get_untracked()),
+        (String::new(), None),
+        "sent words don't come back"
+    );
+}
+
 thread_local! {
     static REPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }

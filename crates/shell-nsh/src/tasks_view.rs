@@ -64,14 +64,14 @@ impl TasksState {
         }
     }
 
-    /// The pump's answer to the open field's reply, kept as the message box keeps its words
-    /// ([`typing::settle`]): a reply sent as it still reads closes the field.
+    /// The pump's answer to a card's reply, settled even once its field closed, kept as the message
+    /// box keeps its words ([`typing::settle`]): a reply sent as it still reads closes the field.
     pub(crate) fn answered(self, thread: ThreadId, told: Told) {
         // The pump answers a card only with `Answered`.
         let Told::Answered { sent, submission } = told else {
             return;
         };
-        if self.answering.get_untracked() != Some(thread) {
+        if self.replying.get_untracked() != Some(thread) {
             return;
         }
         let mut reply = self.reply.get_untracked();
