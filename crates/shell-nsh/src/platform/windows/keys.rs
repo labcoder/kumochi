@@ -199,7 +199,6 @@ impl Hold {
         presses.release(event);
         self.presses.set(presses);
         self.gesture.set(state);
-        let mut ended = false;
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 Intent::Recognized {
@@ -222,7 +221,6 @@ impl Hold {
                     })
                 }
                 Intent::End { gesture, .. } => {
-                    ended = true;
                     self.talk.borrow_mut().release();
                     KeyEffect::Ended(gesture)
                 }
@@ -230,8 +228,10 @@ impl Hold {
             };
             self.send(NativeEvent::Keys { stamp, effect });
         }
-        // A hold whose keys are down takes its own Esc.
-        if event == Event::Escape && !ended {
+        // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
+        // through the talk chord, so every Escape is a press, even when the fence also ends a
+        // hold that was let go earlier.
+        if event == Event::Escape {
             let effect = KeyEffect::Escape(owner);
             self.send(NativeEvent::Keys { stamp, effect });
         }
@@ -637,19 +637,38 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_plain_escape_is_told_unless_a_hold_takes_it() {
+    fn a_plain_escape_is_told_after_a_double_tap_and_a_released_hold() {
         let told = wired(ready());
         let keys = KeysUi::new().expect("wired");
         let at = Instant::now();
         keys.deliver(Event::Escape, at);
         assert_eq!(heard(&told), [(1, Escape(SpeechEscapeOwner::Outside))]);
-        let due = hold(&keys, at + LATER);
-        assert_eq!(heard(&told), [(1, Recognized(GestureId(1)))]);
-        keys.deliver(Event::Escape, due);
+        tap(&keys, at + LATER);
+        tap(&keys, at + LATER + Duration::from_millis(100));
+        assert_eq!(heard(&told), [(1, OpenInput)]);
+        keys.deliver(Event::Escape, at + LATER * 2);
         assert_eq!(
             heard(&told),
-            [(1, Ended(GestureId(1)))],
-            "the hold's own Esc"
+            [
+                (1, Ended(GestureId(2))),
+                (1, Escape(SpeechEscapeOwner::Outside))
+            ],
+            "after a double tap, whose stale end goes along"
+        );
+        let due = hold(&keys, at + LATER * 3);
+        release(&keys, due);
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(3))), (1, Ended(GestureId(3)))]
+        );
+        keys.deliver(Event::Escape, due + LATER);
+        assert_eq!(
+            heard(&told),
+            [
+                (1, Ended(GestureId(3))),
+                (1, Escape(SpeechEscapeOwner::Outside))
+            ],
+            "the released hold's stale end goes along, and the press is still told"
         );
     }
 

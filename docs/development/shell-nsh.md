@@ -1304,8 +1304,10 @@ sequenceDiagram
   the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
   registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
   other, and a held drag takes the press first. Any other press reaches the same order as the
-  pop-out's, or the panel's own when the panel is in front; a hold whose keys are down takes its
-  own Esc. A refused hold is logged and tried again on the next change.
+  pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
+  A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
+  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
+  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
   shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
