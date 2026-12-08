@@ -28,3 +28,14 @@ pub use protected::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use protected::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};
+
+/// A scratch folder under the local application data folder, a trusted root; other accounts may
+/// change the temp folder.
+#[cfg(test)]
+fn trusted_scratch(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::Scratch::under(
+        &known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+            .expect("local app data"),
+        name,
+    )
+}

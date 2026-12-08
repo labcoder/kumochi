@@ -924,19 +924,15 @@ fn mapped(mut mask: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
-    use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
     use super::{
         FILE_ALL_ACCESS, Kind, Security, Trusted, Untrusted, dacl_entries, dacl_sddl, hold_chain,
-        known_folder, new_owner_only_dir, owner_only_dir, product_folder, set_dacl,
-        trusted_security, user_sid,
+        new_owner_only_dir, owner_only_dir, product_folder, set_dacl, trusted_security, user_sid,
     };
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_missing_product_folder_is_made_owner_only_and_an_existing_one_is_kept_or_refused() {
-        let local = known_folder(FOLDERID_LocalAppData).expect("local app data");
-        let scratch = Scratch::under(&local, "product-folder");
+        let scratch = super::super::trusted_scratch("product-folder");
         let folder = scratch.join("product");
         let user = user_sid().expect("this user's SID");
         product_folder(&folder).expect("a new product folder");
@@ -1002,8 +998,7 @@ mod tests {
 
     #[test]
     fn an_exclusive_create_refuses_a_folder_already_there() {
-        let local = known_folder(FOLDERID_LocalAppData).expect("local app data");
-        let scratch = Scratch::under(&local, "exclusive-create");
+        let scratch = super::super::trusted_scratch("exclusive-create");
         let _held = hold_chain(&scratch).expect("the scratch chain");
         let run = scratch.join("run");
         drop(new_owner_only_dir(&run).expect("a new folder"));

@@ -308,6 +308,13 @@ and the owner, mode and link-count checks. `platform/macos/` keeps what only Dar
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
 The crate builds only for Windows and macOS.
 
+The brain reaches every protected operation through one facade, `platform/protected.rs`, with one
+signature per operation on every target. On Windows it forwards to `kumochi-storage`. On macOS
+only the chain checks forward; markers, plain holds, deletion and model storage return
+`Unsupported` until the native adapters are activated. A marker is a `Marker` on both systems,
+read with `len` and deleted with `unmark`. One difference remains: the macOS `remove_tree` stops
+32 folders deep and flushes the folder it deleted from, and the Windows walk does neither.
+
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the
 OS account, not `HOME`. It opens and creates nothing. Callers append or admit the product
