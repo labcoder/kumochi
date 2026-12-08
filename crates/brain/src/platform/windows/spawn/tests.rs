@@ -373,8 +373,8 @@ fn null_gives_no_pipes() {
     );
 }
 
-/// Opens a visible console on the desktop running the tests, so it's run by hand, under the
-/// measuring lock, while the owner is away.
+/// Opens a visible console on the desktop running the tests, so it's run by hand on a quiet
+/// machine while the owner is away.
 #[test]
 #[ignore = "opens a visible console; run by hand"]
 fn console_gives_the_child_its_own_console_and_terminate_ends_it() {

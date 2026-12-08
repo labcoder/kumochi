@@ -39,7 +39,8 @@ pub(crate) struct FakeState {
     pub(crate) refusing: bool,
     pub(crate) refuse_deletes: bool,
     pub(crate) denied_read: Option<String>,
-    /// Reads of present names that answer "not found", as Rez's store did under concurrency.
+    /// Reads of present names that answer "not found", as the reference machine's store did under
+    /// concurrency.
     pub(crate) missed_reads: usize,
     /// Deletes of present names that succeed but leave the name, as a parallel delete did.
     pub(crate) sticky_deletes: usize,

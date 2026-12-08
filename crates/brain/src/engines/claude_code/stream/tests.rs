@@ -838,7 +838,7 @@ fn one_mib_stream() -> Vec<u8> {
 }
 
 /// Before and after for the PR: `cargo test --release -p kumochi-brain --lib measure_claude_stream
-/// -- --ignored --nocapture` on a quiet Rez under the lock.
+/// -- --ignored --nocapture` on a quiet reference machine.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn measure_claude_stream() {

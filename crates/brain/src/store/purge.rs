@@ -283,8 +283,8 @@ impl Store {
     fn replace(&self, link: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
         let old = sidecar(&self.path, OLD);
         // shortcut: on a volume without hard links the move frees the old file itself, about
-        // 0.12 ms per MiB of store on Rez, so the swap passes 100 ms near 850 MiB; free it off
-        // the thread there too if large stores must live on such volumes.
+        // 0.12 ms per MiB of store on the reference machine, so the swap passes 100 ms near 850
+        // MiB; free it off the thread there too if large stores must live on such volumes.
         let linked = match link(&self.path, &old) {
             Ok(()) => true,
             Err(error) if platform::links_unsupported(&error) => false,
@@ -364,8 +364,8 @@ impl Leftovers {
 
     /// Removes them all, trying each even after one fails, and succeeds only once none is left.
     /// Runs on any thread; removing the old store takes as long as freeing its space, about
-    /// 0.12 ms per MiB on Rez. The old store stays while the store's own file is missing: it may
-    /// then be the only copy.
+    /// 0.12 ms per MiB on the reference machine. The old store stays while the store's own file is
+    /// missing: it may then be the only copy.
     ///
     /// # Errors
     /// Fails with the first file that couldn't be removed, or when one is still there after its
@@ -425,11 +425,11 @@ pub(super) fn old(db: &Path) -> PathBuf {
 
 /// Copies what the WAL holds into the store's file, so the swap's checkpoint on the store's
 /// thread finds little left to copy: a large deletion a reader kept in the WAL took the swap past
-/// 200 ms at 1 GiB on Rez. It runs on the checkpoint helper's connection, so never beside the
-/// helper's own checkpoint. Passive, so it never waits on the store's writer or holds it up; it
-/// can't be stopped once started, and an op meanwhile shares the disk. False unless it copied the
-/// whole WAL: a reader still holding part of it would leave that copy to the swap, so the purge
-/// waits instead.
+/// 200 ms at 1 GiB on the reference machine. It runs on the checkpoint helper's connection, so
+/// never beside the helper's own checkpoint. Passive, so it never waits on the store's writer or
+/// holds it up; it can't be stopped once started, and an op meanwhile shares the disk. False unless
+/// it copied the whole WAL: a reader still holding part of it would leave that copy to the swap, so
+/// the purge waits instead.
 pub(super) fn drain(
     side: &Side,
     helper: MutexGuard<'_, Option<Connection>>,

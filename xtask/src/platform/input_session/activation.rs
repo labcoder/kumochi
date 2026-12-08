@@ -13,8 +13,8 @@ use super::Receipt;
 use super::gate::away;
 use super::session::FRESH;
 
-/// Whether Rez stayed away across arming the native guard: the last input read before and after
-/// registering it is the same tick, at least `away_for` before `now`.
+/// Whether the machine stayed idle across arming the native guard: the last input read before and
+/// after registering it is the same tick, at least `away_for` before `now`.
 pub(crate) fn away_across_guard(before: u32, after: u32, now: u32, away_for: Duration) -> bool {
     before == after && away(before, now, away_for)
 }
@@ -167,7 +167,7 @@ impl Activation {
         }
     }
 
-    /// Admits the one activation, at `point` inside the EDIT, once Rez has been away for
+    /// Admits the one activation, at `point` inside the EDIT, once the machine has been idle for
     /// `idle.away`. Its first call uses it up, refused or not.
     pub(crate) fn prepare(&mut self, idle: Idle, point: POINT) -> Result<()> {
         self.point = point;

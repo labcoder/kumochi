@@ -390,7 +390,7 @@ fn faulted(
     (h, at_fault, true)
 }
 
-/// OSC-117, CAPS-138 M2 and OSC-233: a crash after, or a refusal of, any one of the store
+/// OSC-117 and OSC-233: a crash after, or a refusal of, any one of the store
 /// mutations a whole sign-out makes. At the fault, before recovery, the marker is the one that
 /// mutation ran under, a crash leaves exactly the clean run's names so far, and while Revoking the
 /// account record is whole and still holds its token. Afterwards the next start or Retry
@@ -741,7 +741,7 @@ fn a_refused_promotion_is_not_durable_until_retry_writes_it() {
     }
 }
 
-/// CAPS-130 87-H1: a sign-out during the current attempt's dispatched save fences at once. No op
+/// A sign-out during the current attempt's dispatched save fences at once. No op
 /// before or after it can replace it, the save lands without a usable account being shown or the
 /// notice cleared, and Prepare adopts what it saved; the token it replaced was listed first.
 #[test]
@@ -1016,7 +1016,7 @@ fn a_refused_account_read_during_delete_keeps_the_registration() {
     assert_eq!(h.account(), Some(registration()));
 }
 
-/// CAPS-138 M1: a refused startup marker read keeps use fenced and decides nothing, not even a
+/// A refused startup marker read keeps use fenced and decides nothing, not even a
 /// fail-closed Erase. Once reads recover, Retry reads the real marker: no sign-out leaves the
 /// account usable, Revoking resumes there, and Deleting only deletes and finishes.
 #[test]
@@ -1083,7 +1083,7 @@ fn a_refused_marker_read_at_startup_waits_for_the_real_marker() {
     }
 }
 
-/// CAPS-138 M2: a refused checkpoint holds the sign-out in Revoking with nothing deleted, and
+/// A refused checkpoint holds the sign-out in Revoking with nothing deleted, and
 /// Retry runs Prepare, Revoke and the checkpoint again.
 #[test]
 fn a_refused_checkpoint_deletes_nothing_before_retry() {
@@ -1150,7 +1150,7 @@ fn a_refused_finish_keeps_the_decided_notice_across_a_restart() {
     }
 }
 
-/// CAPS-130 87-H2: with no revocation list and a damaged account, the uncertainty Prepare persists
+/// With no revocation list and a damaged account, the uncertainty Prepare persists
 /// lets the checkpoint through without rereading that account, so Keep and Erase both finish
 /// unconfirmed and every token-bearing name goes.
 #[test]
@@ -1176,7 +1176,7 @@ fn a_damaged_account_with_no_list_still_reaches_delete() {
     }
 }
 
-/// CAPS-130 87-M1: a sign-in while the load after Finish is still out starts nothing. Once that
+/// A sign-in while the load after Finish is still out starts nothing. Once that
 /// load lands, the next sign-in reuses the kept registration's client and keeps its subject.
 #[test]
 fn a_sign_in_before_the_final_load_waits_for_the_kept_registration() {
@@ -1221,7 +1221,7 @@ fn a_sign_in_before_the_final_load_waits_for_the_kept_registration() {
     );
 }
 
-/// CAPS-130 87-R1: a load Retry dispatched before a sign-out was admitted can't undo it, whether
+/// A load Retry dispatched before a sign-out was admitted can't undo it, whether
 /// it reads the marker or is refused: the sign-out keeps its fence and notice, and finishes.
 #[test]
 fn a_load_dispatched_before_the_sign_out_leaves_it_fenced() {

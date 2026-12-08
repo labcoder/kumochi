@@ -34,7 +34,7 @@ use crate::platform;
 use crate::slice2::client::{Client, Frame, Seen};
 
 /// The most Claude Code questions one run may ask. The owner's cap counts across runs and the
-/// Captain keeps that count; this is one run's share.
+/// owner keeps that count; this is one run's share.
 const CAP: u32 = 3;
 /// How long the copied harness may run: discovery, three questions at their bounds below, and
 /// the cleanup [guess].

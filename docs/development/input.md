@@ -176,11 +176,11 @@ sequenceDiagram
   when it's gone. There's no polling and no timer while nothing is pending. `KillTimer` can leave
   a WM_TIMER already queued; delivering it is harmless, because the gesture ignores a deadline it
   hasn't reached and returns the remaining one. Timer resolution is the system tick, about
-  16 ms [guess, unmeasured on Rez]. WM_TIMER is the lowest priority message, so a busy thread
-  can delay it past the release. The shared delivery code also schedules each new deadline on
-  GPUI's timer, which wakes the UI thread with a posted message that paint and timer messages
-  can't starve. It reduces through the same path, and whichever timer arrives first wins; the
-  other finds nothing due. A held chord key's auto-repeat also advances the gesture, a backstop
+  16 ms [guess, unmeasured on the reference machine]. WM_TIMER is the lowest priority message, so a
+  busy thread can delay it past the release. The shared delivery code also schedules each new
+  deadline on GPUI's timer, which wakes the UI thread with a posted message that paint and timer
+  messages can't starve. It reduces through the same path, and whichever timer arrives first wins;
+  the other finds nothing due. A held chord key's auto-repeat also advances the gesture, a backstop
   that comes only after the keyboard's repeat delay. The recognition line logs whether the native
   deadline, the scheduled one, a repeat or the release reached the threshold, and a chord key
   more than 50 ms past an armed deadline logs the thread's message queue status once per gesture.
@@ -559,8 +559,8 @@ purged. No input, foreground transfer, elevation or fixture is involved. Launch 
 profile already marked onboarded, so onboarding's own start cost is unmeasured.
 
 `gate-session` replaces the old per-phase `input-session` launcher. Preparation, a green build,
-or a Good feel verdict does not authorize desktop input. Invoke it only after fresh owner
-approval and the Captain's GO, with the gate xtask and its release images already built (see
+or a Good feel verdict does not authorize desktop input. Invoke it only after the owner's
+fresh approval, with the gate xtask and its release images already built (see
 [the gate identity](gate-identity.md)) and no builds or other heavy work running. It refuses existing product processes and never retries a failed
 input phase.
 
@@ -631,8 +631,8 @@ Before an approved session, `cargo xtask input-quiet <seconds>` observes the sam
 on a hidden window for an explicit 1–120 seconds. It prints content-free event classification,
 motion deltas and marker, including whether the guard would exempt a tagged event. Raw-input
 read failures are reported, not mistaken for a quiet desktop. It sends no input, never activates
-a window or launches the product, and removes its registrations when it ends. Running it on Rez
-still needs the Captain's measurement window; building it does not start it.
+a window or launches the product, and removes its registrations when it ends. Running it on the
+reference machine still needs the owner's measurement window; building it does not start it.
 
 The product's separate `FOCUS_INPUT_MARKER` is accepted only on a zero-motion relative mouse
 event with no buttons or wheel; marked movement, absolute positioning and other devices remain
@@ -923,14 +923,14 @@ the foreground executable and its PID, as before. The refusal remains terminal.
 Only tagged mouse input is allowed at this stage: no Alt-key trick, `AttachThreadInput`, or
 message/input to another app is used. The unattended fixture is created topmost and shown without
 activation, so it starts above the foreground window. Without the foreground right, a topmost
-raise sent while another app's maximized window was in front returned success on Rez and still
-left the root below it; a root born topmost sat above that window and stayed there. The
-attended fixture keeps its normal band. The prepare doesn't trust the raise's return value: it
-reads the fixture's extended style back and, if the fixture isn't topmost, refuses with its own
-fixed code, before the guard is announced armed and before any hit test. Just before the prepare
-is sent, the runner reads, changing nothing, whether the root is visible and topmost, its Z-order
-word against the foreground window and the milliseconds since the runner found the root. Only a
-failed prepare and an `edit_not_at_point` refusal report that read. Finalization returns the
+raise sent while another app's maximized window was in front returned success on the reference
+machine and still left the root below it; a root born topmost sat above that window and stayed
+there. The attended fixture keeps its normal band. The prepare doesn't trust the raise's return
+value: it reads the fixture's extended style back and, if the fixture isn't topmost, refuses with
+its own fixed code, before the guard is announced armed and before any hit test. Just before the
+prepare is sent, the runner reads, changing nothing, whether the root is visible and topmost, its
+Z-order word against the foreground window and the milliseconds since the runner found the root.
+Only a failed prepare and an `edit_not_at_point` refusal report that read. Finalization returns the
 fixture to the normal band, even though it was born topmost, because the rest of the session
 expects it below the product's own topmost windows. It reads the style back after the demotion,
 and a style it can't read or a fixture still topmost fails the finalization.

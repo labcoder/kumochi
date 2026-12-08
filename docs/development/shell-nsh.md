@@ -469,8 +469,8 @@ transition or a rounded clip around it would lose the blur or let it show past t
 There's no `BoxShadow` on it: a shadow would be re-baked for every size the reveal passes
 through.
 
-Measured on Rez (Gate release builds of main before the ground and of this change, 2,560 by
-1,440 at 144 Hz and 100%, transparency effects on, under the measuring lock, 2026-12-05; base,
+Measured on the reference machine (Gate release builds of main before the ground and of this change,
+2,560 by 1,440 at 144 Hz and 100%, transparency effects on, on a quiet machine, 2026-12-05; base,
 Solid and Blurred interleaved, two 38-second launches a case, the last 30 seconds counted;
 other processes used 2.3 to 5.5% of the machine, a pair at most 2.8 points apart):
 
@@ -695,9 +695,9 @@ flowchart LR
   the stage thread makes its device and label raster after launch and holds them for the
   session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
   matches D1's. The hold costs the shell about 80 MiB of private bytes at rest (138 to 217 MiB)
-  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on Rez with the release
-  shell before and after, four interleaved 60-second samples on 7 December 2026; the brain and
-  its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
+  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on the reference machine with the
+  release shell before and after, four interleaved 60-second samples on 7 December 2026; the brain
+  and its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
   the fixture draws no labels, so it makes no label raster or Direct2D device, and the gap
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the

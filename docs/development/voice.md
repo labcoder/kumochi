@@ -357,7 +357,7 @@ flowchart LR
 - It waits for the input it needs on both sides, so there's no delay to trim. `finish` pads with
   silence and flushes the tail.
 - Equal rates pass the audio through untouched.
-- Per-frame cost on Rez is in the PR (the pump around it, 24 kHz to 48 kHz).
+- Per-frame cost on the reference machine is in the PR (the pump around it, 24 kHz to 48 kHz).
 
 ### A spoken run
 
@@ -1026,10 +1026,10 @@ stream and result creation allocate with `new`), and an exception entering Rust 
 `extern "C"` is undefined behavior. With `C-unwind` it's a defined foreign unwind instead, which
 the speech worker's boundary turns into the worker's exit; nothing recovers from it in-process.
 Compile-time assertions pin their sizes, alignments and the offsets Kumochi writes or reads, and
-`measure_sherpa_layout` checks the same values against the header with `cl` on Rez. Every native
-object becomes a guard as soon as it's created. The guards borrow from each other, so they're
-destroyed in order: result, stream, recognizer, sherpa-onnx, then ONNX Runtime. Nothing in the
-module is `Send`.
+`measure_sherpa_layout` checks the same values against the header with `cl` on the reference
+machine. Every native object becomes a guard as soon as it's created. The guards borrow from each
+other, so they're destroyed in order: result, stream, recognizer, sherpa-onnx, then ONNX Runtime.
+Nothing in the module is `Send`.
 
 ### The loader policy
 
@@ -1078,8 +1078,8 @@ policy.
     Windows applies exactly that. A medium label without no-write-up lets lower-integrity code
     running as this user write, so it's refused.
 
-  A component that fails is refused (`Reparse` or `Unsafe`), and nothing loads. On Rez the temp
-  folder grants other accounts write access, so it can't be a root.
+  A component that fails is refused (`Reparse` or `Unsafe`), and nothing loads. On the reference
+  machine the temp folder grants other accounts write access, so it can't be a root.
 - **Staging folders.** `natives` and `sherpa-onnx-2.0.1` are created with a protected DACL that
   has one entry: full access for this user, inherited by their files. An existing folder must
   pass the same checks as it stands; it's never re-secured in place, because a new DACL doesn't
@@ -1214,11 +1214,11 @@ run their exact child fixtures with private log and temp directories and an expl
 Their child jobs, process and output waits are bounded; cleanup waits for zero active processes
 and closed output. An in-memory worker regression uses a root provider that can only refuse, so
 the missing-guard variant cannot obtain storage or load natives. The throw fixture remains
-ignored and Rez-only. It builds a DLL with `cl /EHs` whose export throws `std::runtime_error` and
-calls it through the worker's boundary. The worker must end before the request's deadline, without
-replying. A fresh worker must then load the real natives and Parakeet and decode.
+ignored and Windows-only. It builds a DLL with `cl /EHs` whose export throws `std::runtime_error`
+and calls it through the worker's boundary. The worker must end before the request's deadline,
+without replying. A fresh worker must then load the real natives and Parakeet and decode.
 
-### Checks on Rez
+### Checks on the reference machine
 
 These are ignored in CI and read the real DLLs (`SHERPA_NATIVES`, by default beside the test
 binary's profile folder), the header (`SHERPA_INCLUDE`), the models (`VOICE_MODELS`) and the clips

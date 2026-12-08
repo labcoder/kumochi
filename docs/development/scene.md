@@ -350,7 +350,7 @@ refused. Admission sizes each solid with `three::size::triangles` and `three::si
 count, so an extrude outline holds at most 64 points (`MAX_EXTRUDE_POINTS`); draw a smoother
 profile with a lathe, or split a detailed shape into several extrudes. A step holds at most
 2,304 outline points in all (36 full outlines), so the outline checks of one step stay under
-1 ms on Rez; 42 full outlines reached 1 ms p99 there.
+1 ms on the reference machine; 42 full outlines reached 1 ms p99 there.
 
 | Budget | Limit | Error |
 |---|---|---|
@@ -1068,18 +1068,18 @@ overlaps as weak. There is no union pass or extra paint charge for isolation.
 A fill over `FILL_VERTEX_LIMIT` (21,845, a third of the u16 index space) or a rect outline over
 `OUTLINE_POINT_LIMIT` (5,460) can't be one tessellation build, so preparation fails with
 `OverPaintWork`. `PaintWork::within_limits` also checks the global dash, fill-vertex and
-outline budgets, which are measured on Rez. Solid strokes carry no paint charge because
-construction bounds every generated line: a flattened path has at most 4,096 segments and
+outline budgets, which are measured on the reference machine. Solid strokes carry no paint charge
+because construction bounds every generated line: a flattened path has at most 4,096 segments and
 every other line at most 513 points including a closed outline's repeated first point, so
 the longest run, closed, costs 4 × 4,098 + 4 = 16,396 of a build's 21,845 vertices.
 The painter still refuses a longer run loudly.
 
 The global limits are 512 dash pieces, 2,048 fill vertices and 768 outline points, shared
 across all visible scenes and reserved ready/rest states. Fills get four times the dash budget
-because they are the cheapest to paint: on Rez at 144 Hz, about 2,000 fill vertices cost a
-paint p99 of 0.21 ms against 1.07 ms for as many outline points. A filled circle or ellipse
-costs 48 fill vertices at any size or canvas, so 42 fit. A diagram is shrunk to fit its canvas
-by a factor between 0.8 and 1, which follows its measured text, so preparation divides each
+because they are the cheapest to paint: on the reference machine at 144 Hz, about 2,000 fill
+vertices cost a paint p99 of 0.21 ms against 1.07 ms for as many outline points. A filled circle or
+ellipse costs 48 fill vertices at any size or canvas, so 42 fit. A diagram is shrunk to fit its
+canvas by a factor between 0.8 and 1, which follows its measured text, so preparation divides each
 fit out and charges a diagram's contents as if unshrunk. A node a cut takes out of its diagram
 keeps that fit in its own transform, and `LayoutState` keeps the fit beside it, so the node
 stays charged unshrunk in every later step and after recovery. The fit then no longer changes
@@ -1126,8 +1126,8 @@ bounds a shell layout that keeps three promises (the numbers below are the built
   tables of `segoeui.ttf` and `segoeuib.ttf`, divide by the units per em and apply the rule.
   CJK ideographs, kana, hangul and full-width forms are charged 1 em; private use, everything
   past the Basic Multilingual Plane and nine measured wider characters 2 em; the rest 1.5 em.
-  Measured on Windows 11 in Segoe UI and its bold and the fallback fonts Rez carries, where
-  emoji are 1.37 em and the widest BMP glyph 1.99 em.
+  Measured on Windows 11 in Segoe UI and its bold and the fallback fonts the reference machine
+  carries, where emoji are 1.37 em and the widest BMP glyph 1.99 em.
 - Lines are no taller than 1.5 em. Segoe UI's ascent and descent come to 1.33 em.
 - Lines break wherever this rule may, and only once a line is full: a line may break before a
   word character that follows a space, or before any other character but a space, once it holds
@@ -1219,11 +1219,11 @@ that would pass it is written uncounted: its scene drops its layouts and stays u
 the shell's guard is then the final check for every scene and may refuse a step late. With no
 shell showing steps, up to that cap stays kept until the scene is cut or ends.
 
-D1's Rez admission target at the cap is p95 ≤1 ms and p99 ≤1.1 ms, with the sampled maximum
-reported separately; clear, cut and eviction retain their ≤2 ms target, global clear included.
-The diagnostic painter measurements alone do not establish full preparation or text-shaping
-latency. The final locked native preparation fixture measures real admission, preparation
-with host font shaping, and installation separately and together, with unique text and
+The reference-machine admission target at the cap is p95 ≤1 ms and p99 ≤1.1 ms, with the sampled
+maximum reported separately; clear, cut and eviction retain their ≤2 ms target, global clear
+included. The diagnostic painter measurements alone do not establish full preparation or
+text-shaping latency. The final locked native preparation fixture measures real admission,
+preparation with host font shaping, and installation separately and together, with unique text and
 content-free count/timing output. It excludes queue delay and compositor presentation.
 
 The shell's `presence::paint_paths` builds bounded prim-space geometry, then transforms its
@@ -1296,7 +1296,7 @@ GPUI's PathBuilder would create both on every call.
 The 64 MiB allowance remains application-owned bytes only. GPUI-owned allocations are
 reported even when the application retains them: one shaped result per label within
 scene limits, including every WrappedLine (one per hard line) and its full payload,
-sized from public capacities in TestAppContext and on Rez. Exact-size glyph atlas
+sized from public capacities in TestAppContext and on the reference machine. Exact-size glyph atlas
 growth remains a GPUI gap, with no quantization or
 vendor change: repeated text-scale and hide/re-show runs must report private/GPU memory
 growth per second, whether it plateaus, and whether recreating the window releases it.
@@ -1513,8 +1513,8 @@ comparisons retain that original workload and label the wider glide/property var
 #### Standalone timing workloads
 
 Build with `cargo bench --locked -p kumochi-scene --bench <target> --no-run` below
-normal priority. The command prints the executable path. Under the Rez measurement
-lock, wait for 30 seconds without Cargo or rustc and run that executable at normal
+normal priority. The command prints the executable path. With no other heavy work running, wait
+for 30 seconds without Cargo or rustc and run that executable at normal
 priority with one workload name (or `--list` to see the names without timing).
 Use the same workload before and after and keep the sample logs with the report.
 
@@ -1680,7 +1680,7 @@ An additional 400-text workload interleaves 40 reversed ten-link anchor chains,
 exercising local readiness dependencies within the admitted graph-depth limit.
 It excludes parsing, admission, commit, input construction, inspection and successful
 output destruction; rejection includes cleanup inside `prepare`. Run the release
-test executable at normal priority on quiet Rez under the shared measurement lock,
+test executable at normal priority on a quiet reference machine,
 not through Cargo. The fixture is not a worst-case bound or a real-font/GPU measurement.
 
 #### 3D motion
@@ -1820,8 +1820,8 @@ The ignored `measure_prepare_six_hundred_text_updates` test prepares a color upd
 to 600 existing text objects, using fixed deterministic measurement rather than GPUI.
 Five warm-ups precede 64 timed preparations; fixture construction, admission, input
 assembly and result destruction are outside the timer. Build the release `layout`
-test below normal priority, then run its executable at normal priority under the
-exclusive Rez lock after 30 seconds without cargo/rustc. Main had no preparation
+test below normal priority, then run its executable at normal priority on a quiet
+machine after 30 seconds without cargo/rustc. Main had no preparation
 pipeline, so there is no before speedup baseline. Results are not painter, frame,
 real-font or end-to-end timings.
 
@@ -1877,7 +1877,7 @@ physical memory. An isolated queue-meter test checks halt, release and disconnec
 other tests adding to the process-wide counters.
 
 **Known limits before v1.** The historical unbounded maximal-content probe, measured on
-Rez with real font shaping across four scenes and 256 prepared prefixes, charged
+the reference machine with real font shaping across four scenes and 256 prepared prefixes, charged
 200,009,012 B; that history does not fit the presenter allowance. The presenter instead
 limits each scene to eight unconsumed ready or running positions and supports private
 head-only consumption. The worst valid eight-position peak, including returned owners,
@@ -2129,8 +2129,8 @@ post-recovery steady-state draws (`166..167`) remain zero-extra-App-allocation. 
 existing headless fixture does not render or paint a mounted visible status or typing panel
 inside `160..161`, deferred frees occur later on the `scene-dropper` thread after the hold
 gate releases (`241..242`), and process-wide heap/RSS, real-font/atlas retention,
-real Win32 HWND/DWM/capture-exclusion behavior and native Rez before-and-after
-measurements remain unmeasured; a `160..161` count alone does not close the recovery or
+real Win32 HWND/DWM/capture-exclusion behavior and native before-and-after measurements on the
+reference machine remain unmeasured; a `160..161` count alone does not close the recovery or
 acceptance gates.
 
 The five episodes run in plain `cargo test`: `the_recovery_episodes_pass_in_fresh_processes`
@@ -2194,7 +2194,7 @@ It runs at the paint and object caps. Since the shell worker applies `PaintWork:
 maximal content never reaches the window whole: a lone maximal scene's step 21, its first
 500-point scatter series, is refused with `PaintWork`, and with four scenes the fourth is
 refused at step 0. A separate ignored native test checks the lone-scene refusal. The
-maximal-content peaks below predate that cap. On Rez at 100% scale (96 DPI,
+maximal-content peaks below predate that cap. On the reference machine at 100% scale (96 DPI,
 2560×1440/144 Hz), the 2026-11-05 run charged peaks of 54,823,602 bytes for the Unicode
 fixture and 52,430,246 for ASCII, below 67,108,864.
 That binary was built before the final main merge; these are not exact-final-head native results.
@@ -2228,8 +2228,8 @@ also drops the request and drains: the head goes back to ordinary activation and
 Busy again.
 
 Recovery waits for a free worker slot under one unchanged two-second deadline for the batch,
-a conservative margin over the measured core recovery fixtures (below 86 ms on Rez with
-fixed text measurement). Full cap recovery
+a conservative margin over the measured core recovery fixtures (below 86 ms on the reference machine
+with fixed text measurement). Full cap recovery
 with real fonts remains a B9 measurement, not a claim made by the fixed-measurement fixture.
 A failed recovered scene is refused through `SceneFailed`, which the brain clears without
 treating it as a user clear, retaining its typed history and
@@ -2659,9 +2659,8 @@ the ready window, when the activated view and cache are installed, and which
 scene epoch the presenter accepted as shown. It also reports the narration and
 entrance lengths separately; those observations do not change which clock wins.
 
-Build the release tests below normal priority before acquiring the shared
-measurement lock. On Rez, after 30 seconds without cargo/rustc, run at normal
-priority with the lock held:
+Build the release tests below normal priority first. On the reference machine, with no other
+heavy work running and after 30 seconds without cargo/rustc, run at normal priority:
 
 ```text
 nice -n 10 cargo test -p kumochi-scene --release --no-run

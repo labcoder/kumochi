@@ -89,7 +89,7 @@ async fn ping_loss_respawn_and_fourth_loss_backoff() {
 }
 
 #[tokio::test]
-#[ignore = "quiet-Rez timing: 1,500–1,600 ms kill window"]
+#[ignore = "quiet-machine timing: 1,500–1,600 ms kill window"]
 async fn hang_uses_one_absolute_deadline_and_kills_all_pending_work() {
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");

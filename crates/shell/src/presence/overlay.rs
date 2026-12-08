@@ -270,7 +270,7 @@ impl Element for DrawingElement {
             if self.painting.get()
                 && let Some(sampler) = self.ink.borrow().as_ref()
             {
-                // shortcut: both strokes are tessellated on every overlay paint, about 1.3 ms at the 2,048-point cap on Rez; keep the triangles between paints if long lines drop frames
+                // shortcut: both strokes are tessellated on every overlay paint, about 1.3 ms at the 2,048-point cap on the reference machine; keep the triangles between paints if long lines drop frames
                 let strokes = ink::strokes(
                     &mut self.scratch.borrow_mut(),
                     sampler.line(),

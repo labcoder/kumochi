@@ -20,8 +20,9 @@ pub(crate) const IDLE_DEVICE_CHECK: Duration = Duration::from_secs(1);
 /// READY, in ms. A deliberate pan or pinch moves past the touchpad's recognition threshold within a
 /// few hundred ms of contact, and GPUI already keeps presenting for one second after input
 /// (`INPUT_SUSTAIN_MS`), so this covers recognition without waking longer than input already does.
-// shortcut: unverified on real touchpad hardware (Rez has none). Whether READY needs `Update` to
-// reach RUNNING, and how long fingers rest before moving, are OSC-132's desk checks.
+// shortcut: unverified on real touchpad hardware (the reference machine has none). Whether READY
+// needs `Update` to reach RUNNING, and how long fingers rest before moving, are OSC-132's desk
+// checks.
 const TOUCHPAD_CONTACT_MS: u64 = 1000;
 
 /// Why `FrameDemand::wait` returned.

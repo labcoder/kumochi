@@ -2406,13 +2406,13 @@ fn report(name: &str, samples: &mut [Duration]) {
     );
 }
 
-/// Rez measurement for the pull request, not a check: run it with
+/// A reference-machine measurement for the pull request, not a check: run it with
 /// `cargo test --release -p kumochi-shell -- --ignored --nocapture measure_`. The shell side
 /// is the link as the UI uses it: a Stop queued for the control writer and its answer taken
 /// from the event channel, and text taken from the event channel, granting credit for each
 /// frame.
 #[test]
-#[ignore = "a measurement, run by hand on Rez"]
+#[ignore = "a measurement, run by hand on the reference machine"]
 fn measure_control_round_trip_and_data_throughput() {
     let link = attended("measure-control");
     let control = Arc::new(link.control);
