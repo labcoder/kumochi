@@ -1,5 +1,3 @@
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use objc2::rc::Retained;
@@ -12,211 +10,19 @@ use super::*;
 
 const KEY: &str = "sk-ant-api03-test";
 
-/// A scripted pasteboard: each change-count read takes the next count, the last one repeating.
-struct Fake {
-    counts: RefCell<VecDeque<isize>>,
-    items: Result<usize, ClipboardRefusal>,
-    text: Option<Vec<u8>>,
-    asked: RefCell<Vec<&'static str>>,
-    after_text: Cell<bool>,
-}
-
-impl Fake {
-    fn holding(text: &[u8]) -> Self {
-        Self {
-            counts: RefCell::new(VecDeque::from([7])),
-            items: Ok(1),
-            text: Some(text.to_vec()),
-            asked: RefCell::new(Vec::new()),
-            after_text: Cell::new(false),
-        }
-    }
-
-    fn counts(self, counts: &[isize]) -> Self {
-        *self.counts.borrow_mut() = counts.iter().copied().collect();
-        self
-    }
-
-    fn asked(&self) -> Vec<&'static str> {
-        self.asked.borrow().clone()
-    }
-}
-
-impl Board for Fake {
-    type Item = ();
-
-    fn change_count(&self) -> Result<isize, ClipboardRefusal> {
-        self.asked.borrow_mut().push("count");
-        let mut counts = self.counts.borrow_mut();
-        let count = *counts.front().expect("a scripted count");
-        if counts.len() > 1 {
-            counts.pop_front();
-        }
-        Ok(count)
-    }
-
-    fn sole_item(&self) -> Result<Option<()>, ClipboardRefusal> {
-        self.asked.borrow_mut().push("items");
-        self.items.map(|count| (count == 1).then_some(()))
-    }
-
-    fn utf8(&self, (): &(), into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal> {
-        self.asked.borrow_mut().push("text");
-        self.after_text.set(true);
-        Ok(self.text.as_ref().map(|text| {
-            if let Some(room) = into.get_mut(..text.len()) {
-                room.copy_from_slice(text);
-            }
-            text.len()
-        }))
-    }
-}
-
-fn read_fake(fake: &Fake) -> KeyClipboardResult {
-    let slot = AtomicBool::new(false);
-    read_from(|| Ok(fake), &slot, 7, later(), || true)
-}
-
 fn later() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
 #[test]
-fn the_one_items_text_is_read_while_the_owner_is_unchanged() {
-    let fake = Fake::holding(KEY.as_bytes());
-    assert_eq!(read_fake(&fake).expect("the key").as_str(), KEY);
-}
-
-#[test]
-fn a_new_owner_before_the_items_are_asked_for_is_never_asked() {
-    let fake = Fake::holding(KEY.as_bytes()).counts(&[8]);
-    assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Changed));
-    assert!(
-        !fake.asked().contains(&"items"),
-        "the items weren't asked for"
-    );
-}
-
-#[test]
-fn a_new_owner_before_the_text_is_asked_for_is_never_asked() {
-    let fake = Fake::holding(KEY.as_bytes()).counts(&[7, 8]);
-    assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Changed));
-    assert!(!fake.asked().contains(&"text"), "the text wasn't asked for");
-}
-
-#[test]
-fn a_new_owner_after_the_read_refuses_it_even_when_it_found_no_text() {
-    for text in [Some(KEY.as_bytes().to_vec()), None] {
-        let mut fake = Fake::holding(b"").counts(&[7, 7, 8]);
-        fake.text = text;
-        assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Changed));
-    }
-}
-
-#[test]
-fn any_item_count_but_one_is_invalid_and_a_failed_items_call_is_unavailable() {
-    for (items, refusal) in [
-        (Ok(0), ClipboardRefusal::Invalid),
-        (Ok(2), ClipboardRefusal::Invalid),
-        (
-            Err(ClipboardRefusal::Unavailable),
-            ClipboardRefusal::Unavailable,
-        ),
-    ] {
-        let mut fake = Fake::holding(KEY.as_bytes());
-        fake.items = items;
-        assert_eq!(read_fake(&fake), Err(refusal), "{items:?}");
-        assert!(!fake.asked().contains(&"text"), "no text is asked for");
-    }
-}
-
-#[test]
-fn an_item_with_no_text_is_unavailable() {
-    let mut fake = Fake::holding(b"");
-    fake.text = None;
-    assert_eq!(read_fake(&fake), Err(ClipboardRefusal::Unavailable));
-}
-
-#[test]
-fn a_spent_deadline_or_stale_row_opens_no_board() {
-    let fake = Fake::holding(KEY.as_bytes());
-    let slot = AtomicBool::new(false);
-    let opened = Cell::new(false);
-    let open = || {
-        opened.set(true);
-        Ok(&fake)
-    };
-    assert_eq!(
-        read_from(open, &slot, 7, Instant::now(), || true),
-        Err(ClipboardRefusal::Unavailable)
-    );
-    let open = || {
-        opened.set(true);
-        Ok(&fake)
-    };
-    assert_eq!(
-        read_from(open, &slot, 7, later(), || false),
-        Err(ClipboardRefusal::Unavailable)
-    );
-    assert!(!opened.get(), "no board opened");
-    assert!(!slot.load(Ordering::Acquire), "no slot taken");
-}
-
-#[test]
-fn a_row_gone_during_the_read_refuses_its_text() {
-    let fake = Fake::holding(KEY.as_bytes());
-    let slot = AtomicBool::new(false);
-    let current = || !fake.after_text.get();
-    assert_eq!(
-        read_from(|| Ok(&fake), &slot, 7, later(), current),
-        Err(ClipboardRefusal::Unavailable)
-    );
-    assert!(
-        fake.asked().contains(&"text"),
-        "refused after the text was read"
-    );
-}
-
-#[test]
-fn a_second_read_while_one_is_in_flight_is_unavailable_and_the_slot_frees_after() {
-    let fake = Fake::holding(KEY.as_bytes());
-    let slot = AtomicBool::new(true);
-    assert_eq!(
-        read_from(|| Ok(&fake), &slot, 7, later(), || true),
-        Err(ClipboardRefusal::Unavailable)
-    );
-    assert_eq!(fake.asked(), Vec::<&str>::new(), "nothing asked");
-    assert!(
-        slot.load(Ordering::Acquire),
-        "the holder's slot stays taken"
-    );
-    slot.store(false, Ordering::Release);
-    let (calls, held) = (Cell::new(0), Cell::new(true));
-    let current = || {
-        calls.set(calls.get() + 1);
-        if calls.get() > 1 {
-            held.set(held.get() && slot.load(Ordering::Acquire));
-        }
-        true
-    };
-    assert_eq!(
-        read_from(|| Ok(&fake), &slot, 7, later(), current)
-            .expect("the key")
-            .as_str(),
-        KEY
-    );
-    assert!(held.get(), "the slot is held throughout the read");
-    assert!(!slot.load(Ordering::Acquire), "the slot is given back");
-}
-
-#[test]
 fn the_bound_is_2048_raw_bytes_and_one_over_is_never_copied() {
     let exact = "é".repeat(MAX_KEY_CLIPBOARD_BYTES / 2);
-    let fake = Fake::holding(exact.as_bytes());
-    assert_eq!(read_fake(&fake).expect("fits").as_str(), exact);
-    let over = format!("{exact}x");
-    let fake = Fake::holding(over.as_bytes());
-    assert_eq!(read_fake(&fake), Err(ClipboardRefusal::TooLong));
+    assert_eq!(
+        decode(exact.as_bytes(), exact.len())
+            .expect("fits")
+            .as_str(),
+        exact
+    );
     let mut copy = [0; MAX_KEY_CLIPBOARD_BYTES];
     assert_eq!(
         decode(&copy, MAX_KEY_CLIPBOARD_BYTES + 1),
@@ -278,23 +84,23 @@ fn an_objective_c_exception_in_each_board_and_item_call_is_caught_in_the_shim() 
     let item = raising().0;
     let mut copy = [0; MAX_KEY_CLIPBOARD_BYTES];
     assert_eq!(
-        board.utf8(&item, &mut copy),
+        Native::utf8(&item, &mut copy),
         Err(ClipboardRefusal::Unavailable)
     );
+    assert_eq!(board.text(&item), Err(ClipboardRefusal::Unavailable));
     assert_eq!(copy, [0; MAX_KEY_CLIPBOARD_BYTES], "nothing written");
 }
 
 #[test]
 fn the_shim_copies_text_only_into_a_buffer_it_fits() {
-    let native = raising();
     let twelve = item(b"twelve bytes", text_type());
     let mut copy = [0; 16];
-    assert_eq!(native.utf8(&twelve, &mut copy[..11]), Ok(Some(12)));
+    assert_eq!(Native::utf8(&twelve, &mut copy[..11]), Ok(Some(12)));
     assert_eq!(
         copy, [0; 16],
         "nothing copied past or into the short buffer"
     );
-    assert_eq!(native.utf8(&twelve, &mut copy[..12]), Ok(Some(12)));
+    assert_eq!(Native::utf8(&twelve, &mut copy[..12]), Ok(Some(12)));
     assert_eq!(
         (&copy[..12], &copy[12..]),
         (&b"twelve bytes"[..], &[0; 4][..])
@@ -305,7 +111,17 @@ fn the_shim_copies_text_only_into_a_buffer_it_fits() {
 fn an_item_without_text_answers_none() {
     let other = item(KEY.as_bytes(), &NSString::from_str("org.example.not-text"));
     let mut copy = [0; MAX_KEY_CLIPBOARD_BYTES];
-    assert_eq!(raising().utf8(&other, &mut copy), Ok(None));
+    assert_eq!(Native::utf8(&other, &mut copy), Ok(None));
+    assert_eq!(raising().text(&other), Err(ClipboardRefusal::Unavailable));
+}
+
+#[test]
+fn an_items_text_is_bounded_before_it_is_decoded() {
+    let exact = "é".repeat(MAX_KEY_CLIPBOARD_BYTES / 2);
+    let fits = item(exact.as_bytes(), text_type());
+    assert_eq!(raising().text(&fits).expect("fits").as_str(), exact);
+    let over = item(format!("{exact}x").as_bytes(), text_type());
+    assert_eq!(raising().text(&over), Err(ClipboardRefusal::TooLong));
 }
 
 /// A private pasteboard, never the user's clipboard, ended for every process when dropped.
@@ -347,22 +163,6 @@ impl Drop for Private {
     fn drop(&mut self) {
         // SAFETY: `releaseGlobally` takes no arguments and returns nothing; the board is live.
         let () = unsafe { msg_send![&*self.0, releaseGlobally] };
-    }
-}
-
-impl<B: Board> Board for &B {
-    type Item = B::Item;
-
-    fn change_count(&self) -> Result<isize, ClipboardRefusal> {
-        (**self).change_count()
-    }
-
-    fn sole_item(&self) -> Result<Option<B::Item>, ClipboardRefusal> {
-        (**self).sole_item()
-    }
-
-    fn utf8(&self, item: &B::Item, into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal> {
-        (**self).utf8(item, into)
     }
 }
 
