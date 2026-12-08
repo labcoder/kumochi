@@ -52,7 +52,7 @@ use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
     Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Surfaces, Watch as _,
 };
-use crate::platform::{clipboard, dock_view, panel, popout, surface_view};
+use crate::platform::{clipboard, dock_view, hold_source, panel, popout, surface_view};
 use crate::ui::kumo::{Preset, view::displayed_facts};
 use crate::ui::theme;
 
@@ -378,6 +378,8 @@ impl Component for EmptyApp {
                         <Os as Keys>::release_talk(gesture);
                     }));
                 }
+                Next::Listen(listen) => root.run(|| hold_source::listen(*listen, &poster)),
+                Next::Join(join) => root.run(|| hold_source::join(*join, &poster)),
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),

@@ -259,7 +259,6 @@ mod tests {
 
     use super::*;
     use crate::input::Edge;
-    use crate::platform::microphone::Mode;
 
     const CONTROL: Event = Event::Key {
         key: Key::LeftControl,
@@ -405,7 +404,11 @@ mod tests {
         ));
         assert_eq!(
             generation.mode(&AtomicBool::new(true), Instant::now()),
-            Ok(Mode::Release)
+            Err(MicError::Cancelled)
+        );
+        assert!(
+            generation.retired(),
+            "an unclaimed release has nothing to join"
         );
         generation.discard_unstarted().unwrap();
     }

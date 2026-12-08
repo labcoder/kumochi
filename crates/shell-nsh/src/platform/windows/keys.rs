@@ -560,19 +560,13 @@ pub(super) mod tests {
         );
     }
 
-    /// A hold recognized while the owner still holds the last one's generation arms none: the
-    /// owner is told it unarmed, so it can say so, and no Esc is taken for it. Mutation: drop an
-    /// unarmed recognition here.
-    #[test]
-    fn a_hold_recognized_before_the_owner_retires_the_last_is_told_unarmed() {
-        let told = wired(ready());
-        let keys = KeysUi::new().expect("wired");
-        let due = hold(&keys, Instant::now());
-        release(&keys, due);
-        hold(&keys, due + LATER);
-        assert!(!talk_held(), "an unarmed hold takes no Esc");
-        let recognized: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
-            .filter_map(|event| match event {
+    /// What the pump heard of each recognized hold's generation, and the keys' effects.
+    fn recognitions(
+        told: &Receiver<NativeEvent>,
+    ) -> (Vec<(GestureId, Option<MicError>)>, Vec<KeyEffect>) {
+        let (mut recognized, mut effects) = (Vec::new(), Vec::new());
+        for event in std::iter::from_fn(|| told.try_recv().ok()) {
+            match event {
                 NativeEvent::Hold {
                     key:
                         HoldKey::Recognized {
@@ -581,13 +575,72 @@ pub(super) mod tests {
                             ..
                         },
                     ..
-                } => Some((gesture, generation.err())),
-                _ => None,
-            })
-            .collect();
+                } => recognized.push((gesture, generation.err())),
+                NativeEvent::Keys { effect, .. } => effects.push(effect),
+                _ => {}
+            }
+        }
+        (recognized, effects)
+    }
+
+    /// A hold recognized before the owner's turn retires the last one arms when that one was
+    /// never claimed: it retired as its keys went up. Mutation: end an unclaimed generation as
+    /// RELEASED.
+    #[test]
+    fn a_hold_recognized_before_the_owner_retires_an_unclaimed_last_one_arms() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        release(&keys, due);
+        hold(&keys, due + LATER);
+        assert!(talk_held(), "the second hold took the Esc");
         assert_eq!(
-            recognized,
-            [(GestureId(1), None), (GestureId(2), Some(MicError::Stale))]
+            recognitions(&told),
+            (
+                vec![(GestureId(1), None), (GestureId(2), None)],
+                vec![
+                    Recognized(GestureId(1)),
+                    Ended(GestureId(1)),
+                    Recognized(GestureId(2))
+                ]
+            )
+        );
+    }
+
+    /// A hold recognized while the last one's microphone still joins arms none: the owner is told
+    /// it unarmed, so it can say so, and no Esc, talk hold or key effect is taken for it.
+    /// Mutation: send `KeyEffect::Recognized` for an unarmed hold.
+    #[test]
+    fn a_hold_recognized_while_the_last_one_s_microphone_joins_is_told_unarmed() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        let first = std::iter::from_fn(|| told.try_recv().ok()).find_map(|event| match event {
+            NativeEvent::Hold {
+                key:
+                    HoldKey::Recognized {
+                        generation: Ok(generation),
+                        ..
+                    },
+                ..
+            } => Some(generation),
+            _ => None,
+        });
+        let _joining = first
+            .expect("armed")
+            .reserve()
+            .expect("its start is claimed");
+        release(&keys, due);
+        hold(&keys, due + LATER);
+        assert!(!talk_held(), "an unarmed hold takes no Esc");
+        let talking = HOLD.with(|cell| cell.get().and_then(|hold| hold.talking.get()));
+        assert_eq!(talking, None, "nor the talk hold");
+        assert_eq!(
+            recognitions(&told),
+            (
+                vec![(GestureId(2), Some(MicError::Stale))],
+                vec![Recognized(GestureId(1)), Ended(GestureId(1))]
+            )
         );
     }
 

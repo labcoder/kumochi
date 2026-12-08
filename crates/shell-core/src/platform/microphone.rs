@@ -351,9 +351,11 @@ impl CollectionGate {
     }
 }
 
+/// An unclaimed generation has no source to join, so any end of it retires it at once.
 fn transition(gate: &AtomicU64, gesture: GestureId, target: u64) {
     let key = u64::from(gesture.0) << 3;
     let _unchanged = gate.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let target = if old & 7 == ARMED { RETIRED } else { target };
         (old & 7 != 0 && old >> 3 == key >> 3 && old & 7 < target).then_some(key | target)
     });
 }

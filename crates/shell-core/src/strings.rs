@@ -1149,6 +1149,32 @@ mod tests {
         ScreenOff, UserError,
     };
 
+    /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
+    /// Dropped unseen. Mutation: give a hold notice no ending.
+    #[test]
+    fn every_hold_notice_has_an_ending() {
+        let speech = [
+            Text::VoiceStatusUnknown,
+            Text::VoiceNotInstalled,
+            Text::VoiceVerifying,
+            Text::VoiceDownloading,
+            Text::VoiceLoading,
+            Text::VoiceReady,
+            Text::VoiceUnloaded,
+            Text::VoiceRestartRequired,
+            Text::VoiceInstalledFailed,
+            Text::VoiceNotInstalledFailed,
+        ];
+        let notices = Text::ALL.into_iter().filter(|text| {
+            text.id().starts_with("hold-") && !text.id().starts_with("hold-to-talk")
+        });
+        let missing: Vec<_> = notices
+            .chain(speech)
+            .filter(|&text| crate::voice::owner::ending(text).is_none())
+            .collect();
+        assert_eq!(missing, []);
+    }
+
     #[test]
     fn model_paths_explain_the_local_folder_requirement_without_a_path() {
         let strings = Strings::english();

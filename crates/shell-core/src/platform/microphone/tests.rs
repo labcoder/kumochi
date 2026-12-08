@@ -641,6 +641,74 @@ fn cancel_upgrades_release_and_scrubs_reachable_queued_audio() {
     assert_eq!(gate.arm(GestureId(7)).unwrap_err(), MicError::Stale);
 }
 
+/// A start that claimed its generation first keeps it until the source joins; a release or
+/// cancel that came first retires it, refusing the start, and the next hold arms at once.
+/// Mutation: end an unclaimed generation as `RELEASED` / `CANCELLED`, as a claimed one does.
+#[test]
+fn an_unclaimed_generation_retires_at_its_end_and_a_claimed_one_waits_for_its_join() {
+    for cancel in [false, true] {
+        let end = |gate: &CollectionGate, gesture| {
+            if cancel {
+                gate.cancel(gesture);
+            } else {
+                gate.release(gesture);
+            }
+        };
+        let gate = CollectionGate::default();
+        let first = gate.arm(GestureId(1)).unwrap();
+        end(&gate, GestureId(1));
+        assert!(first.retired());
+        assert_eq!(first.reserve().unwrap_err(), MicError::Stale);
+        let second = gate.arm(GestureId(2)).unwrap();
+        let reserved = second.reserve().unwrap();
+        end(&gate, GestureId(2));
+        assert!(!second.retired());
+        assert_eq!(gate.arm(GestureId(3)).unwrap_err(), MicError::Stale);
+        drop(reserved);
+        assert!(second.retired());
+        assert_eq!(gate.arm(GestureId(3)).unwrap().gesture(), GestureId(3));
+    }
+}
+
+/// A start and a release race from two threads: either the start claimed first and the
+/// generation waits for its join, or the release came first, the start is refused and the next
+/// hold arms. Nothing else.
+#[test]
+fn a_racing_start_and_release_leave_one_of_the_two_consistent_ends() {
+    let gate = CollectionGate::default();
+    for round in 0..2_000_u32 {
+        let gesture = GestureId(round * 2 + 1);
+        let generation = gate.arm(gesture).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let reserved = std::thread::scope(|scope| {
+            let start = scope.spawn(|| {
+                barrier.wait();
+                generation.reserve()
+            });
+            barrier.wait();
+            gate.release(gesture);
+            start.join().unwrap()
+        });
+        let next = GestureId(round * 2 + 2);
+        if let Ok(reserved) = reserved {
+            assert_eq!(
+                generation.mode(&AtomicBool::new(true), Instant::now()),
+                Ok(Mode::Release)
+            );
+            assert_eq!(gate.arm(next).unwrap_err(), MicError::Stale);
+            drop(reserved);
+        } else {
+            assert_eq!(
+                generation.mode(&AtomicBool::new(true), Instant::now()),
+                Err(MicError::Cancelled)
+            );
+        }
+        assert!(generation.retired());
+        let next = gate.arm(next).unwrap();
+        next.discard_unstarted().unwrap();
+    }
+}
+
 #[test]
 fn reset_before_first_arm_does_not_poison_the_gate() {
     let gate = CollectionGate::default();

@@ -14,7 +14,9 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
+use kumochi_shell_core::speaker::Command;
 
+use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
 use crate::ui::theme::Backdrop;
@@ -707,6 +709,8 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
             Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
+            Owed::Next(Next::Listen(_)) => "listen".to_owned(),
+            Owed::Next(Next::Join(_)) => "join".to_owned(),
         })
         .collect()
 }
@@ -1424,7 +1428,9 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         ..visual
     };
     shell.placing.refreshed(Shown::Uncertain);
-    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(9)));
+    let held = hold_tests::listening(&mut shell, GestureId(9), now);
+    owed(&mut shell);
+    controls(&heard);
     shell.native(NativeEvent::DockPlaced(Some(preview)), now);
     assert_eq!(shell.placing.shown(), Shown::Uncertain);
     assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
@@ -1456,12 +1462,13 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         ["placed", "peek Some(Open)"],
         "the hold survived the drag"
     );
-    keyed(&mut shell, 1, KeyEffect::Ended(GestureId(9)));
+    hold_tests::cancel(&mut shell, held, now);
     assert_eq!(
         owed(&mut shell),
         ["peek Some(Rest)"],
         "the pre-drag hover did not survive"
     );
+    controls(&heard);
     assert!(
         shell.native(drop_at(DockPosition::Center), now).is_none(),
         "same anchor needs no replay move"
@@ -1965,6 +1972,34 @@ fn escape_stops_a_streaming_answer_before_it_dismisses_the_panel() {
     assert_eq!(controls(&stops), []);
 }
 
+/// Esc's stop of a speaking run stops its speech as well, once the brain took the stop.
+/// Mutation: leave the speaker stop unqueued when the brain takes the run's stop.
+#[test]
+fn escape_stops_a_speaking_run_at_the_speaker_once_the_brain_took_its_stop() {
+    let (link, stops) = recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let (commands, _tail) = shell.link.output().scripted(1);
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    assert!(commands.try_recv().is_err(), "nothing stops before the Esc");
+    typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert!(matches!(
+        controls(&stops).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+    assert_eq!(commands.try_recv(), Ok(Command::Stop(RunId(5))));
+}
+
 #[test]
 fn a_deactivation_before_the_activation_keeps_the_panel() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
@@ -2191,7 +2226,11 @@ fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
 #[test]
 fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     let now = Instant::now();
-    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let (link, _heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    owed(&mut shell);
     let placed = DockGeometry::new(
         Position::TopCenter,
         [0, 0, 800, 600],
@@ -2204,20 +2243,15 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     assert!(owed(&mut shell).is_empty(), "no card at rest");
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     assert_eq!(owed(&mut shell), ["peek Some(Open)"]);
-    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
+    let held = hold_tests::listening(&mut shell, GestureId(7), now);
+    owed(&mut shell);
     shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), now);
     shell.native(NativeEvent::Tick, now + Duration::from_secs(1));
     assert!(
         owed(&mut shell).is_empty(),
-        "a hold keeps the peek after hover expires"
+        "a listening hold keeps the peek after hover expires"
     );
-    shell.native(
-        NativeEvent::Keys {
-            stamp: 1,
-            effect: KeyEffect::Ended(GestureId(7)),
-        },
-        now + Duration::from_secs(1),
-    );
+    hold_tests::cancel(&mut shell, held, now + Duration::from_secs(1));
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
     let later = now + Duration::from_secs(2);
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), later);

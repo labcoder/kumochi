@@ -5,23 +5,31 @@
 //! in the peek for its linger, its sentence as line one.
 
 use std::fmt;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
     ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ThreadId,
 };
-use kumochi_shell_core::link::policy::SpeakerStops;
-use kumochi_shell_core::platform::microphone::MicError;
+use kumochi_shell_core::escape;
+use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::policy::{Offered, STOP_RETRY, Sent, SpeakerStops, Told};
+use kumochi_shell_core::platform::microphone::{
+    Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
+};
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
+use kumochi_shell_core::presenter::owner::{self as scenes, Port as _};
 use kumochi_shell_core::runs::Applied;
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::voice::gates::{After, Gates};
+use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
+use kumochi_shell_core::voice::level::VoiceLevel;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
 use kumochi_shell_core::voice::release::{Live, Screen};
-use kumochi_shell_core::voice::source::SourceEvent;
-use kumochi_shell_core::voice::{Stamp, State};
+use kumochi_shell_core::voice::source::{Forward, SourceEvent};
+use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Stamp, State};
 
-use super::{HoldKey, Next, Owed, Page, Shell, SurfaceEvent};
+use super::{HoldKey, Next, Owed, Page, Scenes, Shell, SurfaceEvent};
 
 /// The pending hold and its gates, decided in shell-core.
 #[derive(Default)]
@@ -34,6 +42,75 @@ pub(super) struct HoldOwner {
     escape: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
     failed: Option<(Instant, Text)>,
+    /// The admitted hold's microphone until its running receipt is decided.
+    mic: Option<Started>,
+    /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
+    /// for them.
+    pub(super) stops: SpeakerStops<Session>,
+    /// When a busy speaker is offered its stop again.
+    stop_retry: Option<Instant>,
+    /// A test's microphone, started in place of the device's.
+    #[cfg(test)]
+    pub(super) start: Option<Start>,
+}
+
+/// Starts a test's microphone on the reserved start.
+#[cfg(test)]
+pub(super) type Start = Box<dyn FnOnce(Reserved, Arc<AtomicBool>) -> Result<MicOwner, MicError>>;
+
+/// The admitted hold's started microphone, on the pump until its running receipt is decided.
+struct Started {
+    mic: MicOwner,
+    token: Generation,
+    stamp: Stamp,
+    session: Session,
+    level: VoiceLevel,
+    /// The worker's running receipt waiting for its claim, and when it is checked again.
+    running: Option<(Running, Instant)>,
+}
+
+/// What the root watches of a started microphone for the pump.
+#[derive(Debug)]
+pub(crate) struct Listen {
+    pub(crate) watch: Generation,
+    pub(crate) alive: Arc<AtomicBool>,
+    pub(crate) stamp: Stamp,
+    pub(crate) drain: Duration,
+    pub(crate) running: async_channel::Receiver<Running>,
+}
+
+/// A microphone whose running receipt was decided: the root forwards its packets and awaits its
+/// receipt.
+pub(crate) struct Join {
+    pub(crate) mic: MicOwner,
+    pub(crate) token: Generation,
+    pub(crate) route: Forward,
+    pub(crate) session: Session,
+}
+
+impl fmt::Debug for Join {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Join")
+            .field("mic", &self.mic)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the root tells the pump of a started microphone, in the order it heard it.
+#[derive(Debug)]
+pub(crate) enum MicEvent {
+    /// The worker's running receipt, or none as it ended without one.
+    Running(GestureId, Option<Running>),
+    NearLimit(Generation, Arc<AtomicBool>, Stamp),
+    /// It stopped preparing or collecting, and its drain passed.
+    Unavailable(Generation),
+    /// Its physical receipt came, before its packets finished going.
+    Received(Generation),
+    Receipt {
+        gesture: GestureId,
+        receipt: Result<Finalization, MicError>,
+        count: u32,
+    },
 }
 
 impl fmt::Debug for HoldOwner {
@@ -99,8 +176,8 @@ impl Shell {
             HoldKey::Warm { gesture, qpc } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
-                // shortcut: key-down's inhibit pauses the queued speaker's speech instead of
-                // cutting it as GPUI's barge-in does; cut it with the fence (OSC-953 PR 9b).
+                // shortcut: key-down's inhibit pauses the speech and recognition fences the spoken
+                // run, with no wait for the pair as GPUI's barge-in cut has; share the cut (OSC-1495).
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
@@ -221,11 +298,14 @@ impl Shell {
     /// Steps the gates once something poked them or their deadline passed, and asks the pump to
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
+        self.drain_stops(now);
+        self.hold_collect(now);
         let queue = self.hold.gates.pokes();
         let poked = std::iter::from_fn(|| queue.try_recv().ok()).count() > 0;
         if poked || self.hold.wake.is_some_and(|at| at <= now) {
-            let stops = SpeakerStops::default();
+            let stops = std::mem::take(&mut self.hold.stops);
             let after = self.owner(|owner, cx| owner.dispatch(&cx, &stops, now));
+            self.hold.stops = stops;
             for step in after {
                 self.after(step, now);
             }
@@ -235,6 +315,8 @@ impl Shell {
         } else {
             Some(now)
         };
+        let recheck = self.hold.mic.as_ref().and_then(|started| started.running);
+        let wake = wake.into_iter().chain(recheck.map(|(_, at)| at)).min();
         if wake != self.hold.wake {
             self.hold.wake = wake;
             if let Some(at) = wake {
@@ -250,14 +332,7 @@ impl Shell {
                     self.end_hold(text, now);
                 }
             }
-            // shortcut: no microphone opens here yet, so a start is refused and its
-            // reservation retires as it drops; open it once this shell has a microphone source.
-            After::Start(reserved) => {
-                drop(reserved);
-                let refused = SourceEvent::Started(Err(MicError::Unavailable));
-                let steps = self.owner(|mut owner, mut cx| owner.source(&mut cx, now, refused));
-                self.apply_hold(steps, now);
-            }
+            After::Start(reserved) => self.hold_start(reserved, now),
             After::Retired(gesture) => {
                 if self.hold.state.retired(gesture) {
                     self.owner(|mut owner, cx| owner.finish(&cx));
@@ -289,6 +364,248 @@ impl Shell {
         }
     }
 
+    /// Starts the admitted hold's microphone on the start its gate reserved, and asks the root to
+    /// watch it.
+    fn hold_start(&mut self, reserved: Reserved, now: Instant) {
+        let Some(hold) = self.hold.state.pending.as_ref() else {
+            return;
+        };
+        let (token, session, stamp) = (hold.token().clone(), hold.session().clone(), hold.stamp());
+        let level = hold.level().clone();
+        #[cfg(test)]
+        let started = match self.hold.start.take() {
+            Some(start) => start(reserved, session.alive()),
+            None => MicOwner::start_reserved(reserved, session.alive()),
+        };
+        #[cfg(not(test))]
+        let started = MicOwner::start_reserved(reserved, session.alive());
+        let mic = match started {
+            Ok(mic) => mic,
+            Err(reason) => return self.hold_source(SourceEvent::Started(Err(reason)), now),
+        };
+        self.hold_source(SourceEvent::Started(Ok(())), now);
+        self.owed.push(Owed::Next(Next::Listen(Box::new(Listen {
+            watch: token.clone(),
+            alive: session.alive(),
+            stamp,
+            drain: session.shell_tuning().drain(),
+            running: mic.running.clone(),
+        }))));
+        self.hold.mic = Some(Started {
+            mic,
+            token,
+            stamp,
+            session,
+            level,
+            running: None,
+        });
+    }
+
+    /// What the root heard of the started microphone.
+    pub(super) fn hold_mic(&mut self, event: MicEvent, now: Instant) {
+        match event {
+            MicEvent::Running(gesture, running) => {
+                let mine = |started: &mut Started| started.token.gesture() == gesture;
+                let Some(mut started) = self.hold.mic.take_if(|started| mine(started)) else {
+                    return;
+                };
+                match running {
+                    Some(running) => {
+                        started.running = Some((running, now));
+                        self.hold.mic = Some(started);
+                        self.hold_collect(now);
+                    }
+                    None => self.hold_join(started),
+                }
+            }
+            MicEvent::NearLimit(watch, alive, stamp) => {
+                let (watch, alive) = (&watch, &*alive);
+                self.hold_source(
+                    SourceEvent::NearLimit {
+                        watch,
+                        alive,
+                        stamp,
+                    },
+                    now,
+                );
+            }
+            MicEvent::Unavailable(watch) => self.hold_source(SourceEvent::Unavailable(&watch), now),
+            MicEvent::Received(token) => self.hold.gates.received(&token),
+            MicEvent::Receipt {
+                gesture,
+                receipt,
+                count,
+            } => {
+                let receipt = SourceEvent::Receipt {
+                    gesture,
+                    receipt,
+                    count,
+                };
+                self.hold_source(receipt, now);
+            }
+        }
+    }
+
+    /// Checks a due running receipt against the hold's claim: Listening, then copies open under
+    /// the same claim. A busy claim is checked again after `RECHECK`; a refused one stops the
+    /// microphone.
+    fn hold_collect(&mut self, now: Instant) {
+        let due = |started: &mut Started| started.running.is_some_and(|(_, at)| at <= now);
+        let Some(mut started) = self.hold.mic.take_if(|started| due(started)) else {
+            return;
+        };
+        let Some((running, _)) = started.running else {
+            return;
+        };
+        let (gates, link) = (self.hold.gates.clone(), self.link.clone());
+        let (output, gesture, mic) = (link.output(), started.token.gesture(), &started.mic);
+        let accept = || gates.claimed(gesture, |claim| output.accept(claim, mic, running));
+        let stamp = started.stamp;
+        let collected = self
+            .owner(|mut owner, cx| owner.collecting(&cx, stamp, gesture, accept))
+            .and_then(|notice| {
+                if let Some(text) = notice {
+                    let step = self.owner(|mut owner, _| owner.notice(text));
+                    self.apply_hold([step], now);
+                }
+                gates.claimed(gesture, |claim| output.collect(claim, mic, running))
+            });
+        match Collection::after(collected) {
+            Collection::Complete => self.hold_join(started),
+            Collection::Retry => {
+                started.running = Some((running, now + RECHECK));
+                self.hold.mic = Some(started);
+            }
+            Collection::Cancel => {
+                tracing::debug!(stage = ?FailureStage::CaptureStart, reason = ?FailureReason::RunningRejected, "held speech input refused");
+                started.mic.stop(StopReason::Cancel);
+                self.hold_source(SourceEvent::Refused(gesture), now);
+                self.hold_join(started);
+            }
+        }
+    }
+
+    /// Hands the microphone to the root, which forwards its packets and awaits its receipt.
+    fn hold_join(&mut self, started: Started) {
+        let Started {
+            mic,
+            token,
+            stamp,
+            session,
+            level,
+            ..
+        } = started;
+        let route = Forward {
+            link: self.link.clone(),
+            session: session.clone(),
+            alive: session.alive(),
+            gate: self.link.microphone_gate(),
+            gesture: token.gesture(),
+            choice: stamp.choice,
+            level,
+        };
+        let join = Join {
+            mic,
+            token,
+            route,
+            session,
+        };
+        self.owed.push(Owed::Next(Next::Join(Box::new(join))));
+    }
+
+    fn hold_source(&mut self, event: SourceEvent<'_>, now: Instant) {
+        let steps = self.owner(|mut owner, mut cx| owner.source(&mut cx, now, event));
+        self.apply_hold(steps, now);
+    }
+
+    /// Stops `run`, which was speaking when the hold's keys went down, before the hold begins:
+    /// fenced with Esc's priorities, then its `Stop`, or its scenes' `StopScenes`, told the
+    /// brain, and its speaker's stop after that. A run that already ended stops nothing. False when
+    /// the brain's queue refused it, which ends the connection.
+    fn fence_spoken(&mut self, run: RunId, session: &Session) -> bool {
+        let now = Instant::now();
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            if self.chat.runs().stoppable() != Some(run) {
+                return true;
+            }
+            let message = self.chat.runs_mut().fence_run(run);
+            return message.is_none_or(|message| self.tell_stop(session.clone(), message));
+        };
+        if escape::moving_run(&self.chat.runs(), drawings.presenter(), now) != Some(run) {
+            return true;
+        }
+        let message = self.chat.runs_mut().fence_run(run);
+        let stopped = self.drive(|driver| {
+            let stop = escape::stop_owned(driver.presenter(), run, now);
+            scenes::scene_effects(driver, stop.effects);
+            stop.scenes
+        });
+        // A refused scene control already ended the connection and took the session.
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|current| current.generation() != session.generation())
+        {
+            return false;
+        }
+        stopped == Some(true)
+            || message
+                .is_none_or(|message| self.drive(|driver| driver.send_stop(message)) == Some(true))
+    }
+
+    /// Tells the brain a run's stop on `session` with no drawing owner; a stop it took stops that
+    /// run's speaker next. False when it wasn't told.
+    pub(super) fn tell_stop(&mut self, session: Session, message: ControlToBrain) -> bool {
+        let link = &self.link;
+        let sent = Sent::send(
+            message,
+            |message| link.send_control(&session, message),
+            || false,
+        );
+        if let Sent::StopSpeaker(run) = sent {
+            self.hold.stops.push(session, run, Told::Brain);
+        }
+        sent.told()
+    }
+
+    /// Offers the speaker stops to the output owner in order: a busy owner is offered its stop
+    /// again after `STOP_RETRY` on the pump's wake, and one that never takes it ends its pair. A
+    /// retirement waiting on them may go once they are taken.
+    fn drain_stops(&mut self, now: Instant) {
+        if self.hold.stops.is_empty() || self.hold.stop_retry.is_some_and(|at| now < at) {
+            return;
+        }
+        if self.hold.stop_retry.take().is_some() {
+            self.hold.stops.resume();
+        }
+        while let Some((session, run, told)) = self.hold.stops.front() {
+            let output = self.link.output();
+            let stopped = match told {
+                Told::SpeakerOnly => output.stop_locally(session.generation(), run),
+                Told::Brain => output.stop(session.generation(), run),
+            };
+            let link = &self.link;
+            match self.hold.stops.offered(stopped, || link.audio_session()) {
+                Offered::Next => continue,
+                Offered::Retry { playback } => {
+                    if let Some((session, run)) = playback {
+                        session.stop_playback(run);
+                    }
+                }
+                Offered::End(session) => {
+                    link.end(session);
+                    self.hold.stops.resume();
+                    continue;
+                }
+            }
+            let at = now + STOP_RETRY;
+            self.hold.stop_retry = Some(at);
+            self.owed.push(Owed::Next(Next::Wake(at)));
+            return;
+        }
+        self.hold.poke();
+    }
+
     fn end_hold(&mut self, text: Text, now: Instant) {
         let mut steps = Steps::default();
         self.owner(|mut owner, mut cx| owner.end(&mut cx, text, None, &mut steps));
@@ -313,7 +630,19 @@ impl Shell {
     fn apply_hold(&mut self, steps: impl IntoIterator<Item = Step>, now: Instant) {
         for step in steps {
             match step {
-                Step::Notice { text, .. } => self.hold_failed(text, now),
+                Step::Notice { text, .. } => {
+                    if text == Text::HoldListening {
+                        self.surface(SurfaceEvent::Peek(PeekEvent::TurnBegan), now);
+                    }
+                    self.hold_failed(text, now);
+                }
+                // A newer hold began: an older failure no longer leads the peek.
+                Step::TurnBegan => self.hold.failed = None,
+                Step::TurnEnded => {
+                    let ending = self.hold.state.status.and_then(owner::ending);
+                    let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
+                    self.surface(SurfaceEvent::Peek(ended), now);
+                }
                 Step::Refresh => {
                     if let Some(text) = self.hold.state.status {
                         self.hold_failed(text, now);
@@ -335,10 +664,9 @@ impl Shell {
                         .owner(|mut owner, cx| owner.dismissed(&cx, ticket, true, now, || held));
                     self.apply_hold(steps, now);
                 }
-                // shortcut: the spoken run's fence isn't wired here, so a hold recognized over the
-                // queued speaker's speech fails; wire the fence (OSC-953 PR 9b).
-                Step::Fence(ticket, _) => {
-                    let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, false));
+                Step::Fence(ticket, run) => {
+                    let fenced = self.fence_spoken(run, &ticket.session);
+                    let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, fenced));
                     self.apply_hold(steps, now);
                 }
                 // shortcut: voice only, with no screen offer or inputs; admit screen holds
@@ -350,14 +678,11 @@ impl Shell {
                 }
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
                 // shortcut: no line, marks or screen release here until the line and screen holds
-                // land, and the peek's turn begins at Listening, with the microphone. tell_kumo
-                // follows each event.
+                // land. tell_kumo follows each event.
                 Step::StopLine
                 | Step::MarksDropped(_)
                 | Step::MarksChanged
                 | Step::StartLine(..)
-                | Step::TurnBegan
-                | Step::TurnEnded
                 | Step::Dock
                 | Step::ShowAnswer
                 | Step::Admitted { dispatch: false }
@@ -377,4 +702,4 @@ impl Shell {
 
 #[cfg(test)]
 #[path = "hold_tests.rs"]
-mod tests;
+pub(super) mod tests;

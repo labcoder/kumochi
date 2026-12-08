@@ -17,7 +17,7 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, RunId, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -227,6 +227,8 @@ pub(crate) struct Drawings {
     mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
+    /// The runs whose stop the brain took, for the pump to stop at the speaker next.
+    told: Vec<(Session, RunId)>,
     /// The capture lease the host is opened and counted under, as the capture owner last set it.
     lease: Option<Lease>,
     /// The capture asks whose exclude and restore are out, keyed by the renderer's request.
@@ -264,6 +266,7 @@ impl Drawings {
             host_scale: None,
             mismatch: None,
             acts: Vec::new(),
+            told: Vec::new(),
             lease: None,
             covers: Covers::default(),
             bound: Vec::new(),
@@ -346,6 +349,11 @@ impl Drawings {
     /// What the root must do, in order.
     pub(crate) fn take_acts(&mut self) -> std::vec::Drain<'_, Act> {
         self.acts.drain(..)
+    }
+
+    /// The runs whose stop the brain took since the last take, in order.
+    pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, RunId)> {
+        self.told.drain(..)
     }
 
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
@@ -811,7 +819,7 @@ impl Port for Driver<'_> {
     }
 
     /// A control the brain must read; one refused on an open session seals it here and ends it
-    /// once, off the engine thread. No speaker plays here, so a run's stop is only told.
+    /// once, off the engine thread. A run's stop the brain took stops its speaker next.
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
         let Some(session) = self.session.clone() else {
             return false;
@@ -821,9 +829,13 @@ impl Port for Driver<'_> {
             |message| self.link.send_control(&session, message),
             || session.open(),
         );
-        if let Sent::Seal(_) = sent {
-            session.close();
-            self.end(session);
+        match sent {
+            Sent::Seal(_) => {
+                session.close();
+                self.end(session);
+            }
+            Sent::StopSpeaker(run) => self.drawings.told.push((session, run)),
+            Sent::Told | Sent::Refused => {}
         }
         sent.told()
     }
