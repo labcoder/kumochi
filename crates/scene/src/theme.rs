@@ -54,6 +54,7 @@ impl Default for Theme {
 }
 impl Theme {
     /// Day's palette: dark ink on light surfaces, with each hue deepened to keep AA contrast.
+    // shortcut: ink with no backing (free text, lines, paths) meets whatever is behind the overlay, so its contrast isn't measured; give it a halo or outline (OSC-1492).
     pub fn light() -> Self {
         Self {
             fg: rgb(0x001b_1a2b),
@@ -146,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn both_palettes_keep_aa_contrast_on_every_backdrop() {
+    fn both_palettes_keep_aa_contrast_on_their_own_surfaces() {
         assert!((contrast(rgb(0), rgb(0x00ff_ffff)) - 21.0).abs() < 1e-9);
         for (name, theme) in [("dark", Theme::default()), ("light", Theme::light())] {
             for backdrop in [theme.surface, theme.surface_raised, theme.halo] {
