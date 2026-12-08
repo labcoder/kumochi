@@ -437,6 +437,10 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
 }
 
 /// `mic`'s receipt once its worker is joined; one that doesn't come in 5 s fails the test.
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "a receipt that never comes fails the test"
+)]
 fn joined(mic: &mut MicOwner) -> Result<StopReceipt, MicError> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut receipt = std::pin::pin!(mic.receipt());
