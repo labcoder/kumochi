@@ -361,18 +361,24 @@ Views build their controls from the same layer: `ui::button` (`Kind`, `action`, 
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
-  control on the right, and a `border` divider below.
+  control on the right, and a `border` divider below. The row makes the control with the notes'
+  ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
+  screen readers read the notes after the control's name.
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list.
+  that shows the choice. Its items are named by their place in the list. With none chosen, the
+  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
+  microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
   fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
-  colour.
+  colour. A view that takes presses itself, as the dropdown's trigger does, gets the same states
+  from `pressable_view`. The switch's track takes `hovered` and `pressed` as group styles from the
+  switch, inked in `foreground` while off and in the thumb's `primary_foreground` while on.
 - Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%. Only buttons
   sink on a press. A clear ink leaves the control at rest, as the selected header tab does over
   its pill.
