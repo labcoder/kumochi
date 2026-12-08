@@ -2,16 +2,16 @@
 //! it until the connected Mac shell admits screen capture. macOS decides whether, where and when
 //! its dialog shows and when a grant takes effect; nothing here grants or starts capture.
 
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::{
     ClickEvent, Context, FontWeight, Global, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, div,
 };
 
+use kumochi_shell_core::button::Kind;
+
+use crate::button::Button;
 use crate::platform::screen_access;
 use crate::strings::{Strings, Text};
 
@@ -136,18 +136,16 @@ impl Render for ScreenAccess {
 
         let mut actions = div().flex().flex_col().gap_2();
         if let Some(enabled) = access.request_enabled() {
-            let request = Button::new("screen-access-request")
-                .label(request)
+            let (request_kind, open_kind) = if enabled {
+                (Kind::Primary, Kind::Secondary)
+            } else {
+                (Kind::Secondary, Kind::Primary)
+            };
+            let request = Button::new("screen-access-request", request, request_kind)
                 .disabled(!enabled)
                 .on_click(cx.listener(Self::press));
-            let open = Button::new("screen-access-settings")
-                .label(settings)
+            let open = Button::new("screen-access-settings", settings, open_kind)
                 .on_click(cx.listener(|_, _, _, cx| cx.open_url(SETTINGS_URL)));
-            let (request, open) = if enabled {
-                (request.primary(), open.outline())
-            } else {
-                (request.outline(), open.primary())
-            };
             actions = actions
                 .child(request)
                 .child(open)
