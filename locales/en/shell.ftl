@@ -297,6 +297,11 @@ tasks-hide-sleeping = Hide
 tasks-hide-sleeping-all = Hide sleeping
 # The Tasks search field's placeholder; its accessible name is threads-search.
 tasks-search = Search
+# A Needs you card's reply field, named for its task.
+tasks-reply = Reply to { $task }
+# A task card's accessible name: its title, its state, then the line it shows.
+tasks-card = { $task }, { $state }
+tasks-card-line = { $task }, { $state }, { $line }
 # A card's time: how long ago its task last moved.
 tasks-ago-now = Now
 tasks-ago-minutes = { $count } min

@@ -8,7 +8,7 @@ use kumochi_render::fixture::{self, Asked};
 use kumochi_render::{HostEnd, HostFailure, HostId, OpenFailure, Report as StageReport, RequestId};
 
 use super::*;
-use crate::drawing::tests::staged;
+use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
 
 const HOLD: CaptureFor = CaptureFor::Gesture(GestureId(7));
@@ -942,7 +942,12 @@ fn drawing(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     let (mut shell, heard) = connected(now);
     let (painter, stage) = fixture::painter();
     let spawn: crate::drawing::Spawn = Box::new(|_| {});
-    shell.scenes = Scenes::Drawn(Box::new(Drawings::new(staged(), painter, spawn)));
+    shell.scenes = Scenes::Drawn(Box::new(Drawings::new(
+        staged(),
+        painter,
+        spawn,
+        system_dark,
+    )));
     (shell, stage, heard)
 }
 

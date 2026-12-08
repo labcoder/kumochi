@@ -51,7 +51,7 @@ use crate::platform::shell::{
 };
 use crate::platform::shortcut::{self, Section as ShortcutSection};
 use crate::platform::{
-    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Surfaces, Watch as _,
+    Aids as _, DOCK_MARKER, Dock, Host as _, Keys, Log as _, Os, Scheme as _, Surfaces, Watch as _,
 };
 use crate::platform::{clipboard, dock_view, panel, popout, surface_view};
 use crate::ui::kumo::{Preset, view::displayed_facts};
@@ -224,7 +224,8 @@ impl Component for EmptyApp {
         // an effect whose next run would cancel what it spawned.
         let root = Owner::current();
         let (natives, heard) = async_channel::unbounded();
-        let started = Drawings::started(Os::REPORT, &natives).and_then(|started| {
+        let system_dark = Os::system_dark;
+        let started = Drawings::started(Os::REPORT, system_dark, &natives).and_then(|started| {
             // The engine thread writes no log; a refused thread is noted from the blocking pool.
             started
                 .inspect_err(|_| {
@@ -340,6 +341,7 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
+                Next::Answered(thread, told) => shared_view.answered(thread, told),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(composer),
                 Next::DockPlaced(placed) => {

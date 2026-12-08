@@ -11,7 +11,7 @@ use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
-use crate::drawing::tests::staged;
+use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::{self, Host, Visit};
 
@@ -565,7 +565,10 @@ fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
     let (link, sent) = LinkHandle::recording();
     let (painter, stage) = stage::painter();
     let now = Instant::now();
-    let mut shell = Shell::drawing(link, Drawings::new(staged(), painter, Box::new(|_| {})));
+    let mut shell = Shell::drawing(
+        link,
+        Drawings::new(staged(), painter, Box::new(|_| {}), system_dark),
+    );
     let bind = shell.start(WIRED, now).expect("wired");
     assert!(shell.native(answered(&bind), now).is_none(), "bound");
     let place = shell.settings(Position::Center, now).expect("asked");

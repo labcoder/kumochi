@@ -222,6 +222,7 @@ texts! {
     TasksShowSleeping => "tasks-show-sleeping",
     TasksHideSleeping => "tasks-hide-sleeping",
     TasksHideSleepingAll => "tasks-hide-sleeping-all",
+    TasksReply => "tasks-reply",
     TasksAgoNow => "tasks-ago-now",
     TasksAgoMinutes => "tasks-ago-minutes",
     TasksAgoHours => "tasks-ago-hours",
@@ -1014,6 +1015,22 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("assistant", assistant);
         self.format(Text::BackToKumo.id(), Some(&args))
+    }
+
+    /// A task card's accessible name: its title, its state and the line it shows, if any.
+    pub fn task_card(&self, title: &str, state: Text, line: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("task", title);
+        args.set("state", self.get(state));
+        args.set("line", line);
+        self.format(
+            if line.is_empty() {
+                "tasks-card"
+            } else {
+                "tasks-card-line"
+            },
+            Some(&args),
+        )
     }
 
     /// A line that names a task by its title.
