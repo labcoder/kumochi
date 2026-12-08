@@ -479,6 +479,21 @@ fn copy_code_shows_quietly_at_rest_and_in_full_under_the_pointer_or_with_the_foc
 }
 
 #[test]
+fn copy_code_shows_its_short_word_and_keeps_its_full_name() {
+    let m = Mounted::new("```\nlet x = 1;\n```");
+    let copy = m.button("Copy code");
+    let inside: Vec<&str> = m
+        .text
+        .iter()
+        .filter(|(id, _)| {
+            std::iter::successors(Some(**id), |n| m.parents.get(n).copied()).any(|n| n == copy)
+        })
+        .map(|(_, t)| t.text.as_str())
+        .collect();
+    assert_eq!(inside, ["Copy"]);
+}
+
+#[test]
 fn a_note_is_cleared_by_its_own_timer_only() {
     let mut m = Mounted::new("[file](file:///x)");
     let file = m.links()["file:///x"];

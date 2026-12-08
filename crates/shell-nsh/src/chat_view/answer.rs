@@ -12,12 +12,13 @@ use nsh_base::{
     TextViewParts, text_view, theme,
 };
 use nsh_core::LiveRegion;
+use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
-    Accessible, ClipboardWrite, InContext, IntoElement, Memo, ParentElement, SharedString, Signal,
-    Styled, computed, open_url, provide_context, px, relative, set_clipboard, set_timeout, signal,
-    spawn, text, view,
+    Accessible, ClipboardWrite, InContext, IntoElement, Memo, Painter, ParentElement, SharedString,
+    Signal, Styled, canvas, color, computed, open_url, provide_context, px, relative,
+    set_clipboard, set_timeout, signal, spawn, text, view,
 };
-use nsh_core::geometry::Length;
+use nsh_core::geometry::{Length, bounds, point, size};
 
 use super::row::caption;
 use crate::ui::theme::{Size, Tone, length};
@@ -231,6 +232,10 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .code_block_actions(vec![
                     TextViewCodeAction::new(COPY_CODE).with_label(strings.get(Text::ChatCopyCode)),
                 ])
+                .render_code_block_action({
+                    let word = strings.get(Text::ChatCopy);
+                    move |_: &TextViewCodeAction| copy_face(word.clone())
+                })
                 .render_image(
                     move |InContext(image, around): &InContext<Image, TextViewImageContext>| {
                         let address = around.link.as_ref().map_or(image.src.as_str(), |l| &l.url);
@@ -253,6 +258,38 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .text_color(|| theme().foreground),
         )
         .child(notes.caption(Rc::clone(strings)))
+}
+
+/// What a code block's Copy code shows: two sheets and a short word. Its button keeps the full name.
+fn copy_face(word: String) -> impl IntoElement {
+    let sheets = canvas(|| {
+        let pen = Painter::new()
+            .stroke_style(color(theme().muted_foreground))
+            .line_width(1.2)
+            .line_cap(LineCap::Round)
+            .line_join(LineJoin::Round);
+        pen.begin_path()
+            .round_rect(
+                bounds(point(px(5.0), px(5.0)), size(px(7.0), px(7.0))),
+                px(1.5),
+            )
+            .stroke()
+            .begin_path()
+            .move_to(2.5, 9.0)
+            .line_to(2.5, 2.5)
+            .line_to(9.0, 2.5)
+            .stroke()
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(sheets.size(px(14.0)))
+        .child(
+            text(word)
+                .text_size(|| px(length(Size::TextCaption, 12.0)))
+                .text_color(|| theme().muted_foreground),
+        )
 }
 
 /// Whether Kumochi opens `url`: a web or mail address the platform's opener also takes, never a

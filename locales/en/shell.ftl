@@ -111,6 +111,7 @@ chat-broke-off = The answer broke off.
 chat-stopped = Stopped
 chat-issue = Saved issue
 chat-screen = Screen sharing note
+chat-copy = Copy
 chat-copy-code = Copy code
 chat-copied = Copied
 chat-copy-failed = Couldn't copy
