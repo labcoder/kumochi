@@ -234,7 +234,10 @@ impl Component for EmptyApp {
                 })
                 .ok()
         });
-        let drawing = started.map(|(drawings, events)| {
+        let drawing = started.map(|(mut drawings, events)| {
+            if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
+                drawings.hold_shown_look();
+            }
             let stage = shell::Stage {
                 events,
                 timer: timer_until,

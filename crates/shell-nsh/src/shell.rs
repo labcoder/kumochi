@@ -1344,6 +1344,9 @@ impl Shell {
             .receive_and_replay_dock(pair, generation, view, update)
         {
             self.owed.push(Owed::Next(Next::Appearance(appearance)));
+            if let Scenes::Drawn(drawings) = &mut self.scenes {
+                drawings.saved_look(appearance.look);
+            }
             self.want_saved(self.prefs.dock_position_choice());
             self.profile_opened(generation);
             if let (Some(view), Some(pair)) = (self.prefs.view(), self.session.as_ref()) {

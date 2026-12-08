@@ -1246,11 +1246,11 @@ fn rejected_undelivered_and_discarded_preparations_drop_on_the_dropper() {
         .described(GENERATION, &Bounded::default(), now)
         .expect("empty membership");
     assert!(effects.is_empty(), "no scene to recover");
-    let owners = Arc::strong_count(&theme);
     let (discarded, undelivered) = (SceneId(21), SceneId(22));
     for scene in [LIVE, discarded, undelivered] {
         begin(&mut presenter, scene, now);
     }
+    let owners = Arc::strong_count(&theme);
     let first = only_job(commit(&mut presenter, LIVE, 0, rect("a"), now).expect("a step"));
     presenter
         .completed(first.run(&mut Shaper), ms(now, 5))
