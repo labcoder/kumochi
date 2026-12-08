@@ -678,7 +678,7 @@ mod tests {
             conversation,
             state.search(),
             {
-                let (opening, writer) = (opening.clone(), writer.clone());
+                let (opening, writer) = (std::rc::Rc::clone(&opening), std::rc::Rc::clone(&writer));
                 move || {
                     if !state.owns(writer.get()) {
                         return None;
