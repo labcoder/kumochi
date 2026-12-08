@@ -6,7 +6,7 @@ use std::rc::Rc;
 use kumochi_protocol::message::{Phase, ThreadId};
 use kumochi_shell_core::presence::typing;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::{Ago, Group, List, Sleeping, ago};
+use kumochi_shell_core::tasks::{Ago, Group, List, Open, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
@@ -17,10 +17,10 @@ use nsh_core::{LiveRegion, SubmitBehavior};
 
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
-use crate::platform::shell::chat::tasks::{Card, CardLine, Cards};
+use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
-use crate::ui::text::{body, muted};
+use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
 
 /// What both hosts' Tasks tabs show: the pump's projection, the search field's words and the one
@@ -68,7 +68,10 @@ impl TasksState {
     /// box keeps its words ([`typing::settle`]): a reply sent as it still reads closes the field.
     pub(crate) fn answered(self, thread: ThreadId, told: Told) {
         // The pump answers a card only with `Answered`.
-        let Told::Answered { sent, submission } = told else {
+        let Told::Answered {
+            sent, submission, ..
+        } = told
+        else {
             return;
         };
         if self.replying.get_untracked() != Some(thread) {
@@ -92,9 +95,8 @@ impl TasksState {
     }
 }
 
-// shortcut: New task, opening a card and a reply field's "Open the task" come with a task open
-// (OSC-877 PR 4); until then only a Needs you card is pressed, to answer in place. Only Browse's
-// first page shows, until scrolling reads more with the window's columns (OSC-946), so "Show
+// shortcut: only Browse's first page shows, until scrolling reads more with the window's columns
+// (OSC-946), so "Show
 // sleeping" counts the sleeping tasks on that page, not the brain's count across every page.
 pub(crate) fn content(
     state: TasksState,
@@ -175,6 +177,122 @@ pub(crate) fn content(
         )
 }
 
+/// A task open's head: All tasks, and Next to the following task that needs you, over the task's
+/// name and state. A new task shows All tasks alone.
+// shortcut: Rename and Delete… come with OSC-877 PR 5.
+pub(crate) fn task_header(
+    state: TasksState,
+    send: impl Fn(TasksInput) + Clone + 'static,
+) -> impl IntoElement {
+    let strings = Rc::new(Strings::english());
+    let cards = state.cards;
+    let back = send.clone();
+    let next = move || cards.with(|c| c.next().map(|card| (card.id, card.title.clone())));
+    let open = move || {
+        cards.with(|c| match &c.open {
+            Opened::Task { title, group, .. } => Some((title.clone(), *group)),
+            Opened::Overview | Opened::New => None,
+        })
+    };
+    let pad = || px(length(Size::PadPanel, 16.0));
+    let named = Rc::clone(&strings);
+    view()
+        .flex_col()
+        .flex_shrink_0()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(48.0))
+                .px(pad)
+                .border_b_1()
+                .border_color(|| theme().border)
+                .child(muted("\u{2039}").accessibility_elements_hidden(true))
+                .child(action(
+                    strings.get(Text::TasksAll),
+                    Kind::Link,
+                    || false,
+                    move || back(TasksInput::Open(Open::Overview)),
+                ))
+                .child(view().flex_1())
+                .child(when(
+                    move || next().is_some(),
+                    move || {
+                        let (named, send) = (Rc::clone(&named), send.clone());
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(mark(Group::NeedsYou))
+                            .child(
+                                action_button(
+                                    move || {
+                                        next().map_or_default(|(_, title)| {
+                                            named.with_task(Text::TasksNext, &title)
+                                        })
+                                    },
+                                    Kind::Link,
+                                    || false,
+                                )
+                                .on_press(move || {
+                                    if let Some((id, _)) = next() {
+                                        send(TasksInput::Open(Open::Task(id)));
+                                    }
+                                }),
+                            )
+                    },
+                )),
+        )
+        .child(when(
+            move || open().is_some_and(|(title, _)| !title.is_empty()),
+            move || {
+                let group = move || open().and_then(|(_, group)| group);
+                let strings = Rc::clone(&strings);
+                view()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(pad)
+                    .pt(px(16.0))
+                    .child(heading(
+                        move || open().map_or_default(|(title, _)| title),
+                        Size::TextTitle,
+                        Size::LeadingTitle,
+                    ))
+                    .child(when(
+                        move || group().is_some(),
+                        move || {
+                            let strings = Rc::clone(&strings);
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(mark_of(group))
+                                .child(
+                                    body(move || {
+                                        group()
+                                            .map_or_default(|group| strings.get(group_name(group)))
+                                    })
+                                    .text_color(move || {
+                                        group().map_or_else(|| theme().muted_foreground, ink)
+                                    }),
+                                )
+                        },
+                    ))
+            },
+        ))
+}
+
+fn group_name(group: Group) -> Text {
+    match group {
+        Group::NeedsYou => Text::TasksNeedsYou,
+        Group::Working => Text::TasksWorking,
+        Group::Done => Text::TasksDone,
+        Group::Earlier => Text::TasksEarlier,
+        Group::Sleeping => Text::TasksSleeping,
+    }
+}
+
 /// The status line and the one under it, each mounted only while it has words.
 fn status_lines(
     cards: Signal<Cards>,
@@ -233,13 +351,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                 .cards
                 .with(|c| c.sleeping == Sleeping::Shown && c.searched.is_none())
     };
-    let name = strings.get(match group {
-        Group::NeedsYou => Text::TasksNeedsYou,
-        Group::Working => Text::TasksWorking,
-        Group::Done => Text::TasksDone,
-        Group::Earlier => Text::TasksEarlier,
-        Group::Sleeping => Text::TasksSleeping,
-    });
+    let name = strings.get(group_name(group));
     view()
         .flex_col()
         .gap(px(8.0))
@@ -278,7 +390,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
 
 /// A card: its mark, title and, on the right, a working task's phase, a done task's last line, or
 /// when it last moved; a task that needs you shows its last line under its title, and pressing it
-/// opens its reply field.
+/// opens its reply field. Pressing any other card opens its task.
 fn card_view(
     group: Group,
     card: ReadSignal<Card>,
@@ -288,6 +400,7 @@ fn card_view(
     let id = card.with_untracked(|card| card.id);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
+    let opens = send.clone();
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
         card.with(|card| {
@@ -309,6 +422,8 @@ fn card_view(
             _ => String::new(),
         })
     };
+    let aside = Rc::new(aside);
+    let said = Rc::clone(&aside);
     let lines = view()
         .flex_col()
         .gap(px(4.0))
@@ -323,31 +438,31 @@ fn card_view(
                         .flex_1()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(caption(aside)),
+                .child(caption(move || aside())),
         )
         .child(when(
             move || group == Group::NeedsYou && !question().is_empty(),
             move || muted(question).pl(px(24.0)),
         ));
+    let head = button()
+        .accessibility_label(move || {
+            let title = card.with(|card| card.title.clone());
+            let line = if group == Group::NeedsYou {
+                question()
+            } else {
+                said()
+            };
+            Some(named.task_card(&title, group_name(group), &line).into())
+        })
+        .rounded(px(8.0))
+        .pressable(clear, || theme().foreground);
     let head = if group == Group::NeedsYou {
-        button()
-            .accessibility_label(move || {
-                let title = card.with(|card| card.title.clone());
-                Some(
-                    named
-                        .task_card(&title, Text::TasksNeedsYou, &question())
-                        .into(),
-                )
-            })
-            .expanded(move || Some(open()))
-            .rounded(px(8.0))
-            .pressable(clear, || theme().foreground)
+        head.expanded(move || Some(open()))
             .on_press(move || state.toggle(id))
-            .child(lines)
-            .into_element()
     } else {
-        lines.into_element()
-    };
+        head.on_press(move || opens(TasksInput::Open(Open::Task(id))))
+    }
+    .child(lines);
     view()
         .flex_col()
         .px(px(14.0))
@@ -381,7 +496,8 @@ fn reply(
         card.with_untracked(|card| (card.id, strings.with_task(Text::TasksReply, &card.title)));
     let answer = move |words: String| TasksInput::Answer { thread, words };
     let sendable = move || reply.with(|words| !words.trim().is_empty());
-    let submitted = send.clone();
+    let (submitted, opened) = (send.clone(), send.clone());
+    let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
     drop(request_animation_frame(move |_| field.focus()));
     view()
@@ -432,6 +548,12 @@ fn reply(
                     }),
                 ),
         )
+        .child(view().flex_row().child(action(
+            open_label,
+            Kind::Link,
+            || false,
+            move || opened(TasksInput::Open(Open::Task(thread))),
+        )))
         .child(
             caption(move || notice.get().map_or_default(|text| strings.get(text)))
                 .accessibility_live_region(|| LiveRegion::Polite)
@@ -470,6 +592,15 @@ fn ink(group: Group) -> AdaptiveColor {
         Group::Earlier => theme.muted_foreground,
         Group::Sleeping => tone(Tone::SubtleForeground, theme.muted_foreground),
     }
+}
+
+/// The mark of the group `group` reads, keyed by it so a change draws the new group's.
+fn mark_of(group: impl Fn() -> Option<Group> + 'static) -> impl IntoElement {
+    each(
+        move || Vec::from_iter(group()),
+        |group| *group,
+        |group, _| mark(group.with_untracked(|group| *group)),
+    )
 }
 
 /// A state's mark, a shape as well as a colour: a ringed dot, a dot, a tick, a crescent, or room

@@ -1,14 +1,18 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
+use std::rc::Rc;
+
 use async_channel::Sender;
+use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, SettingsTarget};
 use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, ParentElement, Signal, Styled, View, cleanup,
-    computed, effect, element_ref, on_key, px, signal, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
+    View, cleanup, computed, effect, element_ref, on_key, px, signal, stored, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -16,6 +20,7 @@ use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
 use crate::platform::shell::chat::compose::{Composer, Told};
+use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, compact};
 use kumochi_shell_core::presence::typing;
@@ -31,7 +36,11 @@ pub(super) struct ViewState {
     /// Words the box sends again once the pair opens, while it still holds exactly them.
     replay: Signal<Option<String>>,
     tasks: TasksState,
+    held: Stored<Held>,
 }
+
+/// What the box addresses, and each other target's words while it doesn't show.
+type Held = (Option<Target>, Vec<(Target, String)>);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Writer {
@@ -50,7 +59,7 @@ impl ViewState {
     }
 
     fn make(chat: Option<Conversation>) -> Self {
-        Self {
+        let state = Self {
             navigation: signal(Navigation::default()),
             draft: signal(String::new()),
             writer: signal(Writer::default()),
@@ -59,12 +68,15 @@ impl ViewState {
             refusal: signal(None),
             replay: signal(None),
             tasks: TasksState::new(),
-        }
+            held: stored((Some(Target::Kumo), Vec::new())),
+        };
+        keep_drafts(state.navigation, state.tasks.cards, state.draft, state.held);
+        state
     }
 
-    /// The Tasks search field's words, which both hosts share.
-    pub(super) fn search(self) -> Signal<String> {
-        self.tasks.search
+    /// The Tasks tab's state, which both hosts share.
+    pub(super) fn tasks(self) -> TasksState {
+        self.tasks
     }
 
     pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
@@ -76,12 +88,30 @@ impl ViewState {
     }
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
+        let (navigation, cards) = (self.navigation, self.tasks.cards);
+        let strings = Strings::english();
         typing_view::BoxState {
             draft: self.draft,
             admitted,
             composer: self.composer,
             refusal: self.refusal,
             replay: self.replay,
+            hint: computed(move || {
+                cards.with(
+                    |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
+                        (Some(Target::Task(_)), Opened::Task { title, .. })
+                            if !title.is_empty() =>
+                        {
+                            strings.with_task(Text::MessageHintTask, title)
+                        }
+                        // A task just named has no title until Browse lists it.
+                        (Some(Target::Task(_) | Target::New), _) => {
+                            strings.get(Text::MessageHintNew)
+                        }
+                        _ => strings.get(Text::MessageHint),
+                    },
+                )
+            }),
         }
     }
 
@@ -93,10 +123,25 @@ impl ViewState {
     /// [`typing::restore`].
     pub(super) fn told(self, told: Told) {
         match told {
-            Told::Answered { sent, submission } => {
+            Told::Answered {
+                sent,
+                submission,
+                to,
+            } => {
+                // An answer that lands after a switch settles the words parked for its target.
+                let moved = self.held.with(|(now, parked)| {
+                    let moved = *now != Some(to);
+                    if moved {
+                        for (_, words) in parked.iter_mut().filter(|(key, _)| *key == to) {
+                            typing::settle(words, &sent, submission);
+                        }
+                        parked.retain(|(_, words)| !words.is_empty());
+                    }
+                    moved
+                });
                 let mut draft = self.draft.get_untracked();
                 typing::settle(&mut draft, &sent, submission);
-                if self.draft.with_untracked(|old| *old != draft) {
+                if !moved && self.draft.with_untracked(|old| *old != draft) {
                     self.draft.set(draft);
                 }
                 let mut refusal = self.refusal.get_untracked();
@@ -119,6 +164,7 @@ impl ViewState {
     pub(super) fn selected(self, tab: Tab) -> Navigation {
         let mut navigation = self.navigation.get_untracked();
         navigation.choose(tab, Intent::Roved);
+        self.navigation.set(navigation);
         navigation
     }
 
@@ -230,6 +276,10 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
+    /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
+    converses: Memo<bool>,
+    /// The conversation reads what the box addresses.
+    caught_up: Memo<bool>,
 }
 
 impl ChatMount {
@@ -255,11 +305,14 @@ impl ChatMount {
             conversation,
             visit,
             natives,
+            converses,
+            caught_up,
             ..
         } = self;
         let active = move || {
             header.admitted.get()
-                && header.navigation.get().tab() == Tab::Chat
+                && converses.get()
+                && caught_up.get()
                 && visit.with(Option::is_some)
         };
         view()
@@ -281,17 +334,31 @@ impl Header {
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
-        search: Signal<String>,
+        tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
+        let navigation = self.navigation;
+        let converses = computed(move || {
+            tasks
+                .cards
+                .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
+        });
+        let caught_up = computed(move || {
+            let reads = conversation.thread();
+            tasks
+                .cards
+                .with(|c| caught_up(addressed(navigation.get().tab(), &c.open), &c.open, reads))
+        });
+        let listing = computed(move || navigation.get().tab() == Tab::Tasks);
         // Read on each admission, never memoized: a host's cells change with no signal.
-        let host = std::rc::Rc::new(host);
-        let on = move |tab| {
-            let host = std::rc::Rc::clone(&host);
-            move || (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host())?
+        let host = Rc::new(host);
+        let on = move |shows: Memo<bool>| {
+            let host = Rc::clone(&host);
+            move || (self.admitted.get() && shows.get()).then(|| host())?
         };
-        let visit = visits(on(Tab::Chat), natives.clone(), |visit, entered| {
+        let search = tasks.search;
+        let visit = visits(on(converses), natives.clone(), |visit, entered| {
             NativeEvent::Chat(
                 visit,
                 if entered {
@@ -301,7 +368,7 @@ impl Header {
                 },
             )
         });
-        let tasks = visits(on(Tab::Tasks), natives.clone(), move |visit, entered| {
+        let tasks = visits(on(listing), natives.clone(), move |visit, entered| {
             let input = if entered {
                 // A commit made while no visit was current reaches the pump with the visit.
                 chat::TasksInput::Enter(search.get_untracked())
@@ -315,8 +382,74 @@ impl Header {
             visit,
             tasks,
             natives,
+            converses,
+            caught_up,
         }
     }
+}
+
+/// What the box addresses on the tab: Kumo on Chat, and on Tasks a new task or the open one;
+/// none where it doesn't show.
+fn addressed(tab: Tab, open: &Opened) -> Option<Target> {
+    match (tab, open) {
+        (Tab::Chat, _) => Some(Target::Kumo),
+        (Tab::Tasks, Opened::New) => Some(Target::New),
+        (Tab::Tasks, Opened::Task { id, .. }) => Some(Target::Task(*id)),
+        _ => None,
+    }
+}
+
+/// Whether the conversation reads what the box addresses: the pump's page follows a tab switch a
+/// turn later, showing the other thread's rows until then. Offline it reads nothing.
+fn caught_up(to: Option<Target>, open: &Opened, reads: Option<ThreadId>) -> bool {
+    let Some(reads) = reads else {
+        return true;
+    };
+    match to {
+        Some(Target::Task(id)) => reads == id,
+        Some(Target::Kumo) => open.task() != Some(reads),
+        Some(Target::New) => false,
+        None => true,
+    }
+}
+
+/// Keeps the box's words with what it addresses (M4): each target's words are parked while
+/// another shows, so words typed to Kumo never reach a task. A new task the pump names, or refuses
+/// back to New, keeps its words.
+fn keep_drafts(
+    navigation: Signal<Navigation>,
+    cards: Signal<Cards>,
+    draft: Signal<String>,
+    held: Stored<Held>,
+) {
+    effect(move || {
+        let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
+        held.with(|(from, parked)| {
+            if *from == to {
+                return;
+            }
+            let named = named
+                && matches!(
+                    (*from, to),
+                    (Some(Target::New), Some(Target::Task(_)))
+                        | (Some(Target::Task(_)), Some(Target::New))
+                );
+            if !named {
+                if let Some(from) = *from {
+                    parked.retain(|(key, _)| *key != from);
+                    let words = draft.get_untracked();
+                    if !words.is_empty() {
+                        parked.push((from, words));
+                    }
+                }
+                if let Some(to) = to {
+                    let at = parked.iter().position(|(key, _)| *key == to);
+                    draft.set(at.map_or_else(String::new, |at| parked.swap_remove(at).1));
+                }
+            }
+            *from = to;
+        });
+    });
 }
 
 /// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
@@ -428,12 +561,27 @@ impl Mount {
         });
         let choose =
             move |tab, intent| header.navigate(Some(field), state, |n| n.choose(tab, intent));
-        let word = move || {
-            mood.map(|m| m.get())
-                .filter(|&m| m != Mood::Ready)
-                .map(Mood::word)
-        };
         let inactive = move |tab| navigation.get().tab() != tab;
+        let cards = state.tasks.cards;
+        let shown = move || cards.with(|c| addressed(navigation.get().tab(), &c.open));
+        let task_open = move || !inactive(Tab::Tasks) && shown().is_some();
+        let named = Rc::new(Strings::english());
+        let word = move || {
+            let word = mood
+                .map(|m| m.get())
+                .filter(|&m| m != Mood::Ready)
+                .map(Mood::word)?;
+            let task = cards.with(|c| match &c.open {
+                Opened::Task { title, .. } if task_open() && !title.is_empty() => {
+                    Some(title.clone())
+                }
+                _ => None,
+            });
+            Some(task.map_or_else(
+                || named.get(word),
+                |task| named.state_with_task(word, &task),
+            ))
+        };
         let host = if window.is_some() {
             HostKind::Window
         } else {
@@ -448,6 +596,7 @@ impl Mount {
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
         let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        let heading = overview.clone();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -494,20 +643,27 @@ impl Mount {
                     .flex_1()
                     .min_h(px(0.0))
                     .relative()
-                    .child(body(move || inactive(Tab::Chat)).child(typing_view::field(
-                        field,
-                        state.box_state(admitted),
-                        move || wide.get(),
-                        chat.map(|mount| mount.content(header)),
-                        typing_view::BoxEvents {
-                            changed: edited,
-                            focused,
-                            dismiss,
-                            compose,
-                        },
-                    )))
                     .child(
-                        body(move || inactive(Tab::Tasks))
+                        body(move || shown().is_none())
+                            .flex_col()
+                            .child(when(task_open, move || {
+                                tasks_view::task_header(state.tasks, heading.clone())
+                            }))
+                            .child(view().flex_1().min_h(px(0.0)).child(typing_view::field(
+                                field,
+                                state.box_state(admitted),
+                                move || wide.get(),
+                                chat.map(|mount| mount.content(header)),
+                                typing_view::BoxEvents {
+                                    changed: edited,
+                                    focused,
+                                    dismiss,
+                                    compose,
+                                },
+                            ))),
+                    )
+                    .child(
+                        body(move || inactive(Tab::Tasks) || shown().is_some())
                             .child(tasks_view::content(state.tasks, overview)),
                     )
                     .children(settings_panel),
@@ -540,264 +696,5 @@ fn confirm_erase(
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::platform::TextEngine;
-    use kumochi_shell_core::presence::navigation::Section;
-    use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces};
-    use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope, create_root, size};
-    use nsh_core::{Core, EventKind, EventPayload, MountItem};
-    use std::time::Instant;
-
-    use super::*;
-
-    #[test]
-    fn a_settings_section_follows_the_selected_tab_to_each_host() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let state = ViewState::new();
-        let admitted = |navigation| Header {
-            navigation: signal(navigation),
-            admitted: signal(true),
-            targets: None,
-        };
-        admitted(Navigation::default()).navigate(None, state, |n| {
-            n.settings(Some(SettingsTarget::Section(Section::Privacy)))
-        });
-        let window = state.selected(Tab::Settings);
-        assert_eq!(window.tab(), Tab::Settings);
-        assert_eq!(window.section(), Section::Privacy);
-        admitted(window).navigate(None, state, |n| {
-            n.settings(Some(SettingsTarget::Section(Section::Connections)))
-        });
-        let panel = state.selected(Tab::Settings);
-        assert_eq!(panel.tab(), Tab::Settings);
-        assert_eq!(panel.section(), Section::Connections);
-    }
-
-    #[test]
-    fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (natives, reports) = async_channel::unbounded();
-        let [Some(Effect::ShowWindow { generation, .. }), ..] =
-            Surfaces::default().step(Instant::now(), Event::OpenWindow(Tab::Chat))
-        else {
-            panic!("the window was asked");
-        };
-        let conversation = Conversation::new(chat::Chat::default());
-        let state = ViewState::with_chat(conversation);
-        let [panel, window] = [(); 2].map(|()| Header {
-            navigation: signal(Navigation::default()),
-            admitted: signal(false),
-            targets: None,
-        });
-        let panel_stamp = state.claim();
-        let window_stamp = signal(None::<u64>);
-        let a = panel.chat_mount(
-            conversation,
-            state.search(),
-            move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
-            natives.clone(),
-        );
-        let (root, b) = create_root(|| {
-            window.chat_mount(
-                conversation,
-                state.search(),
-                move || {
-                    window_stamp
-                        .with(|stamp| stamp.is_some_and(|stamp| state.owns(stamp)))
-                        .then_some(chat::Host::Window(generation))
-                },
-                natives,
-            )
-        });
-        assert!(reports.is_empty());
-        panel.admitted.set(true);
-        let Ok(NativeEvent::Chat(old, chat::Input::Enter)) = reports.try_recv() else {
-            panic!("the admitted panel entered Chat");
-        };
-        assert_eq!(old.host(), chat::Host::Panel(1));
-        assert!(a.visit.with(|visit| visit.as_ref() == Some(&old)));
-
-        window_stamp.set(Some(state.claim()));
-        window.admitted.set(true);
-        assert!(matches!(
-            reports.try_recv(),
-            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == old
-        ));
-        let Ok(NativeEvent::Chat(current, chat::Input::Enter)) = reports.try_recv() else {
-            panic!("the admitted window entered Chat");
-        };
-        assert_eq!(current.host(), chat::Host::Window(generation));
-        assert!(a.visit.with(Option::is_none));
-        assert!(b.visit.with(|visit| visit.as_ref() == Some(&current)));
-
-        state.search().set("lisbon".into());
-        window.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
-        assert!(matches!(
-            reports.try_recv(),
-            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
-        ));
-        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(words))) = reports.try_recv()
-        else {
-            panic!("the window entered Tasks");
-        };
-        assert_eq!(words, "lisbon", "the visit carries the field's words");
-        assert_eq!(tasks.host(), current.host());
-        window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
-        let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
-            panic!("returning to Chat created a new visit");
-        };
-        assert!(matches!(
-            reports.try_recv(),
-            Ok(NativeEvent::Tasks(visit, chat::TasksInput::Leave)) if visit == tasks
-        ));
-        assert_eq!(reopened.host(), current.host());
-        assert!(reopened != current);
-        root.dispose();
-        assert!(matches!(
-            reports.try_recv(),
-            Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == reopened
-        ));
-        assert!(reports.is_empty());
-    }
-
-    /// The panel's host reads its opening and draft stamp from cells it sets as it activates, so
-    /// a visit reads them when admission comes, never as the mount first saw them.
-    #[test]
-    fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (natives, reports) = async_channel::unbounded();
-        let conversation = Conversation::new(chat::Chat::default());
-        let state = ViewState::with_chat(conversation);
-        let header = Header {
-            navigation: signal(Navigation::default()),
-            admitted: signal(false),
-            targets: None,
-        };
-        let opening = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
-        let writer = std::rc::Rc::new(std::cell::Cell::new(0_u64));
-        let _mount = header.chat_mount(
-            conversation,
-            state.search(),
-            {
-                let (opening, writer) = (std::rc::Rc::clone(&opening), std::rc::Rc::clone(&writer));
-                move || {
-                    if !state.owns(writer.get()) {
-                        return None;
-                    }
-                    opening.get().map(chat::Host::Panel)
-                }
-            },
-            natives,
-        );
-        for id in [1, 2] {
-            opening.set(Some(id));
-            writer.set(state.claim());
-            header.admitted.set(true);
-            let Ok(NativeEvent::Chat(visit, chat::Input::Enter)) = reports.try_recv() else {
-                panic!("opening {id} entered Chat once activated");
-            };
-            assert_eq!(visit.host(), chat::Host::Panel(id));
-            header.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
-            assert!(matches!(
-                reports.try_recv(),
-                Ok(NativeEvent::Chat(left, chat::Input::Leave)) if left == visit
-            ));
-            let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(_))) = reports.try_recv()
-            else {
-                panic!("opening {id} entered Tasks");
-            };
-            assert_eq!(tasks.host(), chat::Host::Panel(id));
-            header.admitted.set(false);
-            assert!(matches!(
-                reports.try_recv(),
-                Ok(NativeEvent::Tasks(left, chat::TasksInput::Leave)) if left == tasks
-            ));
-            header.navigation.set(Navigation::default());
-            assert!(reports.is_empty());
-        }
-    }
-
-    struct TwoMounts;
-
-    impl Component for TwoMounts {
-        type Props = ();
-        type Event = NoEvent;
-
-        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            let state = ViewState::new();
-            view().children([(), ()].map(|()| {
-                typing_view::field(
-                    element_ref(),
-                    typing_view::BoxState::fixture(state.draft, signal(true)),
-                    || false,
-                    (),
-                    typing_view::BoxEvents {
-                        changed: move |text: &str| state.edit(0, text),
-                        focused: || {},
-                        dismiss: || {},
-                        compose: |_| {},
-                    },
-                )
-            }))
-        }
-    }
-
-    #[test]
-    fn each_mounted_composer_observes_the_others_edits_and_clear() {
-        let mut core = Core::new(TextEngine::default(), size(px(520.0), px(600.0)));
-        core.mount_root(&Root::new::<TwoMounts>(|| ()));
-        let [panel, window]: [_; 2] = core
-            .commit()
-            .expect("both fields mounted")
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::Input { id, .. } => Some(*id),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .try_into()
-            .expect("two mounted fields");
-        for (source, destination, draft, count) in [
-            (panel, window, "dock draft", 1),
-            (window, panel, "window draft", 2),
-            (panel, window, "", 3),
-        ] {
-            core.input_changed(source, draft, count);
-            assert!(core.component_event(
-                source,
-                EventKind::ChangeText,
-                &EventPayload::Text {
-                    text: draft.into(),
-                    count,
-                }
-            ));
-            let batch = core
-                .commit()
-                .expect("the other host's controlled value changed");
-            assert!(batch.items.iter().any(|item| matches!(
-                item, MountItem::InputValue { id, text, .. } if *id == destination && text == draft
-            )), "destination did not receive {draft:?}");
-        }
-    }
-
-    #[test]
-    fn a_ready_pair_replays_only_the_words_the_box_still_holds() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let state = ViewState::new();
-        state.draft.set("bye".into());
-        state.told(Told::Ready("hello".into()));
-        assert_eq!(
-            state.replay.get_untracked(),
-            None,
-            "an edit cancels the held send"
-        );
-        state.draft.set("hello".into());
-        state.told(Told::Ready("hello".into()));
-        assert_eq!(state.replay.get_untracked(), Some("hello".into()));
-    }
-}
+#[path = "surface_view/tests.rs"]
+mod tests;

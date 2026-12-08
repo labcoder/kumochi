@@ -225,6 +225,11 @@ texts! {
     TasksHideSleeping => "tasks-hide-sleeping",
     TasksHideSleepingAll => "tasks-hide-sleeping-all",
     TasksReply => "tasks-reply",
+    TasksAll => "tasks-all",
+    TasksNext => "tasks-next",
+    TasksOpenTask => "tasks-open-task",
+    MessageHintTask => "message-hint-task",
+    MessageHintNew => "message-hint-new",
     TasksAgoNow => "tasks-ago-now",
     TasksAgoMinutes => "tasks-ago-minutes",
     TasksAgoHours => "tasks-ago-hours",
@@ -1041,6 +1046,14 @@ impl Strings {
             },
             Some(&args),
         )
+    }
+
+    /// Kumo's state word with the task it addresses, as the header shows it.
+    pub fn state_with_task(&self, state: Text, task: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("state", self.get(state));
+        args.set("task", task);
+        self.format("kumo-state-task", Some(&args))
     }
 
     /// A line that names a task by its title.

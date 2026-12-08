@@ -1482,8 +1482,9 @@ sequenceDiagram
 Release rules, in `tasks_settle`:
 
 - Once `Runs::turn_owed` is false (the run was named, the turn refused, nothing was sent, or the
-  pair dropped), the target returns to Kumo, unless something else, such as a confirmed delete,
-  already moved it.
+  pair dropped), the tab's intent is applied again (see A task open): the target returns to Kumo
+  from the overview, or stays on the task if it was opened meanwhile. A move something else
+  already made, such as a confirmed delete, stays, since `apply` compares the target first.
 - Until then a hold goes to the task, not Kumo; Kumo's box and a second reply are refused as busy
   rather than sent to the task.
 - Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
@@ -1495,10 +1496,60 @@ A reply's words are lost if the brain refuses its run after naming it, since the
 by then (a shortcut in `tasks_settle`).
 
 shortcut: a reply while another task works says "One task works at a time." instead of asking to
-stop it, until cards get the one-task question (OSC-945). The reply field's "Open the task",
-opening a task and New task come with a task open (OSC-877 PR 4); deleting shows on cards with
-OSC-877 PR 5. The overview shows Browse's first page; card times refresh with each change or
-visit, not on a timer.
+stop it, until cards get the one-task question (OSC-945). Deleting shows on cards with OSC-877
+PR 5. The overview shows Browse's first page; card times refresh with each change or visit, not on
+a timer.
+
+#### A task open
+
+Pressing a card other than Needs you, a reply field's **Open the task** or **Next** posts
+`TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the target.
+shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
+each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
+`runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
+texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
+that moved the target (a new task named on its first `RunState`, a refusal back to New) moves the
+intent with it, and Browse's `select` runs only when the open thread changes. Neither runs while a
+card's reply holds the target; its release applies the intent.
+
+```mermaid
+stateDiagram-v2
+    Overview --> Task: a card, Open the task, Next
+    Overview --> New: New task
+    Task --> Overview: All tasks
+    New --> Overview: All tasks, or the tab left while its first message is unnamed
+    New --> Task: its first RunState names it
+    Task --> Task: Next
+```
+
+- **One conversation.** The Chat tab's conversation and message box are the ones a task open
+  shows. `Model::member` picks Browse, with its own `ChatRows`, while the target is New or the task
+  Browse has open, and Kumo's member otherwise, so a task open leaves Kumo's history loaded. Browse's
+  history replies, `EventsChanged` and the run handoff reach it as they reach Kumo's. Leaving the
+  tab pauses Browse (`Threads::pause`): its list reads stop, and the open task's history stays for
+  the return, which reads nothing again. The view shows the conversation once the pump's page reads
+  what the box addresses (`caught_up`), so a tab switch never shows the other thread's rows.
+- **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
+  task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
+  the box reads "Message <task>". A task just named has no title until Browse lists it, so its head
+  shows no name and the box reads "Start a task" until then.
+- **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
+  `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
+  typed to Kumo never reach a task. New and its task share words only when the pump moved between
+  them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
+  A send's answer names its target (`Told::Answered.to`), so one that lands after a switch settles
+  that target's parked words, not the box now shown.
+- **Done (M5).** A Done task open on the shown tab is acknowledged with
+  `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
+  `TaskAttention.completed` names it. The check repeats with each overview change while the task
+  shows, so a completion missed while the tab was hidden is acknowledged once Browse lists it on
+  return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
+  run is acknowledged once and a stale row sends nothing.
+- **Away.** A task deleted while the tab is away won't open on return.
+
+shortcut: Rename and Delete in the header come with OSC-877 PR 5, and New task, which opens New,
+with the empty state in OSC-877 PR 4b. A new task a hold started isn't owed to `apply`, so leaving
+it before it is named returns to an empty New.
 
 ### Connections
 

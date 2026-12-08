@@ -124,7 +124,9 @@ impl Opened {
 fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
     told.iter()
         .filter_map(|told| match told {
-            Told::Answered { sent, submission } => Some((sent.as_str(), *submission)),
+            Told::Answered {
+                sent, submission, ..
+            } => Some((sent.as_str(), *submission)),
             Told::Restore(_) | Told::Ready(_) => None,
         })
         .collect()
@@ -457,6 +459,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         Next::Compose(Told::Answered {
             sent: MARK.into(),
             submission: Submission::Sent,
+            to: kumochi_shell_core::runs::Target::Kumo,
         }),
         Next::Compose(Told::Restore(MARK.into())),
         Next::Compose(Told::Ready(MARK.into())),

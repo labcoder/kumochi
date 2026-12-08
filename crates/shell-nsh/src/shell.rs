@@ -1691,6 +1691,7 @@ impl Shell {
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
+        self.tasks_heard(&event);
         // Streamed text and drawing never move a task, so they don't project the overview again.
         if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
             self.chat.tasks_changed();

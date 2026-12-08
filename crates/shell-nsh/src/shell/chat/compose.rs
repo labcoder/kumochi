@@ -11,7 +11,7 @@ use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::TaskReplacement;
+use kumochi_shell_core::runs::{Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
@@ -45,10 +45,11 @@ impl fmt::Debug for Input {
 
 /// What the pump tells the box once.
 pub(crate) enum Told {
-    /// The answer to a send of `sent`.
+    /// The answer to a send of `sent` to `to`.
     Answered {
         sent: String,
         submission: Submission,
+        to: Target,
     },
     /// A turn the brain refused before keeping it, for an empty box.
     Restore(Content),
@@ -59,10 +60,15 @@ pub(crate) enum Told {
 impl fmt::Debug for Told {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Answered { sent, submission } => f
+            Self::Answered {
+                sent,
+                submission,
+                to,
+            } => f
                 .debug_struct("Answered")
                 .field("len", &sent.len())
                 .field("submission", submission)
+                .field("to", to)
                 .finish(),
             Self::Restore(text) => f.debug_struct("Restore").field("len", &text.len()).finish(),
             Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
@@ -174,6 +180,7 @@ impl Shell {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
+        let to = m.runs.target();
         // A card's reply holds the target on its task until the brain answers it.
         let decision = if m.overview.answering.is_some() {
             Decision::Refused(Text::TurnBusy)
@@ -199,6 +206,7 @@ impl Shell {
         m.compose.told.push(Told::Answered {
             sent: words,
             submission,
+            to,
         });
     }
 
@@ -208,6 +216,7 @@ impl Shell {
         let Some((_, offer)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
             return;
         };
+        let to = m.runs.target();
         let audio = self.link.audio_session();
         let result = m
             .runs
@@ -219,6 +228,7 @@ impl Shell {
         m.compose.told.push(Told::Answered {
             sent: words,
             submission: result.into(),
+            to,
         });
     }
 
