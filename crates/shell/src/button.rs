@@ -38,6 +38,8 @@ pub struct Button {
     id: ElementId,
     base: gpui_kit::base::Button,
     label: SharedString,
+    /// What a screen reader says, when not the label.
+    spoken: Option<SharedString>,
     kind: Kind,
     size: Size,
     availability: Availability,
@@ -53,6 +55,7 @@ impl Button {
             base: gpui_kit::base::Button::new(id.clone()),
             id,
             label: label.into(),
+            spoken: None,
             kind,
             size: Size::Default,
             availability: Availability::Ready,
@@ -104,7 +107,7 @@ impl Button {
     /// What a screen reader says instead of the label.
     #[must_use]
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.base = self.base.accessibility_label(label);
+        self.spoken = Some(label.into());
         self
     }
 }
@@ -193,11 +196,11 @@ impl RenderOnce for Button {
         let ring = !disabled && focus.is_focused(window) && window.last_input_was_keyboard();
         let face = pose.face;
         let metrics = self.size.metrics();
-        let label = self.label.clone();
+        let spoken = self.spoken.unwrap_or_else(|| self.label.clone());
 
         self.base
             .disabled(!ready)
-            .when(loading, |button| button.accessibility_label(label.clone()))
+            .accessibility_label(spoken)
             .track_focus(&focus)
             .relative()
             .flex_none()
