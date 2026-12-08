@@ -4,7 +4,7 @@ use kumochi_protocol::message::{
     MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
     TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
-use markdown::mdast::{Code, InlineCode, Node, Text};
+use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::drawing::MAX_BODY_BYTES;
@@ -724,25 +724,36 @@ fn first_line(text: &[u8]) -> String {
         .to_owned()
 }
 
-/// A markdown tree's text without its markers, each block on its own line.
+/// A markdown tree's text without its markers, each block on its own line. HTML stays as written,
+/// since the reply view shows it literally, and an image reads as its alt text.
 fn push_plain(node: &Node, plain: &mut String) {
     match node {
-        Node::Text(Text { value, .. }) | Node::InlineCode(InlineCode { value, .. }) => {
-            plain.push_str(value);
-        }
-        Node::Code(Code { value, .. }) => {
-            plain.push_str(value);
-            plain.push('\n');
+        Node::Text(Text { value, .. })
+        | Node::InlineCode(InlineCode { value, .. })
+        | Node::Code(Code { value, .. })
+        | Node::Html(Html { value, .. }) => plain.push_str(value),
+        Node::Image(Image { alt, .. }) | Node::ImageReference(ImageReference { alt, .. }) => {
+            plain.push_str(alt);
         }
         Node::Break(_) => plain.push('\n'),
         _ => {
+            let blocks = matches!(
+                node,
+                Node::Root(_)
+                    | Node::Blockquote(_)
+                    | Node::List(_)
+                    | Node::ListItem(_)
+                    | Node::FootnoteDefinition(_)
+                    | Node::Table(_)
+            );
             for child in node.children().into_iter().flatten() {
                 push_plain(child, plain);
+                if blocks {
+                    plain.push('\n');
+                }
             }
-            match node {
-                Node::Paragraph(_) | Node::Heading(_) | Node::TableRow(_) => plain.push('\n'),
-                Node::TableCell(_) => plain.push(' '),
-                _ => {}
+            if let Node::TableCell(_) = node {
+                plain.push(' ');
             }
         }
     }
