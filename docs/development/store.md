@@ -271,10 +271,10 @@ of the stored thread update, run start and real terminal time; the time written 
 is excluded. A task falls asleep strictly after five days without real activity. Reading a page,
 renaming a task, or acknowledging Done does not change activity or the list's ordering keys.
 Each listed task also carries `last_line`: the first non-blank line within the first 800 bytes of
-its latest non-empty user or assistant text, read as GFM markdown and kept as plain text (no heading,
-emphasis, list, quote or fence markers; a link keeps its text, an image its alt text, and HTML stays
-as written, as the reply view shows it; a reference link defined past those bytes stays as written), trimmed and cut to 200 bytes at a
-character boundary.
+its latest non-empty user or assistant text, read as GFM markdown and kept as plain text: no
+heading, emphasis, list, quote or fence markers. A link keeps its text and an image its alt text;
+HTML stays as written, as the reply view shows it, and so does a reference link defined past those
+bytes. The line is trimmed and cut to 200 bytes at a character boundary.
 A latest reply of only spaces gives an empty line. The read seeks the `(thread, id)` event index. It's user content, so `ThreadRow`'s Debug leaves it out. Kumo's chat and the
 bar's row carry none. The Tasks tab's counts come from one aggregate over the same facts.
 
