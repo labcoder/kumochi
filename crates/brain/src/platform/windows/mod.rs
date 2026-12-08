@@ -24,7 +24,6 @@ mod protected;
 mod root_store;
 mod spawn;
 
-pub(crate) use super::Untrusted;
 pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
 #[cfg(any(debug_assertions, feature = "gate-draw-replay"))]
 pub(crate) use clock::qpc_now;
