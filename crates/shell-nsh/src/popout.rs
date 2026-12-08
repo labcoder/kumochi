@@ -413,7 +413,7 @@ impl Popout {
             let identity = Rc::clone(&mounted);
             header.chat_mount(
                 conversation,
-                state.search(),
+                state.tasks(),
                 move || this.chat_host(&identity),
                 self.natives.clone(),
             )

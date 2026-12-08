@@ -4,12 +4,12 @@
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{Phase, TaskCounts, ThreadId};
-use kumochi_shell_core::link::Session;
+use kumochi_protocol::message::{ControlToBrain, Deleted, Phase, TaskCounts, ThreadId, ThreadRow};
+use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
-use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::strings::Text;
-use kumochi_shell_core::tasks::{self, Group, Line, List, Overview, Sleeping};
+use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Sleeping};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
@@ -34,6 +34,8 @@ pub(crate) struct Cards {
     pub(crate) hidden: u32,
     /// When this was projected, in Unix milliseconds: the cards' times are read against it.
     pub(crate) shown_ms: i64,
+    /// The overview, a new task, or the task the tab shows.
+    pub(crate) open: Opened,
 }
 
 impl Default for Cards {
@@ -47,6 +49,7 @@ impl Default for Cards {
             sleeping: Sleeping::Hidden,
             hidden: 0,
             shown_ms: 0,
+            open: Opened::Overview,
         }
     }
 }
@@ -63,6 +66,7 @@ impl fmt::Debug for Cards {
             .field("sleeping", &self.sleeping)
             .field("hidden", &self.hidden)
             .field("shown_ms", &self.shown_ms)
+            .field("open", &self.open)
             .finish()
     }
 }
@@ -73,6 +77,53 @@ impl Cards {
         self.groups.iter().any(|(group, cards)| {
             *group == Group::NeedsYou && cards.iter().any(|card| card.id == thread)
         })
+    }
+
+    /// "Next": the first Needs you card other than the open task.
+    pub(crate) fn next(&self) -> Option<&Card> {
+        let open = self.open.task();
+        self.groups
+            .iter()
+            .filter(|(group, _)| *group == Group::NeedsYou)
+            .flat_map(|(_, cards)| cards)
+            .find(|card| Some(card.id) != open)
+    }
+}
+
+/// What the Tasks tab shows, as the pump last applied its intent. Its Debug prints no title.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Opened {
+    Overview,
+    New,
+    Task {
+        id: ThreadId,
+        title: String,
+        /// The group its card shows under, while the overview shows it.
+        group: Option<Group>,
+    },
+}
+
+impl Opened {
+    pub(crate) fn task(&self) -> Option<ThreadId> {
+        match self {
+            Self::Task { id, .. } => Some(*id),
+            Self::Overview | Self::New => None,
+        }
+    }
+}
+
+impl fmt::Debug for Opened {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Overview => f.write_str("Overview"),
+            Self::New => f.write_str("New"),
+            Self::Task { id, title, group } => f
+                .debug_struct("Task")
+                .field("id", id)
+                .field("title_len", &title.len())
+                .field("group", group)
+                .finish(),
+        }
     }
 }
 
@@ -105,6 +156,10 @@ pub(super) struct Pump {
     pub(super) search_at: Option<(Instant, String)>,
     /// The Needs you card whose reply keeps its task the target until the brain answers it.
     pub(super) answering: Option<ThreadId>,
+    /// The Tasks tab's intent; input's target is Runs' alone.
+    pub(super) open: Open,
+    /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
+    pub(super) acknowledge: bool,
 }
 
 impl Pump {
@@ -126,17 +181,43 @@ impl Shell {
     /// Reads a search whose typing rested, and posts the overview when what it shows changed.
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
-        let mut m = self.chat.0.borrow_mut();
-        // Named, refused, unsent or dropped with the pair: input returns to Kumo, unless
-        // something else moved it meanwhile.
-        // shortcut: a brain that refuses its run after naming it restores nothing, since the target is
-        // Kumo's by then, so the reply's words are lost; keep them with the card if replies restore.
-        if let Some(thread) = m.overview.answering.filter(|_| !m.runs.turn_owed()) {
-            m.overview.answering = None;
-            if m.runs.target() == Target::Task(thread) {
-                m.runs.back_to_kumo();
+        let done = {
+            let mut m = self.chat.0.borrow_mut();
+            // Named, refused, unsent or dropped with the pair: input follows the tab's intent
+            // again, which compares the target first, so a move made meanwhile stays.
+            // shortcut: a brain that refuses its run after naming it restores nothing, since the
+            // target is Kumo's by then, so the reply's words are lost; keep them with the card if
+            // replies restore.
+            if m.overview.answering.is_some() && !m.runs.turn_owed() {
+                m.overview.answering = None;
+                let tab = if m.tasks.is_some() {
+                    Tab::Tasks
+                } else {
+                    Tab::Chat
+                };
+                m.intend(tab);
             }
+            let m = &mut *m;
+            // A link event can move the target: a new task named, a reply refused back to New.
+            if m.tasks.is_some() && m.overview.answering.is_none() {
+                let before = (m.overview.open, m.browse.open);
+                m.overview.open = tasks::reconcile(&m.runs, &mut m.browse);
+                if (m.overview.open, m.browse.open) != before {
+                    m.overview.dirty = true;
+                    m.refresh();
+                }
+            }
+            match m.overview.open {
+                Open::Task(thread) if std::mem::take(&mut m.overview.acknowledge) => {
+                    m.browse.row(thread).cloned()
+                }
+                _ => None,
+            }
+        };
+        if let Some(row) = done {
+            self.acknowledge(&row);
         }
+        let mut m = self.chat.0.borrow_mut();
         if let Some((_, words)) = m.overview.search_at.take_if(|(at, _)| now >= *at) {
             m.browse.search(&words);
             m.requests = true;
@@ -160,6 +241,19 @@ impl Shell {
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
             shown_ms: super::now_ms(),
+            open: match m.overview.open {
+                Open::Overview => Opened::Overview,
+                Open::New => Opened::New,
+                Open::Task(id) => Opened::Task {
+                    id,
+                    title: m.browse.row(id).map_or_default(|row| row.title.clone()),
+                    group: overview
+                        .groups
+                        .iter()
+                        .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
+                        .map(|(group, _)| *group),
+                },
+            },
             ..project(&overview)
         };
         // A later time alone posts nothing: the times are read again only with a change or visit.
@@ -172,6 +266,53 @@ impl Shell {
         {
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
+        }
+    }
+}
+
+impl Shell {
+    /// What a link event changes in the Tasks tab: a completion of the task it shows is
+    /// acknowledged (M5), and a task deleted while the tab is away won't open on return.
+    pub(in crate::platform::shell) fn tasks_heard(&mut self, event: &LinkEvent) {
+        let done = {
+            let mut m = self.chat.0.borrow_mut();
+            match event {
+                LinkEvent::ThreadDeleted {
+                    thread,
+                    outcome: Deleted::Hidden | Deleted::Removed,
+                    ..
+                } if m.tasks.is_none() && m.overview.open == Open::Task(*thread) => {
+                    m.overview.open = Open::Overview;
+                    m.overview.dirty = true;
+                    None
+                }
+                LinkEvent::TaskAttention {
+                    completed: Some(row),
+                    ..
+                } if m.tasks.is_some() && m.overview.open == Open::Task(row.id) => {
+                    Some(row.clone())
+                }
+                _ => None,
+            }
+        };
+        if let Some(row) = done {
+            self.acknowledge(&row);
+        }
+    }
+
+    /// Acknowledges an open task's completion, when the row is Done and current.
+    fn acknowledge(&mut self, row: &ThreadRow) {
+        let Some(session) = self.open_session() else {
+            return;
+        };
+        if let Some(op) =
+            self.attention
+                .acknowledge_open(session.generation(), row, SystemTime::now())
+            && !self
+                .link
+                .send_control(&session, ControlToBrain::ThreadOp(op))
+        {
+            tracing::warn!("couldn't acknowledge an open task's completion");
         }
     }
 }

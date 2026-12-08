@@ -501,3 +501,34 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         "Enter on blank words sends nothing, as Send can't"
     );
 }
+
+#[test]
+fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
+    let needs_you = |open| Cards {
+        open,
+        ..ready(
+            vec![
+                (
+                    Group::NeedsYou,
+                    vec![card(2, "Trip", None), card(5, "Fix", None)],
+                ),
+                (Group::Done, vec![card(4, "Deck", None)]),
+            ],
+            0,
+        )
+    };
+    let next = |cards: &Cards| cards.next().map(|card| card.id);
+    assert_eq!(next(&needs_you(Opened::Overview)), Some(ThreadId(2)));
+    let open = |id| Opened::Task {
+        id: ThreadId(id),
+        title: String::new(),
+        group: None,
+    };
+    assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
+    assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
+    let alone = Cards {
+        open: open(2),
+        ..ready(vec![(Group::NeedsYou, vec![card(2, "Trip", None)])], 0)
+    };
+    assert_eq!(next(&alone), None);
+}

@@ -19,7 +19,7 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, ParentElement, SharedString, Signal, Styled, color, computed, effect,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, color, computed, effect,
     element_ref, px, request_animation_frame, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
@@ -79,7 +79,7 @@ pub(crate) fn header(
     navigation: Signal<Navigation>,
     admitted: Signal<bool>,
     refs: [ElementRef; 3],
-    word: impl Fn() -> Option<Text> + 'static,
+    word: impl Fn() -> Option<String> + 'static,
     (needs_you, tasks_count): (
         impl Fn() -> bool + Copy + 'static,
         impl Fn() -> u32 + Copy + 'static,
@@ -182,7 +182,7 @@ pub(crate) fn header(
         .child(leading)
         .child(switch)
         .child(
-            text(move || word().map_or_default(|w| strings.get(w)))
+            text(move || word().unwrap_or_default())
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .text_size(px(12.0))
                 .line_height(px(16.0))
@@ -277,6 +277,8 @@ pub(crate) struct BoxState {
     pub(crate) composer: Signal<Composer>,
     pub(crate) refusal: Signal<Option<Text>>,
     pub(crate) replay: Signal<Option<String>>,
+    /// The box's name and placeholder: who it addresses.
+    pub(crate) hint: Memo<String>,
 }
 
 #[cfg(test)]
@@ -292,6 +294,7 @@ impl BoxState {
             }),
             refusal: nsh_core::element::signal(None),
             replay: nsh_core::element::signal(None),
+            hint: computed(|| Strings::english().get(Text::MessageHint)),
         }
     }
 }
@@ -328,6 +331,7 @@ pub(crate) fn field(
         composer,
         refusal,
         replay,
+        hint,
     } = state;
     let BoxEvents {
         changed,
@@ -343,7 +347,6 @@ pub(crate) fn field(
         })
     };
     let strings = Strings::english();
-    let hint = strings.get(Text::MessageHint);
     let submit = compose.clone();
     resend_held(replay, admitted, compose.clone());
     view()
@@ -388,8 +391,8 @@ pub(crate) fn field(
                     text_input()
                         .element_ref(&field)
                         // The name a screen reader says as Chat opens and focuses it.
-                        .label(hint.clone())
-                        .placeholder(hint)
+                        .label(move || SharedString::from(hint.get()))
+                        .placeholder(move || hint.get())
                         .value(draft)
                         .readonly(move || !admitted.get())
                         .multiline(true)

@@ -26,7 +26,7 @@ impl Panel {
             let panel = Rc::clone(self);
             header.chat_mount(
                 conversation,
-                self.view.search(),
+                self.view.tasks(),
                 move || {
                     if panel.window_life.get() != Some(life)
                         || !panel.view.owns(panel.draft_writer.get())
