@@ -1022,7 +1022,10 @@ shell started can't publish its instance capability because Credential Manager i
 exits with `BRAIN_EXIT_STORE_FULL` (77). The shell keeps the child that `launch_detached`
 returns only to read that exit after a failed handshake, and drops it once connected. The
 attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: a short message
-that Credential Manager is full, with Retry. The user guide says how to make room. Any other exit keeps retrying until the deadline. A
+that the credential store is full, with Retry. The user guide says how to make room. Shell messages
+name the store through `$store`, which `Strings` fills in for every message from the platform
+adapter's `platform::credential::STORE_NAME`: Credential Manager on Windows, your keychain
+on macOS. Any other exit keeps retrying until the deadline. A
 brain of another build replaces the child to poll, since the shell starts ours again after it. Dev diagnostics run as their own processes and still take
 their own lock, so they're Busy while a brain runs.
 
@@ -1376,7 +1379,7 @@ judging names it can no longer classify). An empty `.proved`, left by a stop bet
 name and setting its length, proves nothing: the authority is still there, and the erase verifies
 again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
 for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
-in Credential Manager, weren't created by this profile and weren't touched
+in the platform's credential store, weren't created by this profile and weren't touched
 (`erase-others-left`, `Strings::erase_others_left`).
 
 What this costs: names only a path stamp tied to the profile are no longer erased, and a profile

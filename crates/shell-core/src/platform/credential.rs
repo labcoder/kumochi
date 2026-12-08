@@ -6,6 +6,8 @@ use kumochi_protocol::constants::{self, ANTHROPIC_GENERATION_KIND, CREDENTIAL_SE
 use kumochi_protocol::message::{KeyRejection, KeyStageId, KeyStagePlan, validate_anthropic_key};
 use zeroize::Zeroizing;
 
+use crate::strings::Text;
+
 #[cfg(not(windows))]
 use crate::credential::CredentialError;
 #[cfg(not(windows))]
@@ -18,6 +20,16 @@ pub(crate) use super::windows::read_instance;
 pub(crate) fn read_instance(_: u32) -> Result<Capability, CredentialError> {
     Err(CredentialError::Unsupported)
 }
+
+/// The name people know for the store that keeps the app's credentials on this platform.
+#[cfg(windows)]
+pub(crate) const STORE_NAME: Text = Text::CredentialStoreWindows;
+/// The name people know for the store that keeps the app's credentials on this platform.
+#[cfg(target_os = "macos")]
+pub(crate) const STORE_NAME: Text = Text::CredentialStoreMacos;
+/// The name people know for the store that keeps the app's credentials on this platform.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const STORE_NAME: Text = Text::CredentialStoreOther;
 
 pub(crate) struct PastedAnthropicKey(Zeroizing<String>);
 
@@ -286,5 +298,19 @@ mod tests {
         assert_eq!(debug, "PastedAnthropicKey(***)");
         assert!(!debug.contains(sentinel));
         assert!(!debug.contains(&format!("{:?}", sentinel.as_bytes())));
+    }
+
+    #[test]
+    fn the_store_has_the_name_its_platform_gives_it() {
+        #[cfg(windows)]
+        const EXPECTED: &str = "Credential Manager";
+        #[cfg(target_os = "macos")]
+        const EXPECTED: &str = "your keychain";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        const EXPECTED: &str = "your key store";
+        assert_eq!(
+            crate::strings::Strings::english().get(super::STORE_NAME),
+            EXPECTED
+        );
     }
 }
