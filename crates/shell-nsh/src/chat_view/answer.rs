@@ -427,6 +427,7 @@ mod tests {
             Some(DAY_INFO),
             "Tab's link sits on its colour"
         );
+        assert_eq!(focused[0].1, 0xFFFF_FFFF, "its words read on the fill");
     }
 
     #[test]
