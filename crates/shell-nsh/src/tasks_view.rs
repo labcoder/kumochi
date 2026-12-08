@@ -267,7 +267,7 @@ pub(crate) fn task_header(
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
-                                .children(group().map(mark))
+                                .child(mark_of(group))
                                 .child(
                                     body(move || {
                                         group()
@@ -596,6 +596,15 @@ fn ink(group: Group) -> AdaptiveColor {
 
 /// A state's mark, a shape as well as a colour: a ringed dot, a dot, a tick, a crescent, or room
 /// for one under Earlier.
+/// The mark of the group `group` reads, keyed by it so a change draws the new group's.
+fn mark_of(group: impl Fn() -> Option<Group> + 'static) -> impl IntoElement {
+    each(
+        move || Vec::from_iter(group()),
+        |group| *group,
+        |group, _| mark(group.with_untracked(|group| *group)),
+    )
+}
+
 fn mark(group: Group) -> impl IntoElement {
     let slot = view()
         .size(px(14.0))
