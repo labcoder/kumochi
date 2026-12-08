@@ -17,13 +17,14 @@ pub use platform::Untrusted;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,
-    INSTANCE_LEN, InstanceItem, InstanceWriter, ItemError, Product, ProductFolder, Retention, Role,
-    Seal, SettingsWriteError, ShellStorage, StageReader, StageWriter, Support, admit_support,
-    application_support_dir, check_named, check_product_folder, create_private_dir,
-    create_private_file, discard_entry, hold_chain, hold_private_chain, instance_edition,
-    keep_sealed, open_private_write, open_sealed, open_shell_storage, owner_only_dir, private_tree,
-    read_settings, remove_private_tree, replace_settings, resume_private_write, seal_and_publish,
-    validate_private_path, wiped_view,
+    INSTANCE_LEN, InstanceItem, InstanceWriter, ItemError, Marker, Product, ProductFolder,
+    Retention, Role, Seal, SettingsWriteError, ShellStorage, StageReader, StageWriter, Support,
+    admit_support, application_support_dir, check_named, check_product_folder, create_private_dir,
+    create_private_file, discard_entry, hold_chain, hold_or_create_plain, hold_plain,
+    hold_private_chain, instance_edition, keep_sealed, mark, mark_len, marker, open_private_write,
+    open_sealed, open_shell_storage, owner_only_dir, private_tree, read_settings,
+    remove_private_tree, remove_tree, replace_settings, resume_private_write, seal_and_publish,
+    unmark, validate_private_path, wiped_view,
 };
 #[cfg(windows)]
 pub use platform::windows::{
