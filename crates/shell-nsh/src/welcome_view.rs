@@ -318,7 +318,7 @@ fn language(strings: &Strings, notice: Option<Notice>, open: Signal<bool>) -> im
         .children(lines)
         .child(body(label.clone()))
         .child(
-            dropdown(label, vec![english], || Some(0), || false, |_| {}).on_open_change(
+            dropdown(label, vec![english], None, || Some(0), || false, |_| {}).on_open_change(
                 move |event: &SelectEvent| {
                     if let SelectEvent::OpenChange(shown, _) = event {
                         open.set(*shown);

@@ -3,7 +3,7 @@
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
     ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    UserError,
+    ShortcutChord, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -49,6 +49,7 @@ texts! {
     CredentialStoreOther => "credential-store-other",
     Retry => "action-retry",
     Stop => "action-stop",
+    Clear => "action-clear",
     Quit => "action-quit",
     QuitApp => "action-quit-app",
     QuitQuestion => "quit-question",
@@ -103,6 +104,7 @@ texts! {
     PeekCheckConnections => "peek-check-connections",
     PeekKeyboardOpen => "peek-keyboard-open",
     PeekKeyboardRetry => "peek-keyboard-retry",
+    PeekKeyboardEscape => "peek-keyboard-escape",
     PeekStoreFull => "peek-store-full",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
@@ -180,6 +182,7 @@ texts! {
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
     MessageHint => "message-hint",
+    MessageTalkKeys => "message-talk-keys",
     TaskReplaceAsk => "task-replace-ask",
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",
@@ -341,6 +344,7 @@ texts! {
     GitHubRefreshing => "github-refreshing",
     Voice => "settings-voice",
     SpeakAnswersAloud => "speak-answers-aloud",
+    SpeakAnswersHelp => "speak-answers-help",
     TalkBackBusy => "talk-back-busy",
     Privacy => "settings-privacy",
     SpeechInput => "voice-speech-input",
@@ -362,6 +366,7 @@ texts! {
     SpokenRepliesNotInstalledFailed => "voice-spoken-replies-not-installed-failed",
     VoiceIdlePolicy => "voice-idle-policy",
     VoiceUse => "voice-use",
+    VoiceUseHelp => "voice-use-help",
     VoiceHearingYou => "voice-hearing-you",
     VoiceTalkingBack => "voice-talking-back",
     VoiceRemoveModel => "voice-remove-model",
@@ -380,6 +385,8 @@ texts! {
     VoiceStopPreview => "voice-stop-preview",
     VoicePreviewFailed => "voice-preview-failed",
     VoiceFreeMemory => "voice-free-memory",
+    VoiceFreeMemoryHelp => "voice-free-memory-help",
+    VoiceLocalNote => "voice-local-note",
     VoiceKept => "voice-idle-kept",
     Voice15Minutes => "voice-idle-15m",
     Voice1Hour => "voice-idle-1h",
@@ -453,6 +460,7 @@ texts! {
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
+    SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
     RenameBusy => "rename-busy",
     SettingsUnavailable => "settings-unavailable",
@@ -468,9 +476,12 @@ texts! {
     AppearanceDusk => "appearance-dusk",
     AppearanceDay => "appearance-day",
     AppearanceBackdrop => "appearance-backdrop",
+    AppearanceBackdropHelp => "appearance-backdrop-help",
+    AppearanceBackdropNote => "appearance-backdrop-note",
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
     AppearanceKumoRate => "appearance-kumo-rate",
+    AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",
     AppearanceKumoUncapped => "appearance-kumo-uncapped",
     AppearanceNotSaved => "appearance-not-saved",
@@ -945,6 +956,33 @@ impl Strings {
         self.format("keycap-function", Some(&args))
     }
 
+    /// A chord's keycaps: a left key by its plain name, a right one by its side, then the function
+    /// key.
+    pub fn keycaps(&self, chord: ShortcutChord) -> Vec<String> {
+        let caps = [
+            (1, Text::KeycapCtrl),
+            (2, Text::KeycapRightCtrl),
+            (4, Text::KeycapAlt),
+            (16, Text::KeycapShift),
+            (32, Text::KeycapRightShift),
+            (64, Text::KeycapWin),
+            (128, Text::KeycapRightWin),
+        ];
+        caps.into_iter()
+            .filter(|(bit, _)| chord.modifiers() & bit != 0)
+            .map(|(_, cap)| self.get(cap))
+            .chain(chord.function().map(|key| self.function_key(key)))
+            .collect()
+    }
+
+    /// The message box's talk keys as one sentence, for a screen reader: "Hold Ctrl + Alt to speak".
+    pub fn talk_keys(&self, chord: ShortcutChord) -> String {
+        let join = format!(" {} ", self.get(Text::KeycapJoin));
+        let mut args = FluentArgs::new();
+        args.set("keys", self.keycaps(chord).join(&join));
+        self.format(Text::MessageTalkKeys.id(), Some(&args))
+    }
+
     /// A peek hint's words before and after the keys, which may sit anywhere in it.
     pub fn around_keys(&self, text: Text) -> (String, String) {
         let mut args = FluentArgs::new();
@@ -1178,8 +1216,20 @@ mod tests {
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
         ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
-        ScreenOff, UserError,
+        ScreenOff, ShortcutChord, UserError,
     };
+
+    #[test]
+    fn keycaps_name_each_key_of_a_chord_and_the_talk_line_joins_them() {
+        let strings = Strings::english();
+        let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), ["Ctrl", "Alt"]);
+        assert_eq!(strings.keycaps(three), ["Right Ctrl", "Win", "F9"]);
+        assert_eq!(
+            strings.talk_keys(ShortcutChord::DEFAULT),
+            "Hold Ctrl + Alt to speak"
+        );
+    }
 
     #[test]
     fn model_paths_explain_the_local_folder_requirement_without_a_path() {

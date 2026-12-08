@@ -563,9 +563,11 @@ pub(super) fn proxy_window() -> Option<HWND> {
     })
 }
 
-pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
+pub(super) fn peek_action(
+    offer: std::sync::Weak<kumochi_shell_core::presence::geometry::peek::Action>,
+) {
     if offer.strong_count() != 0 {
-        pointer::RETRY.with_borrow_mut(|slot| *slot = offer);
+        pointer::ACTION.with_borrow_mut(|slot| *slot = offer);
     }
 }
 
@@ -605,6 +607,19 @@ pub(super) fn forget() {
         drop(DOCK.try_with(Cell::take).ok().flatten());
     } else {
         TURN.set(Turn::Forgotten);
+    }
+}
+
+/// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
+pub(super) fn escape_given_back() {
+    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+    let ui = DOCK.take();
+    let live = ui
+        .as_ref()
+        .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
+    DOCK.set(ui);
+    if let Some((pointer, proxy)) = live {
+        pointer.escape_given_back(proxy);
     }
 }
 
@@ -662,8 +677,8 @@ impl crate::platform::Dock for super::Windows {
         finish_cleanup();
     }
 
-    fn peek_retry(offer: std::sync::Weak<u64>) {
-        peek_retry(offer);
+    fn peek_action(offer: std::sync::Weak<kumochi_shell_core::presence::geometry::peek::Action>) {
+        peek_action(offer);
     }
 }
 
@@ -948,15 +963,47 @@ pub(super) mod tests {
 
     #[test]
     fn refused_capture_release_retires_the_bound_proxy_without_saving() {
-        assert_refused_cleanup(&pointer::native::REFUSE_RELEASE);
+        assert_refused_cleanup(&pointer::native::REFUSE_RELEASE, 0);
     }
 
     #[test]
     fn uncertain_escape_release_retires_the_bound_proxy_without_saving() {
-        assert_refused_cleanup(&pointer::native::REFUSE_ESCAPE_RELEASE);
+        assert_refused_cleanup(&pointer::native::REFUSE_ESCAPE_RELEASE, 1);
     }
 
-    fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>) {
+    #[test]
+    fn a_drawing_s_uncertain_escape_release_retires_the_bound_proxy_and_is_noted() {
+        use crate::platform::shell::EscapeAsk;
+        use crate::platform::{Keys as _, Os};
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, _| {
+            while told.try_recv().is_ok() {}
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
+            Os::escape(EscapeAsk::Release);
+            assert!(!alive(proxy), "keys that kept Esc retire their proxy");
+            let events: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            assert_eq!(noted(&events), 1);
+            assert!(
+                events.iter().any(
+                    |event| matches!(event, NativeEvent::Destroyed(id) if *id == DOCK_SURFACE)
+                )
+            );
+        });
+    }
+
+    fn noted(events: &[NativeEvent]) -> usize {
+        events
+            .iter()
+            .filter(
+                |event| matches!(event, NativeEvent::Noted(note) if *note == pointer::UNTRUSTED),
+            )
+            .count()
+    }
+
+    fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>, notes: usize) {
         use pointer::native::{OWNER, TIMER};
         use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 
@@ -967,6 +1014,7 @@ pub(super) mod tests {
             assert!(!alive(proxy), "refused cleanup must retire its proxy");
             assert_eq!(TIMER.get(), None);
             let events: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            assert_eq!(noted(&events), notes);
             assert!(
                 events.iter().any(
                     |event| matches!(event, NativeEvent::Destroyed(id) if *id == DOCK_SURFACE)
@@ -1181,16 +1229,20 @@ pub(super) mod tests {
         empty();
 
         let link = point(202, 124);
-        let first = std::sync::Arc::new(7);
+        let first = std::sync::Arc::new(
+            kumochi_shell_core::presence::geometry::peek::Action::Retry(7),
+        );
         let stale = std::sync::Arc::downgrade(&first);
-        peek_retry(std::sync::Weak::clone(&stale));
+        peek_action(std::sync::Weak::clone(&stale));
         send(WM_MOUSEMOVE, link);
         pointer(HoverEntered);
         send(WM_LBUTTONDOWN, link);
         drop(first);
-        let next = std::sync::Arc::new(8);
-        peek_retry(std::sync::Arc::downgrade(&next));
-        peek_retry(stale);
+        let next = std::sync::Arc::new(
+            kumochi_shell_core::presence::geometry::peek::Action::Retry(8),
+        );
+        peek_action(std::sync::Arc::downgrade(&next));
+        peek_action(stale);
         send(WM_LBUTTONUP, link);
         empty();
         send(WM_LBUTTONDOWN, link);

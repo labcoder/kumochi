@@ -24,6 +24,7 @@ use nsh_core::{
 
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
+use crate::ui::setting::title;
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
@@ -199,7 +200,7 @@ pub(crate) fn section(
         .element_ref(&area)
         .gap(px(8.0))
         .text_color(|| theme().foreground)
-        .child(text(label.clone()).role(AccessibilityRole::Header))
+        .child(title(label.clone()))
         .child(pad_view(model, pad, invoker, escape, label))
         .child(
             view()

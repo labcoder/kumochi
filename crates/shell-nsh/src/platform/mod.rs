@@ -137,7 +137,7 @@ use shell::{
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
-    /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
+    /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 
     /// What `start` admitted, which `main` holds for the process's life.
@@ -244,8 +244,8 @@ pub(crate) trait Dock {
     /// Drops the cleanup reports' sender, once a dock still held by a turn has its own.
     fn finish_cleanup();
 
-    /// Keeps the peek's visible Retry `offer`, so the dock's pointer can press it while it lives.
-    fn peek_retry(offer: Weak<u64>);
+    /// Keeps the peek's visible button, so the dock's pointer can press it while it lives.
+    fn peek_action(offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>);
 }
 
 /// What the dock watches on the system, on the UI thread.

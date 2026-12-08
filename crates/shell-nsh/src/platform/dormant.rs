@@ -28,7 +28,7 @@ use super::shell::{
 use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 
 /// A backend that serves none of the roles below yet, so each answers as this module does. Its
-/// `REPORT` wires none of them: the pump fails the keys and the screen watch.
+/// `REPORT` wires none of them: the pump fails the keys, plain Esc and the screen watch.
 pub(crate) trait Dormant {}
 
 /// A backend that binds no window yet.
@@ -87,7 +87,7 @@ impl<T: DormantDock> Dock for T {
 
     fn finish_cleanup() {}
 
-    fn peek_retry(_offer: Weak<u64>) {}
+    fn peek_action(_offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>) {}
 }
 
 /// Nothing on the screen is watched.
@@ -303,7 +303,13 @@ mod tests {
 
     #[test]
     fn no_role_but_the_docks_window_is_wired() {
-        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
+        for role in [
+            Role::Pointer,
+            Role::Dock,
+            Role::Tray,
+            Role::Keys,
+            Role::Escape,
+        ] {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),

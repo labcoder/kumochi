@@ -667,8 +667,6 @@ fn ink(group: Group) -> AdaptiveColor {
     }
 }
 
-/// A state's mark, a shape as well as a colour: a ringed dot, a dot, a tick, a crescent, or room
-/// for one under Earlier.
 /// The mark of the group `group` reads, keyed by it so a change draws the new group's.
 fn mark_of(group: impl Fn() -> Option<Group> + 'static) -> impl IntoElement {
     each(
@@ -678,6 +676,8 @@ fn mark_of(group: impl Fn() -> Option<Group> + 'static) -> impl IntoElement {
     )
 }
 
+/// A state's mark, a shape as well as a colour: a ringed dot, a dot, a tick, a crescent, or room
+/// for one under Earlier.
 fn mark(group: Group) -> impl IntoElement {
     let slot = view()
         .size(px(14.0))

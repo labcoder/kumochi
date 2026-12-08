@@ -3,7 +3,9 @@
 use std::sync::{Arc, Weak};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
-use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
+use kumochi_shell_core::presence::geometry::peek::{
+    ACTION_HEIGHT, ACTION_TOP, ACTION_WIDTH, Action,
+};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::element::{
@@ -135,8 +137,8 @@ fn hint_line(hint: &Hint, copy: Memo<PeekCopy>) -> View {
         .line_height(|| px(length(Size::LeadingCaption, 16.0)))
         .text_color(|| theme().muted_foreground);
     let glance = view()
-        .mt(|| px(RETRY_TOP - 27.0 - length(Size::LeadingBody, 20.0)))
-        .h(px(RETRY_HEIGHT))
+        .mt(|| px(ACTION_TOP - 27.0 - length(Size::LeadingBody, 20.0)))
+        .h(px(ACTION_HEIGHT))
         .flex_row()
         .items_center()
         .justify_center()
@@ -228,24 +230,28 @@ fn model(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         })
 }
 
-/// The glance row, or the recovery link in its place.
+/// The glance row, or the button in its place: the recovery link or Esc's control.
 fn glance_row(
     copy: Memo<PeekCopy>,
     card: Memo<Option<[f32; 3]>>,
-    retry: Memo<Option<u64>>,
-    retry_name: SharedString,
-    retry_hint: SharedString,
+    action: Memo<Option<Action>>,
+    [retry_hint, escape_hint]: [SharedString; 2],
 ) -> View {
     let second = text(move || copy.with(|c| c.second.clone()))
         .role(AccessibilityRole::Text)
-        .optional_label(move || retry.get().map(|_| retry_name.clone()))
-        .optional_hint(move || retry.get().map(|_| retry_hint.clone()))
+        .optional_label(move || action.get().map(|_| copy.with(|c| c.second.clone().into())))
+        .optional_hint(move || {
+            action.get().map(|action| match action {
+                Action::Retry(_) => retry_hint.clone(),
+                Action::Escape(_) => escape_hint.clone(),
+            })
+        })
         .text_center()
         .truncate()
         .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
         .line_height(|| px(theme().number(Size::LeadingCaption.token()).unwrap_or(16.0)))
         .style_with(move |s| {
-            if copy.with(|c| c.retry.is_some()) {
+            if copy.with(|c| c.action.is_some()) {
                 s.text_color(theme().primary).underline()
             } else {
                 s.text_color(theme().muted_foreground)
@@ -253,15 +259,15 @@ fn glance_row(
         });
     view()
         .absolute()
-        .top(px(RETRY_TOP))
-        .h(px(RETRY_HEIGHT))
+        .top(px(ACTION_TOP))
+        .h(px(ACTION_HEIGHT))
         .flex_row()
         .items_center()
         .justify_center()
         .style_with(move |s| {
-            if copy.with(|c| c.retry.is_some()) {
+            if copy.with(|c| c.action.is_some()) {
                 let width = card.get().map_or(0.0, |[_, _, width]| width);
-                s.left(px((width - RETRY_WIDTH) * 0.5)).w(px(RETRY_WIDTH))
+                s.left(px((width - ACTION_WIDTH) * 0.5)).w(px(ACTION_WIDTH))
             } else {
                 s.left(px(12.0)).right(px(12.0))
             }
@@ -280,13 +286,13 @@ pub(crate) fn lines(
     card: Memo<Option<[f32; 3]>>,
     copy: Memo<PeekCopy>,
     reveal: Reveal,
-    publish: fn(Weak<u64>),
+    publish: fn(Weak<Action>),
 ) -> View {
     let strings = Strings::english();
     let open = strings.with_app(Text::OpenApp);
     let open_hint = strings.with_app(Text::PeekKeyboardOpen);
-    let retry_name = SharedString::from(strings.get(Text::Retry));
-    let retry_hint = SharedString::from(strings.get(Text::PeekKeyboardRetry));
+    let hints = [Text::PeekKeyboardRetry, Text::PeekKeyboardEscape]
+        .map(|hint| SharedString::from(strings.get(hint)));
     let first = when(
         move || {
             let Some([x, y, width]) = card.get() else {
@@ -301,27 +307,27 @@ pub(crate) fn lines(
         },
         move || first_line(copy),
     );
-    let retry = computed(move || {
-        let id = copy.with(|c| (!c.second.is_empty()).then_some(c.retry).flatten())?;
+    let action = computed(move || {
+        let action = copy.with(|c| (!c.second.is_empty()).then_some(c.action).flatten())?;
         let [_, _, width, height, _] = reveal.bounds.get()?;
         (reveal.open()
             && reveal.words() >= 1.0
-            && width >= RETRY_WIDTH
-            && height >= RETRY_TOP + RETRY_HEIGHT)
-            .then_some(id)
+            && width >= ACTION_WIDTH
+            && height >= ACTION_TOP + ACTION_HEIGHT)
+            .then_some(action)
     });
     let row = when(
-        move || copy.with(|c| c.glance() && (c.retry.is_none() || retry.get().is_some())),
+        move || copy.with(|c| c.glance() && (c.action.is_none() || action.get().is_some())),
         move || {
             effect(move || {
-                if let Some(id) = retry.get() {
-                    let visible = Arc::new(id);
+                if let Some(action) = action.get() {
+                    let visible = Arc::new(action);
                     let offer = Arc::downgrade(&visible);
                     cleanup(move || drop(visible));
                     drop(run_on_main_thread(move || publish(offer)));
                 }
             });
-            glance_row(copy, card, retry, retry_name.clone(), retry_hint.clone())
+            glance_row(copy, card, action, hints.clone())
         },
     );
     let canvas = view()
@@ -339,7 +345,7 @@ pub(crate) fn lines(
             s.left(px(x - left))
                 .top(px(y - top))
                 .w(px(width))
-                .h(px(RETRY_TOP + RETRY_HEIGHT))
+                .h(px(ACTION_TOP + ACTION_HEIGHT))
         })
         .child(first)
         .child(row);

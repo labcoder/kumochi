@@ -348,14 +348,12 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use protected::{Untrusted, is_unsupported};
-
-#[cfg(not(windows))]
 pub(crate) use protected::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
-    hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final,
-    mark, mark_len, marker, model_file, model_final, open_model_write, owner_only_dir, private_dir,
-    publish_model, remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
+    Untrusted, check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
+    hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, is_unsupported,
+    keep_model_final, mark, mark_len, marker, model_file, model_final, open_model_write,
+    owner_only_dir, private_dir, publish_model, remove_model_tree, remove_tree, resume_model_write,
+    unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
@@ -472,13 +470,7 @@ pub use windows::{
 #[cfg(all(test, windows))]
 pub(crate) use windows::{SpawnEdge, observe_next_spawn};
 #[cfg(windows)]
-pub(crate) use windows::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
-    hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final,
-    mark, mark_len, marker, model_file, model_final, open_model_write, owner_only_dir, private_dir,
-    profile_dir, publish_model, remove_model_tree, remove_tree, resume_model_write, unmark,
-    user_folders, validate_model_path,
-};
+pub(crate) use windows::{profile_dir, user_folders};
 
 /// Whether this platform captures a display for a hold. No platform but Windows does yet.
 // shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.

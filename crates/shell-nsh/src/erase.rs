@@ -8,7 +8,7 @@ use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
-use kumochi_shell_core::settings::AppearanceSaving;
+use kumochi_shell_core::settings::AppearanceFields;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{checkbox, dialog, theme};
 use nsh_core::LiveRegion;
@@ -58,8 +58,8 @@ pub(crate) struct Screen {
     pub(crate) welcome: Detail,
     pub(crate) welcome_name: String,
     pub(crate) appearance_generation: Option<u64>,
-    pub(crate) appearance_saving: AppearanceSaving,
-    pub(crate) appearance_error: bool,
+    pub(crate) appearance_saving: AppearanceFields,
+    pub(crate) appearance_error: AppearanceFields,
     pub(crate) voice: Option<Arc<VoiceDisplay>>,
 }
 
@@ -77,8 +77,8 @@ impl Default for Screen {
             welcome: Detail::default(),
             welcome_name: String::new(),
             appearance_generation: None,
-            appearance_saving: AppearanceSaving::default(),
-            appearance_error: false,
+            appearance_saving: AppearanceFields::default(),
+            appearance_error: AppearanceFields::default(),
             voice: None,
         }
     }
