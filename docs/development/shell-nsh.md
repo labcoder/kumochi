@@ -1492,6 +1492,8 @@ stateDiagram-v2
   the box reads "Message <task>", or "Start a task" for a new one, whose conversation says what
   it's for until its first message. A task just named has no title until Browse lists it, so its
   head shows no name and the box reads "Start a task" until then.
+  New task hands the box the focus once the view addresses New, as the Chat tab's Composer focus
+  does.
 - **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its task share words only when the pump moved between

@@ -9,6 +9,7 @@ use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, Settin
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::tasks::Open;
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
@@ -606,7 +607,19 @@ impl Mount {
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
-        let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        // New task hands the box the focus once it shows, as Chat's Composer focus does.
+        let starting = signal(false);
+        let overview = move |input: chat::TasksInput| {
+            starting.set(matches!(input, chat::TasksInput::Open(Open::New)));
+            route(input);
+        };
+        effect(move || {
+            if starting.get() && shown() == Some(Target::New) {
+                starting.set(false);
+                field.focus();
+            }
+        });
         let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
