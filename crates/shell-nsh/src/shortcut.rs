@@ -10,7 +10,7 @@ use kumochi_shell_core::input::shortcut::{
 };
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{ButtonElement, theme};
+use nsh_base::theme;
 use nsh_core::element::desktop::current_window;
 use nsh_core::{
     LiveRegion,
@@ -22,7 +22,7 @@ use nsh_core::{
     keymap::{Key, Keystroke, Modifiers},
 };
 
-use crate::ui::button::Kind;
+use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 
 pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
@@ -126,28 +126,32 @@ pub(crate) fn section(
     ]
     .map(|(label, action, trigger)| {
         let press = press.clone();
-        action_button(strings.get(label), move || !model.get().can_press(action))
-            .element_ref(&trigger)
-            .on_press(move || {
-                if matches!(
-                    model.get().route.target,
-                    Target::Capture(_) | Target::Practice(..)
-                ) {
-                    return;
-                }
-                invoker.set(Some(trigger));
-                pad.focus();
-                press(model.get().route.serial, action);
-            })
+        action_button(strings.get(label), Kind::Secondary, move || {
+            !model.get().can_press(action)
+        })
+        .element_ref(&trigger)
+        .on_press(move || {
+            if matches!(
+                model.get().route.target,
+                Target::Capture(_) | Target::Practice(..)
+            ) {
+                return;
+            }
+            invoker.set(Some(trigger));
+            pad.focus();
+            press(model.get().route.serial, action);
+        })
     });
     let writes = [
-        (Text::ShortcutSave, Action::Save),
-        (Text::ShortcutRestore, Action::Restore),
+        (Text::ShortcutSave, Kind::Primary, Action::Save),
+        (Text::ShortcutRestore, Kind::Secondary, Action::Restore),
     ]
-    .map(|(label, action)| {
+    .map(|(label, kind, action)| {
         let press = press.clone();
-        action_button(strings.get(label), move || !model.get().can_press(action))
-            .on_press(move || press(model.get().route.serial, action))
+        action_button(strings.get(label), kind, move || {
+            !model.get().can_press(action)
+        })
+        .on_press(move || press(model.get().route.serial, action))
     });
     let leave = press.clone();
     area.on_focus_out(move || {
@@ -206,12 +210,6 @@ pub(crate) fn section(
                 .children(writes),
         )
         .child(text(strings.get(Text::ShortcutPassThrough)).text_color(|| theme().muted_foreground))
-}
-
-fn action_button(label: String, disabled: impl Fn() -> bool + Clone + 'static) -> ButtonElement {
-    crate::ui::button::action_button(label, Kind::Plain, disabled)
-        .px(px(12.0))
-        .py(px(6.0))
 }
 
 fn pad_view(

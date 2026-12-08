@@ -465,7 +465,7 @@ fn confirmation(
                                 .child(
                                     action(
                                         strings.get(Text::EraseCancel),
-                                        Kind::Plain,
+                                        Kind::Secondary,
                                         || false,
                                         close,
                                     )
@@ -514,7 +514,7 @@ fn refused_page(screen: Signal<Screen>, close: impl Fn() + 'static) -> AnyElemen
         )
         .child(view().flex_row().child(action(
             strings.get(Text::EraseClose),
-            Kind::Plain,
+            Kind::Secondary,
             || false,
             close,
         )))
@@ -572,13 +572,18 @@ pub(super) fn delete_button(
     open: impl Fn() + 'static,
 ) -> AnyElement {
     let strings = Strings::english();
-    action(strings.get(Text::EraseOpen), Kind::Danger, disabled, open)
-        .accessibility_label(format!(
-            "{}, {}",
-            strings.get(Text::EraseTitle),
-            strings.get(Text::EraseOpen)
-        ))
-        .into_element()
+    action(
+        strings.get(Text::EraseOpen),
+        Kind::Destructive,
+        disabled,
+        open,
+    )
+    .accessibility_label(format!(
+        "{}, {}",
+        strings.get(Text::EraseTitle),
+        strings.get(Text::EraseOpen)
+    ))
+    .into_element()
 }
 
 fn maintenance_page(
@@ -601,7 +606,7 @@ fn maintenance_page(
     let control = match page.try_again {
         Some(offer) => action(
             strings.get(Text::EraseTryAgain),
-            Kind::Plain,
+            Kind::Secondary,
             || false,
             move || tell(Press::TryAgain { offer }),
         )
@@ -646,12 +651,12 @@ fn maintenance_page(
                 .gap(px(8.0))
                 .children(
                     page.quit
-                        .then(|| action(strings.get(Text::Quit), Kind::Plain, || false, quit)),
+                        .then(|| action(strings.get(Text::Quit), Kind::Secondary, || false, quit)),
                 )
                 .children(page.retry.map(|id| {
                     action(
                         strings.get(Text::Retry),
-                        Kind::Plain,
+                        Kind::Secondary,
                         || false,
                         move || retry(id),
                     )

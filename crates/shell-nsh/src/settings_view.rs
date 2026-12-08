@@ -412,7 +412,7 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
                         // shortcut: Clear's flow isn't built here, so its row is placed inert.
                         .child(action(
                             strings.get(Text::ClearChatOpen),
-                            Kind::Plain,
+                            Kind::Secondary,
                             || true,
                             || {},
                         )),

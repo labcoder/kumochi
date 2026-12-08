@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::component::{ActiveTheme as _, button::Button};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _,
     IntoElement, KeyBinding, Menu, MenuItem, ParentElement as _, Render, Role,
@@ -14,8 +14,10 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px, size,
 };
 use kumochi_protocol::constants::DISPLAY_NAME;
+use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::link::{self, LinkEvent, LinkHandle, LinkState};
 
+use crate::button::Button;
 use crate::strings::{Strings, Text};
 
 #[cfg(target_os = "macos")]
@@ -335,8 +337,7 @@ impl Render for LocalDock {
             )
             .child(
                 div().flex().justify_end().child(
-                    Button::new("local-dock-quit")
-                        .label(quit)
+                    Button::new("local-dock-quit", quit, Kind::Secondary)
                         .debug_selector(|| "local-dock-quit".into())
                         .on_click(cx.listener(|dock, _, _, cx| request(&dock.custody, cx))),
                 ),

@@ -14,9 +14,9 @@ pub(super) use window::SettingsPanel;
 use std::rc::Rc;
 
 use super::{Presence, PresenceEvent};
+use crate::button::Button;
 use crate::settings::{Field, Settings};
 use crate::strings::{Strings, Text};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -26,6 +26,7 @@ use gpui_kit::{
     KeyBinding, ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task,
     WeakEntity, Window, div,
 };
+use kumochi_shell_core::button::Kind;
 
 gpui_kit::actions!(settings, [NextTab, PreviousTab]);
 
@@ -421,20 +422,22 @@ impl Render for SettingsView {
                     .justify_between()
                     .child(div().text_lg().child(strings.get(Text::Settings)))
                     .child(
-                        Button::new("close-settings")
-                            .debug_selector(|| "close-settings".into())
-                            .ghost()
-                            .label(strings.get(Text::CloseSettings))
-                            .on_click(move |_, _, cx| {
-                                let owner = close.clone();
-                                cx.defer(move |cx| {
-                                    if let Ok(Err(error)) =
-                                        owner.update(cx, Presence::dismiss_settings)
-                                    {
-                                        tracing::error!(%error, "can't dismiss settings");
-                                    }
-                                });
-                            }),
+                        Button::new(
+                            "close-settings",
+                            strings.get(Text::CloseSettings),
+                            Kind::Quiet,
+                        )
+                        .compact()
+                        .debug_selector(|| "close-settings".into())
+                        .on_click(move |_, _, cx| {
+                            let owner = close.clone();
+                            cx.defer(move |cx| {
+                                if let Ok(Err(error)) = owner.update(cx, Presence::dismiss_settings)
+                                {
+                                    tracing::error!(%error, "can't dismiss settings");
+                                }
+                            });
+                        }),
                     ),
             )
             .child(div().px_4().child(self.tabs(cx)))
@@ -470,13 +473,13 @@ impl Render for SettingsView {
                     .into_any_element()
             })
             .children(self.stop.then(|| {
-                div()
-                    .p_4()
-                    .child(Button::new("stop").label(strings.get(Text::Stop)).on_click(
-                        move |_, _, cx| {
+                div().p_4().child(
+                    Button::new("stop", strings.get(Text::Stop), Kind::Secondary)
+                        .compact()
+                        .on_click(move |_, _, cx| {
                             super::send_escape(&stop_events, Some(&stop_owner), cx);
-                        },
-                    ))
+                        }),
+                )
             }))
     }
 }

@@ -2,16 +2,17 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Link;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Styled as _, Window, div,
 };
 use kumochi_protocol::message::{AccountOp, AccountView, MANAGE_USAGE_URL, PlanState};
+use kumochi_shell_core::button::Kind;
 
 use super::SettingsView;
 use crate::accounts::{Accounts, StatusLine};
+use crate::button::Button;
 use crate::settings::Settings;
 use crate::strings::{Strings, Text};
 
@@ -31,23 +32,29 @@ impl SettingsView {
             _ => None,
         };
         let sign_out = if let Some(op) = forget {
-            Button::new("account-forget")
-                .debug_selector(|| "account-forget".into())
-                .outline()
-                .label(cx.global::<Strings>().get(Text::AccountForget))
-                .disabled(!model.accounts.allows(op))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.confirm_forget(op, window, cx);
-                }))
+            Button::new(
+                "account-forget",
+                cx.global::<Strings>().get(Text::AccountForget),
+                Kind::Secondary,
+            )
+            .compact()
+            .debug_selector(|| "account-forget".into())
+            .disabled(!model.accounts.allows(op))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.confirm_forget(op, window, cx);
+            }))
         } else {
-            Button::new("account-sign-out")
-                .debug_selector(|| "account-sign-out".into())
-                .outline()
-                .label(cx.global::<Strings>().get(Text::AccountSignOut))
-                .disabled(!model.accounts.allows(AccountOp::SignOut))
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.confirm_sign_out(window, cx);
-                }))
+            Button::new(
+                "account-sign-out",
+                cx.global::<Strings>().get(Text::AccountSignOut),
+                Kind::Secondary,
+            )
+            .compact()
+            .debug_selector(|| "account-sign-out".into())
+            .disabled(!model.accounts.allows(AccountOp::SignOut))
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.confirm_sign_out(window, cx);
+            }))
         };
         account_section(
             model,
@@ -255,9 +262,8 @@ fn account_actions(
     let strings = cx.global::<Strings>();
     let button = |id: &'static str, label: Text, op: AccountOp| {
         let route = route.clone();
-        Button::new(id)
+        Button::new(id, strings.get(label), Kind::Secondary)
             .debug_selector(move || id.into())
-            .label(strings.get(label))
             .disabled(!state.allows(op))
             .on_click(move |_, _, cx| route(op, cx))
     };
@@ -291,11 +297,14 @@ fn account_actions(
         Some(AccountView::SignedIn { .. }) if state.sign_in_again() => {
             actions = actions
                 .debug_selector(|| "account-sign-in-recovery".into())
-                .child(button(
-                    "account-sign-in-again",
-                    Text::AccountSignInAgain,
-                    AccountOp::SignIn,
-                ));
+                .child(
+                    button(
+                        "account-sign-in-again",
+                        Text::AccountSignInAgain,
+                        AccountOp::SignIn,
+                    )
+                    .compact(),
+                );
         }
         Some(AccountView::SignedIn {
             plan: PlanState::Declined,
@@ -348,14 +357,11 @@ fn account_recovery_button(
             ..
         })
     ) {
-        return Some(
-            button(
-                "account-check-again",
-                Text::AccountCheckAgain,
-                AccountOp::CheckSavedSignIn,
-            )
-            .outline(),
-        );
+        return Some(button(
+            "account-check-again",
+            Text::AccountCheckAgain,
+            AccountOp::CheckSavedSignIn,
+        ));
     }
     if state.allows(AccountOp::LoadModels) || state.waiting == Some(AccountOp::LoadModels) {
         return Some(button(

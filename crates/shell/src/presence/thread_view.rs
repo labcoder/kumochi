@@ -3,7 +3,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape as EscapeKey, Input, InputEvent, InputState};
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_kit::component::spinner::Spinner;
@@ -16,10 +15,12 @@ use gpui_kit::{
 use kumochi_protocol::message::{
     ControlToBrain, SettingsOp, ThreadId, ThreadKind, ThreadOp, ThreadRow,
 };
+use kumochi_shell_core::button::Kind;
 
 use super::messages::Messages;
 use super::thread_selection::Selection;
 use super::{Presence, PresenceEvent, send};
+use crate::button::Button;
 use crate::runs::Target;
 use crate::strings::{Strings, Text};
 use crate::threads::{Rename, Threads, row_label};
@@ -363,18 +364,15 @@ impl ThreadsView {
                     .flex()
                     .gap_2()
                     .children(back.then(|| {
-                        Button::new("back-to-kumo")
-                            .small()
-                            .ghost()
-                            .label(back_label)
+                        Button::new("back-to-kumo", back_label, Kind::Quiet)
+                            .compact()
                             .on_click(move |_, _, cx| {
                                 let _gone = back_owner.update(cx, Presence::back_to_kumo);
                             })
                     }))
                     .child(
-                        Button::new("new-thread")
-                            .small()
-                            .label(strings.get(Text::NewThread))
+                        Button::new("new-thread", strings.get(Text::NewThread), Kind::Primary)
+                            .compact()
                             .on_click(move |_, _, cx| {
                                 let owner = new_owner.clone();
                                 cx.defer(move |cx| {
@@ -385,13 +383,15 @@ impl ThreadsView {
                             }),
                     )
                     .child(
-                        Button::new("close-threads")
-                            .small()
-                            .ghost()
-                            .label(strings.get(Text::CloseThreads))
-                            .on_click(move |_, _, _| {
-                                send(&close_events, PresenceEvent::DismissPanel);
-                            }),
+                        Button::new(
+                            "close-threads",
+                            strings.get(Text::CloseThreads),
+                            Kind::Quiet,
+                        )
+                        .compact()
+                        .on_click(move |_, _, _| {
+                            send(&close_events, PresenceEvent::DismissPanel);
+                        }),
                     ),
             )
             .into_any_element()
@@ -417,34 +417,36 @@ impl ThreadsView {
             kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME.to_owned(),
             |settings| settings.assistant_name.as_str().to_owned(),
         );
-        let button = Button::new("delete-thread")
-            .small()
-            .danger()
-            .disabled(note.is_some())
-            .label(strings.get(Text::DeleteThread))
-            .on_click(move |_, window, cx| {
-                let owner = owner.clone();
-                let strings = cx.global::<Strings>();
-                let title = strings.get(Text::DeleteThreadTitle).into();
-                let body = strings.delete_body(&assistant).into();
-                let cancel = strings.get(Text::DeleteThreadCancel).into();
-                let confirm = strings.get(Text::DeleteThread).into();
-                let _focus = crate::confirmation::open(
-                    window,
-                    cx,
-                    title,
-                    body,
-                    cancel,
-                    confirm,
-                    move |_, cx| {
-                        cx.defer(move |cx| {
-                            let _gone = owner.update(cx, |owner, cx| {
-                                owner.delete_thread(thread, cx);
-                            });
+        let button = Button::new(
+            "delete-thread",
+            strings.get(Text::DeleteThread),
+            Kind::Destructive,
+        )
+        .compact()
+        .disabled(note.is_some())
+        .on_click(move |_, window, cx| {
+            let owner = owner.clone();
+            let strings = cx.global::<Strings>();
+            let title = strings.get(Text::DeleteThreadTitle).into();
+            let body = strings.delete_body(&assistant).into();
+            let cancel = strings.get(Text::DeleteThreadCancel).into();
+            let confirm = strings.get(Text::DeleteThread).into();
+            let _focus = crate::confirmation::open(
+                window,
+                cx,
+                title,
+                body,
+                cancel,
+                confirm,
+                move |_, cx| {
+                    cx.defer(move |cx| {
+                        let _gone = owner.update(cx, |owner, cx| {
+                            owner.delete_thread(thread, cx);
                         });
-                    },
-                );
-            });
+                    });
+                },
+            );
+        });
         Some(
             div()
                 .flex()
@@ -482,19 +484,16 @@ impl ThreadsView {
                     .flex()
                     .gap_2()
                     .child(
-                        Button::new("save-rename")
-                            .small()
+                        Button::new("save-rename", save_label, Kind::Primary)
+                            .compact()
                             .disabled(disabled)
-                            .label(save_label)
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.save_rename(window, cx);
                             })),
                     )
                     .child(
-                        Button::new("cancel-rename")
-                            .small()
-                            .ghost()
-                            .label(cancel_label)
+                        Button::new("cancel-rename", cancel_label, Kind::Secondary)
+                            .compact()
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.cancel_rename(window, cx);
                             })),
@@ -535,22 +534,19 @@ impl ThreadsView {
                         .flex()
                         .gap_2()
                         .children(switch.then(|| {
-                            Button::new("switch-task")
-                                .small()
+                            Button::new("switch-task", switch_label, Kind::Secondary)
+                                .compact()
                                 .disabled(disabled)
-                                .label(switch_label)
                                 .on_click(move |_, _, cx| {
                                     let _gone = switch_owner
                                         .update(cx, |owner, cx| owner.switch_thread(&row, cx));
                                 })
                         }))
                         .child(
-                            Button::new("rename-task")
+                            Button::new("rename-task", rename_label, Kind::Link)
                                 .debug_selector(|| "rename-task".into())
-                                .small()
-                                .ghost()
+                                .compact()
                                 .disabled(disabled)
-                                .label(rename_label)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.rename.set(Some(thread));
                                     view.rename_error = None;
@@ -594,11 +590,9 @@ impl ThreadsView {
             .children(header)
             .children(delete_bar)
             .children(more.then(|| {
-                Button::new("older-messages")
-                    .small()
-                    .ghost()
+                Button::new("older-messages", older_label, Kind::Link)
+                    .compact()
                     .disabled(waiting)
-                    .label(older_label)
                     .on_click(move |_, _, cx| {
                         older_messages.update(cx, Messages::older);
                     })
@@ -688,9 +682,8 @@ impl Render for ThreadsView {
                     .child(error)
             }))
             .children(self.stop.then(|| {
-                Button::new("stop")
-                    .small()
-                    .label(stop_label)
+                Button::new("stop", stop_label, Kind::Secondary)
+                    .compact()
                     .on_click(move |_, _, cx| {
                         super::send_escape(&stop_events, Some(&stop_owner), cx);
                     })

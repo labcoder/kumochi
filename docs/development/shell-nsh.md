@@ -338,7 +338,8 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
-Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
+`compact`; see [buttons.md](buttons.md)),
 `ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
@@ -351,21 +352,23 @@ Settings is drawn as Paper lays it out, from five more:
 - `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
   fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 
-Every pressable control takes its states from `ui::control::Pressable`, set once there:
+Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
+states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
-  colour, so a primary button tints toward its own text in both looks.
-- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
-  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
-  control at rest, as the selected header tab does over its pill.
-- Keyboard focus draws `focus_ring`: two points of `ring`, two points out. A window keeps its
-  focus hidden until the keyboard is used in it, as Windows does with focus rectangles by default:
-  focus a window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings section)
-  is there for Enter and Esc but shows no ring until a key is typed, even when a hotkey opened the
-  window. A text field still shows its focus, since it takes typing. Windows' setting that shows
-  focus cues at all times isn't read yet. That's the vendored core's one change to
-  `focus-visible:` (`keyboard_moves_focus`).
-- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
-  changes, never per frame. A disabled control keeps its resting fill.
+  colour.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%. Only buttons
+  sink on a press. A clear ink leaves the control at rest, as the selected header tab does over
+  its pill.
+- Keyboard focus draws `focus_ring`: Buttons v2's ring, two points wide and two points out, at
+  once. A window keeps its focus hidden until the keyboard is used in it, as Windows does with
+  focus rectangles by default: focus a window places as it opens (Cancel in a confirm, Continue in
+  Welcome, a Settings section) is there for Enter and Esc but shows no ring until a key is typed,
+  even when a hotkey opened the window. A text field still shows its focus, since it takes typing.
+  Windows' setting that shows focus cues at all times isn't read yet. That's the vendored core's
+  one change to `focus-visible:` (`keyboard_moves_focus`).
+- Each change animates natively on Buttons v2's timing: in over 120 ms and out over 200 ms on its
+  ease-out, a press in 100 ms (at once with Reduce motion), and enabled ↔ disabled in 160 ms.
+  Styles resolve when a state changes, never per frame. A disabled control keeps its resting fill.
 
 Text views can't take that trait, so their classes carry the same states. A link tints under the
 pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
