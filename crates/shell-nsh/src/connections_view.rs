@@ -14,6 +14,7 @@ use crate::ui::theme::Size;
 
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::setting::title;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 
@@ -67,13 +68,7 @@ impl Mount {
         let manage = mode == Mode::Settings;
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-            .children(manage.then(|| {
-                heading(
-                    strings.get(Text::Connections),
-                    Size::TextTitle,
-                    Size::LeadingTitle,
-                )
-            }))
+            .children(manage.then(|| title(strings.get(Text::Connections))))
             .children((0..4).map(|index| {
                 let row = computed(move || settings.connections.with(|p| p.rows[index].clone()));
                 let send = send.clone();
