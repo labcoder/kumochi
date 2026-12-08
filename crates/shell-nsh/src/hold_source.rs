@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_protocol::message::ControlToBrain;
+use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::platform::microphone::{Mode, POLL};
 use kumochi_shell_core::voice::source::forward;
 use kumochi_shell_core::voice::{FailureReason, FailureStage};
-use nsh_core::element::{blocking, spawn, timer};
+use nsh_core::element::{background, spawn, timer};
 
 use crate::platform::shell::{Join, Listen, MicEvent, NativeEvent};
 
@@ -31,20 +32,17 @@ pub(crate) fn listen(listen: Listen, natives: &Sender<NativeEvent>) {
         running,
     } = listen;
     let gesture = watch.gesture();
-    let (near, warned, warned_alive) = (natives.clone(), watch.clone(), Arc::clone(&alive));
-    spawn(async move {
-        let left = warned
-            .hold_deadline()
-            .saturating_duration_since(Instant::now());
-        timer(left.saturating_sub(WARNING)).await;
-        if !warned.retired() {
-            tell(&near, MicEvent::NearLimit(warned, warned_alive, stamp));
-        }
-    });
     let poll = natives.clone();
+    // The near limit rides the mode poll, so it goes with the hold.
+    let mut near = watch.hold_deadline().checked_sub(WARNING);
     spawn(async move {
         while !watch.retired() {
             timer(POLL).await;
+            if near.is_some_and(|at| Instant::now() >= at) && !watch.retired() {
+                near = None;
+                let warned = MicEvent::NearLimit(watch.clone(), Arc::clone(&alive), stamp);
+                tell(&poll, warned);
+            }
             if !matches!(
                 watch.mode(&alive, Instant::now()),
                 Ok(Mode::Preparing | Mode::Collecting)
@@ -74,24 +72,28 @@ pub(crate) fn join(join: Join, natives: &Sender<NativeEvent>) {
     let natives = natives.clone();
     spawn(async move {
         let (link, gesture) = (route.link.clone(), route.gesture);
-        let forwarded = spawn(forward(mic.pcm.clone(), route));
+        // Off the engine, as its sends may wait on the link's locks.
+        let forwarded = background(forward(mic.pcm.clone(), route));
         let receipt = mic.receipt().await;
         tell(&natives, MicEvent::Received(token));
         let count = if receipt.is_ok() {
-            forwarded.await
+            forwarded.await.unwrap_or_default()
         } else {
-            forwarded.cancel();
+            forwarded.abort();
             0
         };
-        if receipt.is_ok()
-            && !link.is_quitting()
-            && !link.send_control(&session, ControlToBrain::VoiceHoldStopped { gesture })
-        {
-            drop(blocking(move || {
+        let stopped = (receipt.is_ok() && !link.is_quitting()).then(|| {
+            let stopped = ControlToBrain::VoiceHoldStopped { gesture };
+            let sent = Sent::send(
+                stopped,
+                |message| link.send_control(&session, message),
+                || session.open(),
+            );
+            if !sent.told() {
                 tracing::warn!(stage = ?FailureStage::CaptureReceipt, reason = ?FailureReason::StopSend, "held speech input failed");
-                link.end(&session);
-            }));
-        }
+            }
+            (session, sent)
+        });
         let receipt = receipt.map(|receipt| receipt.finalization);
         tell(
             &natives,
@@ -99,6 +101,7 @@ pub(crate) fn join(join: Join, natives: &Sender<NativeEvent>) {
                 gesture,
                 receipt,
                 count,
+                stopped,
             },
         );
     });

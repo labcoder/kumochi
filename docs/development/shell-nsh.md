@@ -1657,18 +1657,17 @@ applies each call's steps at once.
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
   never shows the screen or draws its line. The panels stay through a hold, as before the owner.
-- **Pause, then fence.** Speech plays through the ordinary queued speaker. Key-down's inhibit
-  pauses it, and recognition fences the run that was speaking (`Step::Fence`): Esc's stop of
-  that exact run, its scenes first, then the brain's `Stop` and the speaker's. The hold begins at
-  once. The GPUI shell instead cuts at key-down and waits up to 3 s for the pair to take the
-  input, so here a hold over a still-busy pair is refused `TurnBusy`; sharing the cut is
-  OSC-1495.
-- **Speaker stops.** A run's stop the brain took, from Esc, Stop or the fence, queues that run's
+- **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
+  (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
+  still owes its output. So a key-down over queued speech gets no inhibit and its hold is
+  refused at recognition; the owner never asks a fence here (`Step::Fence`, if it came, would
+  refuse the hold too). Cutting the speech for the hold is OSC-1495.
+- **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
   `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
   brain's queue refused on an open pair stops that run's queued playback at once, then seals and
-  ends the pair, with or without a drawing owner. The dispatcher's resume waits for them, so a
-  hold's inhibit never resumes speech a fence stopped.
+  ends the pair, with or without a drawing owner. `SpeakerStops` belongs beside the link rather
+  than in the hold owner; moving it is a follow-up.
 - **Microphone.** An admitted hold's reserved start opens `MicOwner` on the pump. The root
   (`hold_source.rs`, on the engine thread) watches it: the running receipt, the warning 5 s
   before the limit, and a 20 ms mode poll whose end, after the drain, ends the hold unavailable.

@@ -4,23 +4,23 @@
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, Phase, RunId,
-    ThreadId, VoiceView,
+    ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, ThreadId,
+    VoiceView,
 };
+use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::platform::microphone::{Finalization, MicError, MicOwner, Mode, Running};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
-use kumochi_shell_core::speaker::{Command, Snapshot};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
-use kumochi_shell_core::voice::gates::After;
+use kumochi_shell_core::voice::gates::{After, RECHECK};
 
 use super::super::capture_tests::connected;
 use super::super::tests::settings_at;
 use super::super::{
-    DockGeometry, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy, Shell,
+    Act, DockGeometry, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy, Shell,
 };
 
 const G1: GestureId = GestureId(1);
@@ -432,6 +432,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         gesture,
         receipt: receipt.map(|receipt| receipt.finalization),
         count: 0,
+        stopped: None,
     };
     shell.native(NativeEvent::Mic(receipt), now);
 }
@@ -469,6 +470,50 @@ fn the_peek_s_turn_begins_at_the_running_receipt_and_not_before() {
         ("Listening", "Voice on", false),
         "the peek reads Listening over the glance row"
     );
+}
+
+/// A running receipt whose claim is busy is checked again after `RECHECK`, which wakes the pump
+/// then; the hold listens once the claim is free. Mutation: drop the recheck from the wake.
+#[test]
+fn a_busy_claim_wakes_the_pump_to_check_again() {
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let running = admitted(&mut shell, G1, now).recv_blocking();
+    shell.owed.clear();
+    shell.link.output().refuse(1);
+    let running = MicEvent::Running(G1, Some(running.expect("it runs")));
+    shell.native(NativeEvent::Mic(running), now);
+    assert_eq!(shell.hold.state.status, Some(Text::HoldPreparing));
+    let at = now + RECHECK;
+    let wakes = shell.owed.iter().filter_map(|owed| match owed {
+        Owed::Next(Next::Wake(wake)) => Some(*wake),
+        _ => None,
+    });
+    assert_eq!(wakes.collect::<Vec<_>>(), [at]);
+    shell.native(NativeEvent::Tick, at);
+    assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
+}
+
+/// The root's `VoiceHoldStopped` the brain's queue refused on the open pair: the pump ends that
+/// pair off the engine before the receipt's hold goes on. Mutation: drop the receipt's stop.
+#[test]
+fn a_refused_hold_stop_ends_its_pair_off_the_engine() {
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let session = shell.session.clone().expect("connected");
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt: Err(MicError::Cancelled),
+        count: 0,
+        stopped: Some((session, Sent::Seal(None))),
+    };
+    shell.native(NativeEvent::Mic(receipt), now);
+    assert!(shell.session.is_none(), "the pair ended");
+    let ended = shell
+        .owed
+        .iter()
+        .filter(|owed| matches!(owed, Owed::Act(Act::End(_, ended)) if ended.generation() == 1));
+    assert_eq!(ended.count(), 1);
 }
 
 /// A hold begins while an earlier failure lingers: the failure no longer leads the peek.
@@ -521,51 +566,4 @@ fn lost_keys_end_a_pending_hold_and_give_its_escape_back() {
         shell.link.microphone_gate().arm(G2).is_ok(),
         "its generation retired"
     );
-}
-
-/// Run 5's content committed and speaking, with nothing played yet.
-const SPOKEN: Snapshot = Snapshot {
-    exposed: 480,
-    played: 0,
-    flight: 0,
-    quiet: 0,
-    flags: 0,
-    spoken: 5,
-};
-
-/// A hold recognized over the speaker's run 5 stops that run once, the brain's `Stop` first and
-/// then the speaker's, and begins. Mutation: answer the fence unfenced, as before the speaker.
-#[test]
-fn a_hold_over_a_spoken_run_stops_it_once_and_begins() {
-    let now = Instant::now();
-    let (mut shell, heard) = ready(now, settings_at(1, DockPosition::Center));
-    let (commands, tail) = shell.link.output().scripted(1);
-    tail.publish(&SPOKEN);
-    shell.apply(LinkEvent::RunState {
-        generation: 1,
-        run: RunId(5),
-        thread: ThreadId(1),
-        phase: Phase::Answering,
-        error: None,
-        origin: None,
-    });
-    assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)), "run 5 moves");
-    warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, now);
-    shell.native(NativeEvent::Tick, now);
-    assert!(shell.hold.state.pending.is_some(), "the hold began");
-    let stops = std::iter::from_fn(|| heard.try_recv().ok())
-        .filter(|told| matches!(told, ControlToBrain::Stop { .. }))
-        .collect::<Vec<_>>();
-    assert!(
-        matches!(
-            stops.as_slice(),
-            [ControlToBrain::Stop { run: RunId(5), .. }]
-        ),
-        "the brain's stop, once: {stops:?}"
-    );
-    let speaker = std::iter::from_fn(|| commands.try_recv().ok())
-        .filter(|command| matches!(command, Command::Stop(_)))
-        .collect::<Vec<_>>();
-    assert_eq!(speaker, [Command::Stop(RunId(5))]);
 }

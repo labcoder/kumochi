@@ -12,14 +12,12 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{
     ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ThreadId,
 };
-use kumochi_shell_core::escape;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{Offered, STOP_RETRY, Sent, SpeakerStops, Told};
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
-use kumochi_shell_core::presenter::owner::{self as scenes, Port as _};
 use kumochi_shell_core::runs::Applied;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
@@ -29,7 +27,7 @@ use kumochi_shell_core::voice::release::{Live, Screen};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
 use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Stamp, State};
 
-use super::{HoldKey, Next, Owed, Page, Scenes, Shell, SurfaceEvent};
+use super::{Act, HoldKey, Next, Owed, Page, Shell, SurfaceEvent};
 
 /// The pending hold and its gates, decided in shell-core.
 #[derive(Default)]
@@ -110,6 +108,8 @@ pub(crate) enum MicEvent {
         gesture: GestureId,
         receipt: Result<Finalization, MicError>,
         count: u32,
+        /// Its `VoiceHoldStopped`, when it was sent.
+        stopped: Option<(Session, Sent)>,
     },
 }
 
@@ -187,8 +187,8 @@ impl Shell {
             HoldKey::Warm { gesture, qpc } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
-                // shortcut: key-down's inhibit pauses the speech and recognition fences the spoken
-                // run, with no wait for the pair as GPUI's barge-in cut has; share the cut (OSC-1495).
+                // shortcut: a key-down over queued speech gets no inhibit, so its hold is refused
+                // rather than cutting the speech; share GPUI's barge-in cut (OSC-1495).
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
@@ -295,7 +295,8 @@ impl Shell {
 
     /// The brain was lost: a pending hold says so.
     pub(super) fn hold_lost(&mut self) {
-        // shortcut: no hold collects words here until its microphone opens, so none go back.
+        // shortcut: no HoldWords or HoldStored reach this owner yet, so a lost brain's unstored
+        // words aren't kept to go back; route them and restore (OSC-1504).
         let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
         self.apply_hold(steps, Instant::now());
     }
@@ -446,7 +447,11 @@ impl Shell {
                 gesture,
                 receipt,
                 count,
+                stopped,
             } => {
+                if let Some((session, sent)) = stopped {
+                    self.follow_sent(session, sent);
+                }
                 let receipt = SourceEvent::Receipt {
                     gesture,
                     receipt,
@@ -529,41 +534,6 @@ impl Shell {
         self.apply_hold(steps, now);
     }
 
-    /// Stops `run`, which was speaking when the hold's keys went down, before the hold begins:
-    /// fenced with Esc's priorities, then its `Stop`, or its scenes' `StopScenes`, told the
-    /// brain, and its speaker's stop after that. A run that already ended stops nothing. False when
-    /// the brain's queue refused it, which ends the connection.
-    fn fence_spoken(&mut self, run: RunId, session: &Session) -> bool {
-        let now = Instant::now();
-        let Scenes::Drawn(drawings) = &self.scenes else {
-            if self.chat.runs().stoppable() != Some(run) {
-                return true;
-            }
-            let message = self.chat.runs_mut().fence_run(run);
-            return message.is_none_or(|message| self.tell_stop(session.clone(), message));
-        };
-        if escape::moving_run(&self.chat.runs(), drawings.presenter(), now) != Some(run) {
-            return true;
-        }
-        let message = self.chat.runs_mut().fence_run(run);
-        let stopped = self.drive(|driver| {
-            let stop = escape::stop_owned(driver.presenter(), run, now);
-            scenes::scene_effects(driver, stop.effects);
-            stop.scenes
-        });
-        // A refused scene control already ended the connection and took the session.
-        if self
-            .session
-            .as_ref()
-            .is_none_or(|current| current.generation() != session.generation())
-        {
-            return false;
-        }
-        stopped == Some(true)
-            || message
-                .is_none_or(|message| self.drive(|driver| driver.send_stop(message)) == Some(true))
-    }
-
     /// Tells the brain a run's stop on `session` with no drawing owner, and the speaker follows.
     /// One refused on the open pair seals it. False when it wasn't told.
     pub(super) fn tell_stop(&mut self, session: Session, message: ControlToBrain) -> bool {
@@ -573,15 +543,30 @@ impl Shell {
             |message| link.send_control(&session, message),
             || session.open(),
         );
+        self.follow_sent(session, sent);
+        sent.told()
+    }
+
+    /// Follows a control sent on `session`: one refused on its open pair seals the pair first,
+    /// then ends it off the engine.
+    fn follow_sent(&mut self, session: Session, sent: Sent) {
+        self.hold.sent(session.clone(), sent);
+        if matches!(sent, Sent::Seal(_)) {
+            self.end_pair(session);
+        }
+    }
+
+    /// Ends `session`'s pair off the engine, the current one through `end_session`.
+    fn end_pair(&mut self, session: Session) {
         let current = self.session.as_ref();
-        let current = current.is_some_and(|current| current.generation() == session.generation());
-        self.hold.sent(session, sent);
-        if let (Sent::Seal(_), true) = (sent, current)
-            && let Some(act) = self.end_session()
-        {
+        let act = if current.is_some_and(|current| current.generation() == session.generation()) {
+            self.end_session()
+        } else {
+            Some(Act::End(self.link.clone(), session))
+        };
+        if let Some(act) = act {
             self.owed.push(Owed::Act(act));
         }
-        sent.told()
     }
 
     /// Offers the speaker stops to the output owner in order: a busy owner is offered its stop
@@ -609,8 +594,9 @@ impl Shell {
                     }
                 }
                 Offered::End(session) => {
-                    link.end(session);
+                    let session = session.clone();
                     self.hold.stops.resume();
+                    self.end_pair(session);
                     continue;
                 }
             }
@@ -654,6 +640,8 @@ impl Shell {
                 }
                 // A newer hold began: an older failure no longer leads the peek.
                 Step::TurnBegan => self.hold.failed = None,
+                // shortcut: a hold's turn ends `Failed` or `Dropped` only, so the peek never takes
+                // the spoken linger after an answer; end it `Spoken` once it speaks (OSC-1503).
                 Step::TurnEnded => {
                     let ending = self.hold.state.status.and_then(owner::ending);
                     let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
@@ -680,9 +668,11 @@ impl Shell {
                         .owner(|mut owner, cx| owner.dismissed(&cx, ticket, true, now, || held));
                     self.apply_hold(steps, now);
                 }
-                Step::Fence(ticket, run) => {
-                    let fenced = self.fence_spoken(run, &ticket.session);
-                    let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, fenced));
+                // shortcut: queued output names no spoken run, so no fence is asked here: a hold
+                // over queued speech gets no capture inhibit at key-down and is refused, as is any
+                // fence asked. Fence the spoken run (OSC-1495).
+                Step::Fence(ticket, _) => {
+                    let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, false));
                     self.apply_hold(steps, now);
                 }
                 // shortcut: voice only, with no screen offer or inputs; admit screen holds
