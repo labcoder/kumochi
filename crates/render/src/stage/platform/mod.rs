@@ -345,6 +345,11 @@ mod host {
         }
 
         /// Never reached: no window exists.
+        pub(crate) fn visible(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
         pub(crate) fn exclude(&self) -> Result<u32, Option<u32>> {
             match *self {}
         }

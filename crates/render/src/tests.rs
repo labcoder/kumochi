@@ -20,6 +20,8 @@ mod cover;
 #[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
+mod hidden;
+#[cfg(windows)]
 mod host;
 mod label;
 mod measure;

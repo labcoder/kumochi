@@ -574,17 +574,22 @@ stage thread that reads them is "The stage thread" below.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
   restore or retire receipt; a
-  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; and the warm done
-  (`Warmed`), which answers no control. The stage answers each control it takes with exactly
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); a tick; the warm done
+  (`Warmed`); and the held host read hidden or visible again (`Visibility`). The last two answer
+  no control. The stage answers each control it takes with exactly
   one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  thirteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
-  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture cover's
-  receipts.
+  fourteen at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire,
+  restack and tick, an `Ended`, a `Stopped`, a `Warmed`, a `Visibility`, and two kept for the
+  capture cover's receipts.
+- **Visibility.** `Visibility { host }` carries no state. The stage writes the host's state to
+  an atomic the `Inbox` shares with the handle (`Sight`) and posts the report only when none is
+  unsettled; the handle's settle clears that flag and the painter then reads the state. However
+  often the host flips, the route holds at most one, and the settle reads the latest flip.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -802,7 +807,15 @@ leases are lost to their own.
   the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
-  confirmed show, on an uncertain host, while a barrier is out or once closed.
+  confirmed show, on a hidden or an uncertain host, while a barrier is out or once closed.
+- **A hidden host.** A settled `Visibility` naming the current host reads the stage's state.
+  While it reads hidden, `owed()` is false and `paint` submits nothing, so a `Dropped`
+  answer, which still forgets a whole geometry and owes a frame, sends nothing until the host
+  reads visible; then exactly one frame is owed. This is apart from `shown`, which the presence
+  owner confirms and revokes. A report naming any other host changes nothing, and the host's end
+  forgets the state with the host, so the next host starts visible. While hidden nothing is
+  presented, so no paint counts and the reopen budget of the drawing host machine doesn't
+  refill: two unasked ends during one lock still reach `Lost`, as they always have.
 - **Geometry.** The painter marks what the host holds of each geometry: whole, or unfinished up
   to a cursor. `paint` copies what the host lacks into the batch when the batch is home, by
   `BuildInput::add` from the mark's cursor or the first primitive: the successor's geometry
@@ -815,7 +828,7 @@ leases are lost to their own.
   confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
   failure dropped as out of date, and a submit refused for anything but closed queues. A submit
   clears it, and so do `reconnect`, a hide and the host's end. It reads false while nothing can
-  be submitted: no host shown, an uncertain one or a closed painter. `Painter::shown` and the
+  be submitted: no host shown, a hidden or an uncertain one, or a closed painter. `Painter::shown` and the
   presenter's `Frames::shown` are separate, and the owner sets both from the same receipt: a
   frame painted while `Frames::shown` is false is still copied and drawn, but counts nothing.
 - **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
@@ -929,6 +942,8 @@ stage thread's turn.
 - **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
   for after a noted change or a wait that slept, not every turn. `refresh` reads the
   compositor's last vertical blank and answers the next refresh after now and the period.
+  `Window::visible` is always true: a composition swap chain takes a present whatever covers the
+  window, so no host here is ever hidden ("The stage thread").
 - **Off Windows** `Window::open` answers `Window` with nothing left, no window is ever made
   and `refresh` answers none.
 
@@ -992,9 +1007,10 @@ in.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
     mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
     frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
-    that present returned with nothing caught and no loss seen after it. With no host to draw to
-    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
-    safe answer.
+    that present returned with nothing caught and no loss seen after it, or when the host reads
+    hidden: nothing of it can be seen or captured, and the cut is presented once it reads
+    visible. With no host to draw to nothing is presented, so it is false: nothing of ours is on
+    screen to cut, and false is the safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -1013,6 +1029,19 @@ in.
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
   configured and a frame unproved then fails closed at the retire: the release forgets the
   surface and pins the device.
+- **A hidden host.** Hidden is neither a loss nor a loop. `Stage::present` answers `Shown`,
+  `Hidden` or `Failed`: it reads `Window::visible` first and presents nothing to a window that
+  can't be seen, and a `NoImage` while the window then reads hidden is `Hidden` too, since the
+  system gives no image to a window it doesn't show. `Failed` is what a failed present always
+  was. At the expiry, the barrier, a frame's cut and its candidate, `Hidden` ends nothing, drops
+  the frame there, so a frame takes at most one image, and marks the host hidden, posting
+  `Visibility` once on the change, before that frame's answer. While the host stands hidden its
+  wanted tick is held: `due` takes none, and none counts toward the wait's due, so the stage
+  doesn't spin. Each turn reads `visible` again; the Mac's occlusion change raises the stage's
+  one wake. Once it reads visible, the stage posts `Visibility`, presents the shown list once,
+  as a barrier would, before any frame, and the held tick is due again. A cut made while hidden
+  may show the old drawing for a frame or two on return, until that present. On Windows
+  `visible` is always true, so none of this arises there.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
   the stage drops the device, and the next open makes a new one; a healthy device goes the same

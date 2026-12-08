@@ -18,7 +18,7 @@ pub use event::{
     BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, Open, OpenFailure,
     Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
-pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
+pub(crate) use event::{Control, Inbox, Sight, Submission, Visibility, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 #[cfg(all(test, windows))]
@@ -44,7 +44,7 @@ pub use show::Outcome;
 pub(crate) use show::Show;
 pub(crate) use thread::run;
 #[cfg(all(test, windows))]
-pub(crate) use thread::{HOOK, Step, TRACE, count};
+pub(crate) use thread::{HIDDEN, HOOK, NO_IMAGE, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
 

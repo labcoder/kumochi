@@ -20,6 +20,7 @@ use crate::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
     record,
+    stage::Visibility,
 };
 
 /// What the host holds of one geometry, as far as the owner knows.
@@ -75,14 +76,17 @@ pub struct Taken {
 }
 
 /// The owner's end of one renderer. It submits nothing before a confirmed show, while a barrier
-/// is out or on an uncertain host, and passes an answer on only for the current connection and
-/// host, at or after the fence.
+/// is out, while the stage reads the host hidden or on an uncertain host, and passes an answer on
+/// only for the current connection and host, at or after the fence.
 #[derive(Debug)]
 pub struct Painter {
     renderer: Renderer,
     connection: u64,
     host: Option<HostId>,
     shown: bool,
+    /// Hidden while the stage reads the host occluded: nothing is owed or submitted until it
+    /// reads visible. Apart from `shown`, which the presence owner confirms and revokes.
+    sight: Visibility,
     uncertain: bool,
     opening: Option<(HostId, Instant)>,
     retiring: Option<(HostId, Instant)>,
@@ -114,6 +118,7 @@ impl Painter {
             connection: 0,
             host: None,
             shown: false,
+            sight: Visibility::Visible,
             uncertain: false,
             opening: None,
             retiring: None,
@@ -198,10 +203,10 @@ impl Painter {
     }
 
     /// Whether a frame is owed: call [`Painter::paint`] at the next turn. Never while nothing can
-    /// be submitted: no host shown, an uncertain one or a closed painter.
+    /// be submitted: no host shown, a hidden or an uncertain one, or a closed painter.
     #[must_use]
     pub fn owed(&self) -> bool {
-        self.owed && !self.uncertain && !self.closed()
+        self.owed && self.sight == Visibility::Visible && !self.uncertain && !self.closed()
     }
 
     /// Asks for one tick at the next refresh.
@@ -244,10 +249,9 @@ impl Painter {
     /// waiting swap. The successor's geometry goes first, else an unfinished one's continuation.
     /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
-        let Some(host) = self
-            .host
-            .filter(|_| self.shown && !self.uncertain && !self.closed())
-        else {
+        let Some(host) = self.host.filter(|_| {
+            self.shown && self.sight == Visibility::Visible && !self.uncertain && !self.closed()
+        }) else {
             return Pass::default();
         };
         if self.barrier.is_some() {
@@ -389,6 +393,15 @@ impl Painter {
             } => {
                 if self.host == Some(host) {
                     self.lose();
+                }
+            }
+            Report::Visibility { host } => {
+                if self.host == Some(host) {
+                    let seen = self.renderer.seen();
+                    self.owed |= self.shown
+                        && self.sight == Visibility::Hidden
+                        && seen == Visibility::Visible;
+                    self.sight = seen;
                 }
             }
             Report::Stopped { .. }
@@ -602,6 +615,7 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
+        self.sight = Visibility::Visible;
         self.owed = false;
         self.opening = None;
         self.marks = [None; PICTURES];
