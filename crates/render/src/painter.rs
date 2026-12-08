@@ -86,7 +86,7 @@ pub struct Painter {
     shown: bool,
     /// Hidden while the stage reads the host occluded: nothing is owed or submitted until it
     /// reads visible. Apart from `shown`, which the presence owner confirms and revokes.
-    sight: Visibility,
+    visibility: Visibility,
     uncertain: bool,
     opening: Option<(HostId, Instant)>,
     retiring: Option<(HostId, Instant)>,
@@ -118,7 +118,7 @@ impl Painter {
             connection: 0,
             host: None,
             shown: false,
-            sight: Visibility::Visible,
+            visibility: Visibility::Visible,
             uncertain: false,
             opening: None,
             retiring: None,
@@ -206,7 +206,7 @@ impl Painter {
     /// be submitted: no host shown, a hidden or an uncertain one, or a closed painter.
     #[must_use]
     pub fn owed(&self) -> bool {
-        self.owed && self.sight == Visibility::Visible && !self.uncertain && !self.closed()
+        self.owed && self.visibility == Visibility::Visible && !self.uncertain && !self.closed()
     }
 
     /// Asks for one tick at the next refresh.
@@ -250,7 +250,10 @@ impl Painter {
     /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
         let Some(host) = self.host.filter(|_| {
-            self.shown && self.sight == Visibility::Visible && !self.uncertain && !self.closed()
+            self.shown
+                && self.visibility == Visibility::Visible
+                && !self.uncertain
+                && !self.closed()
         }) else {
             return Pass::default();
         };
@@ -351,6 +354,7 @@ impl Painter {
             report,
             sent,
             restacked,
+            seen,
         }) = self.renderer.settle(event)
         else {
             return Taken::default();
@@ -396,12 +400,11 @@ impl Painter {
                 }
             }
             Report::Visibility { host } => {
-                if self.host == Some(host) {
-                    let seen = self.renderer.seen();
+                if let Some(seen) = seen.filter(|_| self.host == Some(host)) {
                     self.owed |= self.shown
-                        && self.sight == Visibility::Hidden
+                        && self.visibility == Visibility::Hidden
                         && seen == Visibility::Visible;
-                    self.sight = seen;
+                    self.visibility = seen;
                 }
             }
             Report::Stopped { .. }
@@ -615,7 +618,7 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
-        self.sight = Visibility::Visible;
+        self.visibility = Visibility::Visible;
         self.owed = false;
         self.opening = None;
         self.marks = [None; PICTURES];

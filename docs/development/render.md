@@ -588,7 +588,8 @@ stage thread that reads them is "The stage thread" below.
   capture cover's receipts.
 - **Visibility.** `Visibility { host }` carries no state. The stage writes the host's state to
   an atomic the `Inbox` shares with the handle (`Sight`) and posts the report only when none is
-  unsettled; the handle's settle clears that flag and the painter then reads the state. However
+  unsettled; the handle's settle clears that flag, then reads the state into `Answer` for the
+  painter. However
   often the host flips, the route holds at most one, and the settle reads the latest flip.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
@@ -968,7 +969,7 @@ body the first `open` spawns; tests drive a `Stage` built by hand, with the turn
 in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
-  removes the holds that ran out and presents what is left, then takes at most one frame while
+  presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran out and presents what is left, then takes at most one frame while
   the device has room for it, then posts a tick that is due with no frame to ride, then reads
   the device once (`Gpu::observe`). A turn that
   took a frame looks again before waiting; one that found nothing arms the timer for the earlier
@@ -1044,9 +1045,10 @@ in.
   the frame there, so a frame takes at most one image, and marks the host hidden, posting
   `Visibility` once on the change, before that frame's answer. While the host stands hidden its
   wanted tick is held: `due` takes none, and none counts toward the wait's due, so the stage
-  doesn't spin. Each turn reads `visible` again; the Mac's occlusion change raises the stage's
-  one wake. Once it reads visible, the stage posts `Visibility`, presents the shown list once,
-  as a barrier would, before any frame, and the held tick is due again. A cut made while hidden
+  doesn't spin. Each turn reads `visible` again, after its controls, so a barrier taken in the
+  same wake cuts first; for the Mac's occlusion change to wake the stage, D5b passes the
+  `Signal` to `Window::open`. Once it reads visible, the stage posts `Visibility`, presents
+  the shown list once, as a barrier would, before any frame, and the held tick is due again. A cut made while hidden
   may show the old drawing for a frame or two on return, until that present. On Windows
   `visible` is always true, so none of this arises there.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with

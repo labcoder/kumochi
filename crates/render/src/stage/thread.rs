@@ -40,7 +40,7 @@ struct Live {
     ended: bool,
     /// Hidden once a present found the window so, until a turn reads it visible; it counts only
     /// while the host hasn't ended.
-    sight: Visibility,
+    visibility: Visibility,
 }
 
 /// What a present came to.
@@ -213,13 +213,12 @@ impl Stage {
         )
     }
 
-    /// One turn: the thread's messages, a hidden host's present once it reads visible, the
-    /// owner's warm wish once it is made, every control in the order sent, the holds that ran out,
+    /// One turn: the thread's messages, the owner's warm wish once it is made, every control in
+    /// the order sent, a hidden host's present once it reads visible, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        self.reveal();
         if self.inbox.warm() && !self.warm {
             self.warm();
         }
@@ -252,6 +251,7 @@ impl Stage {
                 Err(TryRecvError::Disconnected) => return Turn::End,
             }
         }
+        self.reveal();
         if !self.cut_short && self.show.expire(clock()) {
             match self.redraw() {
                 Some(Presented::Failed) => self.end(HostEnd::Device),
@@ -422,7 +422,7 @@ impl Stage {
             surface: Some(surface),
             cover,
             ended: false,
-            sight: Visibility::Visible,
+            visibility: Visibility::Visible,
         });
         Ok(opened)
     }
@@ -438,7 +438,7 @@ impl Stage {
                 surface: None,
                 cover: None,
                 ended: true,
-                sight: Visibility::Visible,
+                visibility: Visibility::Visible,
             });
         }
         OpenFailure { kind, gone }
@@ -731,7 +731,7 @@ impl Stage {
     fn present(&mut self, pick: fn(&Show) -> &FrameBuf) -> Presented {
         let presented = self.present_list(pick);
         if presented == Presented::Hidden {
-            self.sight(Visibility::Hidden);
+            self.note(Visibility::Hidden);
         }
         presented
     }
@@ -794,34 +794,34 @@ impl Stage {
     fn hidden(&self) -> bool {
         self.live
             .as_ref()
-            .is_some_and(|live| live.sight == Visibility::Hidden && !live.ended)
+            .is_some_and(|live| live.visibility == Visibility::Hidden && !live.ended)
     }
 
-    /// The held host was read hidden, or visible again: on a change while it stands, the shared
-    /// state takes it, and a report names the host unless one is still unsettled.
-    fn sight(&mut self, seen: Visibility) {
-        let Some(live) = self
-            .live
-            .as_mut()
-            .filter(|live| !live.ended && live.sight != seen)
-        else {
+    /// The held host was read hidden, or visible again: on a change, the shared state takes it,
+    /// and a report names the host unless one is still unsettled. Only a host that stands is
+    /// presented to, so an ended one is never read.
+    fn note(&mut self, seen: Visibility) {
+        let Some(live) = self.live.as_mut().filter(|live| live.visibility != seen) else {
             return;
         };
-        live.sight = seen;
+        live.visibility = seen;
         let host = live.id;
         if self.inbox.sighted(seen) {
             self.post(Report::Visibility { host });
         }
     }
 
-    /// A hidden host that reads visible again: the owner is told, then the shown list, the cut
-    /// a barrier made while it was hidden, is presented once before any frame, as the barrier
-    /// would have. The tick held while it was hidden is due again from here.
+    /// A hidden host that reads visible again, after the turn's controls so a barrier taken in
+    /// the same wake cuts first: the owner is told, then the shown list, the cut a barrier made,
+    /// is presented once before any frame, as the barrier would have. The tick held while it was hidden is due again from here.
     fn reveal(&mut self) {
-        if !self.hidden() || !self.live.as_ref().is_some_and(|live| visible(&live.window)) {
+        if self.cut_short
+            || !self.hidden()
+            || !self.live.as_ref().is_some_and(|live| visible(&live.window))
+        {
             return;
         }
-        self.sight(Visibility::Visible);
+        self.note(Visibility::Visible);
         match self.redraw() {
             Some(Presented::Failed) => self.end(HostEnd::Device),
             Some(Presented::Shown | Presented::Hidden) | None => {}

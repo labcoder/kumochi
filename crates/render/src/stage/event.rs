@@ -479,9 +479,8 @@ pub(crate) struct Inbox {
 }
 
 /// Whether the held host can be seen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Visibility {
-    #[default]
     Visible,
     Hidden,
 }
@@ -505,13 +504,10 @@ impl Sight {
         !self.pending.swap(true, Ordering::SeqCst)
     }
 
-    /// The owner settled the report: the next write posts again.
-    pub(crate) fn settle(&self) {
+    /// The owner settled the report, so the next write posts again; what the host read as at
+    /// the last write, read only after the clear.
+    pub(crate) fn settle(&self) -> Visibility {
         self.pending.store(false, Ordering::SeqCst);
-    }
-
-    /// What the host read as at the last write.
-    pub(crate) fn seen(&self) -> Visibility {
         if self.hidden.load(Ordering::SeqCst) {
             Visibility::Hidden
         } else {

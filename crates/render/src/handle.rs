@@ -64,6 +64,8 @@ pub struct Answer {
     pub sent: Option<RequestId>,
     /// The waiting restack this event let go, now sent.
     pub restacked: Option<RequestId>,
+    /// What a `Visibility` report's settle read the host as; none for any other report.
+    pub(crate) seen: Option<Visibility>,
 }
 
 struct Queues {
@@ -171,12 +173,6 @@ impl Renderer {
     #[must_use]
     pub fn closed(&self) -> bool {
         self.queues.is_none()
-    }
-
-    /// What the stage last read its host as: read on a settled `Visibility`, which names the
-    /// host.
-    pub(crate) fn seen(&self) -> Visibility {
-        self.sight.seen()
     }
 
     /// Closes the queues for good, as a drop does: the stage thread wakes, finds them closed,
@@ -516,6 +512,7 @@ impl Renderer {
             report,
             sent: None,
             restacked: None,
+            seen: None,
         };
         if !ours {
             return None;
@@ -568,7 +565,7 @@ impl Renderer {
                 lost = Some((host, gone));
             }
             Report::Ended { host, .. } if self.current == Some(host) => self.current = None,
-            Report::Visibility { .. } => self.sight.settle(),
+            Report::Visibility { .. } => answer.seen = Some(self.sight.settle()),
             Report::Stopped { host, gone } => {
                 self.queues = None;
                 lost = host.filter(|_| gone).map(|host| (host, true));

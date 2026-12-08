@@ -9,7 +9,7 @@ use super::turn::{answers, earned, opened, shape};
 use crate::{
     HostEnd, Outcome, Report, RequestId,
     limits::PICTURES,
-    stage::{Control, HIDDEN, HOOK, NO_IMAGE, Step, Turn},
+    stage::{Control, HIDDEN, HOOK, NO_IMAGE, Step, Turn, probe},
 };
 
 #[test]
@@ -139,5 +139,84 @@ fn a_cut_while_hidden_answers_cleared_and_is_presented_once_the_host_reads_visib
         (shown, after),
         ((vec![Report::Visibility { host }], 2), (Vec::new(), 2)),
         "the cut is presented once the host reads visible, and once"
+    );
+}
+
+#[test]
+fn hidden_ends_nothing_at_a_frame_s_cut_or_an_expiry_and_an_end_lets_the_held_tick_go() {
+    // Each row holds the device lock through its own rig, so one rig is dropped before the next.
+    let cut = {
+        HIDDEN.set(false);
+        let (mut rig, host, _) = opened();
+        let (one, two) = (shape(1), shape(2));
+        rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+        rig.turn();
+        let first = answers(&rig.reports());
+        HIDDEN.set(true);
+        rig.list(host, &[(2, &two, None)], Some(rig.batch(&[&two])));
+        rig.turn();
+        (host, first, rig.reports(), rig.presents())
+    };
+    let expiry = {
+        HIDDEN.set(false);
+        let (mut rig, host, _) = opened();
+        let one = shape(1);
+        let start = Instant::now();
+        let hold = start + Duration::from_secs(60);
+        rig.list(host, &[(1, &one, Some(hold))], Some(rig.batch(&[&one])));
+        rig.stage.turn(&|| start);
+        let first = answers(&rig.reports());
+        HIDDEN.set(true);
+        let turn = rig.stage.turn(&|| hold);
+        (host, first, turn, rig.reports(), rig.presents())
+    };
+    let ended = {
+        HIDDEN.set(true);
+        let (mut rig, host, hwnd) = opened();
+        let one = shape(1);
+        rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+        rig.turn();
+        rig.reports();
+        rig.send(Control::Tick);
+        let start = Instant::now();
+        let held = (rig.stage.turn(&|| start), rig.reports());
+        probe::close(hwnd);
+        let later = start + Duration::from_secs(1);
+        rig.stage.turn(&|| later);
+        (host, held, rig.reports())
+    };
+
+    let (host, first, reports, presents) = cut;
+    assert_eq!(first, [(earned(&[Outcome::Presented]), Some(1))]);
+    assert!(
+        matches!(reports[..], [Report::Visibility { host: seen }, Report::Frame { .. }] if seen == host),
+        "cut: hidden at the cut, the frame answered, no end: {reports:?}"
+    );
+    assert_eq!(
+        (answers(&reports), presents),
+        (vec![(earned(&[Outcome::Dropped]), Some(0))], 1),
+        "cut: the frame stops at the cut's hidden present, building nothing"
+    );
+
+    let (host, first, turn, reports, presents) = expiry;
+    assert_eq!(first, [(earned(&[Outcome::Presented]), Some(1))]);
+    assert_eq!(
+        (turn, reports, presents),
+        (Turn::Idle(None), vec![Report::Visibility { host }], 1),
+        "expiry: a hold that runs out while hidden ends nothing"
+    );
+
+    let (host, held, reports) = ended;
+    assert_eq!(
+        held,
+        (Turn::Idle(None), Vec::new()),
+        "ended: the tick is held"
+    );
+    assert!(
+        matches!(
+            reports[..],
+            [Report::Ended { host: gone, why: HostEnd::Window }, Report::Tick(_)] if gone == host
+        ),
+        "ended: an ended host is hidden no longer, so its tick goes: {reports:?}"
     );
 }
