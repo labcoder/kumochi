@@ -684,11 +684,14 @@ nothing settles.
 
 ## The text measure
 
-`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. The
-NativeShell shell's preparation threads each make one on themselves, and its text profile makes
-one on its probe's thread ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM object
-crosses a thread. Its shaping is `Shaper` in
-`stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
+`Measure` (`measure.rs`) is a `TextMeasure` on the system's shaper for the preparation worker:
+DirectWrite on Windows, Core Text on the Mac. The NativeShell shell's preparation threads each
+make one on themselves, and its text profile makes one on its probe's thread
+([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
+crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
+`stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
+refused. The Mac's shaper is dormant: no Mac build draws yet. The rules below are Windows' and
+hold on the Mac too, except where [the Mac's measure](#the-macs-measure) says otherwise.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so.
@@ -745,6 +748,33 @@ crosses a thread. Its shaping is `Shaper` in
   samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
+
+
+### The Mac's measure
+
+The Mac's `Shaper` keeps the same rule with Core Text, where DirectWrite's calls have no
+counterpart:
+
+- **The family.** `CTFontCreateWithName` substitutes a family it lacks, so `new` checks the
+  font's family name and refuses any other. A family with no bold face is bold in its regular
+  one, as DirectWrite takes the nearest weight.
+- **The line.** Core Text answers a face's ascent and descent at a size in 16.16 fixed point, so
+  each is rounded back to whole design units before it is kept in ems: Helvetica Neue's line at
+  15 px is (952 + 213) / 1,000 em, 17.475 px, exactly as its `hhea` table holds it.
+- **Breaks.** `CTTypesetterSuggestLineBreak` breaks between words, and inside a word only when it
+  can't fit a line, at a cluster, so a combining mark or an emoji sequence stays whole. A line's
+  trailing spaces hang past the wrap, as DirectWrite's do. Each `\n` paragraph counts at least
+  one line, so an empty one counts as DirectWrite counts it.
+- **Coverage.** Core Text draws a character no font has in its `LastResort` face without saying
+  so, so `covers` is false when any run of the label's line is in that face.
+- **Label text.** Each call copies the label into one `CFString`; it and the typesetter and lines
+  made from it are let go before the call answers.
+- **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
+  and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
+  regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
+  four glyphs that are wider in the Mac's fonts than in the Windows fonts the charge was measured
+  on: U+FDFD, the cuneiform U+1242B, the three-em dash U+2E3B and the Tamil U+0BF8. A scene
+  holding one of them is refused by the shell's guard after the call.
 
 ## The painter
 

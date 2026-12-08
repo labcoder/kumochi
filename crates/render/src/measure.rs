@@ -1,4 +1,4 @@
-//! The preparation worker's text measure on DirectWrite, with the GPUI measure's bounds and
+//! The preparation worker's text measure on DirectWrite or Core Text, with the GPUI measure's bounds and
 //! refusals (docs/development/render.md).
 
 use std::fmt;
@@ -12,7 +12,7 @@ use kumochi_shell_core::presenter::text_profile;
 
 use crate::stage::{Shaper, Weight, units};
 
-/// Measures labels with DirectWrite on the thread that made it. A label is user content: its
+/// Measures labels with the system's shaper on the thread that made it. A label is user content: its
 /// UTF-16 copy is zeroed after each call, and `Debug` prints only the copy's room.
 pub struct Measure {
     shaper: Shaper,
@@ -24,7 +24,7 @@ impl Measure {
     ///
     /// # Errors
     ///
-    /// `MeasureError` when the system has no family of that name, or no DirectWrite.
+    /// `MeasureError` when the system has no family of that name, or no shaper.
     pub fn new(family: &str) -> Result<Self, MeasureError> {
         Ok(Self {
             shaper: Shaper::new(family).ok_or(MeasureError)?,
@@ -33,7 +33,7 @@ impl Measure {
     }
 
     /// The UTF-16 copy as the last call left it.
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, any(windows, target_os = "macos")))]
     pub(crate) fn scratch(&self) -> &[u16] {
         &self.text16
     }
