@@ -36,9 +36,11 @@ pub(super) struct ViewState {
     /// Words the box sends again once the pair opens, while it still holds exactly them.
     replay: Signal<Option<String>>,
     tasks: TasksState,
-    /// What the box addresses, and each other target's words while it doesn't show.
-    held: Stored<(Option<Target>, Vec<(Target, String)>)>,
+    held: Stored<Held>,
 }
+
+/// What the box addresses, and each other target's words while it doesn't show.
+type Held = (Option<Target>, Vec<(Target, String)>);
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Writer {
@@ -418,7 +420,7 @@ fn keep_drafts(
     navigation: Signal<Navigation>,
     cards: Signal<Cards>,
     draft: Signal<String>,
-    held: Stored<(Option<Target>, Vec<(Target, String)>)>,
+    held: Stored<Held>,
 ) {
     effect(move || {
         let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
