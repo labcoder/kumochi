@@ -131,7 +131,7 @@ fn empty_rect() -> Prim {
 fn cache(id: u64, objects: usize, prims: &[Prim]) -> RenderCache {
     let prims: Arc<[Prim]> = prims.into();
     let sources = (0..objects)
-        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims)))
+        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), None))
         .collect();
     RenderCache::of(id, sources)
 }
@@ -323,8 +323,8 @@ fn a_copy_starts_only_at_a_cursor_add_returned_and_once_per_view() {
     let empty_first = RenderCache::of(
         7,
         vec![
-            (handle(0), 1.0, Arc::from(Vec::<Prim>::new())),
-            (handle(1), 1.0, Arc::from(vec![label("b")])),
+            (handle(0), 1.0, Arc::from(Vec::<Prim>::new()), None),
+            (handle(1), 1.0, Arc::from(vec![label("b")]), None),
         ],
     );
     for (view, cursor) in [
@@ -1451,7 +1451,7 @@ fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border
     let sources = [fills, lines, boxes]
         .into_iter()
         .enumerate()
-        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims)))
+        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims), None))
         .collect();
     let cache = RenderCache::of(0, sources);
     build(&mut input, &mut mesh, &cache).expect("the view at every cap builds");

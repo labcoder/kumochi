@@ -325,12 +325,7 @@ impl Mesh {
                         points,
                         closed: true,
                     };
-                    self.line(
-                        outline,
-                        HALO * 2.0,
-                        Ends::Scene,
-                        stroke(halo, Layer::Halo),
-                    )?;
+                    self.line(outline, HALO * 2.0, Ends::Scene, stroke(halo, Layer::Halo))?;
                 }
                 self.fill(points.iter().copied(), color)
             }
@@ -356,7 +351,11 @@ impl Mesh {
                     };
                     self.line(line, width + HALO * 2.0, ends, piece)?;
                 }
-                self.line(line, width, ends, Piece {
+                self.line(
+                    line,
+                    width,
+                    ends,
+                    Piece {
                         dashed,
                         ..stroke(color, Layer::Ink)
                     },

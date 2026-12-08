@@ -210,7 +210,7 @@ fn inked(
             max_width: max_width.map(|wrap| wrap * scale),
             align,
         };
-        let one = RenderCache::of(1, vec![(handle(0), 1.0, Arc::from(vec![scaled]))]);
+        let one = RenderCache::of(1, vec![(handle(0), 1.0, Arc::from(vec![scaled]), None)]);
         input.add(&one, Cursor::START).expect("one label copies");
         sheet.begin(one.id());
         let part = input.part(one.id()).expect("its part");
