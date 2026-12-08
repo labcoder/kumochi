@@ -1367,6 +1367,11 @@ sequenceDiagram
   sees it only once the drawing is gone. The pump asks for the hold only while `Role::Escape` is
   wired and no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives
   plain Esc without the hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
+- **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
+  keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
+  give-backs check afterwards, the drag's release and each drawing ask from the pump
+  (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line and lose the bound
+  proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold Esc again.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
   has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
   which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
