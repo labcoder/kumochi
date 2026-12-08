@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
+use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
 
@@ -256,9 +257,7 @@ impl<'a> Key<'a> {
                 key.model = Cow::Borrowed(glance.model);
             }
             if matches!(mood, Mood::Ready | Mood::Quiet) {
-                // shortcut: outside Settings only the default chord is heard yet
-                // (docs/development/input.md); show the stored chord once custom ones are global.
-                let chord = ShortcutChord::DEFAULT;
+                let chord = shortcut::HEARD;
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
@@ -314,7 +313,7 @@ impl<'a> Key<'a> {
                 let (before, after) = words.around_keys(line);
                 Hint {
                     before,
-                    keys: keycaps(words, chord),
+                    keys: words.keycaps(chord),
                     join: words.get(Text::KeycapJoin),
                     after,
                 }
@@ -341,24 +340,6 @@ fn hint_line(voice: Option<Text>, chord: ShortcutChord) -> Text {
         (true, ..=2) => Text::PeekHint,
         (true, _) => Text::PeekHintHold,
     }
-}
-
-/// A left key by its plain name, a right one by its side, then the function key.
-fn keycaps(words: &Strings, chord: ShortcutChord) -> Vec<String> {
-    let caps = [
-        (1, Text::KeycapCtrl),
-        (2, Text::KeycapRightCtrl),
-        (4, Text::KeycapAlt),
-        (16, Text::KeycapShift),
-        (32, Text::KeycapRightShift),
-        (64, Text::KeycapWin),
-        (128, Text::KeycapRightWin),
-    ];
-    caps.into_iter()
-        .filter(|(bit, _)| chord.modifiers() & bit != 0)
-        .map(|(_, cap)| words.get(cap))
-        .chain(chord.function().map(|key| words.function_key(key)))
-        .collect()
 }
 
 #[cfg(test)]
@@ -682,7 +663,6 @@ mod tests {
             ],
             [Text::PeekHint, Text::PeekHintHold, Text::PeekHintWrite]
         );
-        assert_eq!(keycaps(&words, three), ["Right Ctrl", "Win", "F9"]);
         assert_eq!(
             words.around_keys(Text::PeekHintHold),
             ("Hold".to_owned(), "to speak".to_owned())

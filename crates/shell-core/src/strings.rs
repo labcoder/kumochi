@@ -3,7 +3,7 @@
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
     ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
-    UserError,
+    ShortcutChord, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -180,6 +180,7 @@ texts! {
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
     MessageHint => "message-hint",
+    MessageTalkKeys => "message-talk-keys",
     TaskReplaceAsk => "task-replace-ask",
     TaskReplaceAskUnnamed => "task-replace-ask-unnamed",
     TaskReplaceNotNow => "task-replace-not-now",
@@ -937,6 +938,33 @@ impl Strings {
         self.format("keycap-function", Some(&args))
     }
 
+    /// A chord's keycaps: a left key by its plain name, a right one by its side, then the function
+    /// key.
+    pub fn keycaps(&self, chord: ShortcutChord) -> Vec<String> {
+        let caps = [
+            (1, Text::KeycapCtrl),
+            (2, Text::KeycapRightCtrl),
+            (4, Text::KeycapAlt),
+            (16, Text::KeycapShift),
+            (32, Text::KeycapRightShift),
+            (64, Text::KeycapWin),
+            (128, Text::KeycapRightWin),
+        ];
+        caps.into_iter()
+            .filter(|(bit, _)| chord.modifiers() & bit != 0)
+            .map(|(_, cap)| self.get(cap))
+            .chain(chord.function().map(|key| self.function_key(key)))
+            .collect()
+    }
+
+    /// The message box's talk keys as one sentence, for a screen reader: "Hold Ctrl + Alt to speak".
+    pub fn talk_keys(&self, chord: ShortcutChord) -> String {
+        let join = format!(" {} ", self.get(Text::KeycapJoin));
+        let mut args = FluentArgs::new();
+        args.set("keys", self.keycaps(chord).join(&join));
+        self.format(Text::MessageTalkKeys.id(), Some(&args))
+    }
+
     /// A peek hint's words before and after the keys, which may sit anywhere in it.
     pub fn around_keys(&self, text: Text) -> (String, String) {
         let mut args = FluentArgs::new();
@@ -1146,8 +1174,20 @@ mod tests {
     use fluent_bundle::{FluentBundle, FluentResource};
     use kumochi_protocol::message::{
         ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
-        ScreenOff, UserError,
+        ScreenOff, ShortcutChord, UserError,
     };
+
+    #[test]
+    fn keycaps_name_each_key_of_a_chord_and_the_talk_line_joins_them() {
+        let strings = Strings::english();
+        let three = ShortcutChord::new(2 | 64, Some(9)).unwrap();
+        assert_eq!(strings.keycaps(ShortcutChord::DEFAULT), ["Ctrl", "Alt"]);
+        assert_eq!(strings.keycaps(three), ["Right Ctrl", "Win", "F9"]);
+        assert_eq!(
+            strings.talk_keys(ShortcutChord::DEFAULT),
+            "Hold Ctrl + Alt to speak"
+        );
+    }
 
     #[test]
     fn model_paths_explain_the_local_folder_requirement_without_a_path() {

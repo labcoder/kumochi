@@ -82,6 +82,28 @@ pub(crate) struct Composer {
     pub(crate) asking: Option<Asking>,
 }
 
+/// What ends the message box's second row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trailing {
+    /// The talk keys, a reminder while the box is empty.
+    Keys,
+    Send,
+    Stop,
+}
+
+impl Composer {
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    pub(crate) fn trailing(&self, draft: &str) -> Trailing {
+        if self.working {
+            Trailing::Stop
+        } else if draft.trim().is_empty() {
+            Trailing::Keys
+        } else {
+            Trailing::Send
+        }
+    }
+}
+
 /// The question a send asks while a task works.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Asking {
