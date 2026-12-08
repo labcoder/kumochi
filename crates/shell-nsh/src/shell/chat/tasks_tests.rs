@@ -618,10 +618,12 @@ fn a_blank_reply_never_moves_the_target() {
 
 #[test]
 fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
-    let busy = Some(Submission::Refused(Text::TurnBusy));
-    let early = |admission| answered_early(false, admission, "21 to 25");
+    let early = |admission| answered_early(admission, "21 to 25");
     assert_eq!(early(Admission::Ignore), Some(Submission::Blank));
-    assert_eq!(early(Admission::Wait), busy);
+    assert_eq!(
+        early(Admission::Wait),
+        Some(Submission::Refused(Text::TurnBusy))
+    );
     assert_eq!(
         early(Admission::Refused(Text::TurnOffline)),
         Some(Submission::Refused(Text::TurnOffline))
@@ -631,9 +633,8 @@ fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
         None,
         "only this selects the task"
     );
-    assert_eq!(answered_early(true, Admission::Proceed, "21 to 25"), busy);
     assert_eq!(
-        answered_early(false, Admission::Proceed, " "),
+        answered_early(Admission::Proceed, " "),
         Some(Submission::Blank)
     );
 }

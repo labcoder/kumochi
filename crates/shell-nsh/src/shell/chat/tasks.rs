@@ -188,7 +188,9 @@ impl Shell {
             if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
                 return;
             }
-            if let Some(early) = answered_early(m.overview.answering.is_some(), admission, &words) {
+            if m.overview.answering.is_some() {
+                Submission::Refused(Text::TurnBusy)
+            } else if let Some(early) = answered_early(admission, &words) {
                 early
             } else if !m.runs.select_thread(Some(thread)) {
                 Submission::Refused(Text::TurnBusy)
@@ -219,9 +221,8 @@ impl Shell {
 
 /// A reply's answer when it is known before its task is selected: each switch of the target
 /// cancels a hold and forgets held texts, so a reply that can't go moves nothing.
-pub(crate) fn answered_early(busy: bool, admission: Admission, words: &str) -> Option<Submission> {
+pub(crate) fn answered_early(admission: Admission, words: &str) -> Option<Submission> {
     match admission {
-        _ if busy => Some(Submission::Refused(Text::TurnBusy)),
         _ if words.trim().is_empty() => Some(Submission::Blank),
         Admission::Proceed => None,
         Admission::Ignore => Some(Submission::Blank),
