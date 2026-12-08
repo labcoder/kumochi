@@ -972,7 +972,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_drawing_s_uncertain_escape_release_retires_the_bound_proxy_and_is_noted_once() {
+    fn a_drawing_s_uncertain_escape_release_retires_the_bound_proxy_and_is_noted() {
         use crate::platform::shell::EscapeAsk;
         use crate::platform::{Keys as _, Os};
 
@@ -990,12 +990,6 @@ pub(super) mod tests {
                 events.iter().any(
                     |event| matches!(event, NativeEvent::Destroyed(id) if *id == DOCK_SURFACE)
                 )
-            );
-            pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
-            Os::escape(EscapeAsk::Release);
-            assert!(
-                told.try_recv().is_err(),
-                "the rebuilt keys aren't noted again"
             );
         });
     }

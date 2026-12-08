@@ -663,6 +663,21 @@ mod tests {
     use crate::platform::windows::keys::tests::plain_id;
 
     #[test]
+    fn a_dock_s_kept_escape_is_noted_once() {
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        for _ in 0..2 {
+            native::REFUSE_ESCAPE_RELEASE.set(true);
+            assert!(!pointer.escape_trusted());
+        }
+        let notes: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .filter(|event| matches!(event, NativeEvent::Noted(note) if *note == UNTRUSTED))
+            .collect();
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
     fn an_unreadable_or_up_sample_only_cancels_and_stale_timers_never_sample() {
         let pointer = Pointer::new(DOCK_SURFACE, None);
         let press = |stamp| {
