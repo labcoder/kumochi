@@ -707,7 +707,7 @@ impl Threads {
         self.list_needed = self.search_error.is_none().then_some(Read::First);
     }
 
-    pub(crate) fn search(&mut self, words: &str) {
+    pub fn search(&mut self, words: &str) {
         let search = (!words.trim().is_empty()).then(|| words.trim().to_owned());
         if self.search == search {
             return;

@@ -18,7 +18,7 @@ use nsh_core::{LiveRegion, SubmitBehavior};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards};
-use crate::ui::button::{Kind, action_button};
+use crate::ui::button::{Kind, action, action_button};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
@@ -88,17 +88,26 @@ impl TasksState {
 
 // shortcut: New task, opening a card and a reply field's "Open the task" come with a task open
 // (OSC-877 PR 4); until then only a Needs you card is pressed, to answer in place. Only Browse's
-// first page shows, until scrolling reads more with the window's columns (OSC-946).
+// first page shows, until scrolling reads more with the window's columns (OSC-946), so "Show
+// sleeping" counts the sleeping tasks on that page, not the brain's count across every page.
 pub(crate) fn content(
     state: TasksState,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
     let TasksState { cards, search, .. } = state;
-    let hint = strings.get(Text::SearchThreads);
-    let (searched, hide, show) = (send.clone(), send.clone(), send);
-    let hidden = move || cards.with(hidden_sleeping);
-    let named = Rc::clone(&strings);
+    let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send);
+    let hidden = move || cards.with(|c| c.hidden);
+    // Shown, and no Sleeping group carries Hide: the foot does.
+    let unhidable = move || {
+        cards.with(|c| {
+            c.sleeping == Sleeping::Shown
+                && !c.searching
+                && !c.groups.iter().any(|(group, _)| *group == Group::Sleeping)
+        })
+    };
+    let (named, footed) = (Rc::clone(&strings), Rc::clone(&strings));
+    let (first, second) = status_lines(cards, search, Rc::clone(&strings));
     view()
         .size_full()
         .flex_col()
@@ -106,8 +115,8 @@ pub(crate) fn content(
         .p(|| px(length(Size::PadPanel, 16.0)))
         .child(
             text_input()
-                .label(hint.clone())
-                .placeholder(hint)
+                .label(strings.get(Text::SearchThreads))
+                .placeholder(strings.get(Text::TasksSearch))
                 .value(search)
                 .on_change(move |words: &str| {
                     search.set(words.to_owned());
@@ -126,7 +135,8 @@ pub(crate) fn content(
                     .flex_col()
                     .gap(px(20.0))
                     .pb(px(12.0))
-                    .children(status_lines(cards, search, Rc::clone(&strings)))
+                    .child(first)
+                    .child(second)
                     .child(each(
                         move || cards.with(|c| c.groups.clone()),
                         |(group, _)| *group,
@@ -145,29 +155,43 @@ pub(crate) fn content(
                                 .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
                             )
                         },
-                    )),
+                    ))
+                    .child(when(unhidable, move || {
+                        let hide = unhide.clone();
+                        view().items_center().child(action(
+                            footed.get(Text::TasksHideSleepingAll),
+                            Kind::Plain,
+                            || false,
+                            move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
+                        ))
+                    })),
             ),
         )
 }
 
-/// How many sleeping tasks "Show sleeping" would bring in: none while shown or searching.
-fn hidden_sleeping(cards: &Cards) -> u32 {
-    match (cards.sleeping, cards.counts) {
-        (Sleeping::Hidden, Some(counts)) if cards.list == List::Ready && !cards.searching => {
-            counts.sleeping
-        }
-        _ => 0,
-    }
-}
-
+/// The status line and the one under it, each mounted only while it has words.
 fn status_lines(
     cards: Signal<Cards>,
     search: Signal<String>,
     strings: Rc<Strings>,
-) -> [impl IntoElement; 2] {
+) -> (impl IntoElement, impl IntoElement) {
     let lines = Rc::new(move || cards.with(|c| search.with(|words| status(c, words, &strings))));
-    let first = Rc::clone(&lines);
-    [body(move || first().0), muted(move || lines().1)]
+    let line = move |second: bool| {
+        let lines = Rc::clone(&lines);
+        move || {
+            let (first, under) = lines();
+            if second { under } else { first }
+        }
+    };
+    let (first, second) = (line(false), line(true));
+    let (has_first, has_second) = (first.clone(), second.clone());
+    (
+        when(move || !has_first().is_empty(), move || body(first.clone())),
+        when(
+            move || !has_second().is_empty(),
+            move || muted(second.clone()),
+        ),
+    )
 }
 
 /// What the list says before or instead of its cards: the state's line and the one under it.
@@ -178,7 +202,7 @@ fn status(cards: &Cards, words: &str, strings: &Strings) -> (String, String) {
         List::Failed => one(Text::ThreadsFailed),
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
-        List::Ready if !cards.groups.is_empty() || hidden_sleeping(cards) > 0 => Default::default(),
+        List::Ready if !cards.groups.is_empty() || cards.hidden > 0 => Default::default(),
         List::Ready if cards.searching => {
             let quoted = strings.with_words(Text::TasksNoMatch, words.trim());
             (quoted, String::new())
@@ -196,7 +220,13 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     strings: &Rc<Strings>,
 ) -> impl IntoElement + use<S> {
     let hide = send.clone();
+    let hide_label = strings.get(Text::TasksHideSleeping);
     let group = item.with_untracked(|(group, _)| *group);
+    // A sleeping search hit shows while Sleeping is hidden; Hide shows only for the choice.
+    let hidable = move || {
+        group == Group::Sleeping
+            && state.cards.with(|c| c.sleeping == Sleeping::Shown && !c.searching)
+    };
     let name = strings.get(match group {
         Group::NeedsYou => Text::TasksNeedsYou,
         Group::Working => Text::TasksWorking,
@@ -223,8 +253,9 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                     item.with(|(_, cards)| cards.len().to_string())
                 }))
                 .child(view().flex_1())
-                .children((group == Group::Sleeping).then(|| {
-                    action_button(strings.get(Text::TasksHideSleeping), Kind::Plain, || false)
+                .child(when(hidable, move || {
+                    let hide = hide.clone();
+                    action_button(hide_label.clone(), Kind::Plain, || false)
                         .on_press(move || hide(TasksInput::Sleeping(Sleeping::Hidden)))
                 })),
         )
@@ -252,6 +283,7 @@ fn card_view(
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
     let replied = Rc::clone(&strings);
     let aside = move || {
+        let shown_ms = state.cards.with(|c| c.shown_ms);
         card.with(|card| {
             let line = card.line.as_ref().map(|line| match line {
                 CardLine::Phase(Phase::Thinking) => strings.get(Text::TasksThinking),
@@ -262,7 +294,7 @@ fn card_view(
                 Group::Working | Group::Done => line,
                 Group::NeedsYou | Group::Earlier | Group::Sleeping => None,
             }
-            .unwrap_or_else(|| time(&strings, card.moved_ms))
+            .unwrap_or_else(|| time(&strings, card.moved_ms, shown_ms))
         })
     };
     let question = move || {
@@ -287,7 +319,10 @@ fn card_view(
                 )
                 .child(caption(aside)),
         )
-        .children((group == Group::NeedsYou).then(|| muted(question).pl(px(24.0))));
+        .child(when(
+            move || group == Group::NeedsYou && !question().is_empty(),
+            move || muted(question).pl(px(24.0)),
+        ));
     let head = if group == Group::NeedsYou {
         button()
             .accessibility_label(move || Some(card.with(|card| card.title.clone()).into()))
@@ -397,8 +432,8 @@ fn caption(content: impl IntoReactive<SharedString>) -> nsh_core::element::Text 
 
 // shortcut: a card's time is read as the overview changes or the tab is entered, not on a timer;
 // a clock tick comes if a card left open for hours shows a stale time.
-fn time(strings: &Strings, moved_ms: i64) -> String {
-    let (text, count) = match ago(moved_ms, now_ms()) {
+fn time(strings: &Strings, moved_ms: i64, shown_ms: i64) -> String {
+    let (text, count) = match ago(moved_ms, shown_ms) {
         Ago::Now => return strings.get(Text::TasksAgoNow),
         Ago::Minutes(n) => (Text::TasksAgoMinutes, n),
         Ago::Hours(n) => (Text::TasksAgoHours, n),
@@ -406,15 +441,6 @@ fn time(strings: &Strings, moved_ms: i64) -> String {
         Ago::Weeks(n) => (Text::TasksAgoWeeks, n),
     };
     strings.counted(text, count)
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::as_conversions,
-    reason = "a wall clock in milliseconds fits i64, and `as` saturates past it"
-)]
-fn now_ms() -> i64 {
-    nsh_core::time::unix_ms() as i64
 }
 
 /// A state's colour, for its mark and its header's name.

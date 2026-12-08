@@ -29,6 +29,10 @@ pub(crate) struct Cards {
     /// The search can't be sent, so no list comes.
     pub(crate) too_long: bool,
     pub(crate) sleeping: Sleeping,
+    /// The sleeping tasks this page holds and Sleeping hides: what "Show sleeping" brings in.
+    pub(crate) hidden: u32,
+    /// When this was projected, in Unix milliseconds: the cards' times are read against it.
+    pub(crate) shown_ms: i64,
 }
 
 impl Default for Cards {
@@ -40,6 +44,8 @@ impl Default for Cards {
             searching: false,
             too_long: false,
             sleeping: Sleeping::Hidden,
+            hidden: 0,
+            shown_ms: 0,
         }
     }
 }
@@ -54,6 +60,8 @@ impl fmt::Debug for Cards {
             .field("searching", &self.searching)
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
+            .field("hidden", &self.hidden)
+            .field("shown_ms", &self.shown_ms)
             .finish()
     }
 }
@@ -92,10 +100,18 @@ pub(super) struct Pump {
     pub(super) dirty: bool,
     /// What the view was last told; it starts with the default the view starts with.
     told: Cards,
-    /// When a typed search is read, and the revision it waits on.
-    pub(super) search_at: Option<(Instant, u64)>,
+    /// When a typed search is read, and its words; the list stays until then.
+    pub(super) search_at: Option<(Instant, String)>,
     /// The Needs you card whose reply keeps its task the target until the brain answers it.
     pub(super) answering: Option<ThreadId>,
+}
+
+impl Pump {
+    /// A visit shows the overview again, so its times are read now even if nothing else changed.
+    pub(super) fn entered(&mut self) {
+        self.told = Cards::default();
+        self.dirty = true;
+    }
 }
 
 impl Shell {
@@ -111,10 +127,10 @@ impl Shell {
                 m.runs.back_to_kumo();
             }
         }
-        if let Some((_, revision)) = m.overview.search_at.filter(|(at, _)| now >= *at) {
-            m.overview.search_at = None;
-            m.browse.finish_search(revision);
+        if let Some((_, words)) = m.overview.search_at.take_if(|(at, _)| now >= *at) {
+            m.browse.search(&words);
             m.requests = true;
+            m.overview.dirty = true;
         }
         if !std::mem::take(&mut m.overview.dirty) {
             return;
@@ -132,9 +148,17 @@ impl Shell {
         let cards = Cards {
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
+            shown_ms: super::now_ms(),
             ..project(&overview)
         };
-        if m.overview.told != cards {
+        // A later time alone posts nothing: the times are read again only with a change or visit.
+        let told = &m.overview.told;
+        if *told
+            != (Cards {
+                shown_ms: told.shown_ms,
+                ..cards.clone()
+            })
+        {
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
         }
@@ -202,6 +226,7 @@ fn project(overview: &Overview<'_>) -> Cards {
         counts: overview.counts,
         list: overview.list,
         searching: overview.searching,
+        hidden: overview.hidden,
         ..Cards::default()
     }
 }

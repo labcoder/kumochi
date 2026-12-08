@@ -14,9 +14,12 @@ fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
         id: ThreadId(id),
         title: title.into(),
         line,
-        moved_ms: now_ms(),
+        moved_ms: SHOWN_MS,
     }
 }
+
+/// When the overview in these tests was projected.
+const SHOWN_MS: i64 = 1_800_000_000_000;
 
 fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
     Cards {
@@ -26,6 +29,8 @@ fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
             sleeping,
         }),
         list: List::Ready,
+        hidden: sleeping,
+        shown_ms: SHOWN_MS,
         ..Cards::default()
     }
 }
@@ -61,6 +66,7 @@ fn the_list_says_its_state_and_the_empty_line_only_once_a_page_shows_nothing() {
     );
     let searched = Cards {
         searching: true,
+        hidden: 0,
         ..ready(Vec::new(), 2)
     };
     assert_eq!(
@@ -180,6 +186,199 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
             "Show sleeping · 2",
         ]
     );
+}
+
+thread_local! {
+    static GIVEN: RefCell<Option<Cards>> = const { RefCell::new(None) };
+}
+
+/// The overview of the cards in `GIVEN`, beside a field whose edit moves the projection's clock
+/// two hours on.
+struct Given;
+
+impl Component for Given {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state
+            .cards
+            .set(GIVEN.take().expect("cards for the overview"));
+        view().size_full().child(content(state, |_| {})).child(
+            text_input().label("clock").on_change(move |_: &str| {
+                let mut later = state.cards.get_untracked();
+                later.shown_ms += 2 * 60 * 60 * 1000;
+                state.cards.set(later);
+            }),
+        )
+    }
+}
+
+/// The overview of `cards`, mounted, and what it mounted.
+fn mounted(cards: Cards) -> (Core<TextEngine>, Vec<MountItem>) {
+    GIVEN.set(Some(cards));
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Given>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    (core, items)
+}
+
+/// Every text mounted, in tree order, empty ones included.
+fn texts(items: &[MountItem]) -> Vec<String> {
+    let order = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::TreeOrder(order) => Some(order.clone()),
+            _ => None,
+        })
+        .expect("the tree's order");
+    order
+        .iter()
+        .filter_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if id == node => Some(text.text.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+fn sleeping(choice: Sleeping, groups: Vec<(Group, Vec<Card>)>) -> Cards {
+    Cards {
+        sleeping: choice,
+        ..ready(groups, 0)
+    }
+}
+
+fn searched(cards: Cards) -> Cards {
+    Cards {
+        searching: true,
+        ..cards
+    }
+}
+
+#[test]
+fn a_later_projection_reads_each_cards_time_again() {
+    let earlier = ready(
+        vec![(Group::Earlier, vec![card(5, "Blog outline", None)])],
+        0,
+    );
+    let (mut core, items) = mounted(earlier);
+    assert!(texts(&items).contains(&"Now".to_owned()));
+    let clock = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("clock") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the clock field");
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(clock, EventKind::ChangeText, &edit);
+    let changed = core.commit().expect("the later projection").items;
+    assert!(
+        changed
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "2 h")),
+        "the card reads its time against the later projection"
+    );
+}
+
+#[test]
+fn hide_shows_only_for_the_choice_and_stays_reachable_while_it_holds() {
+    let asleep = || vec![(Group::Sleeping, vec![card(6, "Old notes", None)])];
+    let hide = |cards| {
+        let (_, items) = mounted(cards);
+        let texts = texts(&items);
+        ["Hide", "Hide sleeping"].map(|label| texts.iter().any(|text| text == label))
+    };
+    assert_eq!(
+        hide(searched(sleeping(Sleeping::Hidden, asleep()))),
+        [false, false],
+        "a sleeping search hit shows, but there is no choice to undo"
+    );
+    assert_eq!(
+        hide(searched(sleeping(Sleeping::Shown, asleep()))),
+        [false, false]
+    );
+    assert_eq!(hide(sleeping(Sleeping::Shown, asleep())), [true, false]);
+    assert_eq!(
+        hide(sleeping(Sleeping::Shown, Vec::new())),
+        [false, true],
+        "no sleeping task on this page carries Hide, so the foot does"
+    );
+}
+
+#[test]
+fn show_sleeping_counts_the_hidden_tasks_on_this_page_not_the_brains_count() {
+    let cards = Cards {
+        counts: Some(TaskCounts {
+            needs_you: 0,
+            sleeping: 5,
+        }),
+        hidden: 1,
+        ..ready(vec![(Group::Done, vec![card(4, "Clouds deck", None)])], 0)
+    };
+    let (_, items) = mounted(cards);
+    let shown = texts(&items);
+    assert!(shown.contains(&"Show sleeping · 1".to_owned()), "{shown:?}");
+    let (_, items) = mounted(Cards {
+        hidden: 0,
+        ..ready(Vec::new(), 0)
+    });
+    assert!(
+        !texts(&items)
+            .iter()
+            .any(|text| text.starts_with("Show sleeping")),
+        "none hidden here, whatever the brain counts"
+    );
+}
+
+#[test]
+fn nothing_mounts_an_empty_line() {
+    let quiet = ready(
+        vec![(Group::NeedsYou, vec![card(2, "Trip to Lisbon", None)])],
+        0,
+    );
+    let (_, items) = mounted(quiet);
+    let texts = texts(&items);
+    assert_eq!(
+        texts.iter().filter(|text| text.is_empty()).count(),
+        0,
+        "{texts:?}"
+    );
+    assert!(texts.contains(&"Trip to Lisbon".to_owned()));
+}
+
+#[test]
+fn the_search_field_says_search_and_is_named_for_tasks() {
+    let (_, items) = mounted(ready(Vec::new(), 0));
+    let (field, placeholder) = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Input { id, config } => Some((*id, config.placeholder.clone())),
+            _ => None,
+        })
+        .expect("the search field");
+    assert_eq!(placeholder, "Search");
+    let label = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == field => props.accessibility.label.clone(),
+        _ => None,
+    });
+    assert_eq!(label.as_deref(), Some("Search tasks"));
 }
 
 #[test]

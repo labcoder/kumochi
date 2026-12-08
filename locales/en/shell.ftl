@@ -288,6 +288,10 @@ tasks-thinking = Thinking
 tasks-answering = Answering
 tasks-show-sleeping = Show sleeping · { $count }
 tasks-hide-sleeping = Hide
+# At the list's foot while Sleeping is shown and this page holds none.
+tasks-hide-sleeping-all = Hide sleeping
+# The Tasks search field's placeholder; its accessible name is threads-search.
+tasks-search = Search
 # A Needs you card's reply field, named for its task.
 tasks-reply = Reply to { $task }
 # A card's time: how long ago its task last moved.

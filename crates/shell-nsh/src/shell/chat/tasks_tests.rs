@@ -354,16 +354,27 @@ fn streamed_text_never_projects_the_overview_again() {
 #[test]
 fn a_search_is_read_once_typing_rests_and_its_results_say_they_are_a_search() {
     let (mut shell, visit, sent) = tasks_shown();
-    listed(&mut shell, 1, Vec::new());
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    drop(cards_posted(&mut shell, Instant::now()));
     let at = Instant::now();
     let _ = shell.native(
         NativeEvent::Tasks(visit, TasksInput::Search(" lisbon ".into())),
         at,
     );
-    let posted = cards_posted(&mut shell, at);
-    assert!(posted.last().is_some_and(|cards| cards.searching));
+    let rest = at
+        + SEARCH_DELAY
+            .checked_sub(Duration::from_millis(1))
+            .expect("a delay over a millisecond");
+    for now in [at, rest] {
+        assert_eq!(
+            cards_posted(&mut shell, now),
+            [],
+            "the list stays as it was while typing rests"
+        );
+    }
     assert_eq!(reads(&sent), [], "nothing is read while typing rests");
-    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    let posted = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert!(posted.last().is_some_and(|cards| cards.searching));
     assert_eq!(
         reads(&sent),
         [DataToBrain::PageRequest {
@@ -418,6 +429,55 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
         );
         assert!(!shown.contains(&format!("{:?}", MARK.as_bytes())[1..20]));
     }
+}
+
+#[test]
+fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
+    let (mut shell, visit, _sent) = tasks_shown();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    let first = cards_posted(&mut shell, Instant::now());
+    assert_eq!(first.len(), 1);
+    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
+    assert_eq!(
+        cards_posted(&mut shell, Instant::now()),
+        [],
+        "leaving shows nothing new"
+    );
+    let back = Visit::new(Host::Panel(1));
+    let _ = shell.native(NativeEvent::Tasks(back, TasksInput::Enter), Instant::now());
+    let again = cards_posted(&mut shell, Instant::now());
+    assert_eq!(
+        again.iter().map(ids).collect::<Vec<_>>(),
+        [vec![(Group::Done, vec![2])]],
+        "the same list, posted again"
+    );
+    assert!(again[0].shown_ms >= first[0].shown_ms);
+}
+
+#[test]
+fn show_sleeping_counts_the_sleeping_tasks_this_page_holds() {
+    let (mut shell, _visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    let six_days = 6 * 24 * 60 * 60 * 1000;
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(2, TaskState::Done, now),
+            task(6, TaskState::Done, now - six_days),
+        ],
+    );
+    let counts = TaskCounts {
+        needs_you: 0,
+        sleeping: 5,
+    };
+    let _ = shell.apply(LinkEvent::TaskCounts {
+        generation: 1,
+        counts,
+    });
+    let posted = cards_posted(&mut shell, Instant::now());
+    let shown = posted.last().expect("the overview was posted");
+    assert_eq!((shown.hidden, shown.counts), (1, Some(counts)));
 }
 
 /// The Tasks tab shows task 3 under Needs you and task 4 under Done.

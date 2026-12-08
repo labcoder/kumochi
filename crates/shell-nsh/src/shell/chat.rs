@@ -353,13 +353,13 @@ impl Chat {
                 m.tasks = Some(visit);
                 m.browse.show();
                 m.requests = true;
+                m.overview.entered();
             }
             _ if m.tasks.as_ref() != Some(&visit) => return None,
             TasksInput::Leave => m.leave_tasks(),
             TasksInput::Search(words) => {
-                let revision = m.browse.defer_search(&words);
                 let at = now + tasks::SEARCH_DELAY;
-                m.overview.search_at = Some((at, revision));
+                m.overview.search_at = Some((at, words));
                 due = Some(at);
             }
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
