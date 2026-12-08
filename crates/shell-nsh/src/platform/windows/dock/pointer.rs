@@ -73,6 +73,8 @@ pub(super) struct Pointer {
     /// The keys' one plain Esc, which a drag holds while it lasts.
     escape: Rc<EscapeLease>,
     lease: RefCell<Option<Hold>>,
+    /// The keys' kept Esc was noted: once, though their proxy may outlive the note.
+    noted: Cell<bool>,
 }
 
 impl Pointer {
@@ -93,6 +95,7 @@ impl Pointer {
             tracked: HoverBoundary::default(),
             rules: PeekPointer::default(),
             lease: RefCell::default(),
+            noted: Cell::new(false),
         }
     }
 
@@ -171,11 +174,11 @@ impl Pointer {
         stopped && self.escape_trusted()
     }
 
-    /// Whether the keys gave plain Esc back. Keys that kept it are noted, and their proxy is lost by
-    /// the caller, so a rebuilt dock's fresh keys hold Esc again.
+    /// Whether the keys gave plain Esc back. Keys that kept it are noted once, and their proxy is
+    /// lost by the caller, so a rebuilt dock's fresh keys hold Esc again.
     fn escape_trusted(&self) -> bool {
         let trusted = native::escape_trusted(&self.keys);
-        if !trusted {
+        if !trusted && !self.noted.replace(true) {
             binding::tell(NativeEvent::Noted(UNTRUSTED));
         }
         trusted

@@ -612,6 +612,7 @@ pub(super) fn forget() {
 
 /// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
 pub(super) fn escape_given_back() {
+    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
     let ui = DOCK.take();
     let live = ui
         .as_ref()
