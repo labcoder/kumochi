@@ -207,6 +207,19 @@ fn invalid_paths_refuse_before_anything_is_made() {
     }
 }
 
+#[test]
+fn look_tells_a_missing_name_from_a_present_one() {
+    let scratch = std::env::temp_dir().join(format!("kumochi-look-{}", std::process::id()));
+    std::fs::create_dir(&scratch).expect("a fresh scratch folder");
+    std::fs::write(scratch.join("present"), b"").expect("a present file");
+    let folder = File::open(&scratch).expect("the scratch folder opens");
+    let missing = look(&folder, c"absent").map(|_| ());
+    let present = look(&folder, c"present").map(|found| found.st_mode & libc::S_IFMT);
+    std::fs::remove_dir_all(&scratch).expect("the scratch folder is removed");
+    assert_eq!(missing, Err(Untrusted::Missing));
+    assert_eq!(present, Ok(libc::S_IFREG));
+}
+
 fn absent_response(returned: u32) -> [u8; 60] {
     let mut bytes = [0_u8; 60];
     for (offset, value) in [
