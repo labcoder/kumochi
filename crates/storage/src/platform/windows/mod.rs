@@ -1,10 +1,17 @@
 //! Windows: the application data roots, holding a folder chain, and the checks it's built from.
 
 mod admit;
+mod files;
 mod folders;
 mod protected;
 
 pub use admit::{SQLITE_FILES, admit_leaf};
+pub use files::{
+    check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len, marker,
+    names, private_dir, remove_tree, unlink_on_close, unmark,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use files::{pause_after_check, paused};
 pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
 
 pub use protected::{
