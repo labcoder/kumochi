@@ -309,7 +309,8 @@ impl CollectionGate {
         self.0.load(Ordering::Acquire) >> 3
     }
 
-    /// Arms a strictly newer nonzero gesture only after the prior join receipt.
+    /// Arms a strictly newer nonzero gesture only after the prior join receipt, or after the
+    /// prior one's end when no start claimed it: that one retires at its own end.
     pub fn arm(&self, gesture: GestureId) -> Result<Generation, MicError> {
         self.arm_at(gesture, Instant::now())
     }
@@ -407,10 +408,12 @@ impl Generation {
         self.gate.load(Ordering::Acquire) == (u64::from(self.gesture.0) << 3 | RETIRED)
     }
 
-    /// Retired, or a newer gesture armed, which needs this one retired first.
+    /// Retired, or a newer gesture armed, which needs this one retired first: both read from one
+    /// load, so a retire and a newer arm between two reads can't hide the end.
     pub fn finished(&self) -> bool {
         let state = self.gate.load(Ordering::Acquire);
-        state >> 3 > u64::from(self.gesture.0) || self.retired()
+        let gesture = u64::from(self.gesture.0);
+        state >> 3 > gesture || state == (gesture << 3 | RETIRED)
     }
 
     /// Claims this generation's single start (`Armed → Opening`), for [`MicOwner::start_reserved`].

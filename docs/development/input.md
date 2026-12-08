@@ -1074,8 +1074,9 @@ shows, the fence drops a hold before it warms or arms anything, on every recogni
 ([onboarding](onboarding.md#hold-to-talk)).
 
 The microphone generation remains occupied until its matching stop/join receipt or
-proof it was never started. Cancellation and startup/hold deadlines are not release
-receipts. The shared gate, source lifecycle and fixed failures are in
+proof it was never started. A generation no start ever claimed retires at its own end, release
+or cancel, since it has no source to join. Cancellation and startup/hold deadlines are not
+release receipts. The shared gate, source lifecycle and fixed failures are in
 `shell-core`'s `platform/microphone.rs`; device APIs stay behind its native adapter.
 
 ## A hold's pointer path
