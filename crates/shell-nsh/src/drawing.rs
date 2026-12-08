@@ -236,11 +236,19 @@ pub(crate) struct Drawings {
     /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
     /// stopped.
     warmed: bool,
-    /// The saved look, which picks the palette as soon as it arrives; none while a Gate preset
-    /// holds the look as shown.
-    saved: Option<Look>,
+    /// What picks the palette of drawings begun next.
+    look: PaletteLook,
     /// The palette of the look as shown, which Match system takes.
     shown: Arc<Theme>,
+}
+
+/// What picks the palette of drawings begun next.
+#[derive(Clone, Copy)]
+enum PaletteLook {
+    /// The saved look, as soon as settings bring it.
+    Saved(Look),
+    /// The look as shown, which a Gate preset holds for the launch.
+    Shown,
 }
 
 impl Drawings {
@@ -273,7 +281,7 @@ impl Drawings {
             covers: Covers::default(),
             bound: Vec::new(),
             warmed: false,
-            saved: Some(Look::MatchSystem),
+            look: PaletteLook::Saved(Look::MatchSystem),
             shown: Arc::new(Theme::default()),
         }
     }
@@ -331,7 +339,7 @@ impl Drawings {
 
     /// Settings saved `look`: Day and Dusk pick their palette now, before the window shows them.
     pub(crate) fn saved_look(&mut self, look: Look) {
-        if let Some(saved) = &mut self.saved {
+        if let PaletteLook::Saved(saved) = &mut self.look {
             *saved = look;
             self.retheme();
         }
@@ -339,17 +347,17 @@ impl Drawings {
 
     /// A Gate preset holds the look as shown for the launch, whatever is saved.
     pub(crate) fn hold_shown_look(&mut self) {
-        self.saved = None;
+        self.look = PaletteLook::Shown;
         self.retheme();
     }
 
     /// Drawings begun from now on take the palette; a shown one keeps its own.
     fn retheme(&mut self) {
-        let theme = match self.saved {
-            Some(Look::Day) => Arc::new(Theme::light()),
-            Some(Look::Dusk) => Arc::new(Theme::default()),
+        let theme = match self.look {
+            PaletteLook::Saved(Look::Day) => Arc::new(Theme::light()),
+            PaletteLook::Saved(Look::Dusk) => Arc::new(Theme::default()),
             // shortcut: until the root's first report at launch, and right after a change to Match system, the shown palette is a stale one (dark, or the old look's); resolve the system scheme here if a drawing begun in that turn matters.
-            Some(Look::MatchSystem) | None => Arc::clone(&self.shown),
+            PaletteLook::Saved(Look::MatchSystem) | PaletteLook::Shown => Arc::clone(&self.shown),
         };
         self.presenter.set_theme(theme);
     }

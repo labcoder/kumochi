@@ -1018,3 +1018,31 @@ fn a_saved_look_picks_the_next_drawing_s_palette_before_the_window_shows_it() {
         "Match system takes the look as shown"
     );
 }
+
+#[test]
+fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
+    use kumochi_protocol::message::Look;
+
+    let jobs = Jobs::default();
+    let (link, _heard) = recording();
+    let (painter, _stage) = fixture::painter();
+    let mut drawings = Drawings::new(staged(), painter, queued(&jobs));
+    drawings.hold_shown_look();
+    let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
+    let (_session, open) = connected(1);
+    for event in open {
+        let _ = shell.apply(event);
+    }
+    let _ = shell.native(
+        NativeEvent::Palette(Arc::new(Theme::light())),
+        Instant::now(),
+    );
+    let _ = shell.apply(saved(Look::Dusk));
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()],
+        "the preset's Day, whatever is saved"
+    );
+}

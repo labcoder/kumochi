@@ -53,7 +53,8 @@ impl Default for Theme {
     }
 }
 impl Theme {
-    /// Day's palette: dark ink on light surfaces, with each hue deepened to keep AA contrast.
+    /// Day's palette: dark ink on light surfaces, each hue deepened to keep AA contrast on the
+    /// backings drawings paint. The spotlight's scrim stays the dark default's.
     // shortcut: ink with no backing (free text, lines, paths) meets whatever is behind the overlay, so its contrast isn't measured; give it a halo or outline (OSC-1492).
     pub fn light() -> Self {
         Self {
@@ -61,18 +62,17 @@ impl Theme {
             muted: rgb(0x0055_536b),
             surface: rgb(0x00fa_f9ff),
             surface_raised: rgb(0x00ff_ffff),
-            line: rgb(0x0075_718a),
+            line: rgb(0x0062_5f74),
             accent: rgb(0x004f_48c9),
-            halo: rgb(0x00ff_ffff),
             series: [
-                0x002f_5fd0,
-                0x001b_7f4f,
-                0x009a_6700,
-                0x00c8_323f,
-                0x0074_45d6,
-                0x000f_7a80,
-                0x00b8_501a,
-                0x00b8_327a,
+                0x002d_5ac6,
+                0x0017_6e45,
+                0x0084_5900,
+                0x00b2_2c38,
+                0x006f_42cd,
+                0x000d_6b71,
+                0x00a0_4617,
+                0x00a9_2e70,
             ]
             .map(rgb),
             ..Self::default()
@@ -129,11 +129,21 @@ mod tests {
         assert_eq!(theme.series(9).get(), 0x005f_d39a);
     }
 
+    /// A color's 8-bit sRGB channels.
+    fn channels(color: Rgb) -> [f64; 3] {
+        [16, 8, 0].map(|shift| f64::from((color.get() >> shift) & 0xff))
+    }
+
+    /// `top` painted at `alpha` over `bottom`, as the painter blends in sRGB.
+    fn over(top: [f64; 3], alpha: f64, bottom: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|i| top[i] * alpha + bottom[i] * (1.0 - alpha))
+    }
+
     /// WCAG 2's contrast ratio of two sRGB colors.
-    fn contrast(a: Rgb, b: Rgb) -> f64 {
-        let luminance = |color: Rgb| {
-            let [r, g, b] = [16, 8, 0].map(|shift| {
-                let v = f64::from((color.get() >> shift) & 0xff) / 255.0;
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let luminance = |color: [f64; 3]| {
+            let [r, g, b] = color.map(|channel| {
+                let v = channel / 255.0;
                 if v <= 0.040_45 {
                     v / 12.92
                 } else {
@@ -147,22 +157,30 @@ mod tests {
     }
 
     #[test]
-    fn both_palettes_keep_aa_contrast_on_their_own_surfaces() {
-        assert!((contrast(rgb(0), rgb(0x00ff_ffff)) - 21.0).abs() < 1e-9);
+    fn both_palettes_keep_aa_contrast_on_the_backings_drawings_paint() {
+        let (black, white) = ([0.0; 3], [255.0; 3]);
+        assert!((contrast(black, white) - 21.0).abs() < 1e-9);
         for (name, theme) in [("dark", Theme::default()), ("light", Theme::light())] {
-            for backdrop in [theme.surface, theme.surface_raised, theme.halo] {
-                for (ink, least) in [(theme.fg, 4.5), (theme.muted, 4.5), (theme.accent, 4.5)]
-                    .into_iter()
-                    .chain(theme.series.map(|hue| (hue, 4.5)))
-                    .chain([(theme.line, 3.0)])
-                {
-                    let ratio = contrast(ink, backdrop);
-                    assert!(
-                        ratio >= least,
-                        "{name}: {:06x} on {:06x} is {ratio:.2}",
-                        ink.get(),
-                        backdrop.get()
-                    );
+            let inks = [(theme.fg, 4.5), (theme.muted, 4.5), (theme.accent, 4.5)]
+                .into_iter()
+                .chain(theme.series.map(|hue| (hue, 4.5)))
+                .chain([(theme.line, 3.0)]);
+            for (ink, least) in inks {
+                let ink = channels(ink);
+                for desktop in [black, white] {
+                    let table = over(channels(theme.surface), 0.95, desktop);
+                    // A chart's frame, a node, and a table row tinted with the ink's own hue.
+                    for backing in [
+                        over(channels(theme.surface), 0.92, desktop),
+                        over(channels(theme.surface_raised), 0.95, desktop),
+                        over(ink, 0.1, table),
+                    ] {
+                        let ratio = contrast(ink, backing);
+                        assert!(
+                            ratio >= least,
+                            "{name}: {ink:?} on {backing:?} is {ratio:.2}"
+                        );
+                    }
                 }
             }
         }
@@ -186,7 +204,7 @@ mod tests {
             assert_eq!(light.resolve(&color), light.series(index));
             assert_ne!(light.resolve(&color), dark.resolve(&color), "{token:?}");
         }
-        assert_eq!(light.resolve(&Color::Token(Token::Gray)).get(), 0x0075_718a);
+        assert_eq!(light.resolve(&Color::Token(Token::Gray)).get(), 0x0062_5f74);
         assert_eq!(
             light.resolve(&Color::Token(Token::White)).get(),
             0x00f3_f1f8

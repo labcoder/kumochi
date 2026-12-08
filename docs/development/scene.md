@@ -1001,9 +1001,12 @@ checks. The structs themselves are plain geometry, not a validated input boundar
 `theme` resolves typed palette tokens and RGB colors. `Theme::default()` is the dark palette
 (Dusk) and `Theme::light()` is Day's, with the same text size, so a palette never changes layout
 or a charge. The named hues are the palette's eight series colors, deepened in the light one;
-`White` and `Black` stay fixed. A test keeps text colors at AA contrast (4.5:1) and the line
-color at 3:1 on each palette's surfaces and halo. Host foreground/accent overrides don't change
-the named hues.
+`White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
+and the spotlight's scrim stays dark in both. A test keeps text colors at AA contrast (4.5:1)
+and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
+tinted with the ink's own hue, each over a black and a white desktop. Ink with no backing meets
+whatever is behind the overlay (OSC-1492). Host foreground/accent overrides don't change the
+named hues.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead
