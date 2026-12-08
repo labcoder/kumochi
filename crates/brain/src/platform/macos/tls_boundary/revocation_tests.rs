@@ -48,12 +48,30 @@ async fn verify(
     staple: Vec<u8>,
     policy: Option<RevocationPolicy>,
 ) -> Result<(), Error> {
+    verify_sent(
+        peer.issuer.to_vec(),
+        peer.leaf.to_vec(),
+        Vec::new(),
+        staple,
+        policy,
+    )
+    .await
+}
+
+/// Verifies `leaf` with `sent` as the server's chain, `anchor` as the only trust anchor.
+async fn verify_sent(
+    anchor: Vec<u8>,
+    leaf: Vec<u8>,
+    sent: Vec<Vec<u8>>,
+    staple: Vec<u8>,
+    policy: Option<RevocationPolicy>,
+) -> Result<(), Error> {
     let signatures = rustls::crypto::ring::default_provider().signature_verification_algorithms;
-    let issuer = SecCertificate::from_der(&peer.issuer).expect("issued trust anchor");
+    let anchor = SecCertificate::from_der(&anchor).expect("issued trust anchor");
     let native = Verifier {
         signatures,
         fixture: Some(Fixture {
-            anchors: vec![issuer],
+            anchors: vec![anchor],
             policy,
             observe: None,
         }),
@@ -64,10 +82,14 @@ async fn verify(
             Arc::new(ConnectCut::default()),
             std::time::Instant::now() + std::time::Duration::from_secs(5),
             async move {
+                let sent = sent
+                    .into_iter()
+                    .map(CertificateDer::from)
+                    .collect::<Vec<_>>();
                 native
                     .verify_server_cert(
-                        &peer.leaf,
-                        &[],
+                        &CertificateDer::from(leaf),
+                        &sent,
                         &ServerName::try_from("localhost").expect("fixture hostname"),
                         &staple,
                         UnixTime::now(),
@@ -297,4 +319,52 @@ fn revoked(peer: &Peer) -> Vec<u8> {
             });
         });
     })
+}
+
+#[tokio::test]
+async fn a_must_staple_leaf_connects_only_on_its_authenticated_staple() {
+    use super::super::staple::tests::{Answer, Pki};
+
+    let pki = Pki::new();
+    let run = |staple: Vec<u8>| {
+        verify_sent(
+            pki.issuer.clone(),
+            pki.leaf.clone(),
+            Vec::new(),
+            staple,
+            None,
+        )
+    };
+    assert_eq!(run(pki.good().build()).await, Ok(()));
+    assert_eq!(
+        run(pki.answer(Answer::Revoked).build()).await,
+        Err(Error::InvalidCertificate(CertificateError::Revoked))
+    );
+    assert_eq!(
+        run(pki.answer(Answer::Unknown).build()).await,
+        Err(Error::InvalidCertificate(
+            CertificateError::UnknownRevocationStatus
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_sent_issuer_lookalike_cannot_vouch_for_the_leaf() {
+    use super::super::staple::tests::Pki;
+
+    let pki = Pki::new();
+    let (decoy, staple) = pki.decoy();
+    assert_eq!(
+        verify_sent(
+            pki.issuer.clone(),
+            pki.leaf.clone(),
+            vec![decoy],
+            staple,
+            None
+        )
+        .await,
+        Err(Error::InvalidCertificate(
+            CertificateError::UnknownRevocationStatus
+        ))
+    );
 }
