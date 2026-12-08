@@ -75,6 +75,18 @@ fn the_drawing_s_refusal_is_told_once_per_change_and_a_drag_s_never() {
     lease.draw(EscapeAsk::Release);
     lease.draw(EscapeAsk::Hold);
     assert_eq!(system.told(), [true]);
+    system.refuses.set(false);
+    let drag = lease.drag(2).expect("Esc for the drag");
+    assert_eq!(
+        system.told(),
+        [false],
+        "the drag's registration holds the drawing's Esc too"
+    );
+    drop(drag);
+    system.refuses.set(true);
+    lease.draw(EscapeAsk::Release);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.told(), [true]);
     lease.disarm();
     assert_eq!(
         system.told(),
