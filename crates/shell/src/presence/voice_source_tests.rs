@@ -3424,7 +3424,11 @@ fn a_listening_hold_outranks_kumos_own_voice_and_kumo_follows_the_one_it_shows(
         );
     });
     let (mood, level) = presenting(cx);
-    assert_eq!(mood, Mood::Speaking, "the reply shows again once the hold ends");
+    assert_eq!(
+        mood,
+        Mood::Speaking,
+        "the reply shows again once the hold ends"
+    );
     assert!((level - 0.75).abs() < 1e-4, "{level}");
     finish.send(()).unwrap();
     until(cx, |cx| {
