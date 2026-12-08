@@ -362,14 +362,14 @@ Views build their controls from the same layer: `ui::button` (`Kind`, `action`, 
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
   control on the right, and a `border` divider below. The row makes the control with the notes'
-  ref, and a switch or dropdown points `accessibility_described_by` at it, so screen readers read
-  the notes after the control's name.
+  ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
+  screen readers read the notes after the control's name.
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list. With none chosen, as when
-  the saved microphone isn't connected, the trigger shows "Choose one", muted, and screen readers
-  hear it as the value.
+  that shows the choice. Its items are named by their place in the list. With none chosen, the
+  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
+  microphone's "Choose one" when the saved one isn't connected.
 - `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
   fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 

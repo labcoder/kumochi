@@ -234,6 +234,7 @@ fn preview(
     let voice = dropdown(
         local(Text::VoiceKumo),
         vec![local(Text::VoiceJuniper)],
+        None,
         || Some(0),
         || false,
         |_| {},
@@ -283,6 +284,7 @@ fn microphone(
                 dropdown(
                     label.clone(),
                     titles,
+                    Some(local(Text::SettingsChoose)),
                     move || microphone_place(read()?.selected.as_ref(), &ids),
                     disabled,
                     move |place| {
@@ -473,6 +475,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
                 .into_iter()
                 .map(|(_, title)| local(title))
                 .collect(),
+            None,
             move || {
                 let choice = read().choice?;
                 STT_UNLOAD_OPTIONS
@@ -499,8 +502,59 @@ mod tests {
     use nsh_core::tailwind::state;
     use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, MountItem, Points, Size};
 
+    use std::sync::Arc;
+
+    use kumochi_protocol::message::MicrophoneId;
+    use kumochi_shell_core::settings::MicrophoneDevice;
+
     use super::*;
     use crate::ui::theme as tokens;
+
+    /// Voice settings with a saved microphone that isn't connected.
+    fn unplugged() -> Screen {
+        let model = || Model {
+            state: None,
+            status: Text::VoiceNotInstalled,
+            setup: None,
+            remove: None,
+            pending: false,
+            request_error: None,
+            failure: None,
+            notice: None,
+        };
+        let id = |id| MicrophoneId::new(id).expect("a valid id");
+        Screen {
+            appearance_generation: Some(1),
+            voice: Some(Arc::new(VoiceDisplay {
+                link_notice: None,
+                use_voice: Preference::default(),
+                hearing_you: model(),
+                microphone: MicrophoneView {
+                    observed: Observation::Available {
+                        devices: Arc::new([MicrophoneDevice {
+                            id: id("usb"),
+                            name: "USB".to_owned(),
+                        }]),
+                        access_unverified: false,
+                    },
+                    revision: 1,
+                    selected: Some(id("gone")),
+                    busy: false,
+                    failed: false,
+                },
+                speak_answers: Preference::default(),
+                speak_restart_needed: false,
+                talking_back: model(),
+                sample: SampleView::default(),
+                can_play: false,
+                idle: Preference::default(),
+            })),
+            ..Screen::default()
+        }
+    }
+
+    /// The switches beside the rows: off, on, and on but disabled.
+    const SWITCHES: [&str; 3] = ["off", "on", "disabled"];
 
     /// The rows and controls under test, as the Voice page builds them.
     struct Rows;
@@ -516,10 +570,14 @@ mod tests {
                 error: None,
                 send_error: None,
             };
-            let switches = [(false, false), (true, false), (true, true)]
-                .map(|(on, disabled)| switch(String::new(), move || on, move || disabled, |_| {}));
+            let switches = [(false, false), (true, false), (true, true)].map(|(on, disabled)| {
+                let label = SWITCHES[usize::from(on) + usize::from(disabled)];
+                switch(label.to_owned(), move || on, move || disabled, |_| {})
+            });
+            let screen = signal(unplugged());
             view()
-                .child(idle(signal(Screen::default()), |_| {}))
+                .child(microphone(screen, |_| {}))
+                .child(idle(screen, |_| {}))
                 .child(toggle(
                     Text::SpeakAnswersAloud,
                     muted(local(Text::SpokenRepliesRestartToHear)),
@@ -529,6 +587,7 @@ mod tests {
                 .child(dropdown(
                     "Open".to_owned(),
                     vec!["One".to_owned()],
+                    None,
                     || Some(0),
                     || false,
                     |_| {},
@@ -541,24 +600,25 @@ mod tests {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
         core.set_tokens(tokens::tokens().expect("the theme reads"));
         core.mount_root(&Root::new::<Rows>(|| ()));
-        let items = core.commit().map_or_default(|batch| batch.items);
+        let mut items = core.commit().map_or_default(|batch| batch.items);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
         (core, items)
     }
 
-    /// The views with `role`, in order, with what screen readers hear of each.
-    fn controls(
-        items: &[MountItem],
-        role: AccessibilityRole,
-    ) -> Vec<(u32, &nsh_core::Accessibility)> {
+    /// The control named `label`, with what screen readers hear of it.
+    fn control<'a>(items: &'a [MountItem], label: &str) -> (u32, &'a nsh_core::Accessibility) {
         items
             .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewProps { id, props } if props.accessibility.role == role => {
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) =>
+                {
                     Some((*id, &props.accessibility))
                 }
                 _ => None,
             })
-            .collect()
+            .unwrap_or_else(|| panic!("{label:?} is mounted"))
     }
 
     fn parent(items: &[MountItem], of: u32) -> Option<u32> {
@@ -609,13 +669,23 @@ mod tests {
     }
 
     #[test]
-    fn a_dropdown_with_nothing_chosen_asks_for_one() {
+    fn an_unplugged_microphone_asks_for_one_and_a_loading_choice_stays_blank() {
         let (_core, items) = mount();
         let choose = local(Text::SettingsChoose);
-        let (_, idle) = controls(&items, AccessibilityRole::Combobox)[0];
+        let value = |(_, a): (u32, &nsh_core::Accessibility)| {
+            a.value
+                .as_ref()
+                .and_then(|v| v.text.as_deref().map(str::to_owned))
+        };
+        let [microphone, idle] = [Text::VoiceMicrophone, Text::VoiceFreeMemory]
+            .map(|label| control(&items, &local(label)));
         assert_eq!(
-            idle.value.as_ref().and_then(|v| v.text.as_deref()),
-            Some(choose.as_str())
+            [microphone.1.role, idle.1.role],
+            [AccessibilityRole::Combobox; 2]
+        );
+        assert_eq!(
+            [value(microphone), value(idle)],
+            [Some(choose.clone()), None]
         );
         text_id(&items, &choose);
     }
@@ -623,7 +693,15 @@ mod tests {
     #[test]
     fn a_row_s_notes_describe_its_control() {
         let (_core, items) = mount();
-        let (_, idle) = controls(&items, AccessibilityRole::Combobox)[0];
+        let (_, microphone) = control(&items, &local(Text::VoiceMicrophone));
+        let notes = microphone
+            .described_by
+            .expect("the microphone dropdown names its notes");
+        assert_eq!(
+            texts_under(&items, notes),
+            [local(Text::VoiceMicrophoneSelectedUnavailable)]
+        );
+        let (_, idle) = control(&items, &local(Text::VoiceFreeMemory));
         let notes = idle
             .described_by
             .expect("the idle dropdown names its notes");
@@ -633,7 +711,7 @@ mod tests {
             "the notes sit under the row's label"
         );
         assert_eq!(texts_under(&items, notes), Vec::<&str>::new());
-        let (_, speak) = controls(&items, AccessibilityRole::Switch)[0];
+        let (_, speak) = control(&items, &local(Text::SpeakAnswersAloud));
         let notes = speak.described_by.expect("the switch names its notes");
         assert_eq!(
             texts_under(&items, notes),
@@ -647,7 +725,7 @@ mod tests {
     #[test]
     fn the_dropdown_trigger_and_the_switch_answer_the_pointer() {
         let (mut core, items) = mount();
-        let (trigger, _) = controls(&items, AccessibilityRole::Combobox)[1];
+        let (trigger, _) = control(&items, "Open");
         let rest = fill(&items, trigger).expect("the trigger has a fill");
         assert_eq!(rest & 0xff, 0, "the trigger rests clear");
         let hover = fill_while(&mut core, trigger, state::HOVERED, trigger);
@@ -657,28 +735,68 @@ mod tests {
             [Some(15), Some(31)]
         );
 
-        let switches = controls(&items, AccessibilityRole::Switch);
-        let track = |root| {
+        // The trigger's ink is `foreground`, opaque under its hover's alpha; the thumb is drawn in
+        // `primary_foreground`.
+        let foreground = hover.expect("the trigger's hover") | 0xff;
+        let child = |root| {
             items
                 .iter()
                 .find_map(|item| match item {
                     MountItem::Insert { parent, child, .. } if *parent == root => Some(*child),
                     _ => None,
                 })
-                .expect("the switch's track")
+                .expect("a part inside")
         };
-        for (i, &(root, _)) in switches[1..].iter().enumerate() {
-            let track = track(root);
+        for (i, label) in SWITCHES.into_iter().enumerate() {
+            let (root, _) = control(&items, label);
+            let track = child(root);
             let rest = fill(&items, track).expect("the track has a fill");
             let hover = fill_while(&mut core, root, state::HOVERED, track).unwrap_or(rest);
             let press = fill_while(&mut core, root, state::HOVERED | state::PRESSED, track)
                 .unwrap_or(hover);
-            let disabled = i == 2;
-            assert_eq!(
-                [hover == rest, press == hover],
-                [disabled, disabled],
-                "switch {i}"
+            if i == 2 {
+                assert_eq!(
+                    [hover, press],
+                    [rest, rest],
+                    "a disabled switch stays at rest"
+                );
+                continue;
+            }
+            let ink = if i == 0 {
+                foreground
+            } else {
+                fill(&items, child(track)).expect("the thumb's fill")
+            };
+            // Every colour channel stays between the fill and the ink, give or take rounding; each
+            // far enough from the ink to show 6% of the way moves toward it, and further pressed.
+            let channels = [24, 16, 8, 0].map(|shift| {
+                [rest, hover, press, ink].map(|c| i32::try_from((c >> shift) & 0xff).unwrap_or(0))
+            });
+            for [rest, hover, press, ink] in channels {
+                let (low, high) = (rest.min(ink) - 1, rest.max(ink) + 1);
+                assert!(
+                    (low..=high).contains(&hover) && (low..=high).contains(&press),
+                    "switch {i}: {rest} -> {hover} -> {press} strays from {ink}"
+                );
+            }
+            let telling: Vec<_> = channels
+                .iter()
+                .filter(|[rest, .., ink]| (ink - rest).abs() >= 40)
+                .collect();
+            assert!(
+                !telling.is_empty(),
+                "switch {i}: the ink differs from the track"
             );
+            for (channel, &&[rest, hover, press, ink]) in telling.iter().enumerate() {
+                let (toward, far) = ((ink - rest).signum(), (press - rest).abs());
+                assert!(
+                    (hover - rest).signum() == toward
+                        && (press - rest).signum() == toward
+                        && far > (hover - rest).abs()
+                        && far <= (ink - rest).abs(),
+                    "switch {i}, channel {channel}: {rest} -> {hover} -> {press} toward {ink}"
+                );
+            }
         }
     }
 
