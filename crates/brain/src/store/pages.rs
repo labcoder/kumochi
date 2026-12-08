@@ -4,6 +4,7 @@ use kumochi_protocol::message::{
     MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
     TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
+use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::drawing::MAX_BODY_BYTES;
@@ -700,13 +701,20 @@ fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     })
 }
 
-/// The first line with text, trimmed and cut to [`MAX_LAST_LINE_BYTES`] at a character boundary.
+/// The first line with text once markdown is read as plain text, trimmed and cut to
+/// [`MAX_LAST_LINE_BYTES`] at a character boundary.
 fn first_line(text: &[u8]) -> String {
     let valid = match std::str::from_utf8(text) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&text[..error.valid_up_to()]).unwrap_or_default(),
     };
-    let line = valid
+    let mut plain = String::new();
+    // GFM parsing fails only on MDX, which these options leave off.
+    match markdown::to_mdast(valid, &markdown::ParseOptions::gfm()) {
+        Ok(root) => push_plain(&root, &mut plain),
+        Err(_) => plain.push_str(valid),
+    }
+    let line = plain
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -714,6 +722,41 @@ fn first_line(text: &[u8]) -> String {
     line[..line.floor_char_boundary(MAX_LAST_LINE_BYTES)]
         .trim_end()
         .to_owned()
+}
+
+/// A markdown tree's text without its markers, each block on its own line. HTML stays as written,
+/// since the reply view shows it literally, and an image reads as its alt text.
+fn push_plain(node: &Node, plain: &mut String) {
+    match node {
+        Node::Text(Text { value, .. })
+        | Node::InlineCode(InlineCode { value, .. })
+        | Node::Code(Code { value, .. })
+        | Node::Html(Html { value, .. }) => plain.push_str(value),
+        Node::Image(Image { alt, .. }) | Node::ImageReference(ImageReference { alt, .. }) => {
+            plain.push_str(alt);
+        }
+        Node::Break(_) => plain.push('\n'),
+        _ => {
+            let blocks = matches!(
+                node,
+                Node::Root(_)
+                    | Node::Blockquote(_)
+                    | Node::List(_)
+                    | Node::ListItem(_)
+                    | Node::FootnoteDefinition(_)
+                    | Node::Table(_)
+            );
+            for child in node.children().into_iter().flatten() {
+                push_plain(child, plain);
+                if blocks {
+                    plain.push('\n');
+                }
+            }
+            if let Node::TableCell(_) = node {
+                plain.push(' ');
+            }
+        }
+    }
 }
 
 fn bounded_id(id: u64) -> i64 {
