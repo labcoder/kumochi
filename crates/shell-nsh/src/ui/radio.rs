@@ -10,8 +10,8 @@ use super::control::{Pressable, clear};
 use super::theme::{Size, length};
 
 /// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
-/// picture: the radio keeps its name, role and checked state, and its edge turns `primary` while
-/// chosen.
+/// picture: the radio keeps its name, role and checked state. Its edge turns `primary` while
+/// chosen, and it dims while the choice can't be made.
 pub(crate) fn card(
     label: String,
     preview: impl IntoElement,
@@ -20,7 +20,7 @@ pub(crate) fn card(
     pick: impl Fn() + 'static,
 ) -> RadioElement {
     let ink = ink(disabled.clone());
-    let edge = checked.clone();
+    let (edge, dim) = (checked.clone(), disabled.clone());
     chosen(checked.clone(), disabled, pick)
         .flex_1()
         .gap(px(8.0))
@@ -30,6 +30,7 @@ pub(crate) fn card(
             view()
                 .accessibility_elements_hidden(true)
                 .h(px(64.0))
+                .opacity(move || if dim() { 0.5_f32 } else { 1.0 })
                 .overflow_hidden()
                 .rounded(|| px(length(Size::RadiusCard, 12.0)))
                 .border_2()

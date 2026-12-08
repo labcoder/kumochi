@@ -376,7 +376,8 @@ Settings is drawn as Paper lays it out, from five more:
   picture is hidden from screen readers, so the radio keeps its name, role, checked state and
   arrow keys. `settings_view::preview` draws the pictures: Dusk's and Day's skies stay the same
   in either look, and the backdrops show this look's `glass` and `background`. The skies,
-  the blur behind and Solid's stripes are `preview-*` tokens. `ui::tab::section_tab` is the section list's row.
+  the blur behind and Solid's stripes are `preview-*` tokens. The picture dims while the choice
+  can't be made. `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
 Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and

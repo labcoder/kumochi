@@ -108,7 +108,6 @@ fn panel(fill: AdaptiveColor, ink: AdaptiveColor) -> View {
         |width: f32, ink: AdaptiveColor| view().w(px(width)).h(px(4.0)).rounded_full().bg(ink);
     view()
         .h(px(30.0))
-        .overflow_hidden()
         .rounded(px(length(Size::RadiusSm, 8.0)))
         .bg(fill)
         .gap(px(4.0))
