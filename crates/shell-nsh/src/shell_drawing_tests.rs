@@ -17,7 +17,7 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 
 use super::tests::{active, controls, open, owed, place, recording, typed};
 use super::*;
-use crate::drawing::tests::{Jobs, queued, staged};
+use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns};
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
@@ -147,7 +147,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
             .try_send(NativeEvent::Prepared(Box::new(done)))
             .expect("the native route is open");
     });
-    let mut drawings = Drawings::new(staged(), painter, spawn);
+    let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     let opened = if host == Host::Ahead {
         drawings.open();
         let [(host, request)] = opens(&stage)[..] else {
@@ -431,7 +431,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
         link_events,
         native_events,
         Some(Drawing {
-            drawings: Drawings::new(staged(), painter, spawn),
+            drawings: Drawings::new(staged(), painter, spawn, system_dark),
             stage: drawing,
             fixture: None,
         }),
@@ -601,7 +601,7 @@ fn drawn_stage(shell: &Shell) -> Option<kumochi_scene::geom::Rect> {
 #[test]
 fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage() {
     let (painter, _stage) = fixture::painter();
-    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     let mut shell = Shell::drawing(LinkHandle::detached(), drawings);
     let position = kumochi_shell_core::presence::geometry::Position::BottomCenter;
     let g = DockGeometry::new(position, [0, 0, 2560, 1400], 1.0, None).expect("a dock fits");
@@ -622,7 +622,7 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
 fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     let (link, heard) = recording();
     let (painter, stage) = fixture::painter();
-    let drawings = Drawings::new(staged(), painter, queued(jobs));
+    let drawings = Drawings::new(staged(), painter, queued(jobs), system_dark);
     let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
     let (_session, open) = connected(1);
     for event in open {
@@ -912,7 +912,7 @@ fn plain_escape_from_the_typing_panel_in_front_is_the_panel_s_own() {
 fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
     let (painter, stage) = fixture::painter();
     let before = stage.warm();
-    let _drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    let _drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     assert_eq!(
         (before, stage.warm(), stage.controls()),
         (false, true, vec![]),
@@ -975,6 +975,7 @@ fn the_look_as_shown_reaches_the_next_drawing_s_palette() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
     let _ = shell.apply(scene(1, begin(A), 10));
+    system_turns(false);
     let _ = shell.native(
         NativeEvent::Palette(Arc::new(Theme::light())),
         Instant::now(),
@@ -1015,7 +1016,7 @@ fn a_saved_look_picks_the_next_drawing_s_palette_before_the_window_shows_it() {
     assert_eq!(
         prepared_fills(&mut shell, &jobs),
         [Theme::default().series[0].get()],
-        "Match system takes the look as shown"
+        "Match system takes the system's dark"
     );
 }
 
@@ -1026,7 +1027,7 @@ fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
     let jobs = Jobs::default();
     let (link, _heard) = recording();
     let (painter, _stage) = fixture::painter();
-    let mut drawings = Drawings::new(staged(), painter, queued(&jobs));
+    let mut drawings = Drawings::new(staged(), painter, queued(&jobs), system_dark);
     drawings.hold_shown_look();
     let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
     let (_session, open) = connected(1);
@@ -1044,5 +1045,40 @@ fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
         prepared_fills(&mut shell, &jobs),
         [Theme::light().series[0].get()],
         "the preset's Day, whatever is saved"
+    );
+}
+
+#[test]
+fn match_system_s_first_drawing_takes_the_system_s_palette_before_the_window_reports_it() {
+    system_turns(false);
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()],
+        "a light system, before the window's first report"
+    );
+}
+
+#[test]
+fn a_drawing_begun_with_the_switch_to_match_system_takes_the_system_s_palette() {
+    use kumochi_protocol::message::Look;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(saved(Look::Day));
+    let _ = shell.native(
+        NativeEvent::Palette(Arc::new(Theme::light())),
+        Instant::now(),
+    );
+    let _ = shell.apply(saved(Look::MatchSystem));
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::default().series[0].get()],
+        "the dark system, while the window still shows Day"
     );
 }

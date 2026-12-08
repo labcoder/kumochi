@@ -284,6 +284,7 @@ registers its own components under them in `Host::run`.
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
@@ -291,7 +292,11 @@ What a backend reports from the UI thread, which writes no log, is a `Log`: the 
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
 type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
 
-`dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
+Each backend answers `Scheme` itself: Windows reads the registry value its windows follow for
+Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which the app's own
+appearance leaves alone, and `Unsupported` says dark, the palette's default.
+
+`dormant.rs` answers every trait but `Host` and `Scheme` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
@@ -394,9 +399,11 @@ but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
 applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
-Match system, and for a Gate preset's look, the owner takes the palette of the look as shown,
-which the root sends at start and on each change. A drawing already shown keeps its palette, and
-the next one takes the new palette.
+Match system the owner reads the system's scheme through `Scheme` at start, when settings bring
+it and whenever the root reports a change of the look as shown, so a drawing begun before the
+window catches up still takes the system's palette. For a Gate preset's look the owner takes the
+palette of the look as shown, which the root sends at start and on each change. A drawing already
+shown keeps its palette, and the next one takes the new palette.
 The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
