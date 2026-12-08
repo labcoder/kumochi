@@ -1669,13 +1669,20 @@ applies each call's steps at once.
   ends the pair, with or without a drawing owner. `SpeakerStops` belongs beside the link rather
   than in the hold owner; moving it is a follow-up.
 - **Microphone.** An admitted hold's reserved start opens `MicOwner` on the pump. The root
-  (`hold_source.rs`, on the engine thread) watches it: the running receipt, the warning 5 s
+  (`hold_source.rs`, whose tasks the engine polls) watches it: the running receipt, the warning 5 s
   before the limit, and a 20 ms mode poll whose end, after the drain, ends the hold unavailable.
   Each comes back as `NativeEvent::Mic`. The pump checks the running receipt against the hold's
   claim, Listening first, then copies open under the same claim, again after `RECHECK` while
   the claim is busy, and stops the microphone when the claim is refused. Then the root forwards
-  the packets (shell-core's `forward`) and awaits the receipt: the gate hears it first, the
-  brain hears `VoiceHoldStopped`, and the owner gets the receipt.
+  the packets (shell-core's `forward`) on nsh's background runtime and awaits the receipt: the
+  gate hears it first, the brain hears `VoiceHoldStopped` from a blocking task, and the owner
+  gets the receipt. A failed receipt revokes the hold's input and waits out the forwarder
+  first. A refused `VoiceHoldStopped` closes its session there, and the pump ends the pair off
+  the engine (`Act::End`).
+- **Edge fence.** The keys revoke a hold's input before the pump hears its end, so the link's
+  writer drops its queued PCM: a cancelled end its own hold's, and a reset or a lost route the
+  microphone's current generation's. That can be a released hold's tail after a newer chord
+  warmed; the pump then hears that hold ended cancelled too. A release keeps its tail.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for

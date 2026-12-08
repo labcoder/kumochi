@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use kumochi_protocol::message::ControlToBrain;
+use kumochi_protocol::message::{ControlToBrain, GestureId};
 use kumochi_shell_core::link::policy::Sent;
+use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::platform::microphone::{Mode, POLL};
 use kumochi_shell_core::voice::source::forward;
 use kumochi_shell_core::voice::{FailureReason, FailureStage};
-use nsh_core::element::{background, spawn, timer};
+use nsh_core::element::{background, blocking, spawn, timer};
 
 use crate::platform::shell::{Join, Listen, MicEvent, NativeEvent};
 
@@ -76,33 +77,44 @@ pub(crate) fn join(join: Join, natives: &Sender<NativeEvent>) {
         let forwarded = background(forward(mic.pcm.clone(), route));
         let receipt = mic.receipt().await;
         tell(&natives, MicEvent::Received(token));
-        let count = if receipt.is_ok() {
-            forwarded.await.unwrap_or_default()
-        } else {
+        // A failed receipt has no tail: its forwarding ends, and is gone before the pump hears.
+        if receipt.is_err() {
+            link.revoke_input_of(gesture);
             forwarded.abort();
-            0
+        }
+        let count = forwarded.await.ok().filter(|_| receipt.is_ok());
+        let stopped = if receipt.is_ok() && !link.is_quitting() {
+            blocking(move || stop(&link, session, gesture)).await.ok()
+        } else {
+            None
         };
-        let stopped = (receipt.is_ok() && !link.is_quitting()).then(|| {
-            let stopped = ControlToBrain::VoiceHoldStopped { gesture };
-            let sent = Sent::send(
-                stopped,
-                |message| link.send_control(&session, message),
-                || session.open(),
-            );
-            if !sent.told() {
-                tracing::warn!(stage = ?FailureStage::CaptureReceipt, reason = ?FailureReason::StopSend, "held speech input failed");
-            }
-            (session, sent)
-        });
         let receipt = receipt.map(|receipt| receipt.finalization);
         tell(
             &natives,
             MicEvent::Receipt {
                 gesture,
                 receipt,
-                count,
+                count: count.unwrap_or_default(),
                 stopped,
             },
         );
     });
+}
+
+/// Tells the brain `gesture`'s hold stopped. One refused on the open pair seals it here, before
+/// the pump hears and ends it.
+fn stop(link: &LinkHandle, session: Session, gesture: GestureId) -> (Session, Sent) {
+    let stopped = ControlToBrain::VoiceHoldStopped { gesture };
+    let sent = Sent::send(
+        stopped,
+        |message| link.send_control(&session, message),
+        || session.open(),
+    );
+    if !sent.told() {
+        tracing::warn!(stage = ?FailureStage::CaptureReceipt, reason = ?FailureReason::StopSend, "held speech input failed");
+    }
+    if matches!(sent, Sent::Seal(_)) {
+        session.close();
+    }
+    (session, sent)
 }
