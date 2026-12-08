@@ -159,6 +159,7 @@ texts! {
     WorkDone => "work-done",
     WorkError => "work-error",
     WorkCallStopped => "work-call-stopped",
+    ChatCopy => "chat-copy",
     ChatCopyCode => "chat-copy-code",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
