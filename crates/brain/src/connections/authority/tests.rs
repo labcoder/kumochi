@@ -596,7 +596,7 @@ fn a_bounded_sweep_reaches_every_retired_generation() {
     );
 }
 
-/// CAPS-176 233-2-M1: 16 generations whose deletes are always refused can't hold back a 17th
+/// 16 generations whose deletes are always refused can't hold back a 17th
 /// across opens that each run a single pass.
 #[test]
 fn refused_sweeps_never_starve_a_later_generation_across_opens() {

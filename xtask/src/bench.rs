@@ -1,5 +1,5 @@
 //! Bounded release idle CPU, cycles, DWM, private-memory and settled dock-paint measurements on
-//! Rez.
+//! the reference machine.
 #![expect(
     clippy::print_stdout,
     reason = "benchmark results are command-line output"

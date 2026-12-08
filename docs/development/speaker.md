@@ -118,7 +118,7 @@ quiet and never opens a playback device; unexpected speech PCM is wiped, credite
 
 ## Measured on Windows
 
-On 30 Nov 2026, a probe measured main `65b786e0` once, unattended, on the Windows test machine's default output, under the measuring lock. The probe was a scratch test outside the tree, run in a dev test build. The output was a USB wireless headset dongle with an 8-channel float mix at 48 kHz and a 480-frame period, so it ran 99.998 callbacks a second. The probe opened the device through `BackendStream`, as the backend thread does, and played a −60 dBFS tone. It ran 100 Stops, 40 wakes from pause, 40 refills and 40 replies stopped on the production speaker-owner worker. The values are nearest-rank, in milliseconds:
+On 30 Nov 2026, a probe measured main `65b786e0` once, unattended, on the Windows test machine's default output, with no other heavy work running. The probe was a scratch test outside the tree, run in a dev test build. The output was a USB wireless headset dongle with an 8-channel float mix at 48 kHz and a 480-frame period, so it ran 99.998 callbacks a second. The probe opened the device through `BackendStream`, as the backend thread does, and played a −60 dBFS tone. It ran 100 Stops, 40 wakes from pause, 40 refills and 40 replies stopped on the production speaker-owner worker. The values are nearest-rank, in milliseconds:
 
 | What | From → to | p50 | p95 | max |
 |---|---|---:|---:|---:|

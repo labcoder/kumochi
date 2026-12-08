@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime};
 use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
-use kumochi_shell_core::runs::{Runs, Shown};
+use kumochi_shell_core::runs::{Applied, Runs, Shown};
+use kumochi_shell_core::tasks::Sleeping;
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
@@ -19,6 +20,8 @@ use super::{Next, Owed, Page, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/tasks.rs"]
+pub(crate) mod tasks;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
@@ -62,11 +65,28 @@ pub(crate) enum Input {
     Retry,
 }
 
-/// The Tasks tab's visit: Browse lists tasks only while a tab shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
+/// searched words.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum TasksInput {
-    Enter,
+    /// A tab shows the overview, with the search field's words as they stand.
+    Enter(String),
     Leave,
+    /// The search field's words, as typed.
+    Search(String),
+    /// Show sleeping or Hide.
+    Sleeping(Sleeping),
+}
+
+impl fmt::Debug for TasksInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Enter(words) => f.debug_struct("Enter").field("len", &words.len()).finish(),
+            Self::Leave => f.write_str("Leave"),
+            Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
+            Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -100,6 +120,7 @@ struct Model {
     /// The live reply's rows and reveal as last published, so a reveal by any path shows.
     published: Option<Paced>,
     compose: compose::Compose,
+    overview: tasks::Pump,
 }
 
 impl Model {
@@ -196,6 +217,7 @@ impl Chat {
             pace_at: None,
             published: None,
             compose: compose::Compose::default(),
+            overview: tasks::Pump::default(),
         })))
     }
 
@@ -313,17 +335,37 @@ impl Chat {
         m.refresh();
     }
 
-    fn tasks_input(&self, visit: Visit, input: TasksInput) {
+    /// Returns when a typed search is due to be read.
+    fn tasks_input(&self, visit: Visit, input: TasksInput, now: Instant) -> Option<Instant> {
         let mut m = self.0.borrow_mut();
+        let mut due = None;
         match input {
-            TasksInput::Enter => {
+            TasksInput::Enter(words) => {
                 m.tasks = Some(visit);
                 m.browse.show();
                 m.requests = true;
+                m.overview.entered();
+                // A field's edit while no visit was current never reached Browse.
+                let asked = m.overview.search_at.as_ref().map_or_else(
+                    || m.browse.query().unwrap_or_default(),
+                    |(_, pending)| pending.trim(),
+                ) != words.trim();
+                if asked {
+                    due = Some(m.overview.search_later(words, now));
+                }
             }
-            TasksInput::Leave if m.tasks.as_ref() == Some(&visit) => m.leave_tasks(),
-            TasksInput::Leave => {}
+            _ if m.tasks.as_ref() != Some(&visit) => return None,
+            TasksInput::Leave => m.leave_tasks(),
+            TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
+            TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
         }
+        m.overview.dirty = true;
+        due
+    }
+
+    /// Something the overview reads may have changed.
+    pub(super) fn tasks_changed(&self) {
+        self.0.borrow_mut().overview.dirty = true;
     }
 
     #[cfg(test)]
@@ -354,6 +396,14 @@ impl Chat {
             })
         });
         m.refresh();
+    }
+
+    /// Replaces Browse's rows as a reply would, without marking the overview changed.
+    #[cfg(test)]
+    pub(crate) fn fixture_list(&self, rows: Vec<kumochi_protocol::message::ThreadRow>) {
+        let mut m = self.0.borrow_mut();
+        m.browse.rows = rows;
+        m.browse.listed = true;
     }
 
     #[cfg(test)]
@@ -446,15 +496,18 @@ impl Shell {
         }
     }
 
-    pub(super) fn tasks_input(&self, visit: Visit, input: TasksInput) {
-        if input == TasksInput::Leave || self.admits_chat(visit.host()) {
-            self.chat.tasks_input(visit, input);
+    pub(super) fn tasks_input(&mut self, visit: Visit, input: TasksInput, now: Instant) {
+        if (input == TasksInput::Leave || self.admits_chat(visit.host()))
+            && let Some(at) = self.chat.tasks_input(visit, input, now)
+        {
+            self.owed.push(Owed::Next(Next::Wake(at)));
         }
     }
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.pace(now);
         self.compose_settle(now);
+        self.tasks_settle(now);
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
@@ -500,8 +553,10 @@ impl Shell {
         }
     }
 
-    pub(super) fn chat_heard(&self, event: &LinkEvent) {
+    /// Follows `event` into the chat; a run state returns what the runs applied.
+    pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
         let mut m = self.chat.0.borrow_mut();
+        let mut ran = None;
         match event {
             LinkEvent::Connected(session) if session.open() => {
                 if m.threads.online() {
@@ -512,7 +567,7 @@ impl Shell {
             }
             LinkEvent::State(_) | LinkEvent::Connected(_) => {
                 m.disconnected(None);
-                return;
+                return None;
             }
             LinkEvent::ProfileErase { generation, .. } if m.runs.maintenance_connection() => {
                 if let Some(pair) = self
@@ -522,10 +577,10 @@ impl Shell {
                 {
                     m.disconnected(Some(pair));
                 }
-                return;
+                return None;
             }
-            _ if m.runs.maintenance_connection() => return,
-            _ if self.session.as_ref().is_none_or(|s| !s.open()) => return,
+            _ if m.runs.maintenance_connection() => return None,
+            _ if self.session.as_ref().is_none_or(|s| !s.open()) => return None,
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
@@ -538,13 +593,10 @@ impl Shell {
                 ref error,
                 origin,
             } => {
-                let Some(session) = self
+                let session = self
                     .session
                     .as_ref()
-                    .filter(|s| s.generation() == generation)
-                else {
-                    return;
-                };
+                    .filter(|s| s.generation() == generation)?;
                 let (mut applied, _) =
                     m.runs
                         .apply_run_state(run, thread, phase, error.clone(), origin);
@@ -581,10 +633,12 @@ impl Shell {
                 }
                 m.threads.run_state(thread);
                 m.browse.run_state(thread);
+                ran = Some(applied);
             }
-            _ => return,
+            _ => return None,
         }
         m.refresh();
+        ran
     }
 
     pub(super) fn chat_data(&self, generation: u64, message: DataToShell, bytes: u32) {
@@ -644,6 +698,7 @@ impl Shell {
                 if m.browse.owns_request(request) =>
             {
                 m.requests = true;
+                m.overview.dirty = true;
                 m.browse.receive(message, bytes)
             }
             _ => bytes,

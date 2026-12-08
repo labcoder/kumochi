@@ -235,7 +235,7 @@ fn an_unfit_replaced_token_is_marked_unknown_before_the_commit() {
     assert_eq!(h.view(), &unconfirmed());
 }
 
-/// CAPS-152: a Commit whose `outcome_unknown` write is refused saves nothing, so the old account
+/// A Commit whose `outcome_unknown` write is refused saves nothing, so the old account
 /// stays and the sign-in is held; Retry writes the marker and commits.
 #[test]
 fn a_refused_unknown_write_keeps_the_old_account_until_retry() {

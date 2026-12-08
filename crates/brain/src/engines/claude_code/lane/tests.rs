@@ -391,8 +391,8 @@ fn hold(path: &Path) {
     std::thread::sleep(Duration::from_secs(60));
 }
 
-/// A fresh trusted folder for one test's lane, removed on drop. The temp folder won't do: on Rez
-/// other accounts may write to it, which the folder checks refuse.
+/// A fresh trusted folder for one test's lane, removed on drop. The temp folder won't do: on the
+/// reference machine other accounts may write to it, which the folder checks refuse.
 pub(crate) struct Base(pub(crate) Scratch);
 
 impl Base {

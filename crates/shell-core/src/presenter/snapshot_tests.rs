@@ -8,7 +8,7 @@ use kumochi_scene::{
 use super::*;
 
 #[test]
-#[ignore = "manual quiet-Rez staging memory measurement, not a CI memory assertion"]
+#[ignore = "manual quiet-machine staging memory measurement, not a CI memory assertion"]
 fn measure_four_dense_lifetime_logs_before_semantic_recovery() {
     use kumochi_protocol::{frame, message::DataToShell};
     use kumochi_scene::{Record, SceneState, parse_record};

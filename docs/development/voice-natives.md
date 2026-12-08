@@ -20,7 +20,7 @@ what this page records.
 
 ## Imports
 
-Read with `dumpbin /dependents` on Rez, 2026-11-04:
+Read with `dumpbin /dependents` on the reference machine, 2026-11-04:
 
 | DLL | Imports beyond Windows |
 |---|---|
@@ -29,7 +29,7 @@ Read with `dumpbin /dependents` on Rez, 2026-11-04:
 
 The VC++ 2015–2022 runtime is a prerequisite, and slice 10's clean-machine rehearsal proves it.
 Import tables don't show libraries loaded with `LoadLibrary`, so the Parakeet measurement records
-the modules that appear after load, warm-up and decodes. On Rez (2026-11-04) every one besides the two
+the modules that appear after load, warm-up and decodes. On the reference machine (2026-11-04) every one besides the two
 pins came from `System32`: `combase`, `msvcp_win`, `win32u`, `gdi32`, `gdi32full`, `USER32`, `IMM32`,
 `DEVOBJ`, `cfgmgr32`, `WINTRUST`, `MSASN1`, `dxcore`, `kernel.appcore`, `SETUPAPI`, `MSVCP140`,
 `MSVCP140_1`, `dbghelp`, `OLEAUT32`, `VCRUNTIME140_1`, `dxgi`, `powrprof`, `UMPDC` and
@@ -57,7 +57,7 @@ must never be captured or routed anywhere.
 | Eigen | `onnxruntime.dll` | MPL-2.0 | ORT's notice; a named MPL-2.0 exception |
 | Boost (header-only parts) | `onnxruntime.dll` | BSL-1.0 | ORT's notice; outside the agreed list, an open owner decision (item 13 of the 2026-11-04 decisions) |
 
-**What was checked**, on Rez, 2026-11-04:
+**What was checked**, on the reference machine, 2026-11-04:
 - **Direct imports** of both DLLs, with `dumpbin /dependents` (the table above).
 - **ORT's retained `ThirdPartyNotices.txt`**, which lists Eigen (MPL-2.0) and Boost (BSL-1.0). It's
   a broad inventory: it also names MKL and XNNPACK, so a name there doesn't prove a component is
@@ -177,11 +177,11 @@ because it compares that path as text with the paths the Windows loader reports.
    the mirror. The call must return the buffer, leave every byte past the mirror alone and write the
    mirror's last field. Every bool must be 0 or 1, and seven defaults the headers document must
    match. This check can't see a field added in tail padding or same-size fields reordered, so an
-   ignored test on Rez asserts every default against b12774's values; on a pin change the mirrors
-   are re-read against the new headers. The five default-parameter functions are the one llama
-   call made before registration: at b12774 they're plain initializers that don't touch ggml's
-   registry. Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it.
-   The first discrete GPU's free and total memory are read through ggml's device API.
+   ignored test on the reference machine asserts every default against b12774's values; on a pin
+   change the mirrors are re-read against the new headers. The five default-parameter functions are
+   the one llama call made before registration: at b12774 they're plain initializers that don't
+   touch ggml's registry. Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that
+   drops it. The first discrete GPU's free and total memory are read through ggml's device API.
 
 Nothing is freed afterwards. ggml's registry points into the libraries, so from the first
 backend registration on they stay loaded until the worker exits, on error paths too. Errors name a

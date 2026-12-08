@@ -199,7 +199,7 @@ fn revocation_count_field_and_serialized_bounds_precede_marker_writes() {
     );
 }
 
-/// CAPS-116: entries at the per-entry bound always fit together in one list record.
+/// Entries at the per-entry bound always fit together in one list record.
 #[test]
 fn a_full_list_of_entries_at_the_entry_bound_is_saved() {
     let (_scratch, path, service, store) = setup("revocation-entry-bound");

@@ -92,8 +92,8 @@ the exact 1 ms boundary, normal waits, failures and recovery. Fake timestamps co
 two-interval freshness boundary and a long idle gap, with recent fast returns still backing
 off. CI's `vsync` test filter runs these alongside the existing frame-demand tests.
 
-On Rez at 144 Hz and 100% scale, two interleaved idle samples per side (30 one-second
-intervals after 30 seconds of warmup) compared the credential-free fixture with main's
+On the reference machine at 144 Hz and 100% scale, two interleaved idle samples per side (30
+one-second intervals after 30 seconds of warmup) compared the credential-free fixture with main's
 backend against the repeated-fast fix. Calibrated one-core CPU median/p95 was
 0.0606%/0.0865% before and 0.0600%/0.0806% after; no idle CPU regression was observed.
 Neither side painted the dock during its idle samples. Wakeups were not collected.
@@ -111,9 +111,9 @@ describe only the original demand-driven patch.
 
 ## Measured
 
-Rez, 144 Hz, release builds of main 5205b0c ("before") and this branch ("after"), product shell
-via `cargo xtask bench` (calibrated cycles of the shell process as a share of one core), 20 s
-runs, each set under one `measuring.lock` hold.
+The reference machine, 144 Hz, release builds of main 5205b0c ("before") and this branch ("after"),
+product shell via `cargo xtask bench` (calibrated cycles of the shell process as a share of one
+core), 20 s runs, each set in one quiet window.
 
 | Workload | Before | After |
 |---|---|---|
@@ -145,9 +145,9 @@ Upstream defers a hidden window's placement: `WindowsWindow::new` creates the wi
 `initial_placement` until `activate`. A window that's shown some other way, as Kumochi's
 presence windows are (`SetWindowPos` without activation), kept Windows' default size until then,
 and so did its renderer's textures: a 112×48 presence window opened with a 1904×1015 viewport on
-Rez. The patch also applies that placement at once with `showCmd = SW_HIDE`, which sizes the
-window and its renderer without showing it; `activate` still applies the saved placement as
-before. `presence::tests::a_hidden_window_takes_its_requested_size` opens a real window, so it's
+the reference machine. The patch also applies that placement at once with `showCmd = SW_HIDE`, which
+sizes the window and its renderer without showing it; `activate` still applies the saved placement
+as before. `presence::tests::a_hidden_window_takes_its_requested_size` opens a real window, so it's
 `#[ignore]`d: run it on Windows with `cargo test -p kumochi-shell -- --ignored hidden_window`.
 macOS doesn't defer: `gpui-pre-macos` creates the `NSWindow` with the requested content rect
 and `show` only decides whether to order it front.

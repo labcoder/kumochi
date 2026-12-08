@@ -149,7 +149,7 @@ impl Record for RevocationList {
 }
 
 /// Whether a list entry for this received token can always be saved, whatever its stamp. A
-/// token within the field bound can still escape past the record's (CAPS-116), and a save that
+/// token within the field bound can still escape past the record's, and a save that
 /// can never succeed must never be offered.
 pub fn entry_fits(client_id: &Zeroizing<String>, refresh_token: &Zeroizing<String>) -> bool {
     let probe = Revocable {

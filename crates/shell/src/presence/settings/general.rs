@@ -1,7 +1,6 @@
 #[cfg(test)]
 use gpui_kit::InteractiveElement as _;
 use gpui_kit::base::{RadioGroup as BaseRadioGroup, v_flex};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::Input;
@@ -13,9 +12,11 @@ use gpui_kit::{
     div,
 };
 use kumochi_protocol::BUILD_ID;
+use kumochi_shell_core::button::Kind;
 
 use super::super::{PresenceEvent, frame_rate, send};
 use super::SettingsView;
+use crate::button::Button;
 use crate::settings::{Field, Save, Settings, TaskbarChoice};
 use crate::strings::{Strings, Text};
 
@@ -101,9 +102,7 @@ impl SettingsView {
                     ),
             )
             .child(
-                Button::new("settings-quit")
-                    .outline()
-                    .label(strings.get(Text::Quit))
+                Button::new("settings-quit", strings.get(Text::Quit), Kind::Secondary)
                     .on_click(move |_, _, _| send(&quit, PresenceEvent::Quit)),
             )
     }

@@ -2,7 +2,7 @@
 //! and one shell connection's readers and writers.
 //!
 //! Each pipe has its own reader and writer, polled together in one task, so a reader never
-//! waits behind a write (CAPS-8 finding 1). Esc reaches the coordinator even while the data
+//! waits behind a write. Esc reaches the coordinator even while the data
 //! writer is blocked on a shell that stopped reading.
 
 pub(crate) mod account;

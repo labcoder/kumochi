@@ -782,12 +782,12 @@ fn child_bridge() {
 }
 
 /// The MCP round trip from a stdin line through the bridge, the pipe and the listener back to
-/// stdout, 1,000 times. Run alone, on a quiet Rez under the measuring lock:
+/// stdout, 1,000 times. Run alone, on a quiet reference machine:
 /// `cargo test -p kumochi-brain --release -- --ignored --exact bridge::listener::tests::measure_mcp_round_trip --nocapture`.
 /// Leaves out claude.exe and any tool's cost: every call is admitted and answered `Unavailable`.
 #[cfg(windows)]
 #[test]
-#[ignore = "a measurement: run alone on Rez under the measuring lock"]
+#[ignore = "a measurement: run alone on a quiet reference machine"]
 fn measure_mcp_round_trip() {
     const WARMUP: usize = 50;
     const SAMPLES: usize = 1_000;

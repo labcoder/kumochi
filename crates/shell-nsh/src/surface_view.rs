@@ -11,12 +11,13 @@ use nsh_core::element::{
     computed, effect, element_ref, on_key, px, signal, view, when,
 };
 
+use super::tasks_view::{self, TasksState};
 use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
-use crate::platform::shell::chat::compose::{self, Composer, Told};
+use crate::platform::shell::chat::compose::{Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, action_button};
+use crate::ui::button::{Kind, compact};
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
@@ -29,6 +30,7 @@ pub(super) struct ViewState {
     refusal: Signal<Option<Text>>,
     /// Words the box sends again once the pair opens, while it still holds exactly them.
     replay: Signal<Option<String>>,
+    tasks: TasksState,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -56,7 +58,17 @@ impl ViewState {
             composer: signal(Composer::default()),
             refusal: signal(None),
             replay: signal(None),
+            tasks: TasksState::new(),
         }
+    }
+
+    /// The Tasks search field's words, which both hosts share.
+    pub(super) fn search(self) -> Signal<String> {
+        self.tasks.search
+    }
+
+    pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
+        self.tasks.cards.set(cards);
     }
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
@@ -212,18 +224,24 @@ pub(super) struct Mount {
 pub(super) struct ChatMount {
     conversation: Conversation,
     visit: Signal<Option<chat::Visit>>,
+    tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
 }
 
 impl ChatMount {
-    /// Sends the box's asks for the Chat tab this host shows now; a host without Chat sends none.
-    fn composer(mount: Option<&Self>) -> impl Fn(compose::Input) + Clone + 'static {
-        let route = mount.map(|m| (m.visit, m.natives.clone()));
+    /// Sends a tab's asks for the visit this host shows now (the Chat tab's for the box, the
+    /// Tasks tab's for its overview); a host without that tab sends none.
+    fn route<T: 'static>(
+        mount: Option<&Self>,
+        visit: fn(&Self) -> Signal<Option<chat::Visit>>,
+        event: fn(chat::Visit, T) -> NativeEvent,
+    ) -> impl Fn(T) + Clone + 'static {
+        let route = mount.map(|m| (visit(m), m.natives.clone()));
         move |input| {
             if let Some((visit, natives)) = &route
                 && let Some(visit) = visit.get_untracked()
             {
-                drop(natives.try_send(NativeEvent::Compose(visit, input)));
+                drop(natives.try_send(event(visit, input)));
             }
         }
     }
@@ -233,6 +251,7 @@ impl ChatMount {
             conversation,
             visit,
             natives,
+            ..
         } = self;
         let active = move || {
             header.admitted.get()
@@ -258,14 +277,15 @@ impl Header {
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
+        search: Signal<String>,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
-        let host = computed(host);
+        // Read on each admission, never memoized: a host's cells change with no signal.
+        let host = std::rc::Rc::new(host);
         let on = move |tab| {
-            move || {
-                (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host.get())?
-            }
+            let host = std::rc::Rc::clone(&host);
+            move || (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host())?
         };
         let visit = visits(on(Tab::Chat), natives.clone(), |visit, entered| {
             NativeEvent::Chat(
@@ -277,9 +297,10 @@ impl Header {
                 },
             )
         });
-        visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
+        let tasks = visits(on(Tab::Tasks), natives.clone(), move |visit, entered| {
             let input = if entered {
-                chat::TasksInput::Enter
+                // A commit made while no visit was current reaches the pump with the visit.
+                chat::TasksInput::Enter(search.get_untracked())
             } else {
                 chat::TasksInput::Leave
             };
@@ -288,6 +309,7 @@ impl Header {
         ChatMount {
             conversation,
             visit,
+            tasks,
             natives,
         }
     }
@@ -297,7 +319,7 @@ impl Header {
 fn visits(
     host: impl Fn() -> Option<chat::Host> + 'static,
     natives: Sender<NativeEvent>,
-    tell: fn(chat::Visit, bool) -> NativeEvent,
+    tell: impl Fn(chat::Visit, bool) -> NativeEvent + Copy + 'static,
 ) -> Signal<Option<chat::Visit>> {
     let visit = signal(None::<chat::Visit>);
     let host = computed(host);
@@ -339,13 +361,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = action_button(
+    let action = compact(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        Kind::Plain,
+        Kind::Secondary,
         move || !admitted.get(),
     )
     .on_press(move || {
@@ -371,6 +393,10 @@ fn host_controls(
 }
 
 impl Mount {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the header and one body per tab, mounted together"
+    )]
     pub(super) fn bodies(
         self,
         press: impl Fn(ViewPress) + Clone + 'static,
@@ -415,7 +441,9 @@ impl Mount {
                 .and_then(WindowRef::state)
                 .is_some_and(|s| s.content_bounds.size.width >= px(720.0))
         });
-        let (move_host, compose) = (press.clone(), ChatMount::composer(chat.as_ref()));
+        let (move_host, mount) = (press.clone(), chat.as_ref());
+        let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
+        let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -450,7 +478,10 @@ impl Mount {
                 admitted,
                 targets.tabs,
                 word,
-                move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
+                (
+                    move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
+                    move || state.tasks.needs_you(),
+                ),
                 choose,
                 host_controls(host, header, state, move_host),
             ))
@@ -471,7 +502,10 @@ impl Mount {
                             compose,
                         },
                     )))
-                    .child(body(move || inactive(Tab::Tasks)).child(typing_view::tasks()))
+                    .child(
+                        body(move || inactive(Tab::Tasks))
+                            .child(tasks_view::content(state.tasks, overview)),
+                    )
                     .children(settings_panel),
             )
     }
@@ -557,12 +591,14 @@ mod tests {
         let window_stamp = signal(None::<u64>);
         let a = panel.chat_mount(
             conversation,
+            state.search(),
             move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
             natives.clone(),
         );
         let (root, b) = create_root(|| {
             window.chat_mount(
                 conversation,
+                state.search(),
                 move || {
                     window_stamp
                         .with(|stamp| stamp.is_some_and(|stamp| state.owns(stamp)))
@@ -592,14 +628,17 @@ mod tests {
         assert!(a.visit.with(Option::is_none));
         assert!(b.visit.with(|visit| visit.as_ref() == Some(&current)));
 
+        state.search().set("lisbon".into());
         window.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
         assert!(matches!(
             reports.try_recv(),
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
         ));
-        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter)) = reports.try_recv() else {
+        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(words))) = reports.try_recv()
+        else {
             panic!("the window entered Tasks");
         };
+        assert_eq!(words, "lisbon", "the visit carries the field's words");
         assert_eq!(tasks.host(), current.host());
         window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
         let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
@@ -617,6 +656,64 @@ mod tests {
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == reopened
         ));
         assert!(reports.is_empty());
+    }
+
+    /// The panel's host reads its opening and draft stamp from cells it sets as it activates, so
+    /// a visit reads them when admission comes, never as the mount first saw them.
+    #[test]
+    fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (natives, reports) = async_channel::unbounded();
+        let conversation = Conversation::new(chat::Chat::default());
+        let state = ViewState::with_chat(conversation);
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(false),
+            targets: None,
+        };
+        let opening = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
+        let writer = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+        let _mount = header.chat_mount(
+            conversation,
+            state.search(),
+            {
+                let (opening, writer) = (std::rc::Rc::clone(&opening), std::rc::Rc::clone(&writer));
+                move || {
+                    if !state.owns(writer.get()) {
+                        return None;
+                    }
+                    opening.get().map(chat::Host::Panel)
+                }
+            },
+            natives,
+        );
+        for id in [1, 2] {
+            opening.set(Some(id));
+            writer.set(state.claim());
+            header.admitted.set(true);
+            let Ok(NativeEvent::Chat(visit, chat::Input::Enter)) = reports.try_recv() else {
+                panic!("opening {id} entered Chat once activated");
+            };
+            assert_eq!(visit.host(), chat::Host::Panel(id));
+            header.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Chat(left, chat::Input::Leave)) if left == visit
+            ));
+            let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(_))) = reports.try_recv()
+            else {
+                panic!("opening {id} entered Tasks");
+            };
+            assert_eq!(tasks.host(), chat::Host::Panel(id));
+            header.admitted.set(false);
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Tasks(left, chat::TasksInput::Leave)) if left == tasks
+            ));
+            header.navigation.set(Navigation::default());
+            assert!(reports.is_empty());
+        }
     }
 
     struct TwoMounts;

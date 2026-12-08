@@ -2311,7 +2311,7 @@ fn thinking(cx: &mut TestAppContext) -> (Watching, Deliver, Instant) {
 }
 
 #[gpui::test]
-#[ignore = "isolated quiet-Rez captured-stop and intake timing; no native window or input"]
+#[ignore = "isolated quiet-machine captured-stop and intake timing; no native window or input"]
 #[expect(
     clippy::too_many_lines,
     reason = "keep the bounded before/after input sequence together"

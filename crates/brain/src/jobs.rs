@@ -1,5 +1,5 @@
-//! Background jobs: model requests a run's end starts, outside any run (plans/slice-3.md PRs 16
-//! and 17; docs/development/engines.md, "Background jobs"). The coordinator owns the one job
+//! Background jobs: model requests a run's end starts, outside any run
+//! (docs/development/engines.md, "Background jobs"). The coordinator owns the one job
 //! slot and every decision about it; this module holds the pure parts of the title job, its
 //! request and the clean-up of what the model answered, and compaction's threshold.
 //! `context::compact` builds compaction's request.

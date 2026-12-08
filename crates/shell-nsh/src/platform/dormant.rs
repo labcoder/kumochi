@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -151,6 +152,9 @@ impl<T: Dormant> Keys for T {
 
     /// Nothing listens, so no Esc is held.
     fn escape(_ask: EscapeAsk) {}
+
+    /// Nothing listens, so no talk Esc is held.
+    fn release_talk(_gesture: GestureId) {}
 
     /// Dropped, as Windows drops a press before its key listener is wired: none is wired here.
     fn press(
