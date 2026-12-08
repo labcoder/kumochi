@@ -178,6 +178,7 @@ impl RenderOnce for Button {
         let disabled = self.availability == Availability::Disabled;
         let loading = self.availability == Availability::Loading;
         let ready = self.availability == Availability::Ready;
+        let now = cx.background_executor().now();
         let (pose, moving, state) = held.update(cx, |Held { motion, .. }, _| {
             if !ready {
                 // It hears no pointer meanwhile, so it comes back at rest, not in a stale hover.
@@ -185,12 +186,8 @@ impl RenderOnce for Button {
                 motion.pressed = false;
             }
             let state = motion.state(self.availability);
-            let (pose, moving) = motion.step(
-                state,
-                Pose::of(palette, self.kind, state, pace),
-                pace,
-                Instant::now(),
-            );
+            let (pose, moving) =
+                motion.step(state, Pose::of(palette, self.kind, state, pace), pace, now);
             (pose, moving, state)
         });
         let underline = self.kind == Kind::Link && matches!(state, State::Hover | State::Pressed);

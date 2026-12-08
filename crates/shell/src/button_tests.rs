@@ -294,7 +294,7 @@ fn a_button_requests_frames_only_while_a_change_runs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(frames(cx), 1);
     // Past the hover's 120 ms the frame already asked for finds it settled, and none follows.
-    std::thread::sleep(MS(250));
+    cx.executor().advance_clock(MS(250));
     assert_eq!(settle(cx), 1);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(frames(cx), 0);
