@@ -1982,7 +1982,7 @@ fn the_background_turn_keeps_its_work_in_one_collapsed_row_live_through_handoff_
 fn a_row_of_drawing_steps_alone_is_a_line_not_a_button() {
     const LINE: &str = "3 drawing steps";
     let run = RunId(7);
-    let event = |id, kind, text: &str| PageEvent {
+    let event = |id: u64, kind, text: &str| PageEvent {
         id: EventId(10 + id),
         created_ms: 0,
         run: Some(run),
