@@ -391,8 +391,10 @@ answer or an unsatisfied status requirement from the OS refuses the connection. 
 also fail-closed. SecTrust does not attest the provenance of a positive status, so after native
 success Kumochi authenticates the staple itself (`tls_boundary/staple.rs`, RFC 6960). It
 accepts only a `good` answer for this leaf's serial under the issuer from the chain SecTrust
-built, signed by that issuer or by a delegated end entity it issued whose only purpose is OCSP
-signing, with both algorithm identifiers in rustls's table. The answer must be current: thisUpdate and producedAt
+built (the leaf's issuer name as encoded, the issuer's key), signed by that issuer or by a
+delegated end entity it issued whose only purpose is OCSP signing, with both algorithm
+identifiers in rustls's table and, for a delegate, one algorithm inside and outside its
+certificate. The answer must be current: thisUpdate and producedAt
 at most five minutes ahead, before nextUpdate, and within a ten-day window, so private CAs with
 longer lifetimes are refused. An authenticated `revoked` refuses as revoked; a missing,
 malformed, ambiguous, `unknown` or unauthenticated staple refuses, and so do forms DER permits but

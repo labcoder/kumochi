@@ -110,7 +110,7 @@ pub(super) fn check(
         signature,
     )?;
 
-    let single = single_response(responses, &leaf, &issuer, issuer_key)?;
+    let single = single_response(responses, &leaf, issuer_key)?;
     let next = single.next.ok_or(Refused)?;
     if produced > now + SKEW
         || single.this > now + SKEW
@@ -189,10 +189,16 @@ fn delegated<'a>(
         return Err(Refused);
     }
     let mut signed = Der::whole(der, SEQUENCE)?;
-    let (tbs, _) = signed.read_tlv(SEQUENCE)?;
+    let (tbs, fields) = signed.read_tlv(SEQUENCE)?;
     let algorithm = signed.read(SEQUENCE)?;
     let signature = bits(signed.read(BIT_STRING)?)?;
     signed.end()?;
+    let mut fields = Der::new(fields);
+    fields.optional(EXPLICIT_0)?;
+    fields.read(INTEGER)?;
+    if fields.read(SEQUENCE)? != algorithm {
+        return Err(Refused);
+    }
     verify(
         algorithms,
         issuer.public_key().raw,
@@ -209,12 +215,12 @@ struct Single {
     next: Option<u64>,
 }
 
-/// The one response whose `CertID` is this leaf's under this issuer. Every response must parse, use
-/// a known hash and carry no critical extension; none or several matches refuse.
+/// The one response whose `CertID` is this leaf's under this issuer: the name hash covers the
+/// leaf's issuer field as encoded (RFC 6960 §4.1.1), the key hash the issuer's key. Every response
+/// must parse, use a known hash and carry no critical extension; none or several matches refuse.
 fn single_response(
     responses: &[u8],
     leaf: &X509Certificate<'_>,
-    issuer: &X509Certificate<'_>,
     issuer_key: &[u8],
 ) -> Result<Single, Refused> {
     let mut responses = Der::new(responses);
@@ -250,7 +256,7 @@ fn single_response(
             .transpose()?;
         no_critical(single.optional(EXPLICIT_1)?)?;
         single.end()?;
-        if name == digest::digest(hash, issuer.subject().as_raw()).as_ref()
+        if name == digest::digest(hash, leaf.issuer().as_raw()).as_ref()
             && key == digest::digest(hash, issuer_key).as_ref()
             && serial == leaf.raw_serial()
         {
