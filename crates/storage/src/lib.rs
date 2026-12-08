@@ -1,5 +1,5 @@
 //! Protected filesystem operations: Windows' application data roots, folder chain check, marker
-//! files, private folders and deletion, and dormant macOS shell-file primitives.
+//! files, private folders, deletion and model storage, and dormant macOS shell-file primitives.
 
 #![cfg(any(target_os = "macos", windows))]
 
@@ -28,10 +28,12 @@ pub use platform::macos::{
 };
 #[cfg(windows)]
 pub use platform::windows::{
-    AppDataError, SQLITE_FILES, Today, admit_leaf, check_leaf, hold_chain, hold_file,
-    hold_or_create_plain, hold_plain, known_folder, local_app_data, mark, mark_len, marker,
-    new_owner_only_dir, owner_only_dir, private_dir, product_folder, remove_tree, roaming_app_data,
-    unmark, user_sid,
+    AppDataError, SQLITE_FILES, Today, admit_leaf, check_leaf, check_model_final, create_model_dir,
+    create_model_write, discard_model, hold_chain, hold_file, hold_model_creation,
+    hold_or_create_plain, hold_plain, keep_model_final, known_folder, local_app_data, mark,
+    mark_len, marker, model_file, model_final, new_owner_only_dir, open_model_write,
+    owner_only_dir, private_dir, product_folder, publish_model, remove_model_tree, remove_tree,
+    resume_model_write, roaming_app_data, unmark, user_sid, validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub use platform::windows::{
@@ -42,7 +44,7 @@ pub use platform::windows::{
 #[cfg(windows)]
 pub mod checked {
     pub use crate::platform::windows::{
-        Aces, Kind, Security, Trusted, attributes, check, check_marker, file_id,
-        final_path_matches, names, open, open_checked, same_final_path, unlink_on_close,
+        Aces, Kind, Security, Trusted, check, check_marker, file_id, final_path_matches, open,
+        open_checked, same_final_path,
     };
 }

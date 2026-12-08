@@ -233,7 +233,7 @@ fn delete_on_close(entry: &File) -> Result<(), Untrusted> {
 /// the folder above can be deleted next. Only a volume or driver that refuses them gets the legacy
 /// delete, whose name stays until the last handle closes. Model storage only: elsewhere a delete
 /// stays unfinished while anyone still holds the file.
-pub fn unlink_on_close(entry: &File) -> Result<(), Untrusted> {
+pub(super) fn unlink_on_close(entry: &File) -> Result<(), Untrusted> {
     match set_disposition(entry, Disposition::Posix) {
         Err(error)
             if matches!(
@@ -320,7 +320,7 @@ pub fn file_id(opened: &File) -> Result<(u64, [u8; 16]), Untrusted> {
 }
 
 /// The names in the folder open as `folder`, read through its handle.
-pub fn names(folder: &File) -> Result<Vec<OsString>, Untrusted> {
+pub(super) fn names(folder: &File) -> Result<Vec<OsString>, Untrusted> {
     let mut buffer = vec![0_u64; 8 * 1024];
     let size = u32::try_from(buffer.len() * size_of::<u64>()).map_err(|_| Untrusted::Io)?;
     let mut names = Vec::new();
