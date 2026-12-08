@@ -113,6 +113,17 @@ impl fmt::Debug for Visual {
     }
 }
 
+/// Direct3D 12, the one backend render opens a device on here.
+pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
+
+/// Premultiplied, as render's pipeline writes its colour.
+pub(crate) const ALPHA: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMultiplied;
+
+/// Runs `configure`, wgpu's configure of `surface`; Windows needs nothing around it.
+pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
+    configure();
+}
+
 /// A wgpu surface on `visual`, not yet configured. wgpu keeps its own reference to the visual.
 pub(crate) fn surface(
     instance: &wgpu::Instance,
