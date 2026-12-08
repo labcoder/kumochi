@@ -71,6 +71,10 @@ impl ViewState {
         self.tasks.cards.set(cards);
     }
 
+    pub(super) fn answered(self, thread: kumochi_protocol::message::ThreadId, told: Told) {
+        self.tasks.answered(thread, told);
+    }
+
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
         typing_view::BoxState {
             draft: self.draft,

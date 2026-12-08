@@ -129,10 +129,7 @@ fn the_overview_groups_live_tasks_in_spec_order_newest_activity_first() {
         [card(2, 0).pending, card(2, 1).pending, card(3, 0).pending],
         [Pending::None, Pending::Deleting, Pending::DeleteFailed]
     );
-    assert_eq!(
-        (shown.list, shown.searching, shown.counts),
-        (List::Ready, false, None)
-    );
+    assert_eq!((shown.list, shown.counts), (List::Ready, None));
 
     let all = overview(&browse, &attention, &runs, None, now, Sleeping::Shown);
     assert_eq!(
@@ -179,7 +176,7 @@ fn a_search_shows_sleeping_hits_and_the_list_reports_why_it_is_empty() {
     browse.rows = vec![row(6, TaskState::Sleeping, AT - 40, "")];
     browse.listed = true;
     let found = overview(&browse, &attention, &runs, None, now, Sleeping::Hidden);
-    assert_eq!((found.list, found.searching), (List::Ready, true));
+    assert_eq!(found.list, List::Ready);
     assert_eq!(ids(&found.groups), [(Group::Sleeping, vec![6])]);
 }
 

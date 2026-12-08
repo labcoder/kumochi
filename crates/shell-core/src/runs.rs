@@ -444,6 +444,13 @@ impl Runs {
         self.target
     }
 
+    /// A turn typed to the current selection is unanswered, whatever that selection is.
+    pub fn turn_owed(&self) -> bool {
+        self.submitted
+            .iter()
+            .any(|submitted| submitted.revision == self.revision)
+    }
+
     /// A turn typed to the current New selection is unanswered, so its task may still be named.
     pub fn new_task_owed(&self) -> bool {
         self.submitted
@@ -584,11 +591,7 @@ impl Runs {
         if self.write_blocked() {
             return Err(Refused::Busy);
         }
-        if self.target == Target::New
-            && self
-                .submitted
-                .iter()
-                .any(|submitted| submitted.revision == self.revision)
+        if self.target == Target::New && self.turn_owed()
             || self.submitted.len() + 1 >= MAX_PENDING_TURNS
         {
             return Err(Refused::Busy);

@@ -1195,6 +1195,37 @@ fn a_failure_applied_after_esc_is_not_shown() {
     );
 }
 
+#[test]
+fn a_turn_is_owed_only_to_the_selection_it_was_typed_to_until_answered() {
+    let mut runs = Runs::default();
+    runs.connected(1);
+    runs.settings(ThreadId(1));
+    runs.apply_scenes(&[]).expect("valid");
+    assert!(!runs.turn_owed());
+    assert!(runs.select_thread(Some(ThreadId(8))));
+    submit(&mut runs, "the dates");
+    assert!(runs.turn_owed());
+    assert_eq!(runs.refused(1, Some(ThreadId(8))), None);
+    assert!(!runs.turn_owed(), "a refusal answers it");
+
+    submit(&mut runs, "a window seat");
+    runs.back_to_kumo();
+    assert!(!runs.turn_owed(), "Kumo's selection owes nothing yet");
+    assert!(runs.select_thread(Some(ThreadId(8))));
+    assert!(!runs.turn_owed(), "nor does the task selected again");
+
+    submit(&mut runs, "21 to 25");
+    assert!(runs.turn_owed());
+    let _named = runs.apply_run_state(
+        RunId(4),
+        ThreadId(8),
+        Phase::Thinking,
+        None,
+        Some(RunOrigin::Typed { turn: 3 }),
+    );
+    assert!(!runs.turn_owed(), "naming its run answers it");
+}
+
 fn submit(runs: &mut Runs, typed: &str) {
     runs.submit(typed, |_| true).expect("sent");
 }
