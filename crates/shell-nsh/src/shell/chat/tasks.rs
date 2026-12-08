@@ -129,7 +129,7 @@ impl Shell {
         let mut m = self.chat.0.borrow_mut();
         // Named, refused, unsent or dropped with the pair: input returns to Kumo, unless
         // something else moved it meanwhile.
-        // shortcut: a sign-in failure after the run is named restores nothing, since the target is
+        // shortcut: a brain that refuses its run after naming it restores nothing, since the target is
         // Kumo's by then, so the reply's words are lost; keep them with the card if replies restore.
         if let Some(thread) = m.overview.answering.filter(|_| !m.runs.turn_owed()) {
             m.overview.answering = None;
