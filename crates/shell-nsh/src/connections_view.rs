@@ -176,6 +176,7 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(muted(strings.get(row.status.text())))
+                .children(row.saved.map(|saved| muted(strings.get(saved))))
                 .children(row.notice.map(|notice| muted(strings.get(notice)))),
         )
         .child(

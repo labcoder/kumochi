@@ -4,7 +4,7 @@ use gpui_kit::{
 };
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionsView, Incarnation, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
-    KeyStageId, KeyStagePlan,
+    KeyStageId, KeyStagePlan, KeyView,
 };
 
 use super::super::SettingsTab;
