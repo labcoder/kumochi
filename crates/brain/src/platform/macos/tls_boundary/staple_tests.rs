@@ -534,6 +534,11 @@ fn sha1(data: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+fn issuer_of(cert: &[u8]) -> Vec<u8> {
+    let (_, cert) = x509_parser::parse_x509_certificate(cert).expect("certificate");
+    cert.issuer().as_raw().to_vec()
+}
+
 fn subject_of(cert: &[u8]) -> Vec<u8> {
     let (_, cert) = x509_parser::parse_x509_certificate(cert).expect("certificate");
     cert.subject().as_raw().to_vec()
@@ -591,10 +596,7 @@ fn a_tampered_or_unsupported_signature_refuses() {
 #[test]
 fn the_cert_id_hashes_the_leafs_issuer_field_as_encoded() {
     let pki = Pki::new().reencoded_issuer_subject();
-    assert_ne!(subject_of(&pki.issuer), {
-        let (_, leaf) = x509_parser::parse_x509_certificate(&pki.leaf).expect("leaf");
-        leaf.issuer().as_raw().to_vec()
-    });
+    assert_ne!(subject_of(&pki.issuer), issuer_of(&pki.leaf));
     assert_eq!(pki.check(&pki.good()), Ok(Status::Good));
     let of_the_subject = Spec {
         singles: vec![Single {
@@ -604,6 +606,20 @@ fn the_cert_id_hashes_the_leafs_issuer_field_as_encoded() {
         ..pki.good()
     };
     assert_eq!(pki.check(&of_the_subject), Err(Refused));
+}
+
+#[test]
+fn the_issuer_and_its_delegates_are_named_by_the_leafs_issuer_field_as_encoded() {
+    let pki = Pki::new().reencoded_issuer_subject();
+    let by_name = |name: Vec<u8>| Spec {
+        responder: Id::Name(name),
+        ..pki.good()
+    };
+    assert_eq!(pki.check(&by_name(issuer_of(&pki.leaf))), Ok(Status::Good));
+    assert_eq!(pki.check(&by_name(subject_of(&pki.issuer))), Err(Refused));
+    let delegate = pki.responder(None, |_| {});
+    assert_eq!(issuer_of(&delegate.0), issuer_of(&pki.leaf));
+    assert_eq!(pki.check(&pki.delegated(&delegate)), Ok(Status::Good));
 }
 
 #[test]

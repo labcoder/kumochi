@@ -96,10 +96,10 @@ pub(super) fn check(
     data.end()?;
 
     let delegate;
-    let signer = if responder.names(&issuer, issuer_key) {
+    let signer = if responder.names(leaf.issuer().as_raw(), issuer_key) {
         &issuer
     } else {
-        delegate = delegated(certs, &responder, &issuer, now, algorithms)?;
+        delegate = delegated(certs, &responder, &leaf, &issuer, now, algorithms)?;
         &delegate
     };
     verify(
@@ -131,9 +131,10 @@ enum Responder<'a> {
 }
 
 impl Responder<'_> {
-    fn names(&self, cert: &X509Certificate<'_>, key: &[u8]) -> bool {
+    /// Whether this ID names the certificate with `subject` and subjectPublicKey bits `key`.
+    fn names(&self, subject: &[u8], key: &[u8]) -> bool {
         match self {
-            Self::Name(name) => *name == cert.subject().as_raw(),
+            Self::Name(name) => *name == subject,
             Self::Key(hash) => *hash == digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, key).as_ref(),
         }
     }
@@ -141,10 +142,12 @@ impl Responder<'_> {
 
 /// The one certificate in `certs` the responder ID names, if the issuer delegated OCSP signing
 /// to it: an end entity the issuer signed, current, with `digitalSignature` if it states key
-/// usage, `OCSPSigning` as its only purpose, and no other critical extension.
+/// usage, `OCSPSigning` as its only purpose, and no other critical extension. The issuer's name
+/// is the leaf's issuer field as encoded, as in the `CertID`.
 fn delegated<'a>(
     certs: Option<&'a [u8]>,
     responder: &Responder<'_>,
+    leaf: &X509Certificate<'_>,
     issuer: &X509Certificate<'_>,
     now: u64,
     algorithms: &WebPkiSupportedAlgorithms,
@@ -154,7 +157,7 @@ fn delegated<'a>(
     while !list.is_empty() {
         let (der, _) = list.read_tlv(SEQUENCE)?;
         let cert = certificate(der)?;
-        if responder.names(&cert, key_bits(cert.public_key().raw)?) {
+        if responder.names(cert.subject().as_raw(), key_bits(cert.public_key().raw)?) {
             if found.is_some() {
                 return Err(Refused);
             }
@@ -165,7 +168,7 @@ fn delegated<'a>(
     let current = u64::try_from(cert.validity().not_before.timestamp())
         .is_ok_and(|from| from <= now)
         && u64::try_from(cert.validity().not_after.timestamp()).is_ok_and(|to| now <= to);
-    if cert.issuer().as_raw() != issuer.subject().as_raw() || !current {
+    if cert.issuer().as_raw() != leaf.issuer().as_raw() || !current {
         return Err(Refused);
     }
     // x509-parser reads a handled extension that didn't parse as absent, so each one must parse.
