@@ -16,6 +16,7 @@ use kumochi_scene::{
     display::PaintWork,
     layout::{LayoutState, PreparedStep},
     text::Bounded,
+    theme::Theme,
 };
 
 use super::{Activation, Effect, Presenter, SceneCache};
@@ -36,10 +37,20 @@ impl Presenter {
         frame: Frame,
         cache: Box<dyn SceneCache>,
         activation: Activation,
+        theme: Arc<Theme>,
     ) {
         let cache_bytes = cache.bytes();
         let frame = self.frames.borrow_mut().adopt(id, frame, cache);
-        let mut scene = Scene::new(state, rest, retained, view, frame, cache_bytes, activation);
+        let mut scene = Scene::new(
+            state,
+            rest,
+            retained,
+            view,
+            frame,
+            cache_bytes,
+            activation,
+            theme,
+        );
         if let Some(pending) = self
             .stopped_begins
             .iter_mut()
@@ -87,6 +98,9 @@ pub(super) struct Scene {
     pub(super) skipping: bool,
     /// A screen scene: its marks point at the screen as it was when a hold was released.
     pub(super) screen: bool,
+    /// The palette it began in: every step it prepares keeps it, so a look change waits for the
+    /// next scene.
+    pub(super) theme: Arc<Theme>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -154,6 +168,10 @@ impl Out {
 }
 
 impl Scene {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a scene starts with every owner install moves into it"
+    )]
     pub(super) fn new(
         state: SceneBinding,
         rest: LayoutState,
@@ -162,6 +180,7 @@ impl Scene {
         frame_bytes: usize,
         cache_bytes: usize,
         activation: Activation,
+        theme: Arc<Theme>,
     ) -> Self {
         let cut = if matches!(
             state.view().recovery_log().last(),
@@ -190,6 +209,7 @@ impl Scene {
             stopped_ms: None,
             skipping: false,
             screen: false,
+            theme,
         }
     }
 

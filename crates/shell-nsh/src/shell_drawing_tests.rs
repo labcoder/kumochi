@@ -919,3 +919,130 @@ fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
         "warm from the owner's start, with no turn, and no control slot taken"
     );
 }
+
+/// Prepares every job asked, inline, and gives back the fills of the rects they prepared.
+fn prepared_fills(shell: &mut Shell, jobs: &Jobs) -> Vec<u32> {
+    use kumochi_scene::display::Prim;
+
+    let mut fills = Vec::new();
+    loop {
+        let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
+        if asked.is_empty() {
+            return fills;
+        }
+        for work in asked {
+            let done = work(&mut Shaper);
+            if let Completion::Prepared { result, .. } = &done
+                && let Ok(prepared) = &**result
+            {
+                let prims = prepared
+                    .display
+                    .items
+                    .iter()
+                    .flat_map(|item| item.primitives.iter());
+                fills.extend(prims.filter_map(|prim| match prim {
+                    Prim::Rect {
+                        fill: Some(fill), ..
+                    } => Some(fill.rgb.get()),
+                    _ => None,
+                }));
+            }
+            let _ = shell.native(NativeEvent::Prepared(Box::new(done)), Instant::now());
+        }
+    }
+}
+
+/// A step that puts one blue rect named `id`.
+fn blue(id: &str) -> kumochi_scene::Step {
+    kumochi_shell_core::presenter::fixture::step(&format!(
+        r#"{{"step":{{"id":"{id}","put":[{{"shape":{{"id":"{id}","kind":"rect","box":[0,0,10,10],"fill":"blue"}}}}]}}}}"#
+    ))
+}
+
+/// The settings snapshot of generation 1 with `look` saved.
+fn saved(look: kumochi_protocol::message::Look) -> LinkEvent {
+    let mut settings =
+        super::tests::settings_at(1, kumochi_protocol::message::DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!("the fixture sends settings")
+    };
+    view.appearance.look = look;
+    settings
+}
+
+#[test]
+fn the_look_as_shown_reaches_the_next_drawing_s_palette() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.native(
+        NativeEvent::Palette(Arc::new(Theme::light())),
+        Instant::now(),
+    );
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::default().series[0].get()],
+        "the shown drawing keeps its palette"
+    );
+    let next = SceneId(2);
+    let _ = shell.apply(scene(1, begin(next), 10));
+    let _ = shell.apply(scene(1, commit_frame(next, 0, blue("b")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()]
+    );
+}
+
+#[test]
+fn a_saved_look_picks_the_next_drawing_s_palette_before_the_window_shows_it() {
+    use kumochi_protocol::message::Look;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(saved(Look::Day));
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()],
+        "Day, while the window still shows the system's dark"
+    );
+    let _ = shell.apply(saved(Look::MatchSystem));
+    let next = SceneId(2);
+    let _ = shell.apply(scene(1, begin(next), 10));
+    let _ = shell.apply(scene(1, commit_frame(next, 0, blue("b")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::default().series[0].get()],
+        "Match system takes the look as shown"
+    );
+}
+
+#[test]
+fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
+    use kumochi_protocol::message::Look;
+
+    let jobs = Jobs::default();
+    let (link, _heard) = recording();
+    let (painter, _stage) = fixture::painter();
+    let mut drawings = Drawings::new(staged(), painter, queued(&jobs));
+    drawings.hold_shown_look();
+    let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
+    let (_session, open) = connected(1);
+    for event in open {
+        let _ = shell.apply(event);
+    }
+    let _ = shell.native(
+        NativeEvent::Palette(Arc::new(Theme::light())),
+        Instant::now(),
+    );
+    let _ = shell.apply(saved(Look::Dusk));
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()],
+        "the preset's Day, whatever is saved"
+    );
+}
