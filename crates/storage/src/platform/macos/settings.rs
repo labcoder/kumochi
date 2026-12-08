@@ -12,7 +12,7 @@ use std::path::Path;
 
 use kumochi_protocol::constants::CONFIG_FILE;
 
-use super::private::DATALESS;
+use super::private::{DATALESS, look};
 use super::protected::{ObjectKind, inspect_private};
 use super::shell_files::{Directories, admit_support};
 use crate::Untrusted;
@@ -188,17 +188,15 @@ fn product_chain(
         }
     }
     // A provider placeholder is refused before it's opened, which could fetch its contents.
-    let seen = match entry_stat(anchor, &product) {
+    let seen = match look(anchor, &product) {
         Ok(seen) => seen,
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => {
+        Err(Untrusted::Missing) if !create => {
             held.check()?;
             return Ok(None);
         }
-        Err(_) => return Err(Untrusted::Io.into()),
+        Err(Untrusted::Missing) => return Err(Untrusted::Io.into()),
+        Err(error) => return Err(error.into()),
     };
-    if seen.st_flags & DATALESS != 0 {
-        return Err(Untrusted::Unsafe.into());
-    }
     let folder = open_at(anchor.as_raw_fd(), &product, DIRECTORY_FLAGS, 0)?;
     let checked = inspect_private(&folder, held.user(), ObjectKind::Directory)?;
     if checked.st_dev != seen.st_dev || checked.st_ino != seen.st_ino {

@@ -678,6 +678,13 @@ Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_
 for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
 not setting up an optional connection does not light the dot.
 
+Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
+`KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,
+plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a
+paste replaces a saved key. The GPUI row's "Key saved" line has no NativeShell counterpart
+yet. Its notice is `KeyPaste::notice`, naming the clipboard, format, rejection, offline, save
+or removal failure, or else `KeyPaste::status_text`. Other rows have neither yet.
+
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
 the existing accounts surface; it does not discover credentials, perform network or clipboard

@@ -119,6 +119,8 @@ pub(crate) mod chat;
 pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
+#[path = "shell/escape.rs"]
+mod escape;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]

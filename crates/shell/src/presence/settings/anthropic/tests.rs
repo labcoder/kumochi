@@ -3,8 +3,8 @@ use gpui_kit::{
     WindowOptions,
 };
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionsView, Incarnation, KeyRecoveryRead, KeyRemovalFailure, KeyStageId,
-    KeyStagePlan,
+    ClaudeCodeView, ConnectionsView, Incarnation, KeyRecoveryRead, KeyRejection, KeyRemovalFailure,
+    KeyStageId, KeyStagePlan,
 };
 
 use super::super::SettingsTab;

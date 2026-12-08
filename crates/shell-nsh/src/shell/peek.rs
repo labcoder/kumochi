@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::time::Instant;
 
+use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
@@ -301,9 +302,7 @@ impl Shell {
                 return;
             }
             WindowEvent::Escape(generation) if self.window_admitted(generation) => {
-                if !self.close_question() && !self.stop_sample() {
-                    self.stop_typed();
-                }
+                self.escape(EscapePanel::Closed);
                 return;
             }
             WindowEvent::Report(generation, report) => {
@@ -450,7 +449,7 @@ impl Shell {
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
                 if self.panel().is_some_and(|panel| panel.opening.id() == id)
-                    && (self.close_question() || self.stop_sample() || self.stop_typed())
+                    && !self.escape(EscapePanel::Open)
                 {
                     return;
                 }
