@@ -9,10 +9,8 @@ use gpui_kit::{ClipboardEntry, ClipboardItem};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
-use kumochi_protocol::message::{
-    ConnectionOp, ControlToBrain, ControlToShell, KeyRejection, KeyView,
-};
-use kumochi_shell_core::key_paste::{ClipboardAttempt, KeyPaste, PasteFailure, Removal};
+use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell, KeyView};
+use kumochi_shell_core::key_paste::{ClipboardAttempt, KeyPaste, Removal};
 use kumochi_shell_core::platform::clipboard::ClipboardRefusal;
 #[cfg(not(test))]
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
@@ -66,16 +64,12 @@ impl SettingsView {
             .pt_4()
             .child(div().text_lg().child(strings.get(Text::AnthropicTitle)))
             .children(
-                [
-                    Text::AnthropicIntro,
-                    Text::AnthropicDisclosure,
-                    Text::AnthropicBilling,
-                ]
-                .into_iter()
-                .map(|text| div().text_sm().child(strings.get(text))),
+                KeyPaste::NOTES
+                    .into_iter()
+                    .map(|text| div().text_sm().child(strings.get(text))),
             )
             .child({
-                let text = strings.get(status(state));
+                let text = strings.get(state.status_text());
                 div()
                     .debug_selector(|| format!("anthropic-status:{text}"))
                     .text_sm()
@@ -94,7 +88,7 @@ impl SettingsView {
                 let text = strings.get(Text::AnthropicReplaceNote);
                 div().debug_selector(|| text.clone()).text_sm().child(text)
             }))
-            .children(notice(state).map(|message| {
+            .children(state.notice().map(|message| {
                 let text = strings.get(message);
                 let line = div().text_sm();
                 #[cfg(test)]
@@ -198,59 +192,6 @@ fn clipboard_text(item: Option<ClipboardItem>) -> Option<Zeroizing<String>> {
         }
     }
     value
-}
-
-fn status(state: &KeyPaste) -> Text {
-    match state.removal() {
-        Removal::Waiting => return Text::AnthropicRemoving,
-        Removal::Retry => return Text::AnthropicRemovePending,
-        Removal::None => {}
-    }
-    if state.view() == Some(KeyView::UnsupportedPlatform) {
-        return Text::UnsupportedPlatform;
-    }
-    if state.saving() {
-        return Text::AnthropicSaving;
-    }
-    if state.failure() == Some(PasteFailure::Unconfirmed) {
-        return Text::AnthropicSaveUnconfirmed;
-    }
-    match state.view() {
-        None => Text::Failed,
-        Some(KeyView::Missing) => Text::AnthropicMissing,
-        Some(KeyView::Checking) => Text::AnthropicChecking,
-        Some(KeyView::Ready) => Text::AnthropicReady,
-        Some(KeyView::Rejected(_)) => Text::AnthropicRejected,
-        Some(KeyView::Unconfirmed) => Text::AnthropicUnconfirmed,
-        Some(KeyView::UnsupportedPlatform) => Text::UnsupportedPlatform,
-    }
-}
-
-fn notice(state: &KeyPaste) -> Option<Text> {
-    match state.failure() {
-        Some(PasteFailure::Clipboard) => Some(Text::AnthropicClipboardInvalid),
-        Some(PasteFailure::TooLong) => Some(Text::AnthropicClipboardTooLong),
-        Some(PasteFailure::Unsaved) => Some(Text::AnthropicSaveFailed),
-        Some(PasteFailure::Unconfirmed) => None,
-        Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
-        Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
-        Some(PasteFailure::Rejected(reason)) => Some(rejection(reason)),
-        None => match state.view() {
-            Some(KeyView::Rejected(reason)) => Some(rejection(reason)),
-            _ => None,
-        },
-    }
-}
-
-fn rejection(reason: KeyRejection) -> Text {
-    match reason {
-        KeyRejection::Format => Text::AnthropicFormat,
-        KeyRejection::SubscriptionToken => Text::AnthropicSubscriptionToken,
-        KeyRejection::AdminKey => Text::AnthropicAdminKey,
-        KeyRejection::WorkspaceRequired => Text::AnthropicWorkspaceRequired,
-        KeyRejection::Refused => Text::AnthropicRefused,
-        KeyRejection::Credit | KeyRejection::RateLimited => Text::AnthropicUnconfirmed,
-    }
 }
 
 impl Presence {

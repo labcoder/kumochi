@@ -16,6 +16,7 @@ use crate::platform::clipboard::{
     ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES,
 };
 use crate::platform::credential::{PastedAnthropicKey, StageError, StagePermit, write_key_stage};
+use crate::strings::Text;
 
 const PASTE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -648,6 +649,69 @@ impl KeyPaste {
                 self.removal = Some(RemovalAttempt::Retry { revision });
             }
         }
+    }
+}
+
+impl KeyPaste {
+    /// What every key row says under its title, in order.
+    pub const NOTES: [Text; 3] = [
+        Text::AnthropicIntro,
+        Text::AnthropicDisclosure,
+        Text::AnthropicBilling,
+    ];
+
+    pub fn status_text(&self) -> Text {
+        match self.removal() {
+            Removal::Waiting => return Text::AnthropicRemoving,
+            Removal::Retry => return Text::AnthropicRemovePending,
+            Removal::None => {}
+        }
+        if self.view == Some(KeyView::UnsupportedPlatform) {
+            return Text::UnsupportedPlatform;
+        }
+        if self.saving() {
+            return Text::AnthropicSaving;
+        }
+        if self.failure == Some(PasteFailure::Unconfirmed) {
+            return Text::AnthropicSaveUnconfirmed;
+        }
+        match self.view {
+            None => Text::Failed,
+            Some(KeyView::Missing) => Text::AnthropicMissing,
+            Some(KeyView::Checking) => Text::AnthropicChecking,
+            Some(KeyView::Ready) => Text::AnthropicReady,
+            Some(KeyView::Rejected(_)) => Text::AnthropicRejected,
+            Some(KeyView::Unconfirmed) => Text::AnthropicUnconfirmed,
+            Some(KeyView::UnsupportedPlatform) => Text::UnsupportedPlatform,
+        }
+    }
+
+    /// Why the last paste or removal failed, beyond [`Self::status_text`].
+    pub fn notice(&self) -> Option<Text> {
+        match self.failure {
+            Some(PasteFailure::Clipboard) => Some(Text::AnthropicClipboardInvalid),
+            Some(PasteFailure::TooLong) => Some(Text::AnthropicClipboardTooLong),
+            Some(PasteFailure::Unsaved) => Some(Text::AnthropicSaveFailed),
+            Some(PasteFailure::Unconfirmed) => None,
+            Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
+            Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
+            Some(PasteFailure::Rejected(reason)) => Some(rejection(reason)),
+            None => match self.view {
+                Some(KeyView::Rejected(reason)) => Some(rejection(reason)),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn rejection(reason: KeyRejection) -> Text {
+    match reason {
+        KeyRejection::Format => Text::AnthropicFormat,
+        KeyRejection::SubscriptionToken => Text::AnthropicSubscriptionToken,
+        KeyRejection::AdminKey => Text::AnthropicAdminKey,
+        KeyRejection::WorkspaceRequired => Text::AnthropicWorkspaceRequired,
+        KeyRejection::Refused => Text::AnthropicRefused,
+        KeyRejection::Credit | KeyRejection::RateLimited => Text::AnthropicUnconfirmed,
     }
 }
 

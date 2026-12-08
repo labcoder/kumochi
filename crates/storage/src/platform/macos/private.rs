@@ -6,7 +6,6 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::Path;
 
@@ -14,8 +13,8 @@ use super::protected::{ObjectKind, hold_from, inspect_private};
 use super::shell_files::{Entries, Next, writable_volume};
 use crate::Untrusted;
 use crate::platform::unix::{
-    AcquisitionError, FILE_FLAGS, components, named, open_directory, same_entry, same_inspection,
-    stat, user,
+    AcquisitionError, FILE_FLAGS, components, entry_stat, named, open_directory, same_entry,
+    same_inspection, stat, user,
 };
 
 /// How far a private walk goes before it refuses.
@@ -151,24 +150,10 @@ fn private_file(
 }
 
 pub(super) fn look(parent: &File, name: &CStr) -> Result<libc::stat, Untrusted> {
-    let mut metadata = MaybeUninit::uninit();
-    // SAFETY: parent is held, name is terminated and metadata is writable stat storage.
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            metadata.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(match io::Error::last_os_error().raw_os_error() {
-            Some(libc::ENOENT) => Untrusted::Missing,
-            _ => Untrusted::Io,
-        });
-    }
-    // SAFETY: successful fstatat initialized metadata.
-    let metadata = unsafe { metadata.assume_init() };
+    let metadata = entry_stat(parent, name).map_err(|error| match error.raw_os_error() {
+        Some(libc::ENOENT) => Untrusted::Missing,
+        _ => Untrusted::Io,
+    })?;
     // An entry already dataless here has its contents with a file provider; opening it could
     // fetch them. This samples the look; activation still needs a base outside file providers.
     if metadata.st_flags & DATALESS != 0 {
