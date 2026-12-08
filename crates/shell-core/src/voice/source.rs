@@ -9,12 +9,17 @@ use async_channel::Receiver;
 use kumochi_protocol::message::{DataToBrain, GestureId, MicPcm};
 use zeroize::Zeroize as _;
 
+use super::level::VoiceLevel;
 use super::owner::{Ctx, Owner, Steps};
 use super::{FailureReason, FailureStage, ReceiptStep, Stamp};
 use crate::link::output::Denied;
 use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::{CollectionGate, Finalization, Generation, MicError};
 use crate::strings::Text;
+
+#[cfg(test)]
+#[path = "source_tests.rs"]
+mod tests;
 
 /// What the admitted hold's microphone source reports, in its own order.
 #[derive(Clone, Copy)]
@@ -47,6 +52,17 @@ pub struct Forward {
     pub gate: CollectionGate,
     pub gesture: GestureId,
     pub choice: u64,
+    /// The hold's own level, which only its forwarded packets set.
+    pub level: VoiceLevel,
+}
+
+/// Clears the hold's level however its forwarder ends, a drop included.
+struct Heard(VoiceLevel);
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Forwards each packet while the hold still owns the input, or zeroizes it; returns how many
@@ -59,17 +75,21 @@ pub async fn forward(pcm: Receiver<MicPcm>, route: Forward) -> u32 {
         gate,
         gesture,
         choice,
+        level,
     } = route;
+    let heard = Heard(level);
     let mut count = 0;
     while let Ok(mut packet) = pcm.recv().await {
         if link.input_is(gesture)
             && alive.load(Ordering::Acquire)
             && link.choice_revision() == choice
         {
+            heard.0.hear(&packet.samples);
             if link.send_data(&session, DataToBrain::MicPcm(packet)) {
                 count += 1;
                 continue;
             }
+            heard.0.clear();
             gate.cancel(gesture);
             link.clear_input(gesture);
         } else {

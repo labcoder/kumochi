@@ -27,11 +27,11 @@ pub enum ErrorKey {
     BrowserUnavailable,
     /// The account's provider couldn't be reached, or answered that it's temporarily unavailable.
     AccountOffline,
-    /// Credential Manager refused to read or save the account.
+    /// The OS credential store refused to read or save the account.
     CredentialsUnavailable,
     /// Earlier sessions still wait to be ended, so a new sign-in can't start.
     RevocationBacklog,
-    /// No usable root certificate loaded from Windows' trusted root store.
+    /// No usable root certificate loaded from the system's trusted root store.
     TrustStoreUnavailable,
     /// Plan use wasn't granted.
     PlanNotEnabled,

@@ -454,7 +454,7 @@ impl Shell {
 
     pub(super) fn chat_settle(&mut self, now: Instant) {
         self.pace(now);
-        self.compose_settle();
+        self.compose_settle(now);
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))

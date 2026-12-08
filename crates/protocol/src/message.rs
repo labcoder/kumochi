@@ -97,8 +97,9 @@ pub const MAX_PENDING_MODEL_READS: usize = 2;
 /// Length of the instance capability, in bytes.
 pub const CAPABILITY_LEN: usize = 32;
 
-/// The random secret the brain rotates on every start and stores in Credential Manager. A shell
-/// proves it runs as the same user by reading it back and sending it in [`Hello`].
+/// The random secret the brain rotates on every start and stores in the OS credential store. On
+/// Windows a shell proves it runs as the same user by reading it back and sending it in [`Hello`];
+/// on a session-bound transport the pair itself proves that, and [`Hello`] carries zero.
 pub type Capability = Secret<[u8; CAPABILITY_LEN]>;
 
 /// One run of the brain, random per start. A reconnect to a new incarnation discards everything
@@ -212,7 +213,7 @@ pub enum ScreenChoice {
 pub struct Hello {
     /// The shell's [`crate::BUILD_ID`].
     pub build_id: String,
-    /// The capability from Credential Manager, or zero on a session-bound transport.
+    /// The capability from the OS credential store, or zero on a session-bound transport.
     pub capability: Capability,
 }
 

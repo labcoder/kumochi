@@ -50,7 +50,8 @@ impl VoicePart {
     }
 }
 
-/// The models folder, under the [`crate::constants::DATA_DIR`] folder in `%LOCALAPPDATA%`.
+/// The models folder, under the [`crate::constants::DATA_DIR`] folder in the local application
+/// data root.
 pub const MODELS_DIR: &str = "models";
 
 /// One model file, installed as `<MODELS_DIR>\<part dir>\<name>`.

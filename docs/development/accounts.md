@@ -25,7 +25,10 @@ with no NUL, and it never writes the pasteboard. Every AppKit call goes through 
 Objective-C shim, `crates/shell-core/src/platform/macos/clipboard.m`, which catches an Objective-C
 exception inside Objective-C. The release profile is `panic = "abort"`, so objc2's catch, whose
 closure is a Rust frame, can't contain one. Only Kumochi's copy is bounded and wiped: AppKit may
-hold the provider's whole data first, and frees it unwiped. Other platforms refuse the read. A
+hold the provider's whole data first, and frees it unwiped. Both native readers follow that check
+order through one shared `read_from` in `crates/shell-core/src/platform/clipboard/board.rs`,
+Windows with its sequence number in place of the change count, so the same fake-backed tests
+cover both. Other platforms refuse the read. A
 validated paste stays in a zeroizing buffer until the brain replies with a one-use staging plan;
 only its trimmed byte length describes the key on the pipe.
 The shell-core writer puts chunks in Credential Manager at those authority-owned

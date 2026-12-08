@@ -186,6 +186,10 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             return render(form, test);
         }
     }
+    if args.next_if_eq("voice").is_some() {
+        ensure!(args.next().is_none(), "use bench voice");
+        return voice();
+    }
     let (seconds, images, workload, paint_check) = options(args)?;
     let (baseline, prepared) = match images {
         Images::Prepared(pins) => {
@@ -274,6 +278,31 @@ fn render(form: &str, test: &str) -> Result<()> {
             .lines()
             .any(|line| line.starts_with("test result: ok. 1 passed")),
         "the {form} measurement ran no test, so nothing was measured"
+    );
+    Ok(())
+}
+
+/// The audio side's voice level per chunk: shell-core's `voice-level` bench, built in release
+/// and run once. It needs the largest chunk's line, since a bench that printed nothing exits 0 too.
+fn voice() -> Result<()> {
+    let output = std::process::Command::new("cargo")
+        .args(["bench", "--locked", "-p", "kumochi-shell-core"])
+        .args(["--features", "test-support", "--bench", "voice-level"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("cargo starts")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    ensure!(
+        output.status.success(),
+        "the voice measurement failed: {}",
+        output.status
+    );
+    ensure!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("voice hear samples=3840 ")),
+        "the voice measurement printed no chunk, so nothing was measured"
     );
     Ok(())
 }

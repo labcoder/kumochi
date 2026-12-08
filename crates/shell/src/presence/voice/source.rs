@@ -18,6 +18,7 @@ impl Presence {
     pub(super) fn open_microphone(&mut self, reserved: Reserved, cx: &mut Context<'_, Self>) {
         let hold = self.voice.state.pending.as_ref().expect("admitted hold");
         let (token, session, stamp) = (hold.token().clone(), hold.session().clone(), hold.stamp());
+        let level = hold.level().clone();
         #[cfg(test)]
         let source = if let Some(start) = self.voice.start.take() {
             start(reserved, session.alive())
@@ -131,6 +132,7 @@ impl Presence {
                 gate: link.microphone_gate(),
                 gesture,
                 choice: stamp.choice,
+                level,
             };
             let forwarded = cx
                 .background_executor()

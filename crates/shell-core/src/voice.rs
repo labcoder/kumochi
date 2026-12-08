@@ -22,13 +22,6 @@ use crate::strings::Text;
 
 mod failure;
 pub mod gates;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the forwarder and the speaker write the level in later changes"
-    )
-)]
 pub mod level;
 pub mod line;
 pub mod owner;
