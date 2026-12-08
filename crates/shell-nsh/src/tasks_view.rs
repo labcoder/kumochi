@@ -10,8 +10,8 @@ use kumochi_shell_core::tasks::{Ago, Group, List, Open, Sleeping, ago};
 use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, FontWeight, IntoElement, IntoReactive, ParentElement,
-    ReadSignal, SharedString, Signal, Styled, each, element_ref, px, request_animation_frame,
-    scroll, signal, text, view, when,
+    ReadSignal, SharedString, Signal, StyleRefinement, Styled, each, element_ref, px,
+    request_animation_frame, scroll, signal, text, view, when,
 };
 use nsh_core::{LiveRegion, SubmitBehavior};
 
@@ -101,7 +101,10 @@ pub(crate) fn content(
 ) -> impl IntoElement {
     let strings = Rc::new(Strings::english());
     let TasksState { cards, search, .. } = state;
-    let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send);
+    let (searched, hide, show, unhide) = (send.clone(), send.clone(), send.clone(), send.clone());
+    let (start, begin) = (send.clone(), send);
+    let empty = move || cards.with(none_yet);
+    let hidden_when_empty = move |s: StyleRefinement| if empty() { s.hidden() } else { s };
     let hidden = move || cards.with(|c| c.hidden);
     // Shown, and no Sleeping group carries Hide: the foot does.
     let unhidable = move || {
@@ -119,58 +122,72 @@ pub(crate) fn content(
         .gap(px(16.0))
         .p(|| px(length(Size::PadPanel, 16.0)))
         .child(
-            text_input()
-                .label(strings.get(Text::SearchThreads))
-                .placeholder(strings.get(Text::TasksSearch))
-                .value(search)
-                .on_change(move |words: &str| {
-                    search.set(words.to_owned());
-                    searched(TasksInput::Search(words.to_owned()));
-                })
-                .h(px(36.0))
-                .px(px(12.0))
-                .rounded(px(10.0))
-                .bg(|| theme().secondary)
-                .text_size(|| px(length(Size::TextBody, 14.0)))
-                .line_height(|| px(length(Size::LeadingBody, 20.0))),
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .style_with(hidden_when_empty)
+                .child(
+                    text_input()
+                        .flex_1()
+                        .label(strings.get(Text::SearchThreads))
+                        .placeholder(strings.get(Text::TasksSearch))
+                        .value(search)
+                        .on_change(move |words: &str| {
+                            search.set(words.to_owned());
+                            searched(TasksInput::Search(words.to_owned()));
+                        })
+                        .h(px(36.0))
+                        .px(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(|| theme().secondary)
+                        .text_size(|| px(length(Size::TextBody, 14.0)))
+                        .line_height(|| px(length(Size::LeadingBody, 20.0))),
+                )
+                .child(new_task(start)),
         )
+        .child(when(empty, move || none_view(begin.clone())))
         .child(
-            scroll().flex_1().min_h(px(0.0)).child(
-                view()
-                    .flex_col()
-                    .gap(px(20.0))
-                    .pb(px(12.0))
-                    .child(first)
-                    .child(second)
-                    .child(each(
-                        move || cards.with(|c| c.groups.clone()),
-                        |(group, _)| *group,
-                        move |item, _| group_view(item, (state, hide.clone()), &named),
-                    ))
-                    .child(when(
-                        move || hidden() > 0,
-                        move || {
-                            let (strings, show) = (Rc::clone(&strings), show.clone());
-                            view().items_center().child(
-                                action_button(
-                                    move || strings.counted(Text::TasksShowSleeping, hidden()),
-                                    Kind::Link,
-                                    || false,
-                                )
-                                .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
-                            )
-                        },
-                    ))
-                    .child(when(unhidable, move || {
-                        let hide = unhide.clone();
-                        view().items_center().child(action(
-                            footed.get(Text::TasksHideSleepingAll),
-                            Kind::Link,
-                            || false,
-                            move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .style_with(hidden_when_empty)
+                .child(
+                    view()
+                        .flex_col()
+                        .gap(px(20.0))
+                        .pb(px(12.0))
+                        .child(first)
+                        .child(second)
+                        .child(each(
+                            move || cards.with(|c| c.groups.clone()),
+                            |(group, _)| *group,
+                            move |item, _| group_view(item, (state, hide.clone()), &named),
                         ))
-                    })),
-            ),
+                        .child(when(
+                            move || hidden() > 0,
+                            move || {
+                                let (strings, show) = (Rc::clone(&strings), show.clone());
+                                view().items_center().child(
+                                    action_button(
+                                        move || strings.counted(Text::TasksShowSleeping, hidden()),
+                                        Kind::Link,
+                                        || false,
+                                    )
+                                    .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
+                                )
+                            },
+                        ))
+                        .child(when(unhidable, move || {
+                            let hide = unhide.clone();
+                            view().items_center().child(action(
+                                footed.get(Text::TasksHideSleepingAll),
+                                Kind::Link,
+                                || false,
+                                move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
+                            ))
+                        })),
+                ),
         )
 }
 
@@ -280,6 +297,25 @@ pub(crate) fn task_header(
         ))
 }
 
+/// A new task's empty conversation: what it's for, until its first message names it.
+// shortcut: the line leaves out the model the task starts on until the model picker (N-5).
+pub(crate) fn new_prompt() -> impl IntoElement {
+    let strings = Strings::english();
+    view()
+        .size_full()
+        .flex_col()
+        .justify_end()
+        .gap(px(4.0))
+        .px(|| px(length(Size::PadPanel, 16.0)))
+        .pb(px(12.0))
+        .child(heading(
+            strings.get(Text::TasksNewAsk),
+            Size::TextTitle,
+            Size::LeadingTitle,
+        ))
+        .child(muted(strings.get(Text::TasksNewLine)))
+}
+
 fn group_name(group: Group) -> Text {
     match group {
         Group::NeedsYou => Text::TasksNeedsYou,
@@ -288,6 +324,43 @@ fn group_name(group: Group) -> Text {
         Group::Earlier => Text::TasksEarlier,
         Group::Sleeping => Text::TasksSleeping,
     }
+}
+
+/// No task to list and no search: the tab shows what tasks are for and New task, with Search
+/// hidden. A search that finds nothing keeps it, with its no-match line.
+fn none_yet(cards: &Cards) -> bool {
+    cards.list == List::Ready
+        && cards.groups.is_empty()
+        && cards.hidden == 0
+        && cards.searched.is_none()
+        && !cards.too_long
+}
+
+/// The empty state, centred: the title, its line close under it, then New task.
+fn none_view(start: impl Fn(TasksInput) + 'static) -> impl IntoElement {
+    let strings = Strings::english();
+    view()
+        .flex_1()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .child(heading(
+            strings.get(Text::TasksNone),
+            Size::TextTitle,
+            Size::LeadingTitle,
+        ))
+        .child(muted(strings.get(Text::TasksNoneLine)).text_center())
+        .child(view().pt(px(12.0)).child(new_task(start)))
+}
+
+fn new_task(start: impl Fn(TasksInput) + 'static) -> impl IntoElement {
+    compact(
+        Strings::english().get(Text::NewThread),
+        Kind::Primary,
+        || false,
+    )
+    .on_press(move || start(TasksInput::Open(Open::New)))
 }
 
 /// The status line and the one under it, each mounted only while it has words.

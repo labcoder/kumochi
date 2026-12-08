@@ -1441,9 +1441,9 @@ a timer.
 
 #### A task open
 
-Pressing a card other than Needs you, a reply field's **Open the task** or **Next** posts
-`TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the target.
-shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
+Pressing a card other than Needs you, a reply field's **Open the task**, **Next** or **New task**
+posts `TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the
+target. shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
 each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
 texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
@@ -1467,7 +1467,8 @@ stateDiagram-v2
   history replies, `EventsChanged` and the run handoff reach it as they reach Kumo's.
 - **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
   task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
-  the box reads "Message <task>".
+  the box reads "Message <task>", or "Start a task" for a new one, whose conversation says what
+  it's for until its first message.
 - **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its named task share words.
@@ -1475,10 +1476,12 @@ stateDiagram-v2
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it.
 - **Away.** A task deleted while the tab is away won't open on return.
+- **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
+  task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
 
-shortcut: Rename and Delete in the header come with OSC-877 PR 5, and New task, which opens New,
-with the empty state in OSC-877 PR 4b. A new task a hold started isn't owed to `apply`, so leaving
-it before it is named returns to an empty New.
+shortcut: Rename and Delete in the header come with OSC-877 PR 5; the new task's line leaves out
+the model it starts on until the model picker (N-5). A new task a hold started isn't owed to
+`apply`, so leaving it before it is named returns to an empty New.
 
 ### Connections
 
