@@ -404,6 +404,7 @@ pub(super) fn place(
                     bounds,
                     transform: Affine::default(),
                     opacity: node.opacity.map_or(1.0, crate::Finite::get),
+                    halo: None,
                 },
                 Arc::clone(source),
                 previous.as_ref(),

@@ -3,7 +3,10 @@
 
 use std::{any::Any, cell::Cell, fmt, sync::Arc};
 
-use kumochi_scene::{Handle, SceneView, display::Prim};
+use kumochi_scene::{
+    Handle, SceneView,
+    display::{Paint, Prim},
+};
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
 use crate::{
@@ -12,7 +15,7 @@ use crate::{
 };
 
 /// One object's handle, the scale its rect corners were charged at, and its primitives.
-pub(crate) type Source = (Handle, f32, Arc<[Prim]>);
+pub(crate) type Source = (Handle, f32, Arc<[Prim]>, Option<Paint>);
 
 /// Stages render caches for the presenter, numbering each staged geometry.
 pub struct Stager {
@@ -49,7 +52,7 @@ impl Stage for Stager {
         );
         let mut sources: Vec<Source> = view
             .shared_sources()
-            .map(|(handle, scale, prims)| (handle, scale, Arc::clone(prims)))
+            .map(|(handle, scale, prims, halo)| (handle, scale, Arc::clone(prims), halo))
             .collect();
         sources.sort_unstable_by_key(|source| source.0);
         Box::new(RenderCache::new(id, Arc::clone(view.generation()), sources))

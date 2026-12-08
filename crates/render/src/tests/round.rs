@@ -25,6 +25,7 @@ fn round(points: &[[f32; 2]], width: f32) -> Result<Mesh, Failure> {
         width,
         dashed: false,
         round: true,
+        halo: None,
     })?;
     input.end(None)?;
     mesh.begin(id);

@@ -359,6 +359,7 @@ fn install(
             primitives: drawing.output.into(),
             transform: Affine::default(),
             opacity,
+            halo: None,
         },
         source,
         old,

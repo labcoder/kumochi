@@ -52,6 +52,8 @@ pub enum Shape {
         fill: Option<Color>,
         /// Border colour and width.
         border: Option<(Color, f32)>,
+        /// The halo painted under its border.
+        halo: Option<Color>,
     },
     /// A polygon, filled nonzero.
     Fill {
@@ -59,6 +61,8 @@ pub enum Shape {
         points: Span,
         /// Fill colour.
         color: Color,
+        /// The halo painted around its outline.
+        halo: Option<Color>,
     },
     /// A stroked polyline.
     Line {
@@ -75,6 +79,8 @@ pub enum Shape {
         /// Painted as the brain paints a hold's pointer path, a capsule per pair of points:
         /// round joins and ends, and two points at one place paint a disc.
         round: bool,
+        /// The halo painted under its stroke.
+        halo: Option<Color>,
     },
     /// A label, rastered from its text.
     Text {

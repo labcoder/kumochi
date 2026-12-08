@@ -669,7 +669,7 @@ fn a_cache_retired_after_its_copy_leaves_nothing_on_the_stage_side() {
     // dropper another test may have started; holding the dropper fixes the counts until it drains.
     let release = hold_dropper();
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
-    let (_, _, prims) = view.shared_sources().next().expect("an object");
+    let (_, _, prims, _) = view.shared_sources().next().expect("an object");
     let held = Arc::clone(prims);
     let alone = Arc::strong_count(&held);
     let boxed = Stager::new().stage(&view);

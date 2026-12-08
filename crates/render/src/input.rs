@@ -46,7 +46,7 @@ impl BuildInput {
         let first = usize::try_from(from.object).map_err(|_| Failure::Order)?;
         let start = usize::try_from(from.prim).map_err(|_| Failure::Order)?;
         let issued = match sources.get(first) {
-            Some((_, _, prims)) => start == 0 || start < prims.len(),
+            Some((_, _, prims, _)) => start == 0 || start < prims.len(),
             None => sources.is_empty() && from == Cursor::START,
         };
         if !issued || self.holds(cache.id()) {
@@ -56,7 +56,7 @@ impl BuildInput {
             return Ok(Some(from));
         }
         self.begin(cache.id(), from)?;
-        for (object, (_, paint_scale, prims)) in sources.iter().enumerate().skip(first) {
+        for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
             let start = if object == first { start } else { 0 };
             if prims.is_empty() {
                 if !self.fits(0, 0, 1) {
@@ -81,14 +81,19 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let shape = self.shape_of(prim, *paint_scale)?;
+                let shape = self.shape_of(prim, *paint_scale, halo.map(color))?;
                 self.shape(shape)?;
             }
         }
         Ok(None)
     }
 
-    fn shape_of(&mut self, prim: &Prim, paint_scale: f32) -> Result<Shape, Failure> {
+    fn shape_of(
+        &mut self,
+        prim: &Prim,
+        paint_scale: f32,
+        halo: Option<Color>,
+    ) -> Result<Shape, Failure> {
         Ok(match prim {
             Prim::Rect {
                 rect,
@@ -107,6 +112,7 @@ impl BuildInput {
                     segments,
                     fill: fill.map(color),
                     border: border.map(|(paint, width)| (color(paint), width)),
+                    halo,
                 }
             }
             Prim::Fill {
@@ -115,6 +121,7 @@ impl BuildInput {
             } => Shape::Fill {
                 points: self.push_points(points.iter().map(|at| [at.x, at.y]))?,
                 color: color(*paint),
+                halo,
             },
             Prim::Line {
                 points,
@@ -129,6 +136,7 @@ impl BuildInput {
                 width: *width,
                 dashed: *dashed,
                 round: false,
+                halo,
             },
             Prim::Text {
                 origin,

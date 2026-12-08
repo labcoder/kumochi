@@ -37,7 +37,7 @@ pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
-    GeometryId, Mesh, Piece, Record, Vertex,
+    GeometryId, Layer, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
     platform::{self, Watch},
 };
@@ -833,6 +833,7 @@ const PIECE_WORDS: usize = 8;
 const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
+const HALO: u32 = 8;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -856,6 +857,7 @@ fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
         (piece.dashed, DASHED),
         (piece.revealed, REVEALED),
         (piece.retrace, RETRACE),
+        (piece.layer == Layer::Halo, HALO),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))

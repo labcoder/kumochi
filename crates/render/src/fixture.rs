@@ -98,6 +98,7 @@ pub fn round_line(
             width,
             dashed: false,
             round: true,
+            halo: None,
         })?;
     }
     input.end(None)?;

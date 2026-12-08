@@ -30,7 +30,7 @@ pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
-pub use mesh::{Mesh, Piece, Vertex};
+pub use mesh::{Layer, Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;
 pub(crate) use platform::{Raster, Shaper, Signal, Weight};

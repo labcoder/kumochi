@@ -279,6 +279,7 @@ pub(super) fn callout(
             bounds: rect,
             transform: Affine::default(),
             opacity: callout.opacity.map_or(1.0, crate::Finite::get),
+            halo: Some(build.halo()),
         },
         Arc::clone(op),
         cached,

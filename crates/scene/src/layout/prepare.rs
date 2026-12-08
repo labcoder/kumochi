@@ -242,6 +242,7 @@ pub fn prepare(
                 bounds: bounds.map(rect).or(measured).unwrap_or_default(),
                 transform: Affine::default(),
                 opacity: opacity.map_or(1.0, crate::Finite::get),
+                halo: None,
             },
             Arc::clone(source),
             previous.as_ref(),
@@ -1044,6 +1045,7 @@ mod tests {
                 },
                 Prim::Fill { points, color },
             ]),
+            halo: None,
         };
         assert_eq!(
             residency(

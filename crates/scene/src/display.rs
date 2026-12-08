@@ -143,6 +143,9 @@ pub struct Item {
     pub transform: Affine,
     /// Base opacity.
     pub opacity: f32,
+    /// The palette's halo, painted under the strokes of ink with no backing of its own so it
+    /// reads over any desktop; none for an item that paints its own backing.
+    pub halo: Option<Paint>,
 }
 /// Prepared object replacements for one step.
 #[derive(Default, Clone, PartialEq)]
