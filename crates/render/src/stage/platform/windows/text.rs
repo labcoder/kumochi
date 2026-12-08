@@ -19,7 +19,7 @@ use windows::{
 };
 
 use super::source::Source;
-use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
+use crate::stage::platform::Fit;
 use crate::stage::{Align, Weight};
 
 /// The one locale every format and text source names.
@@ -103,9 +103,8 @@ impl Shaper {
     /// The kept one's box is the wrap, or the text's own width when nothing wraps it, so an
     /// alignment moves lines only inside it. It spaces every line at the face's line with its
     /// baseline at the face's ascent, as the measure counts, so a line that falls back to a
-    /// taller font doesn't push the next one down. Text wider than [`LABEL_WIDTH`] wraps at it,
-    /// and text taller than [`LABEL_HEIGHT`] keeps the whole lines that fit, the last ending in
-    /// an ellipsis. A line past [`LABEL_LINE`] is refused.
+    /// taller font doesn't push the next one down. It fits the page as [`Fit`] has it, the last
+    /// kept line ending in an ellipsis.
     pub(crate) fn shaped(
         &mut self,
         text: &[u16],
@@ -116,7 +115,7 @@ impl Shaper {
     ) -> Option<Shaped> {
         let at = index(weight);
         let line = self.line(weight, size);
-        if !(line.is_finite() && line > 0.0 && line <= LABEL_LINE) {
+        if !Fit::admits(line) {
             return None;
         }
         let format = match &self.formats[at] {
@@ -143,12 +142,8 @@ impl Shaper {
         };
         let unwrapped = self.laid(text, &format, None)?;
         let width = metrics(&unwrapped)?.widthIncludingTrailingWhitespace;
-        let wrap = if width > LABEL_WIDTH {
-            Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
-        } else {
-            wrap
-        };
-        let layout = if let Some(wrap) = wrap {
+        let fit = Fit::new(line, width, wrap);
+        let layout = if let Some(wrap) = fit.wrap {
             drop(unwrapped);
             self.laid(text, &format, Some(wrap))?
         } else {
@@ -166,11 +161,10 @@ impl Shaper {
         };
         // SAFETY: a value.
         unsafe { layout.SetTextAlignment(align) }.ok()?;
-        let lines = f32::from(u16::try_from(metrics(&layout)?.lineCount).ok()?);
-        let kept = lines.min((LABEL_HEIGHT / line).floor()).max(1.0);
-        if kept < lines {
+        let kept = fit.kept(metrics(&layout)?.lineCount)?;
+        if kept.cut {
             // SAFETY: a value.
-            unsafe { layout.SetMaxHeight(kept * line) }.ok()?;
+            unsafe { layout.SetMaxHeight(kept.lines * line) }.ok()?;
             // SAFETY: the format outlives the call.
             let sign = unsafe { self.factory.CreateEllipsisTrimmingSign(&format) }.ok()?;
             let trimming = DWRITE_TRIMMING {
@@ -183,10 +177,7 @@ impl Shaper {
         }
         let metrics = metrics(&layout)?;
         Some(Shaped {
-            size: [
-                wrap.map_or(width, |wrap| wrap.min(width)),
-                (line * kept).min(LABEL_HEIGHT),
-            ],
+            size: kept.size,
             left: metrics.left,
             layout,
             ascent,
