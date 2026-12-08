@@ -1,10 +1,12 @@
-//! Primary-display fullscreen observation, owned by the Win32 message loop.
+//! Primary-display fullscreen observation, owned by the Win32 message loop. Its foreground events
+//! also tell typing and the keys' plain Esc which window is in front.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::time::Instant;
 
 use kumochi_protocol::constants::GATE_IDENTITY;
+use kumochi_shell_core::escape::Front;
 use kumochi_shell_core::platform::presence::{focus, struct_size};
 use kumochi_shell_core::presence::wanted::Primary;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -16,9 +18,10 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetDesktopWindow, GetShellWindow,
-    GetWindowInfo, OBJID_WINDOW, WINDOWINFO, WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZE, WS_MINIMIZE, WS_VISIBLE,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GetDesktopWindow,
+    GetShellWindow, GetWindowInfo, GetWindowLongPtrW, OBJID_WINDOW, WINDOWINFO,
+    WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE,
+    WS_VISIBLE,
 };
 
 use super::{binding, dock};
@@ -208,10 +211,27 @@ unsafe extern "system" fn on_event(
     if invalidated {
         if event == EVENT_SYSTEM_FOREGROUND {
             super::typing::foreground_event(window, event_time);
+            super::keys::foreground(front(window));
         } else if event == EVENT_SYSTEM_DESKTOPSWITCH {
             super::typing::reset_foregrounds();
+            super::keys::foreground(Front::Other);
         }
         report();
+    }
+}
+
+/// Which window `window`, now in front, is for plain Esc: this process's and able to activate is
+/// ours. The dock, the peek and a drawing never activate, so they never take Esc from a drawing.
+fn front(window: HWND) -> Front {
+    if window.is_invalid() || focus::process_of(window) != std::process::id() {
+        return Front::Other;
+    }
+    // SAFETY: a plain query of a window's extended style; one gone since reads 0.
+    let style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    if style & isize::try_from(WS_EX_NOACTIVATE.0).expect("the style bit fits") == 0 {
+        Front::Ours
+    } else {
+        Front::Other
     }
 }
 
@@ -408,7 +428,31 @@ impl crate::platform::Log for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP, WS_THICKFRAME};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowLongPtrW, WS_CAPTION, WS_POPUP, WS_THICKFRAME,
+    };
+
+    use super::super::binding::tests::Window;
+
+    #[test]
+    fn only_a_window_of_ours_that_activates_is_ours_in_front() {
+        let ours = Window::top_level();
+        assert_eq!(front(ours.0), Front::Ours);
+        let inert = Window::top_level();
+        let style = isize::try_from(WS_EX_NOACTIVATE.0).expect("the style bit fits");
+        // SAFETY: a style change of this thread's live test window, as the dock, the peek and a
+        // drawing are made.
+        unsafe { SetWindowLongPtrW(inert.0, GWL_EXSTYLE, style) };
+        assert_eq!(
+            front(inert.0),
+            Front::Other,
+            "a window that never activates"
+        );
+        assert_eq!(front(HWND::default()), Front::Other, "no window in front");
+        // SAFETY: a plain query.
+        let desktop = unsafe { GetDesktopWindow() };
+        assert_eq!(front(desktop), Front::Other, "another process's window");
+    }
 
     #[test]
     fn location_events_are_observed_again_after_leaving_the_candidate() {
