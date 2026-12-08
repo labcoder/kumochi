@@ -686,6 +686,14 @@ impl KeyPaste {
         }
     }
 
+    /// The line saying a key is stored while its check hasn't settled and no removal runs.
+    pub fn saved_line(&self) -> Option<Text> {
+        (self.saved()
+            && self.removal() == Removal::None
+            && matches!(self.view, Some(KeyView::Checking | KeyView::Unconfirmed)))
+        .then_some(Text::AnthropicSaved)
+    }
+
     /// Why the last paste or removal failed, beyond [`Self::status_text`].
     pub fn notice(&self) -> Option<Text> {
         match self.failure {

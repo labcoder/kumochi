@@ -81,15 +81,10 @@ impl SettingsView {
                     .text_sm()
                     .child(text)
             })
-            .children(
-                (state.saved()
-                    && state.removal() == Removal::None
-                    && matches!(state.view(), Some(KeyView::Checking | KeyView::Unconfirmed)))
-                .then(|| {
-                    let text = strings.get(Text::AnthropicSaved);
-                    div().debug_selector(|| text.clone()).text_sm().child(text)
-                }),
-            )
+            .children(state.saved_line().map(|line| {
+                let text = strings.get(line);
+                div().debug_selector(|| text.clone()).text_sm().child(text)
+            }))
             .children(state.can_paste().then(|| {
                 let text = strings.get(Text::AnthropicReplaceNote);
                 div().debug_selector(|| text.clone()).text_sm().child(text)
