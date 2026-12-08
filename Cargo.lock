@@ -4258,6 +4258,8 @@ dependencies = [
  "kumochi-shell-core",
  "lyon",
  "lyon_tessellation",
+ "objc2-core-foundation",
+ "objc2-core-text",
  "thiserror 2.0.21",
  "wgpu 29.0.4",
  "windows 0.62.2",

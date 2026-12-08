@@ -2,7 +2,8 @@
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
 //! the watch that wakes the stage thread when a device finished its work or is gone,
 //! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! host window; DirectWrite's shaping for the owner side's measure; and the label raster.
+//! host window; DirectWrite's or Core Text's shaping for the owner side's measure; and the label
+//! raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
 #[cfg(windows)]
@@ -14,8 +15,14 @@
 )]
 mod windows;
 
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "Core Text's layout for the measure")]
+mod macos;
+
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::Shaper;
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
@@ -60,12 +67,12 @@ pub(crate) enum Weight {
     Bold,
 }
 
-/// Without DirectWrite there is no shaper: no value of this type is ever made, so every measure
-/// is refused.
-#[cfg(not(windows))]
+/// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so
+/// every measure is refused.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Shaper {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Shaper {
     /// None: this system has no shaper.
     pub(crate) fn new(_: &str) -> Option<Self> {

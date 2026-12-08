@@ -14,9 +14,9 @@ use nsh_base::{
 use nsh_core::LiveRegion;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::element::{
-    Accessible, ClipboardWrite, InContext, IntoElement, Memo, Painter, ParentElement, SharedString,
-    Signal, Styled, canvas, color, computed, open_url, provide_context, px, relative,
-    set_clipboard, set_timeout, signal, spawn, text, view,
+    Accessible, AdaptiveColor, ClipboardWrite, InContext, IntoElement, Memo, Painter,
+    ParentElement, SharedString, Signal, Styled, canvas, color, computed, open_url,
+    provide_context, px, relative, set_clipboard, set_timeout, signal, spawn, text, view,
 };
 use nsh_core::geometry::{Length, bounds, point, size};
 
@@ -189,6 +189,10 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                         t.color(Tone::Code.token()).unwrap_or(t.secondary)
                     })
             })
+            // A link and its underline read in `info`, apart from the accent the controls use.
+            .part(TextViewPart::Link, |style| {
+                style.text_color(link_ink).text_decoration_color(link_ink)
+            })
             // Hairlines between rows only, at the body's pitch, the first column on the text's edge.
             .part(TextViewPart::Table, |style| {
                 style.line_height(px(length(Size::LeadingBody, 20.0)))
@@ -217,7 +221,7 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 // its header would also follow a click, until the pin rings the action (OSC-1477).
                 .classes(TextViewClasses {
                     link: Some(
-                        "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-primary focus-visible:text-primary-foreground"
+                        "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
                             .into(),
                     ),
                     code_block_header: Some("focus-within:opacity-100".into()),
@@ -258,6 +262,12 @@ pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl Into
                 .text_color(|| theme().foreground),
         )
         .child(notes.caption(Rc::clone(strings)))
+}
+
+/// A link's colour: the theme's `info`.
+fn link_ink() -> AdaptiveColor {
+    let t = theme();
+    t.color(Tone::Info.token()).unwrap_or(t.primary)
 }
 
 /// What a code block's Copy code shows: two sheets and a short word. Its button keeps the full name.
@@ -339,7 +349,86 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use nsh_core::element::{Component, NoEvent, Root, Scope};
+    use nsh_core::platform::InputModality;
+    use nsh_core::tailwind::state;
+    use nsh_core::{Core, MountBatch, MountItem, NodeId, Points, Size as Extent};
+
     use super::*;
+    use crate::platform::TextEngine;
+    use crate::ui::theme::tokens;
+
+    /// Each link's span node with its text, underline and fill colours.
+    fn links(batch: &MountBatch) -> Vec<(NodeId, u32, Option<u32>, Option<u32>)> {
+        batch
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .flat_map(|t| {
+                t.links.iter().filter_map(|link| {
+                    let span = t
+                        .spans
+                        .iter()
+                        .find(|s| s.start <= link.start && link.start < s.end)?;
+                    let style = &span.style;
+                    assert!(style.decoration.underline, "a link is underlined");
+                    Some((
+                        link.node,
+                        style.color.0,
+                        style.decoration_color.map(|c| c.0),
+                        style.background.map(|b| b.color.0),
+                    ))
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_link_its_underline_and_its_focus_read_in_info() {
+        struct Answer;
+
+        impl Component for Answer {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let body = computed(|| {
+                    (
+                        SharedString::from("Read [the guide](https://x.example) first."),
+                        false,
+                    )
+                });
+                rich(document(body), &Rc::new(Strings::english()))
+            }
+        }
+
+        /// Day's `info`, the look a fresh core draws.
+        const DAY_INFO: u32 = 0x1A5D_A5FF;
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(420.0), Points(400.0)),
+        );
+        core.set_tokens(tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Answer>(|| ()));
+        let resting = links(&core.commit().expect("the answer"));
+        let [(node, ..)] = resting[..] else {
+            panic!("one link, not {}", resting.len());
+        };
+        assert_eq!(resting, [(node, DAY_INFO, Some(DAY_INFO), None)]);
+
+        core.set_input_modality(InputModality::Keyboard);
+        core.set_states(node, state::FOCUSED);
+        let focused = links(&core.commit().expect("the focused link"));
+        assert_eq!(
+            focused[0].3,
+            Some(DAY_INFO),
+            "Tab's link sits on its colour"
+        );
+        assert_eq!(focused[0].1, 0xFFFF_FFFF, "its words read on the fill");
+    }
 
     #[test]
     fn the_opener_takes_web_and_mail_addresses_only() {
