@@ -506,7 +506,7 @@ impl Press {
     }
 }
 
-/// Holds global Esc while it's wanted, and shows Stop instead when Windows refuses it.
+/// Holds global Esc while it's wanted; a refusal shows Stop where its holder has one.
 #[derive(Debug)]
 pub struct EscapeHold<H> {
     hotkey: Option<H>,

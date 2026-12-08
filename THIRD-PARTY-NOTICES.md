@@ -5,7 +5,8 @@
 The unshipped `kumochi-shell-nsh` links [NativeShell v0.8.0](https://github.com/longbridge/nsh/tree/v0.8.0)
 under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.8.0/LICENSE-APACHE). Its layout dependency
 [Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
-No NativeShell code is vendored, and its optional updater isn't linked.
+No NativeShell code is vendored (shell-core adapts one file, below), and its optional updater
+isn't linked.
 
 ## CLDR number spell-out data
 
@@ -170,6 +171,8 @@ handler's installation and the press handler from NativeShell's
 Apache-2.0. The adaptation holds one exclusive plain Esc with a serial per hold and drops stale
 presses; it takes no shortcut parsing or keyboard-layout code. The full Apache-2.0 license is
 included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+
+Copyright 2026 Longbridge <https://longbridge.com>
 
 ## ptts 0.6.0 (`vendor/ptts/`)
 

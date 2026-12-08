@@ -558,7 +558,7 @@ fn a_refused_esc_leaves_the_drag_going_without_it() {
     assert_eq!(rest.rules.held_stamp(), Some(1), "the bar is held");
     assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
-    assert_eq!(escapes(), 0);
+    assert_eq!(native::ASKED.get(), 1, "the drag asked once");
     replayed(&mut rest);
     native::REFUSE.set(false);
     rest.at(Contact::Down(BAND), AWAY);

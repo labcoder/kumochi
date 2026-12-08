@@ -569,8 +569,9 @@ pub(super) mod native {
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
-        /// The plain Esc registrations held now, and those asked for.
+        /// The plain Esc registrations held now.
         pub(super) static ESCAPES: Cell<u32> = const { Cell::new(0) };
+        /// The plain Esc registrations asked for.
         pub(super) static ASKED: Cell<u32> = const { Cell::new(0) };
         /// Whether the system refuses plain Esc.
         pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };

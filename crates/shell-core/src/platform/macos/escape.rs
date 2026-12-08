@@ -124,7 +124,6 @@ impl MacEscape {
     /// key.
     pub fn register(_mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
         install_handler().map_err(MacEscapeRefused::Status)?;
-        SINK.set(Some(press));
         let serial = SERIAL.get().wrapping_add(1);
         SERIAL.set(serial);
         let id = EventHotKeyId {
@@ -148,6 +147,7 @@ impl MacEscape {
             return Err(MacEscapeRefused::Status(status));
         }
         LIVE.set(Some(serial));
+        SINK.set(Some(press));
         Ok(Self { hot_key, serial })
     }
 }
@@ -165,11 +165,24 @@ impl Drop for MacEscape {
     }
 }
 
-/// What a hot-key press with `id` is while the plain Esc `held` is the live serial: `None` for
-/// another signature's, which passes on; else whether it reaches the sink. A press queued before
-/// a release, or for an earlier registration, is stale and stops here.
-fn heard(held: Option<u32>, id: &EventHotKeyId) -> Option<bool> {
-    (id.signature == SIGNATURE).then_some(held == Some(id.id))
+/// What a hot-key press is to Kumochi.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    /// Another signature's: it passes on.
+    Foreign,
+    /// Queued before a release, or for an earlier registration: it stops here.
+    Stale,
+    /// The plain Esc held now: it reaches the sink.
+    Live,
+}
+
+/// What a press with `id` is while the plain Esc `held` is the live serial.
+fn heard(held: Option<u32>, id: &EventHotKeyId) -> Heard {
+    match (id.signature == SIGNATURE, held == Some(id.id)) {
+        (false, _) => Heard::Foreign,
+        (true, false) => Heard::Stale,
+        (true, true) => Heard::Live,
+    }
 }
 
 /// The application's event target, where its hot keys' presses arrive.
@@ -227,9 +240,10 @@ unsafe extern "C" fn pressed(
         return EVENT_NOT_HANDLED;
     }
     match heard(LIVE.get(), &id) {
-        None => EVENT_NOT_HANDLED,
-        Some(live) => {
-            if let Some(press) = SINK.get().filter(|_| live) {
+        Heard::Foreign => EVENT_NOT_HANDLED,
+        Heard::Stale => 0,
+        Heard::Live => {
+            if let Some(press) = SINK.get() {
                 press();
             }
             0
@@ -247,22 +261,22 @@ mod tests {
             signature: SIGNATURE,
             id,
         };
-        assert_eq!(heard(Some(3), &ours(3)), Some(true));
+        assert_eq!(heard(Some(3), &ours(3)), Heard::Live);
         assert_eq!(
             heard(Some(4), &ours(3)),
-            Some(false),
+            Heard::Stale,
             "an earlier registration's press is stale"
         );
         assert_eq!(
             heard(None, &ours(3)),
-            Some(false),
+            Heard::Stale,
             "a press queued before the release is stale"
         );
         let other = EventHotKeyId {
             signature: code(*b"NSHk"),
             id: 3,
         };
-        assert_eq!(heard(Some(3), &other), None, "NativeShell's own");
+        assert_eq!(heard(Some(3), &other), Heard::Foreign, "NativeShell's own");
     }
 
     #[test]
