@@ -85,9 +85,12 @@ one the cap draws, so the refreshes in between wake neither NativeShell's frame 
 engine. Before the first frame, uncapped, or with no known refresh it asks at once and the cap
 drops what comes early, as before. Windows wakes timers on its 15.6 ms tick, which would land
 that ask a refresh or more late, so the wait holds a 1 ms timer period (`Timers::fine`,
-`timeBeginPeriod`) for its own length only; macOS timers need nothing. On Rez at 144 Hz, each
-Ready blink in the panel header woke the loop on about 23 refreshes to draw 6 at 28.8 fps; it
-now wakes on the 6 it draws.
+`timeBeginPeriod`) for its own length only, never while Kumo rests; macOS timers need nothing.
+On the reference machine at 144 Hz with Settings open, each Ready blink in the panel header woke
+the loop on about 23 refreshes to draw about 6 at 28.8 fps. Asking only for drawn refreshes took
+the shell's threads from 1004 and 922 to 876 and 868 million cycles a minute at rest, the engine
+thread's from 98 and 88 to 56 (release Gate images, two interleaved 60-second samples each, 8
+December 2026). The blink's own renders are most of what remains.
 Kumo's `Presenter` holds that pacer
 and eases on an absolute clock, so a capped pace shows the same pose at the same instant as
 every refresh would, apart from a face still easing from a pose only some paces drew
