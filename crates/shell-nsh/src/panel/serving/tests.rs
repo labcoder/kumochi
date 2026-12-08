@@ -212,13 +212,20 @@ fn a_refused_claim_never_confirms() {
 fn a_hide_stops_only_its_own_opening() {
     let slot = slot();
     assert!(serve(&slot, 1, || false, 0));
+    claimed(&slot, 1, Some(7));
+    let before = slot.get();
     let open = TypingAsk::Open {
         opening: 1,
         position: Position::TopCenter,
     };
-    assert_eq!(stop(&slot, &open, || false, |_| {}), Some(false));
-    assert_eq!(stop(&slot, &restore(2), || false, |_| {}), Some(false));
-    assert!(served(&slot, 1).is_some());
+    let given = Cell::new(0);
+    assert_eq!(stop(&slot, &open, || false, |_| given.set(1)), Some(false));
+    assert_eq!(
+        stop(&slot, &restore(2), || false, |_| given.set(2)),
+        Some(false)
+    );
+    assert_eq!(given.get(), 0);
+    assert_eq!(slot.get(), before);
     assert_eq!(stop(&slot, &restore(1), || false, |_| {}), Some(true));
     assert_eq!(slot.get(), None);
     assert_eq!(stop(&slot, &restore(1), || false, |_| {}), Some(false));
