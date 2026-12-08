@@ -392,8 +392,14 @@ states from `ui::control::Pressable`, set once there:
   focus rectangles by default: focus a window places as it opens (Cancel in a confirm, Continue in
   Welcome, a Settings section) is there for Enter and Esc but shows no ring until a key is typed,
   even when a hotkey opened the window. A text field still shows its focus, since it takes typing.
-  Windows' setting that shows focus cues at all times isn't read yet. That's the vendored core's
-  one change to `focus-visible:` (`keyboard_moves_focus`).
+  With Windows' Underline access keys on (`SPI_GETKEYBOARDCUES`, Settings > Accessibility >
+  Keyboard), that focus shows its ring at open, but not its tooltip, since the user moved nothing;
+  a press still hides the next one. The Windows backend reads the setting into
+  `Environment::focus_cues` with the system's other settings, live. macOS has no setting for when
+  focus shows; the nearest is Full Keyboard Access, with which AppKit rings a button focused at
+  open. The macOS backend comes from the git source unpatched, so `focus_cues` stays off there and
+  the upstream ask covers it. That's the vendored core's one change to `focus-visible:`
+  (`keyboard_moves_focus`).
 - Each change animates natively on Buttons v2's timing: in over 120 ms and out over 200 ms on its
   ease-out, a press in 100 ms (at once with Reduce motion), and enabled ↔ disabled in 160 ms.
   Styles resolve when a state changes, never per frame. A disabled control keeps its resting fill.

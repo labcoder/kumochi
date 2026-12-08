@@ -2959,10 +2959,52 @@ diff --git a/src/surface.rs b/src/surface.rs
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
 diff --git a/src/system.rs b/src/system.rs
-index a7d8d35c09..2a70c858d0 100644
 --- a/src/system.rs
 +++ b/src/system.rs
-@@ -810,7 +810,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
+@@ -38,6 +38,8 @@
+ //!   shell's own layout follows);
+ //! - the screen reader: `SPI_GETSCREENREADER` (Narrator, NVDA and JAWS set
+ //!   it);
++//! - focus cues: `SPI_GETKEYBOARDCUES`, Settings > Accessibility >
++//!   Keyboard > Underline access keys (Modified for Kumochi);
+ //! - the pixel ratio: the window's DPI over 96;
+ //! - the OS version: `RtlGetVersion`'s major and minor version (10.0 on
+ //!   Windows 10 and 11 alike: Windows 11 kept the version number);
+@@ -123,7 +125,7 @@ use windows::{
+             Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
+             WindowsAndMessaging::{
+                 GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+-                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETSCREENREADER,
++                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETKEYBOARDCUES, SPI_GETSCREENREADER,
+                 SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                 SystemParametersInfoW, WM_CLOSE,
+             },
+@@ -179,6 +181,7 @@ struct Settings {
+     reduce_motion: bool,
+     rtl: bool,
+     screen_reader: bool,
++    focus_cues: bool,
+     locale: Locale,
+     /// All but the time zone, which [`update`] reads ([`time_zone`]).
+     locale_settings: LocaleSettings,
+@@ -294,6 +297,8 @@ fn settings() -> Settings {
+         reduce_motion: spi_bool(SPI_GETCLIENTAREAANIMATION) == Some(false),
+         rtl: ui_language_rtl(),
+         screen_reader: spi_bool(SPI_GETSCREENREADER) == Some(true),
++        // "Underline access keys" (Settings > Accessibility > Keyboard).
++        focus_cues: spi_bool(SPI_GETKEYBOARDCUES) == Some(true),
+         locale,
+         locale_settings: locale_settings(locale, name.as_deref()),
+     }
+@@ -493,6 +498,7 @@ fn update(surface: &Surface, settings: Settings) {
+     env.reduce_motion = settings.reduce_motion;
+     env.rtl = settings.rtl;
+     env.screen_reader = settings.screen_reader;
++    env.focus_cues = settings.focus_cues;
+     if !surface.hwnd().is_invalid() {
+         env.pixel_ratio = surface.scale();
+     }
+@@ -810,7 +816,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
      match command {
          Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
          Command::SetClipboard(text) => {
@@ -2971,9 +3013,9 @@ index a7d8d35c09..2a70c858d0 100644
              if !written {
                  log::debug!("windows: cannot set the clipboard");
              }
-@@ -2300,36 +2300,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+@@ -2300,36 +2306,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
  }
-
+ 
  /// Puts `text` on the clipboard (Unicode text).
 -pub(crate) fn set_clipboard_text(text: &str) -> bool {
 +pub(crate) fn set_clipboard_text(owner: HWND, text: &str) -> bool {
