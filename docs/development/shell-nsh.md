@@ -1497,8 +1497,10 @@ stateDiagram-v2
   them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
-  `TaskAttention.completed` names it, once per completed run (`Pump.acknowledged`). A completion
-  while the tab is hidden isn't acknowledged.
+  `TaskAttention.completed` names it. The check repeats with each overview change while the task
+  shows, so a completion missed while the tab was hidden is acknowledged once Browse lists it on
+  return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
+  run is acknowledged once and a stale row sends nothing.
 - **Away.** A task deleted while the tab is away won't open on return.
 
 shortcut: Rename and Delete in the header come with OSC-877 PR 5, and New task, which opens New,
