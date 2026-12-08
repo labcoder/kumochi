@@ -253,7 +253,17 @@ mod tests {
         assert_eq!(pacer.request_at(cap(30)), None, "nothing drawn yet");
         assert_eq!(pacer.frame(start, cap(30), None), Some(0.0));
         assert_eq!(pacer.request_at(cap(30)), None, "no refresh to place it");
-        let drawn = start + ms(40.0);
+        assert!(
+            pacer
+                .frame(start + ms(40.0), cap(30), Some(Duration::ZERO))
+                .is_some()
+        );
+        assert_eq!(
+            pacer.request_at(cap(30)),
+            None,
+            "a zero refresh places nothing"
+        );
+        let drawn = start + ms(80.0);
         assert!(pacer.frame(drawn, cap(30), Some(hz(144.0))).is_some());
         let ask = pacer
             .request_at(cap(30))
