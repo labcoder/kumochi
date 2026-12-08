@@ -11,12 +11,23 @@ use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 
 use super::dormant::{Dormant, DormantDock, DormantPanels, DormantSurfaces};
-use super::{Host, Scheme};
+use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 pub(crate) struct Unsupported;
 
 impl Dormant for Unsupported {}
+
+/// Nothing to hold: no frame loop runs here.
+pub(crate) struct OnTime;
+
+impl Timers for Unsupported {
+    type Fine = OnTime;
+
+    fn fine() -> OnTime {
+        OnTime
+    }
+}
 
 impl Scheme for Unsupported {
     /// No system scheme is read here, so the palette's default, Dusk's dark.
