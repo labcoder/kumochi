@@ -243,7 +243,7 @@ fn glance_row(
         .optional_hint(move || {
             action.get().map(|action| match action {
                 Action::Retry(_) => retry_hint.clone(),
-                Action::Escape => escape_hint.clone(),
+                Action::Escape(_) => escape_hint.clone(),
             })
         })
         .text_center()

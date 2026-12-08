@@ -141,8 +141,8 @@ nothing taking clicks. Their view takes the first click without activating the a
 pointer while another app is active. Each move, press, drag and release goes through the shared
 `PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and
 leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
-`PeekClicked`, and one on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
-is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
+`PeekClicked`, and one on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is
+never a touch, so the bar is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
@@ -818,7 +818,8 @@ and the tray's status word without opening the peek. A new failure opens it brie
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
-or the card requests the Chat field, except on its button: a Retry link, or Esc's Stop or Clear. Rounded-corner gaps pass through
+or the card requests the Chat field, except on its button: a Retry link, or Esc's Stop or
+Clear. Rounded-corner gaps pass through
 even during the 260 ms leave grace: crossing the gap needn't close the card. A recognized hold
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
@@ -1332,10 +1333,14 @@ sequenceDiagram
   editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
   has no status panel, so the peek offers it. The keys tell each change of the drawing's refusal as
-  `KeyEffect::EscapeRefused`. While the pump still asks for Esc and its last answer was a refusal,
-  the peek's second line becomes a Stop or Clear button, worded by the same decision a press takes
-  with the panel closed. Its press is `Pick::Escape`, which runs `Shell::escape(Panel::Closed)` as
-  the key would; once nothing is left to stop or clear, the button goes.
+  `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
+  refusal, the peek's second line becomes a Stop or Clear button, worded by the same decision a
+  press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
+  Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
+  the key would, only while the control still shows that word; once nothing is left to stop or
+  clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
+  peek, and keys that failed to arm show no control; follow-ups mirror it in the tray menu and
+  cover lost keys.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord};
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -267,18 +268,21 @@ impl<'a> Key<'a> {
         key
     }
 
-    /// Esc's `word`, Stop or Clear, as the second line's button in place of the glance: Windows
-    /// refuses plain Esc while a drawing is shown, so nothing else can stop or clear it.
-    pub(super) fn escape(self, word: Option<Text>) -> Self {
-        match word {
-            Some(word) => Self {
-                hint: None,
-                second: Some(word),
-                model: Cow::Borrowed(""),
-                action: Some(Action::Escape),
-                ..self
-            },
-            None => self,
+    /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance or a
+    /// Retry link: Windows refuses plain Esc while a drawing is shown, so nothing else on screen can
+    /// stop or clear it, and Retry stays in the tray.
+    pub(super) fn escape(self, control: Option<Escape>) -> Self {
+        let word = match control {
+            Some(Escape::Stop) => Text::Stop,
+            Some(Escape::Clear) => Text::Clear,
+            _ => return self,
+        };
+        Self {
+            hint: None,
+            second: Some(word),
+            model: Cow::Borrowed(""),
+            action: control.map(Action::Escape),
+            ..self
         }
     }
 

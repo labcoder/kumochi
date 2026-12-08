@@ -30,4 +30,6 @@ including steps shown in the open typing box. It also takes Esc while a spoken r
 that press stops only the speech, leaving annotations in place. Cancelling held speech consumes that press without also dismissing the
 typing box.
 If Windows won't give Kumochi the Esc key when it needs it, the dock's panel opens and stays open
-with a Stop button that does the same thing. The typing panel shows Stop too while it's open.
+with a Stop button that does the same thing. The typing panel shows Stop too while it's open. In
+the new shell, hover over the dock instead: while a drawing is on screen, its card shows Stop or
+Clear in place of its second line.

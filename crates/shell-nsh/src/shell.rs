@@ -17,7 +17,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
-use kumochi_shell_core::escape::{Panel, SpeechEscapeOwner};
+use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -105,8 +105,8 @@ pub(crate) enum Pick {
     Open,
     Position(DockPosition),
     Retry(u64),
-    /// The peek's Esc control, while Windows refuses plain Esc with a drawing shown.
-    Escape,
+    /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
+    Escape(Escape),
     Window(Tab),
     Quit,
 }
@@ -1249,11 +1249,11 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Retry(_) => None,
-            Pick::Escape => {
+            Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
                 self.escape(Panel::Closed);
                 None
             }
+            Pick::Retry(_) | Pick::Escape(_) => None,
             Pick::Quit => {
                 self.ask_tray_quit();
                 None

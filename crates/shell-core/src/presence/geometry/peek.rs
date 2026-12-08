@@ -3,6 +3,7 @@
 use kumochi_protocol::message::{DockEdge, DockPosition};
 
 use super::{Position, along_center, rounded};
+use crate::escape::Escape;
 use crate::presence::line::machine::RowSpans;
 
 /// The centered second-line button's target, in logical pixels on the card.
@@ -33,8 +34,8 @@ pub enum Hit {
 pub enum Action {
     /// The link's recovery offer.
     Retry(u64),
-    /// Esc's stop or clear, while Windows refuses plain Esc with a drawing shown.
-    Escape,
+    /// Esc's `Stop` or `Clear`, as shown, while Windows refuses plain Esc with a drawing shown.
+    Escape(Escape),
 }
 
 /// The hit and input source at one end of a click.
@@ -364,8 +365,8 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, RowSpans, Shapes,
-        Visibility,
+        Action, Click, DockEdge, DockPosition, Escape, Hit, Position, Press, RoundedRect, RowSpans,
+        Shapes, Visibility,
     };
 
     const NONE: RowSpans = [None; 4];
@@ -416,7 +417,12 @@ mod tests {
         );
         let escape = |point| {
             shapes
-                .hit_with_action(point, Visibility::Open, 1.0, Some(Action::Escape))
+                .hit_with_action(
+                    point,
+                    Visibility::Open,
+                    1.0,
+                    Some(Action::Escape(Escape::Stop)),
+                )
                 .map(|hit| Press {
                     hit,
                     touch_or_pen: false,
