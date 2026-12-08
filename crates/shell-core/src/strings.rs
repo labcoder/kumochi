@@ -1246,11 +1246,11 @@ mod tests {
         let store = strings.get(crate::platform::credential::STORE_NAME);
         assert_eq!(
             strings.get(Text::StoreFull),
-            format!("There's no room left in {store}. Free some entries, then choose Retry.")
+            format!("No room in {store}. Free entries, then choose Retry.")
         );
         assert_eq!(
             strings.get(Text::PeekStoreFull),
-            format!("There's no room left in {store}.")
+            format!("No room in {store}.")
         );
         assert_eq!(
             strings.get(Text::AccountCleanupRefusedHelp),

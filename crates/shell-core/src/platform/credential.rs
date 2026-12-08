@@ -303,11 +303,11 @@ mod tests {
     #[test]
     fn the_store_has_the_name_its_platform_gives_it() {
         #[cfg(windows)]
-        const EXPECTED: &str = "Windows Credential Manager";
+        const EXPECTED: &str = "Credential Manager";
         #[cfg(target_os = "macos")]
         const EXPECTED: &str = "your keychain";
         #[cfg(not(any(windows, target_os = "macos")))]
-        const EXPECTED: &str = "your system's credential store";
+        const EXPECTED: &str = "your key store";
         assert_eq!(
             crate::strings::Strings::english().get(super::STORE_NAME),
             EXPECTED

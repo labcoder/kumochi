@@ -1024,7 +1024,7 @@ returns only to read that exit after a failed handshake, and drops it once conne
 attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: a short message
 that the credential store is full, with Retry. The user guide says how to make room. Shell messages
 name the store through `$store`, which `Strings` fills in for every message from the platform
-adapter's `platform::credential::STORE_NAME`: Windows Credential Manager on Windows, your keychain
+adapter's `platform::credential::STORE_NAME`: Credential Manager on Windows, your keychain
 on macOS. Any other exit keeps retrying until the deadline. A
 brain of another build replaces the child to poll, since the shell starts ours again after it. Dev diagnostics run as their own processes and still take
 their own lock, so they're Busy while a brain runs.
