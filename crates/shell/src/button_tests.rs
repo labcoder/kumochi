@@ -336,7 +336,7 @@ impl Render for Spoken {
                     name(Button::new("busy", "Save", Kind::Primary).loading()),
                 ]);
             },
-            |_, _, _, _| {},
+            |_, (), _, _| {},
         )
         .size_full()
     }
