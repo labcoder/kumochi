@@ -183,6 +183,95 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
     }
 }
 
+/// An active panel on Tasks with no task yet, beside a field whose edit is the pump opening New.
+struct StartingPanel;
+
+impl Component for StartingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use nsh_core::element::Accessible as _;
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        let none = Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            ..Cards::default()
+        };
+        state.show_tasks(none.clone());
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        view().size_full().child(bodies).child(
+            crate::ui::theme::text_input()
+                .label("pump")
+                .on_change(move |_: &str| {
+                    state.show_tasks(Cards {
+                        open: Opened::New,
+                        ..none.clone()
+                    });
+                }),
+        )
+    }
+}
+
+#[test]
+fn new_task_hands_the_box_the_focus_once_it_shows() {
+    let (mut core, mut items) = mount::<StartingPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    let words = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "New task" => Some(*id),
+            _ => None,
+        })
+        .expect("New task mounted");
+    let new_task = path_from_root(&items, words)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("New task's button");
+    activate_tab(&mut core, new_task);
+    let pressed = core.commit().map_or_else(Vec::new, |batch| batch.items);
+    let focused = |batch: &[MountItem]| {
+        batch
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        focused(&pressed),
+        Vec::<NodeId>::new(),
+        "the box shows only once the pump opens New"
+    );
+    items.extend(pressed);
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let shown = core.commit().expect("New shown").items;
+    assert_eq!(focused(&shown), [mounted_input(&items)]);
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }

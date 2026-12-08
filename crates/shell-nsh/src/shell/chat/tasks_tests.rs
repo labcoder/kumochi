@@ -1105,6 +1105,79 @@ fn a_reply_whose_task_is_opened_meanwhile_keeps_it_the_target_once_answered() {
     assert_eq!(revision(&shell), before + 1, "the reply's one switch");
 }
 
+/// Sends words from the message box, as Enter in a box Chat or a task shows.
+fn typed_in_box(shell: &mut Shell, words: &str) {
+    let visit = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(visit.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    let _ = shell.native(
+        NativeEvent::Compose(visit, compose::Input::Send(words.into())),
+        Instant::now(),
+    );
+}
+
+#[test]
+fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_overview() {
+    let (mut shell, visit, sent, _) = openable();
+    assert_eq!(
+        intend(&mut shell, &visit, TasksInput::Open(Open::New)),
+        Some(Opened::New)
+    );
+    assert_eq!(target(&shell), Target::New);
+    typed_in_box(&mut shell, "plan the trip");
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: None,
+            text: "plan the trip".into(),
+        }]
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    let named = cards_posted(&mut shell, Instant::now())
+        .pop()
+        .map(|cards| cards.open.task());
+    assert_eq!(named, Some(Some(ThreadId(9))));
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Done,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+
+    assert_eq!(
+        intend(&mut shell, &visit, TasksInput::Open(Open::New)),
+        Some(Opened::New)
+    );
+    typed_in_box(&mut shell, "another");
+    assert_eq!(
+        typed(&sent).len(),
+        1,
+        "the second task's first message went"
+    );
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let back = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &back, TasksInput::Enter(String::new())),
+        Some(Opened::Overview),
+        "its card shows on the overview once it is named"
+    );
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
 #[test]
 fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
     let (mut shell, visit, _sent, _) = openable();

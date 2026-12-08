@@ -228,6 +228,8 @@ texts! {
     TasksAll => "tasks-all",
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
+    TasksNewAsk => "tasks-new-ask",
+    TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
     MessageHintNew => "message-hint-new",
     TasksAgoNow => "tasks-ago-now",
