@@ -309,7 +309,7 @@ the APFS volume policy, dataless files, `sysdir` and the Keychain) and the polic
 The crate builds only for Windows and macOS.
 
 The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
-with one signature per operation on every target; Windows-only checks such as `hold_file` stay
+with one signature per operation on every target; Windows-only operations such as `hold_file` stay
 direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
 `hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
 already private, and model holds use the generic chain; markers, plain holds, deletion and the
