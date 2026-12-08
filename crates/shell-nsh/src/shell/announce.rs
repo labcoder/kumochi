@@ -179,6 +179,7 @@ mod tests {
                 LinkState::Connected,
                 KeysRole::default(),
                 Offer::None,
+                None,
             )
         };
         let observe = |voice: &mut PeekVoice, cause| {
@@ -209,6 +210,7 @@ mod tests {
                 LinkState::Connected,
                 KeysRole::default(),
                 Offer::None,
+                None,
             );
             assert_eq!(
                 voice
@@ -236,6 +238,7 @@ mod tests {
                 LinkState::Connected,
                 KeysRole::default(),
                 Offer::None,
+                None,
             )
         };
         for (mood, title, event, expected) in [

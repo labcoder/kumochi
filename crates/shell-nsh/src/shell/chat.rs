@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use kumochi_protocol::message::{DataToShell, Phase, RunId, SettingsView, ThreadId};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::Generation;
-use kumochi_shell_core::runs::{Runs, Shown};
+use kumochi_shell_core::runs::{Applied, Runs, Shown};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
@@ -500,8 +500,10 @@ impl Shell {
         }
     }
 
-    pub(super) fn chat_heard(&self, event: &LinkEvent) {
+    /// Follows `event` into the chat; a run state returns what the runs applied.
+    pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
         let mut m = self.chat.0.borrow_mut();
+        let mut ran = None;
         match event {
             LinkEvent::Connected(session) if session.open() => {
                 if m.threads.online() {
@@ -512,7 +514,7 @@ impl Shell {
             }
             LinkEvent::State(_) | LinkEvent::Connected(_) => {
                 m.disconnected(None);
-                return;
+                return None;
             }
             LinkEvent::ProfileErase { generation, .. } if m.runs.maintenance_connection() => {
                 if let Some(pair) = self
@@ -522,10 +524,10 @@ impl Shell {
                 {
                     m.disconnected(Some(pair));
                 }
-                return;
+                return None;
             }
-            _ if m.runs.maintenance_connection() => return,
-            _ if self.session.as_ref().is_none_or(|s| !s.open()) => return,
+            _ if m.runs.maintenance_connection() => return None,
+            _ if self.session.as_ref().is_none_or(|s| !s.open()) => return None,
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
@@ -538,13 +540,10 @@ impl Shell {
                 ref error,
                 origin,
             } => {
-                let Some(session) = self
+                let session = self
                     .session
                     .as_ref()
-                    .filter(|s| s.generation() == generation)
-                else {
-                    return;
-                };
+                    .filter(|s| s.generation() == generation)?;
                 let (mut applied, _) =
                     m.runs
                         .apply_run_state(run, thread, phase, error.clone(), origin);
@@ -581,10 +580,12 @@ impl Shell {
                 }
                 m.threads.run_state(thread);
                 m.browse.run_state(thread);
+                ran = Some(applied);
             }
-            _ => return,
+            _ => return None,
         }
         m.refresh();
+        ran
     }
 
     pub(super) fn chat_data(&self, generation: u64, message: DataToShell, bytes: u32) {
