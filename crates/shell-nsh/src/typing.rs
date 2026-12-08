@@ -476,11 +476,7 @@ fn send_row(
     let strings = Strings::english();
     let shows =
         move |end: Trailing| move || composer.with(|c| draft.with(|d| c.trailing(d))) == end;
-    let sendable = move || {
-        admitted.get()
-            && composer.with(|c| c.online && c.asking.is_none())
-            && draft.with(|d| !d.trim().is_empty())
-    };
+    let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
     let (send_with, stop_with) = (compose.clone(), compose);
     let (named, offline) = (
         strings.get(Text::MessageSend),
@@ -540,6 +536,13 @@ fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> 
         .flex_row()
         .items_center()
         .accessibility_elements_hidden(move || !shown())
+        .pointer_events(move || {
+            if shown() {
+                nsh_core::PointerEvents::Auto
+            } else {
+                nsh_core::PointerEvents::None
+            }
+        })
         .style_with(move |s| {
             let s = s.right(px(0.0)).top(px(0.0));
             let s = if reduce_motion() {
@@ -1171,17 +1174,78 @@ mod tests {
         (core, input, said)
     }
 
+    /// Which of row two's ends a screen reader hears, as [keys, Send, Stop].
+    fn heard_ends(shown: compose::Composer, draft: &str) -> [bool; 3] {
+        DRAFT.set(Some(draft.to_owned()));
+        SHOWN.set(shown);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Sending>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let hidden = |node: &nsh_core::NodeId| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if id == node => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            }) == Some(true)
+        };
+        let strings = Strings::english();
+        [
+            strings.talk_keys(shortcut::HEARD),
+            strings.get(Text::MessageSend),
+            strings.get(Text::MessageStop),
+        ]
+        .map(|label| {
+            let end = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some(label.as_str()) =>
+                    {
+                        Some(*id)
+                    }
+                    MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                    _ => None,
+                })
+                .expect("each end mounts");
+            let mut path = vec![end];
+            while let Some(parent) = items.iter().rev().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if Some(child) == path.last() => {
+                    Some(*parent)
+                }
+                _ => None,
+            }) {
+                path.push(parent);
+            }
+            !path.iter().any(hidden)
+        })
+    }
+
     #[test]
-    fn an_empty_box_names_the_talk_keys_from_the_shared_shortcut() {
-        DRAFT.set(Some(String::new()));
-        let (_, _, said) = sending(compose::Composer {
+    fn only_the_end_the_box_shows_is_heard_keys_then_send_then_stop() {
+        let online = compose::Composer {
             online: true,
             ..compose::Composer::default()
-        });
-        let keys = ["Hold Ctrl + Alt to speak", "Ctrl", "Alt"];
-        assert!(
-            keys.iter().all(|key| said.iter().any(|s| s == key)),
-            "{said:?}"
+        };
+        let working = compose::Composer {
+            working: true,
+            ..online.clone()
+        };
+        assert_eq!(
+            [
+                heard_ends(online.clone(), ""),
+                heard_ends(online, "hi"),
+                heard_ends(working, "hi"),
+            ],
+            [
+                [true, false, false],
+                [false, true, false],
+                [false, false, true]
+            ]
         );
     }
 
