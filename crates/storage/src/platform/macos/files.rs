@@ -167,8 +167,10 @@ pub fn remove_tree(path: &Path) -> Result<(), Untrusted> {
         seen => seen.map_err(|_| Untrusted::Io)?,
     };
     let device = stat(parent.as_raw_fd())?.st_dev;
-    remove_at(&parent, &name, &seen, device, 0)?;
-    full_sync(&parent)
+    match remove_at(&parent, &name, &seen, device, 0) {
+        Ok(()) | Err(Untrusted::Missing) => full_sync(&parent),
+        Err(error) => Err(error),
+    }
 }
 
 /// Deletes `name` in `dir`, which the look found as `seen`, and everything in it.

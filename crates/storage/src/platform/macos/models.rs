@@ -593,7 +593,6 @@ fn existing(
     Ok(file)
 }
 
-
 /// A file the look found: this user's, with one name, on its folder's volume.
 fn plain(seen: &libc::stat, folder: &File, user: libc::uid_t) -> Result<(), Untrusted> {
     if seen.st_nlink != 1 || seen.st_uid != user || seen.st_dev != stat(folder.as_raw_fd())?.st_dev
@@ -625,8 +624,6 @@ fn rename(folder: &File, from: &CStr, to: &CStr) -> Result<(), Untrusted> {
     Ok(())
 }
 
-
-
 fn untrusted(error: AcquisitionError) -> Untrusted {
     match error {
         AcquisitionError::Admission(error) => error,
@@ -634,7 +631,6 @@ fn untrusted(error: AcquisitionError) -> Untrusted {
         AcquisitionError::Open(_) => Untrusted::Io,
     }
 }
-
 
 #[cfg(test)]
 mod tests;
