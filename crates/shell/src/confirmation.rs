@@ -456,6 +456,62 @@ mod tests {
         assert_eq!(sends.get(), 1);
     }
 
+    struct Opener;
+
+    impl Render for Opener {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("open")
+                    .debug_selector(|| "open".into())
+                    .size(px(80.))
+                    .on_click(|_, window, cx| {
+                        let _focus = open(
+                            window,
+                            cx,
+                            "Delete?".into(),
+                            "It goes.".into(),
+                            "Cancel".into(),
+                            "Delete".into(),
+                            |_, _| {},
+                        );
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_confirm_opened_by_the_mouse_draws_no_ring_until_the_keyboard_moves(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let opener = cx.new(|_| Opener);
+            gpui_kit::component::Root::new(opener, window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        paint(cx);
+        let point = cx.debug_bounds("open").expect("opener").center();
+        cx.simulate_click(point, gpui_kit::Modifiers::default());
+        paint(cx);
+        assert!(cx.update(gpui_kit::component::WindowExt::has_active_dialog));
+        assert!(cx.debug_bounds("confirmation-cancel").is_some());
+        assert_eq!(cx.debug_bounds("focus-ring"), None);
+        press(cx, "tab");
+        press(cx, "shift-tab");
+        let ring = cx
+            .debug_bounds("focus-ring")
+            .expect("keyboard focus shows the ring");
+        let cancel = cx
+            .debug_bounds("confirmation-cancel")
+            .expect("cancel button");
+        assert!(ring.size.width > cancel.size.width);
+        assert_eq!(ring.center(), cancel.center());
+    }
+
     #[gpui::test]
     fn another_open_is_rejected_while_active_or_exiting(cx: &mut TestAppContext) {
         let (cx, sends, cancel) = setup(cx);

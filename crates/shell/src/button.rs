@@ -304,6 +304,7 @@ fn chrome(face: Face, scale: f32, radius: f32) -> Div {
 fn focus_ring(color: Rgba, radius: f32) -> impl IntoElement {
     let out = px(-2.0 * tokens::RING);
     div()
+        .debug_selector(|| "focus-ring".into())
         .absolute()
         .top(out)
         .bottom(out)
