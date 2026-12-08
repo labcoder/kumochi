@@ -976,6 +976,31 @@ mod tests {
         assert!(caught_up(on_task, &open, None), "offline, nothing comes");
     }
 
+    #[test]
+    fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let state = ViewState::new();
+        let hint = state.box_state(signal(true)).hint;
+        let open = |title: &str| {
+            state.tasks.cards.set(Cards {
+                open: Opened::Task {
+                    id: ThreadId(4),
+                    title: title.into(),
+                    group: None,
+                },
+                ..Cards::default()
+            });
+        };
+        open("");
+        let _ = state.selected(Tab::Tasks);
+        assert_eq!(hint.get_untracked(), "Start a task");
+        open("Clouds deck");
+        assert_eq!(hint.get_untracked(), "Message Clouds deck");
+        let _ = state.selected(Tab::Chat);
+        assert_eq!(hint.get_untracked(), "Message Kumo");
+    }
+
     /// Words typed to Kumo stay Kumo's: each target's box keeps its own, and a new task named
     /// keeps the words its box held.
     #[test]
