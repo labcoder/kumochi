@@ -316,6 +316,11 @@ impl Drawings {
         Ok((Self::new(presenter, painter, spawn), events))
     }
 
+    /// Drawings begun from now on take the palette of the look as shown; a shown one keeps its own.
+    pub(crate) fn palette(&mut self, theme: Arc<Theme>) {
+        self.presenter.set_theme(theme);
+    }
+
     /// What is drawn and moving, for Esc's decision.
     pub(crate) fn presenter(&self) -> &Presenter {
         &self.presenter

@@ -1515,3 +1515,69 @@ fn recovery_answers_keep_their_payload_when_delivery_or_validation_is_lost() {
         assert!(drained(&probe, 1));
     }
 }
+
+/// Commits a blue rect as `index` on `scene`, prepares it, and gives back the fill it resolved to.
+fn blue_fill(presenter: &mut Presenter, scene: SceneId, index: u32, now: Instant) -> u32 {
+    let source = format!(
+        r#"{{"step":{{"id":"s{index}","put":[{{"shape":{{"id":"s{index}","kind":"rect","box":[0,0,10,10],"fill":"blue"}}}}]}}}}"#
+    );
+    let job = only_job(commit(presenter, scene, index, step(&source), now).expect("a step"));
+    let done = job.run(&mut Shaper);
+    let Completion::Prepared { result, .. } = &done else {
+        panic!("a prepared step");
+    };
+    let Ok(prepared) = &**result else {
+        panic!("a prepared step");
+    };
+    let fills: Vec<u32> = prepared
+        .display
+        .items
+        .iter()
+        .flat_map(|item| item.primitives.iter())
+        .filter_map(|prim| match prim {
+            kumochi_scene::display::Prim::Rect {
+                fill: Some(fill), ..
+            } => Some(fill.rgb.get()),
+            _ => None,
+        })
+        .collect();
+    presenter.completed(done, ms(now, 10)).expect("an answer");
+    let [fill] = fills[..] else {
+        panic!("one filled rect, not {}", fills.len());
+    };
+    fill
+}
+
+#[test]
+fn a_look_change_colors_the_next_scene_and_never_a_shown_one() {
+    let (dark, light) = (
+        Theme::default().series[0].get(),
+        Theme::light().series[0].get(),
+    );
+    let (mut presenter, now) = live();
+    begin(&mut presenter, LIVE, now);
+    presenter.set_theme(Arc::new(Theme::light()));
+    assert_eq!(
+        blue_fill(&mut presenter, LIVE, 0, now),
+        dark,
+        "the shown scene keeps the palette it began in"
+    );
+    let next = SceneId(11);
+    begin(&mut presenter, next, now);
+    assert_eq!(blue_fill(&mut presenter, next, 0, now), light);
+    assert_eq!(blue_fill(&mut presenter, LIVE, 1, now), dark, "still");
+}
+
+#[test]
+fn a_recovered_scene_keeps_the_palette_its_batch_arrived_in() {
+    let recovered = SceneId(10);
+    let (mut presenter, now, job) = recovering(vec![(recovered, rect("r"))]);
+    presenter.set_theme(Arc::new(Theme::light()));
+    presenter
+        .completed(job.run(&mut Shaper), ms(now, 20))
+        .expect("the batch");
+    assert_eq!(
+        blue_fill(&mut presenter, recovered, 1, now),
+        Theme::default().series[0].get()
+    );
+}

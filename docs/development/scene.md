@@ -998,8 +998,12 @@ charges them (see 3D admission).
 
 `geom` provides logical-pixel points and rectangles, including finite, capped-corner
 checks. The structs themselves are plain geometry, not a validated input boundary.
-`theme` resolves typed palette tokens and RGB colors using the owned rendering spike's
-palette. Host foreground/accent overrides do not change fixed named colors.
+`theme` resolves typed palette tokens and RGB colors. `Theme::default()` is the dark palette
+(Dusk) and `Theme::light()` is Day's, with the same text size, so a palette never changes layout
+or a charge. The named hues are the palette's eight series colors, deepened in the light one;
+`White` and `Black` stay fixed. A test keeps text colors at AA contrast (4.5:1) and the line
+color at 3:1 on each palette's surfaces and halo. Host foreground/accent overrides don't change
+the named hues.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead
@@ -2013,6 +2017,10 @@ install it. Application checks the snapshot's owner, context, revision and mutat
 all current global caps, and unique mutable ownership before changing either the scene
 or its charge. Rejected candidates leave both unchanged. There is no deep-copy fallback
 when a read is still alive. The brain keeps its ordinary admit/commit API.
+
+Each scene keeps the palette it began in, so its colours never change mid-drawing.
+`Presenter::set_theme` gives the palette to scenes begun from then on. A recovery batch takes
+the palette current when it arrives, and every scene it recovers keeps that palette.
 
 Later mutating scene frames remain FIFO behind admission, including removal and cut
 acknowledgements. The lane's frame and held frames share the 512 KiB data window, with

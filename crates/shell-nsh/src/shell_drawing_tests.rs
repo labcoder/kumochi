@@ -919,3 +919,67 @@ fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
         "warm from the owner's start, with no turn, and no control slot taken"
     );
 }
+
+/// Prepares every job asked, inline, and gives back the fills of the rects they prepared.
+fn prepared_fills(shell: &mut Shell, jobs: &Jobs) -> Vec<u32> {
+    use kumochi_scene::display::Prim;
+
+    let mut fills = Vec::new();
+    loop {
+        let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
+        if asked.is_empty() {
+            return fills;
+        }
+        for work in asked {
+            let done = work(&mut Shaper);
+            if let Completion::Prepared { result, .. } = &done
+                && let Ok(prepared) = &**result
+            {
+                let prims = prepared
+                    .display
+                    .items
+                    .iter()
+                    .flat_map(|item| item.primitives.iter());
+                fills.extend(prims.filter_map(|prim| match prim {
+                    Prim::Rect {
+                        fill: Some(fill), ..
+                    } => Some(fill.rgb.get()),
+                    _ => None,
+                }));
+            }
+            let _ = shell.native(NativeEvent::Prepared(Box::new(done)), Instant::now());
+        }
+    }
+}
+
+#[test]
+fn the_look_as_shown_reaches_the_next_drawing_s_palette() {
+    use kumochi_scene::theme::Theme;
+    use kumochi_shell_core::presenter::fixture::step;
+
+    let blue = |id: &str| {
+        step(&format!(
+            r#"{{"step":{{"id":"{id}","put":[{{"shape":{{"id":"{id}","kind":"rect","box":[0,0,10,10],"fill":"blue"}}}}]}}}}"#
+        ))
+    };
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.native(
+        NativeEvent::Palette(Arc::new(Theme::light())),
+        Instant::now(),
+    );
+    let _ = shell.apply(scene(1, commit_frame(A, 0, blue("a")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::default().series[0].get()],
+        "the shown drawing keeps its palette"
+    );
+    let next = SceneId(2);
+    let _ = shell.apply(scene(1, begin(next), 10));
+    let _ = shell.apply(scene(1, commit_frame(next, 0, blue("b")), 20));
+    assert_eq!(
+        prepared_fills(&mut shell, &jobs),
+        [Theme::light().series[0].get()]
+    );
+}

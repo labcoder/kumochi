@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,6 +17,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
+use kumochi_scene::theme::Theme;
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::input::TalkHeld;
@@ -222,6 +224,8 @@ pub(crate) enum NativeEvent {
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
     Drawable(Backdrop),
+    /// The scene palette of the look as shown, Match system resolved.
+    Palette(Arc<Theme>),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
 }
@@ -270,6 +274,7 @@ impl fmt::Debug for NativeEvent {
             Self::ScreenWoke => "ScreenWoke",
             Self::Tick => "Tick",
             Self::Drawable(_) => "Drawable",
+            Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
         })
     }
@@ -1027,6 +1032,12 @@ impl Shell {
                 if !quit && !self.dock.settled() && self.drawable != drawable {
                     self.drawable = drawable;
                     self.owed.push(Owed::Next(Next::Drawable(drawable)));
+                }
+                None
+            }
+            NativeEvent::Palette(theme) => {
+                if let Scenes::Drawn(drawings) = &mut self.scenes {
+                    drawings.palette(theme);
                 }
                 None
             }
