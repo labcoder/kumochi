@@ -8,7 +8,7 @@ use gpui_kit::{ClipboardEntry, ClipboardItem};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
-use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell, KeyView};
+use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell};
 use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::key_paste::{ClipboardAttempt, KeyPaste, Removal};
 use kumochi_shell_core::platform::clipboard::ClipboardRefusal;
@@ -81,15 +81,10 @@ impl SettingsView {
                     .text_sm()
                     .child(text)
             })
-            .children(
-                (state.saved()
-                    && state.removal() == Removal::None
-                    && matches!(state.view(), Some(KeyView::Checking | KeyView::Unconfirmed)))
-                .then(|| {
-                    let text = strings.get(Text::AnthropicSaved);
-                    div().debug_selector(|| text.clone()).text_sm().child(text)
-                }),
-            )
+            .children(state.saved_line().map(|line| {
+                let text = strings.get(line);
+                div().debug_selector(|| text.clone()).text_sm().child(text)
+            }))
             .children(state.can_paste().then(|| {
                 let text = strings.get(Text::AnthropicReplaceNote);
                 div().debug_selector(|| text.clone()).text_sm().child(text)

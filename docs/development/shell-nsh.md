@@ -139,10 +139,10 @@ is open, and the band alone once a panel grew from the peek, so they never cover
 Each confirmed placement and Hide moves them with the dock, so a refused or hidden dock leaves
 nothing taking clicks. Their view takes the first click without activating the app and tracks the
 pointer while another app is active. Each move, press, drag and release goes through the shared
-`PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and
-leaving the owned shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor
-`PeekClicked`, and one on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is
-never a touch, so the bar is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
+`PeekPointer` over shell-core's `hit_with_action`, as on Windows: entering and leaving the owned
+shapes tell `HoverEntered` and `HoverLeft`, a click on the card or corridor `PeekClicked`, and one
+on the peek's live button `Pick::Retry` or `Pick::Escape`. A mouse is never a touch, so the bar
+is never tapped. A new placement reads where the pointer is and tells it after `DockPlaced`, since
 the pump hears hover only over a dock it knows; a Hide tells the leave first. The panels are
 rectangles, where Windows' proxy has a per-pixel mask: the card's rounded corners take the pointer
 and do nothing. Everything else outside the band, corridor and card passes it through, Kumo
@@ -819,8 +819,8 @@ At rest, only the 96 × 24 band against the edge takes input. Hover opens the pe
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
 or the card requests the Chat field, except on its button: a Retry link, or Esc's Stop or
-Clear. Rounded-corner gaps pass through
-even during the 260 ms leave grace: crossing the gap needn't close the card. A recognized hold
+Clear. Rounded-corner gaps pass through even during the 260 ms leave grace: crossing the gap
+needn't close the card. A recognized hold
 keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
 shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
 to check the current time. Only the explicit typing route can take the foreground.
@@ -1329,11 +1329,14 @@ sequenceDiagram
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
-  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
-  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
+  is logged and tried again on the next change. The lease itself (its two holders, a drag that
+  arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
+  conformance tests that run on every system; each system supplies only the registration. As in
+  D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
+  sees it only once the drawing is gone.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
-  has no status panel, so the peek offers it. The keys tell each change of the drawing's refusal as
-  `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
+  has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
+  which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
   refusal, the peek's second line becomes a Stop or Clear button, worded by the same decision a
   press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as

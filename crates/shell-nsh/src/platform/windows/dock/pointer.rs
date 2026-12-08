@@ -9,7 +9,7 @@ use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, s
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Action, Press, Visibility},
+    peek::{Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -20,13 +20,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONUP,
 };
 
-use super::super::keys::{DragEscape, EscapeLease};
+use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 thread_local! {
-    pub(super) static ACTION: RefCell<std::sync::Weak<Action>> = const { RefCell::new(std::sync::Weak::new()) };
+    pub(super) static RETRY: RefCell<std::sync::Weak<u64>> = const { RefCell::new(std::sync::Weak::new()) };
 }
 
 /// Left button held in a mouse move's `wParam`.
@@ -74,13 +74,17 @@ pub(super) struct Pointer {
 
 impl Pointer {
     pub(super) fn new(surface: SurfaceId, keys: Option<&KeysUi>) -> Self {
-        let escape = keys.map_or_else(
-            || EscapeLease::new(Rc::new(Keys::new(|| false, None)), |_| {}),
-            |ui| Rc::clone(&ui.escape),
+        let (keys, escape) = keys.map_or_else(
+            || {
+                let keys = Rc::new(Keys::new(|| false, None));
+                let escape = escape_lease(&keys, |_| {});
+                (keys, escape)
+            },
+            |ui| (Rc::clone(&ui.keys), Rc::clone(&ui.escape)),
         );
         Self {
             surface,
-            keys: Rc::clone(escape.keys()),
+            keys,
             escape,
             geometry: Cell::default(),
             tracked: HoverBoundary::default(),
@@ -93,7 +97,7 @@ impl Pointer {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         let previous = self.geometry.replace(geometry);
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
-            ACTION.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
+            RETRY.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
         }
         if geometry.is_none() {
             self.cancel();
@@ -403,10 +407,10 @@ impl Pointer {
             self.leave();
             return Some(LRESULT(0));
         };
-        let action = ACTION.with_borrow(|offer| offer.upgrade().as_deref().copied());
+        let retry = RETRY.with_borrow(|offer| offer.upgrade().as_deref().copied());
         let target = g
             .shapes
-            .hit_with_action(point, g.visibility?, g.scale, action)
+            .hit_with_retry(point, g.visibility?, g.scale, retry)
             .map(|hit| Press {
                 hit,
                 touch_or_pen: promoted,
