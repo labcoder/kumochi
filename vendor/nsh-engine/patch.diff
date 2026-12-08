@@ -1085,7 +1085,7 @@ diff --git a/src/lib.rs b/src/lib.rs
  //! The engine thread of one surface.
  //!
  //! The engine owns a [`nsh_core::Core`] on a dedicated thread and runs one
-@@ -1582,6 +1583,7 @@
+@@ -1582,6 +1583,7 @@ const MAX_FLUSH_ROUNDS: usize = 64;
  enum Message {
      Event(NodeId, EventKind, EventPayload),
      Scroll(NodeId, Point<Points>, u32),
@@ -1093,12 +1093,10 @@ diff --git a/src/lib.rs b/src/lib.rs
      KeyScrolled(NodeId, nsh_core::scroll::KeyMove),
      Kept(Vec<NodeId>),
      ContentCulling(bool),
-@@ -1724,6 +1726,18 @@
-     /// engine frame.
-     pub fn scroll(&self, id: NodeId, offset: Point<Points>, applied: u32) {
+@@ -1726,6 +1728,18 @@ impl EngineControl {
          let _ = self.tx.send(Message::Scroll(id, offset, applied));
-+    }
-+
+     }
+ 
 +    /// Installs the native scroll offset and delivers its opt-in reader sample as one FIFO item.
 +    pub fn reader_scrolled(
 +        &self,
@@ -1109,10 +1107,20 @@ diff --git a/src/lib.rs b/src/lib.rs
 +        let _ = self
 +            .tx
 +            .send(Message::ReaderScrolled(id, applied, Box::new(sample)));
-     }
-
++    }
++
      /// Reports that a scroll key moved scroll view `id` by `key_move`. Sent
-@@ -4574,6 +4588,11 @@
+     /// after the platform started its own key scroll, for every key move
+     /// and not End alone: the core takes a list on to its real end from
+@@ -4281,6 +4295,7 @@ fn ui_environment(env: &Environment, window: Size<Points>) -> nsh_core::element:
+         font_scale: env.font_scale,
+         reduce_motion: env.reduce_motion,
+         screen_reader: env.screen_reader,
++        focus_cues: env.focus_cues,
+         reads_active_descendants: env.reads_active_descendants,
+         rtl: env.rtl,
+         pixel_ratio: env.pixel_ratio,
+@@ -4574,6 +4589,11 @@ fn handle<M: TextEngine>(script: Option<&Script>, state: &mut State<M>, message:
                  log::info!(target: "nsh::perf", "event js: {}µs", start.elapsed().as_micros());
              }
          }
