@@ -44,7 +44,7 @@ pub use platform::windows::{
 #[cfg(windows)]
 pub mod checked {
     pub use crate::platform::windows::{
-        Aces, Kind, Security, Trusted, attributes, check, check_marker, file_id,
-        final_path_matches, open, open_checked, same_final_path,
+        Aces, Kind, Security, Trusted, check, check_marker, file_id, final_path_matches, open,
+        open_checked, same_final_path,
     };
 }
