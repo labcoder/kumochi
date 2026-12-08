@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use windows::Win32::Foundation::HGLOBAL;
@@ -15,21 +15,24 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use zeroize::Zeroizing;
 
+use super::super::clipboard::board::{Board, read_from};
 use super::super::clipboard::{ClipboardRefusal, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES};
 
+/// One native read at a time.
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
-struct InFlight;
+/// The clipboard, open on this thread until dropped.
+struct Clipboard;
 
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        IN_FLIGHT.store(false, Ordering::Release);
+impl Clipboard {
+    fn open() -> Result<Self, ClipboardRefusal> {
+        // SAFETY: this read-only open needs no window owner; Clipboard closes on this thread.
+        unsafe { OpenClipboard(None) }.map_err(|_| ClipboardRefusal::Unavailable)?;
+        Ok(Self)
     }
 }
 
-struct Open;
-
-impl Drop for Open {
+impl Drop for Clipboard {
     fn drop(&mut self) {
         // SAFETY: only a successful open creates this guard, on the calling thread.
         let _closed = unsafe { CloseClipboard() };
@@ -50,44 +53,41 @@ pub(in crate::platform) fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+/// The paste's text, if the clipboard's owner is still the one [`sequence`] saw at the action.
 pub(in crate::platform) fn read(
     expected: u32,
     deadline: Instant,
     is_current: impl Fn() -> bool,
 ) -> KeyClipboardResult {
-    let live = || Instant::now() < deadline && is_current();
-    if !live() || IN_FLIGHT.swap(true, Ordering::Acquire) {
-        return Err(ClipboardRefusal::Unavailable);
+    read_from(Clipboard::open, &IN_FLIGHT, expected, deadline, is_current)
+}
+
+impl Board for Clipboard {
+    type Count = u32;
+    type Item = HGLOBAL;
+
+    fn change_count(&self) -> Result<u32, ClipboardRefusal> {
+        Ok(sequence())
     }
-    let _in_flight = InFlight;
-    // SAFETY: this read-only open needs no window owner; Open closes on this thread.
-    unsafe { OpenClipboard(None) }.map_err(|_| ClipboardRefusal::Unavailable)?;
-    let _open = Open;
-    if sequence() != expected {
-        return Err(ClipboardRefusal::Changed);
+
+    fn sole_item(&self) -> Result<Option<HGLOBAL>, ClipboardRefusal> {
+        // SAFETY: the clipboard is open and this requests only its standard Unicode text.
+        let text = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) };
+        Ok(text.ok().map(|text| HGLOBAL(text.0)))
     }
-    if !live() {
-        return Err(ClipboardRefusal::Unavailable);
+
+    /// `text` is the handle [`Board::sole_item`] returned while this clipboard stays open.
+    fn text(&self, &text: &HGLOBAL) -> KeyClipboardResult {
+        // SAFETY: the clipboard owns a live global allocation for CF_UNICODETEXT.
+        let units = unsafe { GlobalSize(text) } / size_of::<u16>();
+        if units == 0 {
+            return Err(ClipboardRefusal::Invalid);
+        }
+        // SAFETY: the clipboard owns this live handle until Clipboard closes it.
+        let ptr = NonNull::new(unsafe { GlobalLock(text) }).ok_or(ClipboardRefusal::Unavailable)?;
+        let _locked = Locked(text);
+        copy_and_decode(ptr, units)
     }
-    // SAFETY: the clipboard is open and this requests only its standard Unicode text.
-    let text = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) }
-        .map_err(|_| ClipboardRefusal::Invalid)?;
-    if !live() {
-        return Err(ClipboardRefusal::Unavailable);
-    }
-    if sequence() != expected {
-        return Err(ClipboardRefusal::Changed);
-    }
-    let text = HGLOBAL(text.0);
-    // SAFETY: the clipboard owns a live global allocation for CF_UNICODETEXT.
-    let units = unsafe { GlobalSize(text) } / size_of::<u16>();
-    if units == 0 {
-        return Err(ClipboardRefusal::Invalid);
-    }
-    // SAFETY: the clipboard owns this live handle until Open closes it.
-    let ptr = NonNull::new(unsafe { GlobalLock(text) }).ok_or(ClipboardRefusal::Unavailable)?;
-    let _locked = Locked(text);
-    copy_and_decode(ptr, units)
 }
 
 fn copy_and_decode(source: NonNull<c_void>, units: usize) -> KeyClipboardResult {

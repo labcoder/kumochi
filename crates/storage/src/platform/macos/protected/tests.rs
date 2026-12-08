@@ -1,7 +1,6 @@
 use super::*;
 use std::ffi::{CStr, OsStr};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-use std::mem::MaybeUninit;
 use std::os::fd::FromRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -557,21 +556,7 @@ pub(in crate::platform::macos) struct Scratch {
 }
 
 fn entry_stat(parent: &File, name: &CStr) -> Result<libc::stat, Untrusted> {
-    let mut metadata = MaybeUninit::uninit();
-    // SAFETY: parent is held, name is terminated, metadata uses libc's writable stat layout.
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            metadata.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(Untrusted::Io);
-    }
-    // SAFETY: successful fstatat initialized metadata.
-    Ok(unsafe { metadata.assume_init() })
+    crate::platform::unix::entry_stat(parent, name).map_err(|_| Untrusted::Io)
 }
 
 impl Scratch {

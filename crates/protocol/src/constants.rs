@@ -182,16 +182,18 @@ pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 /// The log folder, in the [`DATA_DIR`] folder in the local application data root.
 pub const LOGS_DIR: &str = "logs";
 
-/// The brain's SQLite store, in the [`DATA_DIR`] folder under `%LOCALAPPDATA%`.
+/// The brain's SQLite store, in the [`DATA_DIR`] folder in the local application data root.
 pub const STORE_FILE: &str = "kumochi.db";
 
 /// The brain's credential authority, beside [`STORE_FILE`]; the gate tools' cleanup reads it too.
 pub const AUTHORITY_FILE: &str = "credentials.db";
 
-/// The empty account-session lock file, in the [`DATA_DIR`] folder under `%LOCALAPPDATA%`.
+/// The empty account-session lock file, in the [`DATA_DIR`] folder in the local application
+/// data root.
 pub const SESSION_LOCK: &str = "session.lock";
 
-/// The user's settings, in the [`DATA_DIR`] folder under `%APPDATA%`.
+/// The user's settings, in the [`DATA_DIR`] folder in the roaming application data root, beside
+/// the store on macOS.
 pub const CONFIG_FILE: &str = "config.toml";
 
 /// Log file name prefixes; the appender adds the date. Neither may start with the other, because
@@ -223,7 +225,7 @@ pub const SESSION_READY: u8 = b'R';
 /// refusal the shell backs off from, not a crash.
 pub const BRAIN_EXIT_BUSY: u8 = 75;
 
-/// A detached brain's exit code when Credential Manager is too full to take its instance
+/// A detached brain's exit code when the OS credential store is too full to take its instance
 /// capability: the shell that started it shows how to make room instead of retrying.
 pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 
@@ -238,10 +240,10 @@ pub const BRIDGE_PIPE: &str = "claude-bridge";
 /// Prefix of every per-session kernel object name: pipes and mutexes.
 pub const OBJECT_PREFIX: &str = ProductIdentity::ACTIVE.object_prefix;
 
-/// Credential Manager service for the user's credentials (accounts and keys, from slice 3).
+/// The credential store service for the user's credentials (accounts and keys, from slice 3).
 pub const CREDENTIAL_SERVICE: &str = ProductIdentity::ACTIVE.credential_service;
 
-/// Credential Manager service for the rotating instance capability.
+/// The credential store service for the rotating instance capability.
 pub const INSTANCE_SERVICE: &str = ProductIdentity::ACTIVE.instance_service;
 
 /// Base name of the shell's single-instance lock file in [`DATA_DIR`].
@@ -256,8 +258,9 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 /// ([`ProductIdentity::voice_container`]).
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
-/// The Credential Manager account under [`INSTANCE_SERVICE`] holding the capability; the
-/// session id is appended, since each session runs its own brain.
+/// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
+/// appends the session id ([`instance_entry`]), since each session runs its own brain; macOS
+/// uses it as is.
 pub const INSTANCE_ACCOUNT: &str = "capability";
 
 /// The vault's maximum number of chunks in one record slot.
@@ -313,9 +316,10 @@ pub const FOCUS_INPUT_MARKER: usize = 0x4350_5346;
 /// startup record), it asks the shell for one dock repaint with no input. `WM_APP + 0x10`.
 pub const OBSERVER_REPAINT_MESSAGE: u32 = 0x8010;
 
-/// Kumochi's own Claude Code folder, in the [`DATA_DIR`] folder under `%LOCALAPPDATA%`: its
-/// `config` folder is `CLAUDE_CONFIG_DIR`, where Claude Code keeps its sign-in and Kumochi never
-/// looks, beside the profile, application data, temporary and working folders it's given.
+/// Kumochi's own Claude Code folder, in the [`DATA_DIR`] folder in the local application data
+/// root: its `config` folder is `CLAUDE_CONFIG_DIR`, where Claude Code keeps its sign-in and
+/// Kumochi never looks, beside the profile, application data, temporary and working folders it's
+/// given.
 pub const CLAUDE_CODE_DIR: &str = "claude-code";
 /// The lock a brain holds, beside [`CLAUDE_CODE_DIR`], for as long as any `claude` it started
 /// may still be running, so no other brain starts one against the same folder.
@@ -323,12 +327,12 @@ pub const CLAUDE_CODE_LOCK: &str = "claude-code.lock";
 /// The marker a Disconnect writes, beside [`CLAUDE_CODE_DIR`], before it signs out; while it
 /// stands, the folder is deleted before any `claude` starts.
 pub const CLAUDE_CODE_DELETING: &str = "claude-code.deleting";
-/// The folder for each Claude Code launch's owned folders, in the [`DATA_DIR`] folder under
-/// `%LOCALAPPDATA%`.
+/// The folder for each Claude Code launch's owned folders, in the [`DATA_DIR`] folder in the local
+/// application data root.
 pub const ENGINE_DIR: &str = "engine";
 /// The MCP server name Claude Code sees, so its tools are `mcp__kumochi__*`.
 pub const MCP_SERVER_NAME: &str = "kumochi";
-/// The Credential Manager account under [`CREDENTIAL_SERVICE`] holding the Anthropic API key.
+/// The credential store account under [`CREDENTIAL_SERVICE`] holding the Anthropic API key.
 pub const ANTHROPIC_KEY_ACCOUNT: &str = "anthropic-key";
 /// The account the shell stages a pasted key in, for the brain to check and move.
 pub const ANTHROPIC_STAGING_ACCOUNT: &str = "anthropic-key-staged";

@@ -27,7 +27,7 @@ pub enum ConnectionKind {
 /// [`crate::message::ControlToShell::Connections`].
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionOp {
-    /// The shell staged a pasted key in Credential Manager; the brain checks it and moves it.
+    /// The shell staged a pasted key in the OS credential store; the brain checks it and moves it.
     AnthropicKeyStaged {
         /// The brain-issued one-use staging identity.
         plan: KeyStageId,

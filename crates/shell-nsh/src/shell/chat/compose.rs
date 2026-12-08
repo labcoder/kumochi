@@ -3,11 +3,14 @@
 //! keeps the words until a send of exactly them is accepted ([`typing::settle`]).
 
 use std::fmt;
+use std::time::Instant;
 
 use kumochi_protocol::message::Content;
+use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::TaskReplacement;
 
 use super::super::{Next, Owed, Scenes, Shell};
@@ -73,7 +76,7 @@ pub(crate) struct Composer {
     pub(crate) online: bool,
     /// This chat's own turn works, so Stop shows instead of Send.
     pub(crate) working: bool,
-    /// Esc stops something, another task's run included, so the panel stays.
+    /// The panel's Esc stops or clears something, another task's run included, so the panel stays.
     pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
@@ -122,7 +125,7 @@ impl Compose {
 }
 
 impl Shell {
-    fn open_session(&self) -> Option<Session> {
+    pub(in crate::platform::shell) fn open_session(&self) -> Option<Session> {
         self.session.clone().filter(Session::open)
     }
 
@@ -139,7 +142,7 @@ impl Shell {
             Input::Replace(words) => self.replace(&visit, words),
             Input::NotNow => self.chat.0.borrow_mut().compose.asking = None,
             Input::Stop => {
-                self.stop_typed();
+                self.stop_moving();
             }
         }
     }
@@ -221,9 +224,42 @@ impl Shell {
         self.chat.0.borrow_mut().compose.asking.take().is_some()
     }
 
-    /// Esc's stop, ahead of a dismissal: cancels the turns sent and not answered and stops the
-    /// moving run. False when nothing typed works.
-    pub(crate) fn stop_typed(&mut self) -> bool {
+    /// The one stop of Esc and Stop: cancels the turns sent and not answered and fences the moving
+    /// run. On a drawing shell the presenter stops that run's drawing as the brain is told, or the
+    /// drawing alone when only it moves. False when nothing moves.
+    pub(crate) fn stop_moving(&mut self) -> bool {
+        let now = Instant::now();
+        let (working, stop) = {
+            let Scenes::Drawn(drawings) = &self.scenes else {
+                return self.stop_typed();
+            };
+            let mut m = self.chat.0.borrow_mut();
+            let working = m.runs.working();
+            if working {
+                m.compose.held = None;
+            }
+            (
+                working,
+                escape::stop_moving(&mut m.runs, drawings.presenter(), now),
+            )
+        };
+        let moving = working || !matches!(stop, MovingStop::Idle);
+        self.drive(|driver| match stop {
+            MovingStop::Run(message) => owner::stop_run(driver, message),
+            MovingStop::Drawing => {
+                driver.place();
+                match escape::stop_drawing(driver.presenter(), now) {
+                    Some(effects) => owner::scene_effects(driver, effects),
+                    None => owner::draw_changed(driver),
+                }
+            }
+            MovingStop::Idle => {}
+        });
+        moving
+    }
+
+    /// A typed run's stop with no drawing owner: told on the open pair only.
+    fn stop_typed(&mut self) -> bool {
         let Some(session) = self.open_session() else {
             return false;
         };
@@ -280,8 +316,12 @@ impl Shell {
 
     /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
     /// the box what changed.
-    pub(super) fn compose_settle(&mut self) {
+    pub(super) fn compose_settle(&mut self, now: Instant) {
         let online = self.open_session().is_some();
+        let stops = !matches!(
+            self.escape_decision(escape::Panel::Open, now),
+            escape::Escape::Dismiss
+        );
         // Read under a shared borrow: admission reads the runs too.
         let (asking, held) = {
             let m = self.chat.0.borrow();
@@ -311,7 +351,7 @@ impl Shell {
             online: online && !m.runs.maintenance_connection(),
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
-            stops: online && m.runs.working(),
+            stops,
             asking: m.compose.asking.as_ref().map(|(_, offer)| {
                 let working = offer.working();
                 Asking {
