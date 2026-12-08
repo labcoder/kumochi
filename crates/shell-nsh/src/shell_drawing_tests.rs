@@ -971,7 +971,7 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
 }
 
 #[test]
-fn a_held_escape_or_newer_keys_take_the_control_away() {
+fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
     let button = |shell: &mut Shell, effect| refused(shell, effect).and_then(|(_, action)| action);
@@ -993,6 +993,33 @@ fn a_held_escape_or_newer_keys_take_the_control_away() {
     );
     let reset = peek_button(&mut shell).expect("the newer keys' copy");
     assert_eq!(reset.1, None, "newer keys haven't been refused");
+    let refused = KeyEffect::EscapeRefused(true);
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: refused,
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        peek_button(&mut shell).and_then(|(_, action)| action),
+        shown
+    );
+    shell.sample_plays();
+    shell.native(NativeEvent::Tick, Instant::now());
+    let sample = peek_button(&mut shell).expect("the sample's copy");
+    assert_eq!(
+        sample.1, None,
+        "a playing sample would take the press first"
+    );
+    shell.native(
+        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        Instant::now(),
+    );
+    assert!(
+        !shell.sample_view().stopping,
+        "a press not shown stops nothing"
+    );
 }
 
 #[test]
