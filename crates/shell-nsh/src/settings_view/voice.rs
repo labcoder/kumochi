@@ -7,7 +7,8 @@ use kumochi_shell_core::settings::{
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{progress, theme};
 use nsh_core::element::{
-    IntoElement, ParentElement, Signal, Styled, computed, dynamic, px, view, when,
+    ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled, computed, dynamic, px,
+    view, when,
 };
 
 use super::super::erase::Screen;
@@ -233,6 +234,7 @@ fn preview(
     let voice = dropdown(
         local(Text::VoiceKumo),
         vec![local(Text::VoiceJuniper)],
+        None,
         || Some(0),
         || false,
         |_| {},
@@ -240,7 +242,7 @@ fn preview(
     row(
         local(Text::VoiceKumo),
         line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
-        view().flex_row().gap(px(8.0)).child(play).child(voice),
+        |_| view().flex_row().gap(px(8.0)).child(play).child(voice),
     )
 }
 
@@ -271,39 +273,43 @@ fn microphone(
             }
             None
         }));
-    let control = dynamic(move || match inventory.get() {
-        Some((revision, Observation::Available { devices, .. })) => {
-            let press = press.clone();
-            let titles = std::iter::once(local(Text::VoiceMicrophoneDefault))
-                .chain(devices.iter().map(|device| device.name.clone()))
-                .collect();
-            let ids: Vec<_> = devices.iter().map(|device| device.id.clone()).collect();
-            dropdown(
-                label.clone(),
-                titles,
-                move || microphone_place(read()?.selected.as_ref(), &ids),
-                disabled,
-                move |place| {
-                    press(VoicePress::Microphone {
-                        revision,
-                        item: microphone_item(place),
-                    });
-                },
-            )
-            .into_element()
-        }
-        Some((revision, Observation::Blocked)) => {
-            let press = press.clone();
-            action(
-                local(Text::VoiceMicrophoneOpenWindowsSettings),
-                Kind::Secondary,
-                disabled,
-                move || press(VoicePress::MicrophonePrivacy(revision)),
-            )
-            .into_element()
-        }
-        _ => view().into_element(),
-    });
+    let control = move |notes: ElementRef| {
+        dynamic(move || match inventory.get() {
+            Some((revision, Observation::Available { devices, .. })) => {
+                let press = press.clone();
+                let titles = std::iter::once(local(Text::VoiceMicrophoneDefault))
+                    .chain(devices.iter().map(|device| device.name.clone()))
+                    .collect();
+                let ids: Vec<_> = devices.iter().map(|device| device.id.clone()).collect();
+                dropdown(
+                    label.clone(),
+                    titles,
+                    Some(local(Text::SettingsChoose)),
+                    move || microphone_place(read()?.selected.as_ref(), &ids),
+                    disabled,
+                    move |place| {
+                        press(VoicePress::Microphone {
+                            revision,
+                            item: microphone_item(place),
+                        });
+                    },
+                )
+                .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+                .into_element()
+            }
+            Some((revision, Observation::Blocked)) => {
+                let press = press.clone();
+                action(
+                    local(Text::VoiceMicrophoneOpenWindowsSettings),
+                    Kind::Secondary,
+                    disabled,
+                    move || press(VoicePress::MicrophonePrivacy(revision)),
+                )
+                .into_element()
+            }
+            _ => view().into_element(),
+        })
+    };
     row(local(Text::VoiceMicrophone), notes, control)
 }
 
@@ -355,15 +361,18 @@ fn toggle(
     row(
         local(label),
         view().child(note).child(line(move || feedback(&read()))),
-        switch(
-            local(label),
-            move || read().choice == Some(true),
-            move || {
-                let state = read();
-                state.choice.is_none() || state.pending
-            },
-            set,
-        ),
+        |notes| {
+            switch(
+                local(label),
+                move || read().choice == Some(true),
+                move || {
+                    let state = read();
+                    state.choice.is_none() || state.pending
+                },
+                set,
+            )
+            .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+        },
     )
 }
 
@@ -437,7 +446,7 @@ fn model(
                 }),
         )
     });
-    row(local(label), notes, buttons)
+    row(local(label), notes, |_| buttons)
 }
 
 fn percent(state: Option<PartState>) -> f32 {
@@ -459,17 +468,17 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
         })
     };
     let label = local(Text::VoiceFreeMemory);
-    row(
-        label.clone(),
-        view()
-            .child(muted(local(Text::VoiceFreeMemoryHelp)))
-            .child(line(move || feedback(&read()))),
+    let notes = view()
+        .child(muted(local(Text::VoiceFreeMemoryHelp)))
+        .child(line(move || feedback(&read())));
+    row(label.clone(), notes, |notes| {
         dropdown(
             label,
             STT_UNLOAD_OPTIONS
                 .into_iter()
                 .map(|(_, title)| local(title))
                 .collect(),
+            None,
             move || {
                 let choice = read().choice?;
                 STT_UNLOAD_OPTIONS
@@ -485,13 +494,317 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
                     press(VoicePress::Idle(*policy));
                 }
             },
-        ),
-    )
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{microphone_item, microphone_place};
+    use nsh_core::element::{Component, NoEvent, Root, Scope, signal};
+    use nsh_core::tailwind::state;
+    use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, MountItem, Points, Size};
+
+    use std::sync::Arc;
+
+    use kumochi_protocol::message::MicrophoneId;
+    use kumochi_shell_core::settings::MicrophoneDevice;
+
+    use super::*;
+    use crate::ui::theme as tokens;
+
+    /// Voice settings with a saved microphone that isn't connected.
+    fn unplugged() -> Screen {
+        let model = || Model {
+            state: None,
+            status: Text::VoiceNotInstalled,
+            setup: None,
+            remove: None,
+            pending: false,
+            request_error: None,
+            failure: None,
+            notice: None,
+        };
+        let id = |id| MicrophoneId::new(id).expect("a valid id");
+        Screen {
+            appearance_generation: Some(1),
+            voice: Some(Arc::new(VoiceDisplay {
+                link_notice: None,
+                use_voice: Preference::default(),
+                hearing_you: model(),
+                microphone: MicrophoneView {
+                    observed: Observation::Available {
+                        devices: Arc::new([MicrophoneDevice {
+                            id: id("usb"),
+                            name: "USB".to_owned(),
+                        }]),
+                        access_unverified: false,
+                    },
+                    revision: 1,
+                    selected: Some(id("gone")),
+                    busy: false,
+                    failed: false,
+                },
+                speak_answers: Preference::default(),
+                speak_restart_needed: false,
+                talking_back: model(),
+                sample: SampleView::default(),
+                can_play: false,
+                idle: Preference::default(),
+            })),
+            ..Screen::default()
+        }
+    }
+
+    /// The switches beside the rows: off, on, and on but disabled.
+    const SWITCHES: [&str; 3] = ["off", "on", "disabled"];
+
+    /// The rows and controls under test, as the Voice page builds them.
+    struct Rows;
+
+    impl Component for Rows {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let saving = || Preference {
+                choice: Some(true),
+                pending: true,
+                error: None,
+                send_error: None,
+            };
+            let switches = [(false, false), (true, false), (true, true)].map(|(on, disabled)| {
+                let label = SWITCHES[usize::from(on) + usize::from(disabled)];
+                switch(label.to_owned(), move || on, move || disabled, |_| {})
+            });
+            let screen = signal(unplugged());
+            view()
+                .child(microphone(screen, |_| {}))
+                .child(idle(screen, |_| {}))
+                .child(toggle(
+                    Text::SpeakAnswersAloud,
+                    muted(local(Text::SpokenRepliesRestartToHear)),
+                    saving,
+                    |_| {},
+                ))
+                .child(dropdown(
+                    "Open".to_owned(),
+                    vec!["One".to_owned()],
+                    None,
+                    || Some(0),
+                    || false,
+                    |_| {},
+                ))
+                .children(switches)
+        }
+    }
+
+    fn mount() -> (Core<ApproxTextEngine>, Vec<MountItem>) {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<Rows>(|| ()));
+        let mut items = core.commit().map_or_default(|batch| batch.items);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        (core, items)
+    }
+
+    /// The control named `label`, with what screen readers hear of it.
+    fn control<'a>(items: &'a [MountItem], label: &str) -> (u32, &'a nsh_core::Accessibility) {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) =>
+                {
+                    Some((*id, &props.accessibility))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label:?} is mounted"))
+    }
+
+    fn parent(items: &[MountItem], of: u32) -> Option<u32> {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+            _ => None,
+        })
+    }
+
+    fn text_id(items: &[MountItem], words: &str) -> u32 {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if &*text.text == words => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{words:?} is shown"))
+    }
+
+    /// The texts inside `root`, in the order they were mounted.
+    fn texts_under(items: &[MountItem], root: u32) -> Vec<&str> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. }
+                    if std::iter::successors(Some(*id), |&id| parent(items, id))
+                        .any(|id| id == root) =>
+                {
+                    Some(&*text.text)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The last background `id` was given in `items`.
+    fn fill(items: &[MountItem], of: u32) -> Option<u32> {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == of => Some(style.background_color.0),
+            _ => None,
+        })
+    }
+
+    /// `id`'s new background once the platform reports `states` on `of`, if it changed.
+    fn fill_while(core: &mut Core<ApproxTextEngine>, of: u32, states: u16, id: u32) -> Option<u32> {
+        core.set_states(of, states);
+        fill(&core.commit().map_or_default(|batch| batch.items), id)
+    }
+
+    #[test]
+    fn an_unplugged_microphone_asks_for_one_and_a_loading_choice_stays_blank() {
+        let (_core, items) = mount();
+        let choose = local(Text::SettingsChoose);
+        let value = |(_, a): (u32, &nsh_core::Accessibility)| {
+            a.value
+                .as_ref()
+                .and_then(|v| v.text.as_deref().map(str::to_owned))
+        };
+        let [microphone, idle] = [Text::VoiceMicrophone, Text::VoiceFreeMemory]
+            .map(|label| control(&items, &local(label)));
+        assert_eq!(
+            [microphone.1.role, idle.1.role],
+            [AccessibilityRole::Combobox; 2]
+        );
+        assert_eq!(
+            [value(microphone), value(idle)],
+            [Some(choose.clone()), None]
+        );
+        text_id(&items, &choose);
+    }
+
+    #[test]
+    fn a_row_s_notes_describe_its_control() {
+        let (_core, items) = mount();
+        let (_, microphone) = control(&items, &local(Text::VoiceMicrophone));
+        let notes = microphone
+            .described_by
+            .expect("the microphone dropdown names its notes");
+        assert_eq!(
+            texts_under(&items, notes),
+            [local(Text::VoiceMicrophoneSelectedUnavailable)]
+        );
+        let (_, idle) = control(&items, &local(Text::VoiceFreeMemory));
+        let notes = idle
+            .described_by
+            .expect("the idle dropdown names its notes");
+        assert_eq!(
+            parent(&items, notes),
+            parent(&items, text_id(&items, &local(Text::VoiceFreeMemory))),
+            "the notes sit under the row's label"
+        );
+        assert_eq!(
+            texts_under(&items, notes),
+            [local(Text::VoiceFreeMemoryHelp)]
+        );
+        let (_, speak) = control(&items, &local(Text::SpeakAnswersAloud));
+        let notes = speak.described_by.expect("the switch names its notes");
+        assert_eq!(
+            texts_under(&items, notes),
+            [
+                local(Text::SpokenRepliesRestartToHear),
+                local(Text::SettingsSaving)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_dropdown_trigger_and_the_switch_answer_the_pointer() {
+        let (mut core, items) = mount();
+        let (trigger, _) = control(&items, "Open");
+        let rest = fill(&items, trigger).expect("the trigger has a fill");
+        assert_eq!(rest & 0xff, 0, "the trigger rests clear");
+        let hover = fill_while(&mut core, trigger, state::HOVERED, trigger);
+        let press = fill_while(&mut core, trigger, state::HOVERED | state::PRESSED, trigger);
+        assert_eq!(
+            [hover.map(|c| c & 0xff), press.map(|c| c & 0xff)],
+            [Some(15), Some(31)]
+        );
+
+        // The trigger's ink is `foreground`, opaque under its hover's alpha; the thumb is drawn in
+        // `primary_foreground`.
+        let foreground = hover.expect("the trigger's hover") | 0xff;
+        let child = |root| {
+            items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *parent == root => Some(*child),
+                    _ => None,
+                })
+                .expect("a part inside")
+        };
+        for (i, label) in SWITCHES.into_iter().enumerate() {
+            let (root, _) = control(&items, label);
+            let track = child(root);
+            let rest = fill(&items, track).expect("the track has a fill");
+            let hover = fill_while(&mut core, root, state::HOVERED, track).unwrap_or(rest);
+            let press = fill_while(&mut core, root, state::HOVERED | state::PRESSED, track)
+                .unwrap_or(hover);
+            if i == 2 {
+                assert_eq!(
+                    [hover, press],
+                    [rest, rest],
+                    "a disabled switch stays at rest"
+                );
+                continue;
+            }
+            let ink = if i == 0 {
+                foreground
+            } else {
+                fill(&items, child(track)).expect("the thumb's fill")
+            };
+            // Every colour channel stays between the fill and the ink, give or take rounding; each
+            // far enough from the ink to show 6% of the way moves toward it, and further pressed.
+            let channels = [24, 16, 8, 0].map(|shift| {
+                [rest, hover, press, ink].map(|c| i32::try_from((c >> shift) & 0xff).unwrap_or(0))
+            });
+            for [rest, hover, press, ink] in channels {
+                let (low, high) = (rest.min(ink) - 1, rest.max(ink) + 1);
+                assert!(
+                    (low..=high).contains(&hover) && (low..=high).contains(&press),
+                    "switch {i}: {rest} -> {hover} -> {press} strays from {ink}"
+                );
+            }
+            let telling: Vec<_> = channels
+                .iter()
+                .filter(|[rest, .., ink]| (ink - rest).abs() >= 40)
+                .collect();
+            assert!(
+                !telling.is_empty(),
+                "switch {i}: the ink differs from the track"
+            );
+            for (channel, &&[rest, hover, press, ink]) in telling.iter().enumerate() {
+                let (toward, far) = ((ink - rest).signum(), (press - rest).abs());
+                assert!(
+                    (hover - rest).signum() == toward
+                        && (press - rest).signum() == toward
+                        && far > (hover - rest).abs()
+                        && far <= (ink - rest).abs(),
+                    "switch {i}, channel {channel}: {rest} -> {hover} -> {press} toward {ink}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_saved_microphone_sits_after_the_system_default() {

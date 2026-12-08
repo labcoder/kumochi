@@ -9,8 +9,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, AnyElement, Element, ElementRef, IntoElement, IntoReactive, ParentElement, Signal,
-    Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
+    Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
+    ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 
@@ -346,12 +346,11 @@ fn frame_rate(
                 .child(muted(Strings::english().get(Text::SettingsSaving)))
         }))
         .child(not_saved(screen, |refused| refused.kumo_rate));
-    setting::row(
-        label.clone(),
-        notes,
+    setting::row(label.clone(), notes, move |notes| {
         dropdown(
             label,
             RATES.map(|(_, text)| strings.get(text)).to_vec(),
+            None,
             move || {
                 let saved = appearance.saved.get().kumo_rate;
                 RATES.iter().position(|(rate, _)| *rate == saved)
@@ -362,8 +361,9 @@ fn frame_rate(
                     save(AppearanceChange::KumoRate(*rate));
                 }
             },
-        ),
-    )
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
 }
 
 fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
