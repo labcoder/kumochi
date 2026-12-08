@@ -1,14 +1,20 @@
 //! The forwarder's level: only packets the hold still owns and sends set it, and a failed send or
-//! its end clears it.
+//! its end clears it. A finished hold whose key-up can't be sent ends its connection.
 
 use std::pin::pin;
+use std::sync::atomic::Ordering;
 use std::task::{Context, Poll, Waker};
 
 use kumochi_protocol::message::{DataToBrain, GestureId, Incarnation, MicPcm};
 
 use super::{Forward, forward};
 use crate::link::{LinkHandle, Session};
+use crate::platform::microphone::CollectionGate;
+use crate::runs::Runs;
+use crate::voice::gates::Gates;
 use crate::voice::level::VoiceLevel;
+use crate::voice::owner::{Ctx, Owner};
+use crate::voice::{Source, Stamp, State};
 
 /// 250 samples at 12.5 kHz, ten of them at half scale: a mean square of 0.01, so an RMS of 0.1,
 /// -20 dBFS, three quarters of the way from -50 to -10.
@@ -92,5 +98,45 @@ fn a_failed_send_clears_the_level_at_once() {
     assert!(
         !link.input_is(GestureId(1)),
         "the failure cleared the input"
+    );
+}
+
+/// The session's controls closed before the released hold's key-up: `finish` can't send it,
+/// so the connection ends. Mutation: drop `link.end` in `finish`.
+#[test]
+fn a_key_up_that_cannot_be_sent_ends_the_connection() {
+    let (link, _data) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let stamp = Stamp {
+        target: (None, 0),
+        session: 1,
+        choice: link.choice_revision(),
+    };
+    let mut state = State::default();
+    let token = CollectionGate::default().arm(GestureId(1)).expect("armed");
+    state.begin(token, stamp, session.clone(), false, None, false);
+    let hold = state.pending.as_mut().expect("begun");
+    hold.set_source(Source::Joined(3));
+    hold.set_released(5);
+    link.track_input(GestureId(1));
+    session.close();
+    let (gates, mut runs) = (Gates::default(), Runs::default());
+    let mut owner = Owner {
+        state: &mut state,
+        gates: &gates,
+    };
+    let cx = Ctx {
+        link: &link,
+        session: Some(&session),
+        runs: &mut runs,
+    };
+    assert!(
+        session.alive().load(Ordering::Acquire),
+        "closing, not yet ended"
+    );
+    owner.finish(&cx);
+    assert!(
+        !session.alive().load(Ordering::Acquire),
+        "the connection ended"
     );
 }

@@ -17,6 +17,7 @@ use super::{
 use crate::link::{InputCancel, LinkHandle, Session};
 use crate::platform::microphone::{Generation, MicError, Mode};
 use crate::presence::teardown::{cancel_tracked_input, drain_hold_cancel};
+use crate::presence::wanted::Ending;
 use crate::runs::{Applied, Runs, ScreenNotice};
 use crate::strings::Text;
 
@@ -25,8 +26,8 @@ pub const STEPS: usize = 8;
 
 /// What the host does after a call, in order.
 pub enum Step {
-    /// The state took a notice; the talk Esc may go when `release`.
-    Notice { release: bool },
+    /// The state took `text`; the talk Esc may go when `release`.
+    Notice { release: bool, text: Text },
     /// A held-back recognition changed the notice: the dock and conversation refresh.
     Refresh,
     /// An ended hold's line stops.
@@ -118,6 +119,14 @@ pub struct Ctx<'a> {
     pub link: &'a LinkHandle,
     pub session: Option<&'a Session>,
     pub runs: &'a mut Runs,
+}
+
+impl Ctx<'_> {
+    /// Whether the target, choice and open connection are still the ones `stamp` saw.
+    pub fn current(&self, stamp: Stamp) -> bool {
+        let target = (self.runs.thread(), self.runs.revision());
+        stamp.current(target, self.link.choice_revision(), self.session)
+    }
 }
 
 /// Settings a recognition reads, sampled before the call.
@@ -270,12 +279,7 @@ impl Owner<'_> {
             return steps;
         }
         let admission = self.state.admission(
-            || {
-                let target = (cx.runs.thread(), cx.runs.revision());
-                ticket
-                    .stamp
-                    .current(target, cx.link.choice_revision(), cx.session)
-            },
+            || cx.current(ticket.stamp),
             || cx.link.input_is(gesture),
             || ticket.token.mode(&ticket.session.alive(), now) == Ok(Mode::Preparing),
             escape,
@@ -589,7 +593,25 @@ impl Owner<'_> {
         tracing::debug!(stage = ?FailureStage::Notice, reason = ?text, "held speech input notice");
         Step::Notice {
             release: !self.state.notice(text),
+            text,
         }
+    }
+}
+
+/// How a hold that ends with `text` ends its turn.
+pub fn ending(text: Text) -> Ending {
+    match text {
+        Text::TurnBusy
+        | Text::HoldUnavailable
+        | Text::HoldMicrophoneUnavailable
+        | Text::HoldUnconfirmed
+        | Text::HoldFailed
+        | Text::HoldNoConnection
+        | Text::HoldLost
+        | Text::HoldLostRestored
+        | Text::HoldLostPictured
+        | Text::HoldLostRestoredPictured => Ending::Failed,
+        _ => Ending::Dropped,
     }
 }
 

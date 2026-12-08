@@ -10,7 +10,7 @@ use super::geometry::peek::Visibility;
 const LEAVE_GRACE: Duration = Duration::from_millis(260);
 const BAR_TAP_LINGER: Duration = Duration::from_secs(6);
 const SPOKEN_LINGER: Duration = Duration::from_millis(1500);
-const FAILED_LINGER: Duration = Duration::from_secs(6);
+pub const FAILED_LINGER: Duration = Duration::from_secs(6);
 /// A tray click this soon after a departure closed the panel is that same gesture.
 const TRAY_JOIN: Duration = Duration::from_millis(250);
 
