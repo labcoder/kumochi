@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use cpal::StreamInstant;
 
+use crate::voice::level::VoiceLevel;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TailAck {
     Pending,
@@ -46,12 +48,15 @@ pub(crate) struct Control {
     stall: AtomicU64,
     overflow: AtomicBool,
     clock: OnceLock<(StreamInstant, Duration)>,
+    /// What the callback last played, for Kumo to follow.
+    pub(super) spoken: VoiceLevel,
 }
 
 impl Control {
-    pub(crate) fn new(wake: Thread) -> Self {
+    pub(crate) fn new(wake: Thread, spoken: VoiceLevel) -> Self {
         Self {
             wake: Some(wake),
+            spoken,
             ..Self::default()
         }
     }
@@ -60,6 +65,11 @@ impl Control {
         if let Some(wake) = &self.wake {
             wake.unpark();
         }
+    }
+
+    /// The stream is paused or gone: nothing plays until its callback runs again.
+    pub(crate) fn quiet(&self) {
+        self.spoken.clear();
     }
 
     pub(crate) fn stop(&self) {

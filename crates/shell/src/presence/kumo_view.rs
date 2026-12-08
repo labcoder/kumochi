@@ -40,7 +40,7 @@ pub(super) struct KumoView {
     mood: Mood,
     /// The pending hold's level while it listens.
     heard: VoiceLevel,
-    /// Kumo's own voice: nothing plays into it yet.
+    /// What the speaker plays while Kumo speaks.
     spoken: VoiceLevel,
     image: Option<Arc<RenderImage>>,
     /// The image the last frame replaced, dropped from GPUI's atlas a frame later.
@@ -192,22 +192,29 @@ impl KumoView {
         self.pull_event(super::drag::Event::SourceClosed, cx);
     }
 
-    /// Listening began or ended, under the motion policy read at that edge, with the level of
-    /// the hold it heard.
+    /// The mood changed, under the motion policy read at that edge, with the levels of the hold
+    /// it hears and the speaker it plays through.
     pub(super) fn set_mood(
         &mut self,
         mood: Mood,
         motion: Motion,
         heard: VoiceLevel,
+        spoken: VoiceLevel,
         cx: &mut Context<'_, Self>,
     ) {
         self.animator.set_motion(motion);
         self.animator.set_mood(mood);
         self.mood = mood;
         self.heard = heard;
+        self.spoken = spoken;
         if self.wants_frame() {
             cx.emit(WantsFrames);
         }
+    }
+
+    /// The mood last set.
+    pub(super) fn mood(&self) -> Mood {
+        self.mood
     }
 
     /// The level the face follows now, picked by the mood last set.
@@ -498,7 +505,13 @@ mod tests {
         let (view, _) = baked(cx, 1.0);
         view.update(cx, |view, cx| {
             view.show(Motion::Full, cx);
-            view.set_mood(Mood::Listening, Motion::Full, heard.clone(), cx);
+            view.set_mood(
+                Mood::Listening,
+                Motion::Full,
+                heard.clone(),
+                VoiceLevel::default(),
+                cx,
+            );
         });
         assert_eq!(
             step_up_to(cx, &view, frames),
@@ -613,7 +626,13 @@ mod tests {
         assert_eq!(shaded(cx, &view), opened + 1);
         let before = shaded(cx, &view);
         view.update(cx, |view, cx| {
-            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx);
+            view.set_mood(
+                Mood::Listening,
+                motion,
+                VoiceLevel::default(),
+                VoiceLevel::default(),
+                cx,
+            );
         });
         assert_eq!(settle(cx, &view), 1, "Listening shows one still pose");
         assert_eq!(shaded(cx, &view), before + 1);
@@ -621,7 +640,13 @@ mod tests {
         let motion = cx.update(super::motion);
         assert_eq!(motion, Motion::Full);
         view.update(cx, |view, cx| {
-            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx);
+            view.set_mood(
+                Mood::Listening,
+                motion,
+                VoiceLevel::default(),
+                VoiceLevel::default(),
+                cx,
+            );
         });
         assert_eq!(
             step_up_to(cx, &view, 10),
@@ -631,7 +656,13 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let motion = cx.update(super::motion);
         view.update(cx, |view, cx| {
-            view.set_mood(Mood::Ready, motion, VoiceLevel::default(), cx);
+            view.set_mood(
+                Mood::Ready,
+                motion,
+                VoiceLevel::default(),
+                VoiceLevel::default(),
+                cx,
+            );
         });
         assert_eq!(
             settle(cx, &view),

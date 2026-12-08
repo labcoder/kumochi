@@ -16,6 +16,7 @@ use crate::platform::microphone::{Generation, MicOwner, Reserved, Running};
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker::UNKNOWN;
 use crate::speaker::{Command, FAULT, RELEASED, Tail};
+use crate::voice::level::VoiceLevel;
 
 use super::{HANDSHAKE_TIMEOUT, RETRY_DELAY};
 
@@ -58,6 +59,7 @@ pub struct OutputOwner {
     preview_changed: Condvar,
     changed: Sender<()>,
     changes: Receiver<()>,
+    spoken: VoiceLevel,
     /// A test's contention: this many more non-waiting calls find the owner busy.
     #[cfg(any(test, feature = "test-support"))]
     refusals: std::sync::atomic::AtomicU32,
@@ -73,6 +75,7 @@ impl Default for OutputOwner {
             preview_changed: Condvar::new(),
             changed: sender,
             changes,
+            spoken: VoiceLevel::default(),
             #[cfg(any(test, feature = "test-support"))]
             refusals: std::sync::atomic::AtomicU32::default(),
         }
@@ -434,6 +437,12 @@ impl OutputOwner {
     /// again after each.
     pub fn changes(&self) -> Receiver<()> {
         self.changes.clone()
+    }
+
+    /// The level of what this link's speaker plays, for Kumo to follow; 0 while it's silent,
+    /// paused or stopped.
+    pub fn spoken_level(&self) -> VoiceLevel {
+        self.spoken.clone()
     }
 
     /// Starts a silent Legacy session before the link reports Connected.

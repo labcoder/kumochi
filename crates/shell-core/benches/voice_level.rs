@@ -1,6 +1,8 @@
 //! The audio side's voice level per chunk, in release; `cargo xtask bench voice` builds and runs
 //! it. Each timed call is new on the audio path, so its whole time is the change's: `hear` at a
-//! 48 kHz chunk and at the largest the wire allows (192 kHz), beside the timer's own cost.
+//! 48 kHz chunk and at the largest the wire allows (192 kHz), and `play` over a stereo callback
+//! buffer of 480 frames (a 10 ms shared-mode period at 48 kHz) and of 1,024 frames, beside the
+//! timer's own cost.
 #![expect(
     clippy::print_stdout,
     reason = "timing samples are the benchmark output"
@@ -50,6 +52,29 @@ fn main() {
                 let [p50, p99] = spread(&mut walls);
                 println!(
                     "voice hear samples={samples} chunks={CHUNKS} p50_ns={p50} p99_ns={p99} level={}",
+                    black_box(slot.read())
+                );
+            }
+        }
+    }
+    for frames in [480u16, 1_024] {
+        let out: Vec<f32> = (0..frames)
+            .flat_map(|k| {
+                let x = 0.366 * (f32::from(k % 48) * std::f32::consts::TAU / 48.0).sin();
+                [x, x]
+            })
+            .collect();
+        for counted in [false, true] {
+            walls.clear();
+            for _ in 0..CHUNKS {
+                let started = Instant::now();
+                slot.play_for_tests(black_box(&out));
+                walls.push(started.elapsed());
+            }
+            if counted {
+                let [p50, p99] = spread(&mut walls);
+                println!(
+                    "voice play frames={frames} channels=2 buffers={CHUNKS} p50_ns={p50} p99_ns={p99} level={}",
                     black_box(slot.read())
                 );
             }
