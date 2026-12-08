@@ -627,6 +627,74 @@ fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
     );
 }
 
+/// Task 4's head, Done, beside a field whose edit drops the task to Earlier.
+struct Headed;
+
+impl Component for Headed {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(Cards {
+            open: Opened::Task {
+                id: ThreadId(4),
+                title: "Clouds deck".into(),
+                group: Some(Group::Done),
+            },
+            ..shown()
+        });
+        view().size_full().child(task_header(state, |_| {})).child(
+            text_input().label("later").on_change(move |_: &str| {
+                let mut earlier = state.cards.get_untracked();
+                earlier.open = Opened::Task {
+                    id: ThreadId(4),
+                    title: "Clouds deck".into(),
+                    group: Some(Group::Earlier),
+                };
+                state.cards.set(earlier);
+            }),
+        )
+    }
+}
+
+#[test]
+fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.set_tree_order_tracking(true);
+    core.mount_root(&Root::new::<Headed>(|| ()));
+    let mut items = core.commit().expect("the head mounted").items;
+    let said = texts(&items);
+    assert!(said.contains(&"\u{2713}".to_owned()) && said.contains(&"Done".to_owned()));
+    let later = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("later") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the later field");
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(later, EventKind::ChangeText, &edit);
+    items.extend(core.commit().expect("the head redrawn").items);
+    let said = texts(&items);
+    assert!(said.contains(&"Earlier".to_owned()));
+    assert!(
+        !said.contains(&"\u{2713}".to_owned()),
+        "Earlier has no mark"
+    );
+}
+
 #[test]
 fn the_tab_is_empty_only_with_no_task_and_no_search_so_a_no_match_keeps_search() {
     assert!(none_yet(&ready(Vec::new(), 0)));
