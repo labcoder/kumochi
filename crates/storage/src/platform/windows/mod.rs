@@ -9,8 +9,8 @@ mod protected;
 
 pub use admit::{SQLITE_FILES, admit_leaf};
 pub use files::{
-    check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len, marker,
-    private_dir, remove_tree, unmark,
+    Marker, check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len,
+    marker, private_dir, remove_tree, unmark,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use files::{pause_after_check, paused};

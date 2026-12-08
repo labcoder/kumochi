@@ -66,13 +66,7 @@ pub(crate) use protected::{
     DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, this_user,
 };
 pub(super) use protected::{check_marker, file_id};
-pub(crate) use protected::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_chain, hold_file,
-    hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final,
-    mark, mark_len, marker, model_file, model_final, open_model_write, owner_only_dir, private_dir,
-    profile_dir, publish_model, remove_model_tree, remove_tree, resume_model_write, unmark,
-    user_folders, validate_model_path,
-};
+pub(crate) use protected::{profile_dir, user_folders};
 pub use root_store::trust_roots;
 pub use spawn::spawn;
 pub(crate) use spawn::spawn_if;

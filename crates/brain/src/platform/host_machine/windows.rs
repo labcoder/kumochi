@@ -12,7 +12,8 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_READ_DAT
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::{ANCHOR, Folder, stage_name};
-use crate::platform::windows::{check_marker, file_id, hold_plain, private_dir, publish_file};
+use crate::platform::windows::{check_marker, file_id, publish_file};
+use crate::platform::{hold_plain, private_dir};
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 pub(in crate::platform::host_machine) fn local_root() -> Option<PathBuf> {

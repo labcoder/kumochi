@@ -28,12 +28,13 @@ pub use platform::macos::{
 };
 #[cfg(windows)]
 pub use platform::windows::{
-    AppDataError, SQLITE_FILES, Today, admit_leaf, check_leaf, check_model_final, create_model_dir,
-    create_model_write, discard_model, hold_chain, hold_file, hold_model_creation,
-    hold_or_create_plain, hold_plain, keep_model_final, known_folder, local_app_data, mark,
-    mark_len, marker, model_file, model_final, new_owner_only_dir, open_model_write,
-    owner_only_dir, private_dir, product_folder, publish_model, remove_model_tree, remove_tree,
-    resume_model_write, roaming_app_data, unmark, user_sid, validate_model_path,
+    AppDataError, Marker, SQLITE_FILES, Today, admit_leaf, check_leaf, check_model_final,
+    create_model_dir, create_model_write, discard_model, hold_chain, hold_file,
+    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, known_folder,
+    local_app_data, mark, mark_len, marker, model_file, model_final, new_owner_only_dir,
+    open_model_write, owner_only_dir, private_dir, product_folder, publish_model,
+    remove_model_tree, remove_tree, resume_model_write, roaming_app_data, unmark, user_sid,
+    validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub use platform::windows::{
