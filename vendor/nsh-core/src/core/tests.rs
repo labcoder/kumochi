@@ -38813,14 +38813,14 @@ fn a_focus_before_any_input_shows_neither_ring_nor_tooltip() {
 }
 
 #[test]
-fn with_focus_cues_on_a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
     use StyleValue::Number;
 
     use crate::{platform::InputModality, tailwind::state::FOCUSED};
-    // Windows' "Underline access keys" shows focus rectangles before the
-    // keyboard is used: the first focus shows its ring. The user still
-    // moved nothing, so no hint; a press then hides the next one, as
-    // `focus-visible:` does. Modified for Kumochi.
+    // Windows' "Underline access keys" draws focus rectangles at all
+    // times: the first focus shows its ring, and so does a focus placed
+    // after a press (a window the click opened). The user moved neither
+    // with the keyboard, so no hint. Modified for Kumochi.
     let mut c = core();
     c.set_environment(crate::element::Environment {
         os: crate::platform::Os::Windows,
@@ -38840,7 +38840,12 @@ fn with_focus_cues_on_a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
     c.set_states(8, FOCUSED);
     c.set_states(2, 0);
     c.commit();
-    assert!(!focus_visible(&c, 8));
+    assert!(focus_visible(&c, 8));
+    c.set_states(2, FOCUSED);
+    c.set_states(8, 0);
+    c.commit();
+    assert!(focus_visible(&c, 2));
+    assert!(!tooltip_shown(&c, 2));
 }
 
 #[test]

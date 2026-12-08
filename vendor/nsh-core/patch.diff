@@ -1604,7 +1604,7 @@ diff --git a/src/text.rs b/src/text.rs
 diff --git a/src/core/classes.rs b/src/core/classes.rs
 --- a/src/core/classes.rs
 +++ b/src/core/classes.rs
-@@ -548,12 +548,17 @@ impl<M: TextEngine> Core<M> {
+@@ -548,12 +548,18 @@ impl<M: TextEngine> Core<M> {
      }
  
      /// Whether the focus moving now is the keyboard's, by the surface's
@@ -1618,22 +1618,20 @@ diff --git a/src/core/classes.rs b/src/core/classes.rs
 +    /// Before any input it doesn't count, as Windows keeps a window's focus
 +    /// rectangles hidden until the keyboard is used in it: an app's first
 +    /// focus is placed unseen and shows once a key is typed
-+    /// ([`Self::set_input_modality`]), unless the user asked for the focus
-+    /// to show at all times ([`crate::platform::Environment::focus_cues`]).
-+    /// Modified for Kumochi.
++    /// ([`Self::set_input_modality`]). When the user asked for the focus
++    /// to show at all times ([`crate::platform::Environment::focus_cues`]),
++    /// every move counts, a press's too, as Windows then draws focus
++    /// rectangles in every window whatever the input. Modified for Kumochi.
 +    /// `focus-visible:` ([`Self::focus_shows`]) follows it; the
      /// hints the focus shows (`Core::focus_hints`) ask for a key first
      /// and a platform whose tooltips follow the focus
      /// ([`Self::focus_shows_hints`]).
-@@ -574,7 +579,10 @@ impl<M: TextEngine> Core<M> {
+@@ -574,7 +580,7 @@ impl<M: TextEngine> Core<M> {
      }
  
      fn keyboard_moves_focus(&self) -> bool {
 -        self.modality != Some(InputModality::Pointer)
-+        match self.modality {
-+            Some(modality) => modality == InputModality::Keyboard,
-+            None => self.components.environment.focus_cues,
-+        }
++        self.components.environment.focus_cues || self.modality == Some(InputModality::Keyboard)
      }
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
@@ -1690,7 +1688,7 @@ diff --git a/src/core/tests.rs b/src/core/tests.rs
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -38798,11 +38807,42 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -38798,11 +38807,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -1701,14 +1699,14 @@ diff --git a/src/core/tests.rs b/src/core/tests.rs
  }
  
 +#[test]
-+fn with_focus_cues_on_a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
++fn with_focus_cues_on_every_focus_shows_its_ring_but_only_the_keyboard_shows_a_tooltip() {
 +    use StyleValue::Number;
 +
 +    use crate::{platform::InputModality, tailwind::state::FOCUSED};
-+    // Windows' "Underline access keys" shows focus rectangles before the
-+    // keyboard is used: the first focus shows its ring. The user still
-+    // moved nothing, so no hint; a press then hides the next one, as
-+    // `focus-visible:` does. Modified for Kumochi.
++    // Windows' "Underline access keys" draws focus rectangles at all
++    // times: the first focus shows its ring, and so does a focus placed
++    // after a press (a window the click opened). The user moved neither
++    // with the keyboard, so no hint. Modified for Kumochi.
 +    let mut c = core();
 +    c.set_environment(crate::element::Environment {
 +        os: crate::platform::Os::Windows,
@@ -1728,7 +1726,12 @@ diff --git a/src/core/tests.rs b/src/core/tests.rs
 +    c.set_states(8, FOCUSED);
 +    c.set_states(2, 0);
 +    c.commit();
-+    assert!(!focus_visible(&c, 8));
++    assert!(focus_visible(&c, 8));
++    c.set_states(2, FOCUSED);
++    c.set_states(8, 0);
++    c.commit();
++    assert!(focus_visible(&c, 2));
++    assert!(!tooltip_shown(&c, 2));
 +}
 +
  #[test]
