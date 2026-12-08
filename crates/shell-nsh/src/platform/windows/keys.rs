@@ -274,6 +274,10 @@ impl Hold {
                     effect
                 }
                 Intent::End { gesture, cancelled } => {
+                    // A cancel fences its queued PCM here, not when the pump gets to it.
+                    if cancelled {
+                        self.link.revoke_input_of(gesture);
+                    }
                     self.release_talk();
                     hold(HoldKey::End {
                         gesture,
@@ -314,6 +318,9 @@ impl Hold {
     /// Gives the talk Esc back; the hold delivers nothing more, and no later dock gets keys.
     fn lose(&self) {
         self.lost.set(true);
+        if let Some(gesture) = self.talking.get() {
+            self.link.revoke_input_of(gesture);
+        }
         self.release_talk();
         self.draw(EscapeAsk::Release);
     }
@@ -659,6 +666,29 @@ pub(super) mod tests {
         assert!(talk_held(), "the earlier hold's refusal leaves it");
         release_talk(GestureId(2));
         assert!(!talk_held(), "its own refusal gives it back");
+    }
+
+    /// A cancel revokes its hold's input before the pump hears it, so no queued PCM of it is
+    /// written meanwhile; a release leaves its tail's. Mutation: no revoke at the edge.
+    #[test]
+    fn a_cancel_revokes_its_hold_s_input_before_the_pump_hears_it() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        keys.deliver(Event::Reset, due);
+        assert!(!link.input_is(GestureId(1)), "revoked at the edge");
+        release(&keys, due);
+        heard(&told);
+        let due = hold(&keys, due + LATER);
+        link.track_input(GestureId(2));
+        release(&keys, due);
+        assert!(link.input_is(GestureId(2)), "a release keeps its tail");
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(2))), (1, Ended(GestureId(2)))]
+        );
     }
 
     #[test]

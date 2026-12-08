@@ -921,10 +921,15 @@ impl Shared {
     }
 
     fn revoke_input(&self) -> Option<GestureId> {
+        self.revoke_input_if(|_| true)
+    }
+
+    /// Revokes the tracked input if `tracked` accepts it, marking a watched one revoked.
+    fn revoke_input_if(&self, tracked: impl Fn(u64) -> bool) -> Option<GestureId> {
         let gesture = self
             .input
             .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
-                (input != 0 && input < QUIT_INPUT).then_some(0)
+                (input != 0 && input < QUIT_INPUT && tracked(input)).then_some(0)
             })
             .ok()?;
         let _marked = self.recovery.compare_exchange(
@@ -1392,6 +1397,13 @@ impl LinkHandle {
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
         self.shared.recovery.load(Ordering::Acquire) & !DEFERRED_CANCEL
             == u64::from(gesture.0) | REVOKED
+    }
+    /// Revokes `gesture`'s input if it is the tracked one, so none of its queued PCM is written;
+    /// its wire cancel stays the owner's.
+    pub fn revoke_input_of(&self, gesture: GestureId) -> bool {
+        self.shared
+            .revoke_input_if(|input| input == u64::from(gesture.0))
+            .is_some()
     }
     pub fn cancel_input(&self) -> bool {
         self.cancel_input_gesture().is_some()
