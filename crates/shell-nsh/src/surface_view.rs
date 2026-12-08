@@ -1,6 +1,5 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -12,8 +11,8 @@ use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Styled, View,
-    cleanup, computed, effect, element_ref, on_key, px, signal, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
+    View, cleanup, computed, effect, element_ref, on_key, px, signal, stored, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -37,6 +36,8 @@ pub(super) struct ViewState {
     /// Words the box sends again once the pair opens, while it still holds exactly them.
     replay: Signal<Option<String>>,
     tasks: TasksState,
+    /// What the box addresses, and each other target's words while it doesn't show.
+    held: Stored<(Option<Target>, Vec<(Target, String)>)>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -65,8 +66,9 @@ impl ViewState {
             refusal: signal(None),
             replay: signal(None),
             tasks: TasksState::new(),
+            held: stored((Some(Target::Kumo), Vec::new())),
         };
-        keep_drafts(state.navigation, state.tasks.cards, state.draft);
+        keep_drafts(state.navigation, state.tasks.cards, state.draft, state.held);
         state
     }
 
@@ -119,10 +121,25 @@ impl ViewState {
     /// [`typing::restore`].
     pub(super) fn told(self, told: Told) {
         match told {
-            Told::Answered { sent, submission } => {
+            Told::Answered {
+                sent,
+                submission,
+                to,
+            } => {
+                // An answer that lands after a switch settles the words parked for its target.
+                let moved = self.held.with(|(now, parked)| {
+                    let moved = *now != Some(to);
+                    if moved {
+                        for (_, words) in parked.iter_mut().filter(|(key, _)| *key == to) {
+                            typing::settle(words, &sent, submission);
+                        }
+                        parked.retain(|(_, words)| !words.is_empty());
+                    }
+                    moved
+                });
                 let mut draft = self.draft.get_untracked();
                 typing::settle(&mut draft, &sent, submission);
-                if self.draft.with_untracked(|old| *old != draft) {
+                if !moved && self.draft.with_untracked(|old| *old != draft) {
                     self.draft.set(draft);
                 }
                 let mut refusal = self.refusal.get_untracked();
@@ -397,38 +414,39 @@ fn caught_up(to: Option<Target>, open: &Opened, reads: Option<ThreadId>) -> bool
 /// Keeps the box's words with what it addresses (M4): each target's words are parked while
 /// another shows, so words typed to Kumo never reach a task. A new task the pump names, or refuses
 /// back to New, keeps its words.
-// shortcut: words sent and switched away from before the pump answers are parked as they read,
-// and the answer settles the box now shown, so they come back on return; key answers by target
-// if that is seen.
-fn keep_drafts(navigation: Signal<Navigation>, cards: Signal<Cards>, draft: Signal<String>) {
-    let held = RefCell::new((Some(Target::Kumo), Vec::<(Target, String)>::new()));
+fn keep_drafts(
+    navigation: Signal<Navigation>,
+    cards: Signal<Cards>,
+    draft: Signal<String>,
+    held: Stored<(Option<Target>, Vec<(Target, String)>)>,
+) {
     effect(move || {
         let (to, named) = cards.with(|c| (addressed(navigation.get().tab(), &c.open), c.named));
-        let mut held = held.borrow_mut();
-        let (from, parked) = &mut *held;
-        if *from == to {
-            return;
-        }
-        let named = named
-            && matches!(
-                (*from, to),
-                (Some(Target::New), Some(Target::Task(_)))
-                    | (Some(Target::Task(_)), Some(Target::New))
-            );
-        if !named {
-            if let Some(from) = *from {
-                parked.retain(|(key, _)| *key != from);
-                let words = draft.get_untracked();
-                if !words.is_empty() {
-                    parked.push((from, words));
+        held.with(|(from, parked)| {
+            if *from == to {
+                return;
+            }
+            let named = named
+                && matches!(
+                    (*from, to),
+                    (Some(Target::New), Some(Target::Task(_)))
+                        | (Some(Target::Task(_)), Some(Target::New))
+                );
+            if !named {
+                if let Some(from) = *from {
+                    parked.retain(|(key, _)| *key != from);
+                    let words = draft.get_untracked();
+                    if !words.is_empty() {
+                        parked.push((from, words));
+                    }
+                }
+                if let Some(to) = to {
+                    let at = parked.iter().position(|(key, _)| *key == to);
+                    draft.set(at.map_or_else(String::new, |at| parked.swap_remove(at).1));
                 }
             }
-            if let Some(to) = to {
-                let at = parked.iter().position(|(key, _)| *key == to);
-                draft.set(at.map_or_else(String::new, |at| parked.swap_remove(at).1));
-            }
-        }
-        *from = to;
+            *from = to;
+        });
     });
 }
 

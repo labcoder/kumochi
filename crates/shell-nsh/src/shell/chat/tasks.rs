@@ -11,6 +11,7 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Sleeping};
 
@@ -403,6 +404,7 @@ impl Shell {
             Told::Answered {
                 sent: words,
                 submission,
+                to: Target::Task(thread),
             },
         )));
     }

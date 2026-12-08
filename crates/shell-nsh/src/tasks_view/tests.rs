@@ -391,6 +391,7 @@ fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
     let told = |submission| Told::Answered {
         sent: "21 to 25".into(),
         submission,
+        to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
     };
     state.answered(ThreadId(2), told(Submission::Refused(Text::TurnBusy)));
     assert_eq!(state.reply.get_untracked(), "21 to 25");
@@ -420,6 +421,7 @@ fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Refused(Text::TurnBusy),
+            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
         },
     );
     state.toggle(ThreadId(2));
@@ -446,6 +448,7 @@ fn a_reply_closed_before_its_answer_still_settles_its_words() {
         Told::Answered {
             sent: "21 to 25".into(),
             submission: Submission::Sent,
+            to: kumochi_shell_core::runs::Target::Task(ThreadId(2)),
         },
     );
     state.toggle(ThreadId(2));

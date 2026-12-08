@@ -304,6 +304,40 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     assert_eq!(hint.get_untracked(), "Message Kumo");
 }
 
+#[test]
+fn a_late_answer_settles_the_words_of_the_target_it_was_sent_from() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = ViewState::new();
+    state.tasks.cards.set(Cards {
+        open: Opened::Task {
+            id: ThreadId(4),
+            title: "task 4".into(),
+            group: None,
+        },
+        ..Cards::default()
+    });
+    state.draft.set("same words".into());
+    let _ = state.selected(Tab::Tasks);
+    state.draft.set("same words".into());
+    state.told(Told::Answered {
+        sent: "same words".into(),
+        submission: typing::Submission::Sent,
+        to: Target::Kumo,
+    });
+    assert_eq!(
+        state.draft.get_untracked(),
+        "same words",
+        "the task's words stay"
+    );
+    let _ = state.selected(Tab::Chat);
+    assert_eq!(
+        state.draft.get_untracked(),
+        "",
+        "Kumo's sent words don't come back"
+    );
+}
+
 /// Words typed to Kumo stay Kumo's: each target's box keeps its own, and a new task named
 /// keeps the words its box held.
 #[test]

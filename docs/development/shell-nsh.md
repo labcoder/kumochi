@@ -1495,6 +1495,8 @@ stateDiagram-v2
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its task share words only when the pump moved between
   them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
+  A send's answer names its target (`Told::Answered.to`), so one that lands after a switch settles
+  that target's parked words, not the box now shown.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task
