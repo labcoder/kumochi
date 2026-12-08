@@ -215,7 +215,7 @@ impl Messages {
                 alert.content(move |content, _, _| content.min_h_0().child(preview.clone()))
             },
             cancel,
-            confirm,
+            (confirm, kumochi_shell_core::button::Kind::Primary),
             move |confirmed, window, cx| {
                 let _gone = view.update(cx, |view, cx| {
                     let _queued = view.decide_issue(confirmed, window, cx);

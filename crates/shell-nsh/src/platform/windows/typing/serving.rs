@@ -1,5 +1,5 @@
-//! The UI thread's half of the panel: the opening it serves, its one foreground claim, the shape
-//! it installs and where the foreground went.
+//! The UI thread's half of the panel: the opening it serves, through the shared serving machine,
+//! with what its one foreground claim took, the shape it installs and where the foreground went.
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -11,53 +11,52 @@ use windows::Win32::Foundation::HWND;
 
 use super::menu::{Handoff, Menu};
 use super::{Location, Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use crate::platform::panel::serving::{self as shared, Slot};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Claim {
-    #[default]
-    Ready,
-    ChangingForeground,
-    Tried,
-    FieldConfirmed,
-}
-
-/// The opening the UI thread serves.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Serving {
-    pub(super) opening: u64,
-    pub(super) claim: Claim,
-    pub(super) active_window: Option<HWND>,
-    pub(super) menu: Menu,
-    pub(super) handoff: Handoff,
-    /// The window in front before it.
+/// What the claim took: the panel read back in front, and the window in front before it.
+#[derive(Clone, Copy)]
+pub(super) struct Active {
+    pub(super) window: HWND,
     pub(super) previous: Option<Foreground>,
 }
 
+impl Active {
+    /// The panel, while it's still the bound panel and in front.
+    pub(super) fn returns_to(self, panel: Option<HWND>, front: HWND) -> Option<HWND> {
+        (Some(self.window) == panel && self.window == front).then_some(self.window)
+    }
+}
+
+/// The opening's tray-menu continuity.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Continuity {
+    pub(super) menu: Menu,
+    pub(super) handoff: Handoff,
+}
+
+/// The opening the UI thread serves.
+pub(super) type Serving = shared::Serving<Active, Continuity>;
+
 thread_local! {
-    pub(super) static SERVING: Cell<Option<Serving>> = const { Cell::new(None) };
+    pub(super) static SERVING: Slot<Active, Continuity> = const { Cell::new(None) };
 }
 
 /// Serves `opening` from now, and gives its frame in points against the dock placed at
 /// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
-/// measure, and `None` inside a dock turn, to ask again.
+/// measure, and `None` inside a dock turn or while the last opening holds or changes the
+/// foreground, to ask again.
 pub(super) fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
-    if dock::busy()
-        || SERVING
-            .get()
-            .is_some_and(|s| s.claim == Claim::ChangingForeground || s.active_window.is_some())
-    {
-        return None;
-    }
-    SERVING.set(Some(Serving {
-        opening,
+    let continuity = Continuity {
         handoff: Handoff::new(transient::event_clock()),
-        ..Serving::default()
-    }));
-    Some(
-        dock::admit_panel(opening, position)
-            .map(Placement::from)
-            .ok_or(WindowError::NotWin32),
-    )
+        ..Continuity::default()
+    };
+    SERVING
+        .with(|slot| shared::serve(slot, opening, dock::busy, continuity))
+        .then(|| {
+            dock::admit_panel(opening, position)
+                .map(Placement::from)
+                .ok_or(WindowError::NotWin32)
+        })
 }
 
 /// Installs the region of the placement the dock confirms for `opening` now, once the panel is
@@ -83,23 +82,16 @@ pub(super) fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
     })
 }
 
+/// Confirms the field once, while the panel that took the foreground is the bound panel, in front
+/// and shown.
 pub(super) fn confirm_field(opening: u64) -> bool {
-    let Some(s) = SERVING.get().filter(|s| s.opening == opening) else {
-        return false;
-    };
-    if s.return_owner(binding::panel(), focus::foreground())
-        .is_none_or(|w| !presence::shown(w))
-    {
-        return false;
-    }
-    let Some(mut current) = SERVING.get().filter(|c| {
-        c.opening == opening && c.active_window == s.active_window && c.claim == Claim::Tried
-    }) else {
-        return false;
-    };
-    current.claim = Claim::FieldConfirmed;
-    SERVING.set(Some(current));
-    true
+    SERVING.with(|slot| {
+        shared::confirm(slot, opening, |active| {
+            active
+                .returns_to(binding::panel(), focus::foreground())
+                .is_some_and(presence::shown)
+        })
+    })
 }
 
 /// Takes the foreground for the visible panel, once for the opening it serves: `Activated` once
@@ -110,35 +102,13 @@ pub(super) fn show(
     activate: impl FnOnce(HWND) -> Result<Option<Foreground>, WindowError>,
     front: impl FnOnce() -> HWND,
 ) -> Option<TypingEvent> {
-    if dock::busy() {
-        return None;
-    }
-    let Some(mut serving) = SERVING
-        .get()
-        .filter(|s| s.opening == opening && s.claim == Claim::Ready)
-    else {
-        return Some(TypingEvent::Shown(opening));
-    };
-    serving.claim = Claim::ChangingForeground;
-    SERVING.set(Some(serving));
-    let window =
-        binding::panel().filter(|&window| presence::shown(window) && shape::passive(window));
-    let activated = window.map(|window| (window, activate(window)));
-    let active_window = activated
-        .as_ref()
-        .and_then(|(window, result)| (result.is_ok() && front() == *window).then_some(*window));
-    if let Some(mut serving) = SERVING.get().filter(|s| s.opening == opening) {
-        serving.claim = Claim::Tried;
-        serving.previous = activated
-            .as_ref()
-            .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
-        serving.active_window = active_window;
-        SERVING.set(Some(serving));
-    }
-    Some(if active_window.is_some() {
-        TypingEvent::Activated(opening)
-    } else {
-        TypingEvent::Refused(opening)
+    SERVING.with(|slot| {
+        shared::claim(slot, opening, dock::busy, || {
+            let window = binding::panel()
+                .filter(|&window| presence::shown(window) && shape::passive(window))?;
+            let previous = activate(window).ok()?;
+            (front() == window).then_some(Active { window, previous })
+        })
     })
 }
 
@@ -178,46 +148,24 @@ pub(super) fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Men
 pub(super) fn departure(opening: u64) -> Option<Location> {
     let serving = SERVING.get().filter(|s| s.opening == opening)?;
     Some(location(
-        serving.active_window?,
+        serving.held?.window,
         focus::foreground(),
         dock::proxy_window(),
-        serving.menu,
+        serving.extra.menu,
     ))
 }
 
 /// Stops serving the hide's opening, giving the foreground back first for its `restore` while the
 /// panel still holds it: `Some(true)` then, `Some(false)` for another opening or ask, `None`
-/// inside a dock turn.
+/// inside a dock turn or while the foreground is changing.
 pub(super) fn hide(ask: &TypingAsk) -> Option<bool> {
-    if dock::busy() {
-        return None;
-    }
-    let TypingAsk::Hide { opening, restore } = *ask else {
-        return Some(false);
-    };
-    let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
-        return Some(false);
-    };
-    if serving.claim == Claim::ChangingForeground {
-        return None;
-    }
-    if restore
-        && let Some(previous) = serving.previous
-        && let Some(window) = serving.return_owner(binding::panel(), focus::foreground())
-    {
-        SERVING.set(Some(Serving {
-            claim: Claim::ChangingForeground,
-            ..serving
-        }));
-        focus::restore(window, previous);
-    }
-    SERVING.set(None);
-    Some(true)
-}
-
-impl Serving {
-    pub(super) fn return_owner(self, panel: Option<HWND>, front: HWND) -> Option<HWND> {
-        self.active_window
-            .filter(|window| Some(*window) == panel && *window == front)
-    }
+    SERVING.with(|slot| {
+        shared::stop(slot, ask, dock::busy, |active| {
+            if let Some(previous) = active.previous
+                && let Some(window) = active.returns_to(binding::panel(), focus::foreground())
+            {
+                focus::restore(window, previous);
+            }
+        })
+    })
 }

@@ -13,7 +13,7 @@ use crate::platform::shell::connections::{Input, Projection, Visit};
 use crate::ui::theme::Size;
 
 use super::Settings;
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
 
@@ -185,13 +185,20 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                 .children(row.actions.into_iter().map(|item| {
                     let label = strings.get(item.kind().text());
                     let name = format!("{}, {label}", strings.get(provider.title()));
-                    let kind = if item.kind() == ActionKind::Disconnect {
-                        Kind::Danger
-                    } else {
-                        Kind::Plain
+                    let (kind, dense) = match item.kind() {
+                        ActionKind::PasteKey => (Kind::Secondary, false),
+                        ActionKind::CopyCode => (Kind::Link, false),
+                        ActionKind::Check => (Kind::Link, true),
+                        ActionKind::Disconnect => (Kind::Secondary, true),
                     };
                     let press = press.clone();
-                    action(label, kind, || false, move || press(provider, item.clone()))
+                    let button = if dense {
+                        compact(label, kind, || false)
+                    } else {
+                        action_button(label, kind, || false)
+                    };
+                    button
+                        .on_press(move || press(provider, item.clone()))
                         .accessibility_label(name)
                 })),
         )
@@ -277,7 +284,7 @@ fn confirm(
                                 .justify_end()
                                 .gap(px(8.0))
                                 .child(
-                                    action(cancel_name.clone(), Kind::Plain, || false, cancel)
+                                    action(cancel_name.clone(), Kind::Secondary, || false, cancel)
                                         .accessibility_label(cancel_name)
                                         .element_ref(&first),
                                 )

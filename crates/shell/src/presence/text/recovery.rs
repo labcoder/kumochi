@@ -6,16 +6,15 @@ mod tests;
 use std::rc::Rc;
 
 use super::{Context, OpenError, Presence, Submission, TextView, typing};
+use crate::button::Button;
 use crate::chat_notice::{Notice, Route, Source};
 use crate::runs::Refused;
 use crate::strings::{Strings, Text};
 use gpui_kit::base::Link;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
-    button::{Button, ButtonVariants as _},
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, div};
 use kumochi_protocol::message::{Action, MANAGE_USAGE_URL};
+use kumochi_shell_core::button::Kind;
 
 impl Presence {
     fn is_current_recovery(&self, notice: &Rc<Notice>) -> bool {
@@ -178,10 +177,15 @@ impl TextView {
                     Action::Enable => Text::AccountEnable,
                     Action::ManageUsage => Text::AccountManageUsage,
                 };
+                let kind = match action {
+                    Action::Retry => Kind::Quiet,
+                    Action::ManageUsage => Kind::Link,
+                    Action::SignIn | Action::OpenSettings | Action::Enable => Kind::Primary,
+                };
                 Some(
-                    Button::new(("chat-recovery", ix))
+                    Button::new(("chat-recovery", ix), strings.get(label), kind)
+                        .compact()
                         .debug_selector(move || format!("chat-recovery-action-{ix}"))
-                        .label(strings.get(label))
                         .disabled(!enabled)
                         .on_click(move |_, window, cx| {
                             let owner = owner.clone();
@@ -219,18 +223,21 @@ impl TextView {
                         .gap_2()
                         .children(actions)
                         .child(
-                            Button::new("chat-recovery-dismiss")
-                                .debug_selector(|| "chat-recovery-dismiss".into())
-                                .ghost()
-                                .label(strings.get(Text::DismissNotice))
-                                .on_click(move |_, window, cx| {
-                                    let _gone = owner.update(cx, |this, cx| {
-                                        if this.is_current_recovery(&rendered) {
-                                            this.dismiss_recovery(rendered.source, cx);
-                                        }
-                                    });
-                                    input.update(cx, |input, cx| input.focus(window, cx));
-                                }),
+                            Button::new(
+                                "chat-recovery-dismiss",
+                                strings.get(Text::DismissNotice),
+                                Kind::Link,
+                            )
+                            .compact()
+                            .debug_selector(|| "chat-recovery-dismiss".into())
+                            .on_click(move |_, window, cx| {
+                                let _gone = owner.update(cx, |this, cx| {
+                                    if this.is_current_recovery(&rendered) {
+                                        this.dismiss_recovery(rendered.source, cx);
+                                    }
+                                });
+                                input.update(cx, |input, cx| input.focus(window, cx));
+                            }),
                         ),
                 )
                 .into_any_element(),

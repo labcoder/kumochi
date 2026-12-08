@@ -12,9 +12,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Render,
@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use kumochi_protocol::constants;
 use kumochi_protocol::message::ControlToBrain;
+use kumochi_shell_core::button::Kind;
 
 use super::kumo_view::{SIZE, still};
 use super::settings::name_input_event;
@@ -30,6 +31,7 @@ use super::{
     Foreground, LinkState, OpenError, PanelVisibility, Presence, PresenceEvent, PresenceSurface,
     configure_surface, options, platform, status_text,
 };
+use crate::button::Button;
 use crate::onboarding::{Exit, Landing, Leave, Next, Onboarding, Step, ThisRun};
 use crate::settings::{Field, Settings};
 use crate::strings::{Strings, Text};
@@ -302,26 +304,26 @@ impl OnboardingView {
             )
     }
 
-    /// The plan line, then the one button: Continue; Not now on the account step until a model
-    /// connection is usable; Finish, not primary, at the shortcut, whose real action is the
-    /// double-tap.
+    /// The plan line, then the one button: Continue, or Finish at the last step; Not now, not
+    /// primary, on the account step until a model connection is usable.
     fn footer(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let strings = cx.global::<Strings>();
         let state = self.model.read(cx);
         let step = self.state.step();
         let skip = step == Step::Accounts && !accounts::usable(state);
         let next = self.owner.clone();
-        let button = Button::new("onboarding-continue")
+        let label = strings.get(if step == Step::Shortcut {
+            Text::OnboardingFinish
+        } else if skip {
+            Text::OnboardingNotNow
+        } else {
+            Text::OnboardingContinue
+        });
+        let kind = if skip { Kind::Link } else { Kind::Primary };
+        let button = Button::new("onboarding-continue", label, kind)
             .debug_selector(|| "onboarding-continue".into())
             .tab_index(1)
-            .label(strings.get(if step == Step::Shortcut {
-                Text::OnboardingFinish
-            } else if skip {
-                Text::OnboardingNotNow
-            } else {
-                Text::OnboardingContinue
-            }))
-            .loading(self.busy(cx))
+            .when(self.busy(cx), Button::loading)
             .disabled(state.view().is_none())
             .on_click(move |_, _, cx| go_on(&next, cx));
         div()
@@ -335,13 +337,7 @@ impl OnboardingView {
                     .text_color(cx.theme().muted_foreground)
                     .child(strings.get(Text::OnboardingPlan))
             }))
-            .child(if skip {
-                button.ghost()
-            } else if step == Step::Shortcut {
-                button
-            } else {
-                button.primary()
-            })
+            .child(button)
     }
 
     fn input(&self) -> Option<&Entity<InputState>> {
@@ -423,7 +419,7 @@ impl Render for OnboardingView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_3()
             .p_6()
             .rounded_lg()
             .border_1()
@@ -451,12 +447,15 @@ impl Render for OnboardingView {
                             .child(strings.onboarding_title()),
                     )
                     .child(
-                        Button::new("onboarding-close")
-                            .debug_selector(|| "onboarding-close".into())
-                            .ghost()
-                            .tab_index(2)
-                            .label(strings.get(Text::OnboardingClose))
-                            .on_click(move |_, _, cx| put_off(&close, cx)),
+                        Button::new(
+                            "onboarding-close",
+                            strings.get(Text::OnboardingClose),
+                            Kind::Link,
+                        )
+                        .compact()
+                        .debug_selector(|| "onboarding-close".into())
+                        .tab_index(2)
+                        .on_click(move |_, _, cx| put_off(&close, cx)),
                     ),
             )
             .child(
