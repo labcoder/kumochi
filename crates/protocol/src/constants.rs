@@ -192,7 +192,8 @@ pub const AUTHORITY_FILE: &str = "credentials.db";
 /// data root.
 pub const SESSION_LOCK: &str = "session.lock";
 
-/// The user's settings, in the [`DATA_DIR`] folder under `%APPDATA%`.
+/// The user's settings, in the [`DATA_DIR`] folder in the roaming application data root, beside
+/// the store on macOS.
 pub const CONFIG_FILE: &str = "config.toml";
 
 /// Log file name prefixes; the appender adds the date. Neither may start with the other, because
@@ -257,8 +258,9 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 /// ([`ProductIdentity::voice_container`]).
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
-/// The credential store account under [`INSTANCE_SERVICE`] holding the capability; the
-/// session id is appended, since each session runs its own brain.
+/// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
+/// appends the session id ([`instance_entry`]), since each session runs its own brain; macOS
+/// uses it as is.
 pub const INSTANCE_ACCOUNT: &str = "capability";
 
 /// The vault's maximum number of chunks in one record slot.
