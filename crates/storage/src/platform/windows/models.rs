@@ -213,7 +213,8 @@ fn collect_model_tree(
     Ok(())
 }
 
-/// Renames the held partial to `target` under the held `parent`, never replacing an arrival.
+/// Renames the held partial to `target`, never replacing an arrival. `parent` names the folder the
+/// caller holds; a parent whose final path isn't `target`'s folder is refused.
 pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Untrusted> {
     validate_model_path(target)?;
     if !same_final_path(parent, target.parent().ok_or(Untrusted::Unsafe)?)? {
@@ -247,13 +248,14 @@ pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Unt
         .wrapping_add(offset / size_of::<u16>());
     // SAFETY: the buffer has room for the name and its already-zero terminator.
     unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), destination, name.len()) };
+    let size = u32::try_from(size).map_err(|_| Untrusted::Io)?;
     // SAFETY: the live buffer holds the sized rename record; both handles remain open.
     let renamed = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileRenameInfo,
             buffer.as_ptr().cast(),
-            u32::try_from(size).map_err(|_| Untrusted::Io)?,
+            size,
         )
     };
     if renamed == 0 {
@@ -266,19 +268,13 @@ pub fn publish_model(file: File, parent: &File, target: &Path) -> Result<(), Unt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::known_folder;
     use crate::scratch::Scratch;
     use std::io::Write as _;
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
-    use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
-    /// A case folder, which nothing creates until a test does, under a trusted root; other
-    /// accounts may change the temp folder.
+    /// A case folder, which nothing creates until a test does, under a trusted root.
     fn trusted(name: &str) -> (Scratch, PathBuf) {
-        let scratch = Scratch::under(
-            &known_folder(FOLDERID_LocalAppData).expect("local app data"),
-            name,
-        );
+        let scratch = super::super::trusted_scratch(name);
         let case = scratch.join("case");
         (scratch, case)
     }

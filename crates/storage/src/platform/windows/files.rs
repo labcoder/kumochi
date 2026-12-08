@@ -6,6 +6,7 @@
 )]
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
@@ -103,10 +104,31 @@ pub fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
     marker.sync_all().map_err(|_| Untrusted::Io)
 }
 
+/// A marker [`marker`] found and checked, held open for [`unmark`], which deletes through it.
+pub struct Marker(File);
+
+impl fmt::Debug for Marker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Marker")
+    }
+}
+
+impl Marker {
+    /// The marker's length, read through the handle it was checked on.
+    pub fn len(&self) -> Result<u64, Untrusted> {
+        Ok(self.0.metadata().map_err(|_| Untrusted::Io)?.len())
+    }
+
+    /// Whether the marker is empty, as one an interrupted [`mark_len`] left is.
+    pub fn is_empty(&self) -> Result<bool, Untrusted> {
+        self.len().map(|len| len == 0)
+    }
+}
+
 /// The marker at `path` open for deleting, or `None` when nothing is there. Something there
 /// that isn't a marker [`mark`] would take is refused, so no deletion follows it. Its parent
 /// must be held.
-pub fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
+pub fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
     let marker = match File::options()
         .access_mode(DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ)
@@ -117,7 +139,7 @@ pub fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
         opened => opened.map_err(|_| Untrusted::Io)?,
     };
     check_marker(&marker, path)?;
-    Ok(Some(marker))
+    Ok(Some(Marker(marker)))
 }
 
 /// The plain file at `path` with no other name, checked like a marker and open for reading, or
@@ -157,8 +179,8 @@ fn plain() -> std::fs::OpenOptions {
 }
 
 /// Deletes the marker [`marker`] opened, through its handle.
-pub fn unmark(marker: File) -> Result<(), Untrusted> {
-    delete_on_close(&marker)?;
+pub fn unmark(marker: Marker) -> Result<(), Untrusted> {
+    delete_on_close(&marker.0)?;
     drop(marker);
     Ok(())
 }

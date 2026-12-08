@@ -313,7 +313,7 @@ Mac, until each of its roles lands, and `Unsupported`, though its `start` refuse
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
-keys and the screen watch, and `Unsupported` asks no bind. Every other
+keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
@@ -361,18 +361,29 @@ Views build their controls from the same layer: `ui::button` (`Kind`, `action`, 
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
-  control on the right, and a `border` divider below.
+  control on the right, and a `border` divider below. The row makes the control with the notes'
+  ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
+  screen readers read the notes after the control's name. `ui::setting::title` is a section's
+  heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
-  that shows the choice. Its items are named by their place in the list.
-- `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
-  fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
+  that shows the choice. Its items are named by their place in the list. With none chosen, the
+  trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
+  microphone's "Choose one" when the saved one isn't connected.
+- `ui::radio::choice` for one of a few side by side (Theme, Backdrop): a ring that fills with a
+  `primary` dot. `ui::tab::section_tab` is the section list's row.
+
+The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
+Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
+shows Saving… and a refusal in its notes.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
-  colour.
+  colour. A view that takes presses itself, as the dropdown's trigger does, gets the same states
+  from `pressable_view`. The switch's track takes `hovered` and `pressed` as group styles from the
+  switch, inked in `foreground` while off and in the thumb's `primary_foreground` while on.
 - Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%. Only buttons
   sink on a press. A clear ink leaves the control at rest, as the selected header tab does over
   its pill.
@@ -416,7 +427,7 @@ it and whenever the root reports a change of the look as shown, so a drawing beg
 window catches up still takes the system's palette. For a Gate preset's look the owner takes the
 palette of the look as shown, which the root sends at start and on each change. A drawing already
 shown keeps its palette, and the next one takes the new palette.
-The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
+The same confirmed snapshot controls Kumo's frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
 ### The backdrop
@@ -514,7 +525,9 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows.
+The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows. Each switch
+and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
+that voice runs on this computer and only the words reach the model, as text.
 `Settings::voice_section` projects the current model status, progress and available operations;
 the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
@@ -757,7 +770,8 @@ flowchart LR
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends, and `Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+as their backends, `Escape` has the dock keys' plain-Esc lease (Held Esc in [the message box](#the-message-box)), and
+`Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
 components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
 question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
@@ -1293,8 +1307,12 @@ anything reads the focus.
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
-turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
+growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
+box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
+run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
+`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. The keycaps come from
+shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
+screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
@@ -1359,7 +1377,14 @@ sequenceDiagram
   arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
   conformance tests that run on every system; each system supplies only the registration. As in
   D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
-  sees it only once the drawing is gone.
+  sees it only once the drawing is gone. The pump asks for the hold only while `Role::Escape` is
+  wired and no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives
+  plain Esc without the hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
+- **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
+  keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
+  give-backs check afterwards, the drag's release and each drawing ask from the pump
+  (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line and lose the bound
+  proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold Esc again.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
   has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
   which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
@@ -1373,10 +1398,9 @@ sequenceDiagram
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
-shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
-which needs the chat's committed choice; + has nothing to offer before "Include my screen"
-(N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
-have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
+shortcut: no model chip or + menu yet. The chip waits for the model picker (N-5), which needs
+the chat's committed choice; + has nothing to offer before "Include my screen" (N-8.4) and
+"Screen settings…" (N-6.6).
 
 ### Tasks
 
@@ -1704,7 +1728,9 @@ thread:
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
   its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good.
+  without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
+  a failed role. `KeysLost` fails plain Esc too, and a `Report` without `Escape` fails plain Esc
+  alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid

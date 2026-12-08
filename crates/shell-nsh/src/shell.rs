@@ -348,6 +348,9 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
+    /// Plain Esc not wired, or its keys lost: final, and apart from `failed`, since a system can
+    /// give plain Esc without the hold chord.
+    escape_failed: bool,
     /// What plain Esc was last asked.
     escape: EscapeAsk,
     /// Windows refused that ask's hold.
@@ -800,6 +803,7 @@ impl Shell {
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        self.keys.escape_failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
@@ -1055,6 +1059,7 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                self.keys.escape_failed = true;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -1284,12 +1289,18 @@ impl Shell {
     /// is dropped. This is the keys' role, which hold's keys are down; the hold and its peek are
     /// the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
-        if self.keys.failed || stamp < self.keys.stamp {
+        let failed = match effect {
+            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.keys.escape_failed,
+            _ => self.keys.failed,
+        };
+        if failed || stamp < self.keys.stamp {
             return;
         }
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
+                failed: self.keys.failed,
+                escape_failed: self.keys.escape_failed,
                 escape: self.keys.escape,
                 ..KeysRole::default()
             };

@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::{HRESULT, PWSTR};
 
-use super::remove_tree;
+use crate::platform::remove_tree;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();

@@ -12,7 +12,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
-use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told};
+use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::{self, Host, Visit};
 
 struct Opened {
@@ -597,5 +597,30 @@ fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
             text: "Draw the timing fixture.".into(),
         }],
         "{why}"
+    );
+}
+
+#[test]
+fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works() {
+    let idle = Composer::default();
+    let working = Composer {
+        working: true,
+        ..Composer::default()
+    };
+    assert_eq!(
+        [
+            idle.trailing(""),
+            idle.trailing(" \n "),
+            idle.trailing("hi"),
+            working.trailing(""),
+            working.trailing("hi"),
+        ],
+        [
+            Trailing::Keys,
+            Trailing::Keys,
+            Trailing::Send,
+            Trailing::Stop,
+            Trailing::Stop
+        ]
     );
 }

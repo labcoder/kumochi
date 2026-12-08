@@ -16,7 +16,7 @@ use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
-use super::tests::{active, controls, open, owed, place, recording, typed};
+use super::tests::{WIRED, active, controls, open, owed, place, place_with, recording, typed};
 use super::*;
 use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns_light};
 use crate::drawing::{Sink, route};
@@ -621,10 +621,18 @@ fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage(
 /// A placed drawing shell connected on generation 1 over a link that records controls, its
 /// preparations queued in `jobs` and its stage kept for the test's life.
 fn escapable(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    escapable_with(jobs, WIRED)
+}
+
+/// [`escapable`], its roles `report`'s.
+fn escapable_with(
+    jobs: &Jobs,
+    report: Report,
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     let (link, heard) = recording();
     let (painter, stage) = fixture::painter();
     let drawings = Drawings::new(staged(), painter, queued(jobs), system_dark);
-    let (mut shell, _) = place(Shell::drawing(link, drawings), Instant::now());
+    let (mut shell, _) = place_with(Shell::drawing(link, drawings), report, Instant::now());
     let (_session, open) = connected(1);
     for event in open {
         let _ = shell.apply(event);
@@ -812,7 +820,15 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
 
 /// A drawing shell whose scene A is prepared, opened and presented.
 fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
-    let (mut shell, heard, stage) = escapable(jobs);
+    presented_with(jobs, WIRED)
+}
+
+/// [`presented`], its roles `report`'s.
+fn presented_with(
+    jobs: &Jobs,
+    report: Report,
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let (mut shell, heard, stage) = escapable_with(jobs, report);
     let _ = shell.apply(scene(1, begin(A), 10));
     let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
     prepare(&mut shell, jobs);
@@ -879,6 +895,87 @@ fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismis
         "nothing shown, Esc goes back"
     );
     assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+#[test]
+fn plain_escape_needs_only_its_own_role_and_outlives_the_hold_chord() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(
+        escape_asks(&mut shell),
+        [EscapeAsk::Hold],
+        "with no keys, a shown drawing still holds plain Esc"
+    );
+    let effect = KeyEffect::OpenInput;
+    shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+    assert_eq!(
+        owed(&mut shell),
+        Vec::<String>::new(),
+        "the double tap stays failed"
+    );
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(
+        controls(&heard),
+        [stopped(A, 1)],
+        "the press stops the drawing"
+    );
+    let newer = KeyEffect::EscapeRefused(false);
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    let effect = KeyEffect::OpenInput;
+    shell.native(NativeEvent::Keys { stamp: 2, effect }, Instant::now());
+    assert_eq!(
+        owed(&mut shell),
+        Vec::<String>::new(),
+        "newer keys don't revive the chord"
+    );
+}
+
+#[test]
+fn without_its_role_plain_escape_is_never_asked_while_the_keys_still_work() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Keys]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(escape_asks(&mut shell), [], "no plain Esc to hold");
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [], "a press nothing held does nothing");
+    let effect = KeyEffect::OpenInput;
+    shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+    assert_eq!(
+        owed(&mut shell),
+        ["Open { opening: 1, position: Center }"],
+        "the double tap still opens the panel"
+    );
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        escape_asks(&mut shell),
+        [],
+        "newer keys don't wire plain Esc"
+    );
+}
+
+#[test]
+fn lost_keys_lose_plain_escape_too() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release], "given back");
+    key_escape(&mut shell, OUTSIDE);
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
