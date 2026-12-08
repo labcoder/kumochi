@@ -68,7 +68,7 @@ pub enum AccountView {
         /// The provider may not have ended the session.
         revocation_unconfirmed: bool,
     },
-    /// Another Windows session owns the account.
+    /// Another session of this user owns the account.
     Busy,
     /// A usable account.
     SignedIn {
@@ -113,7 +113,7 @@ pub enum SavedSignInFailure {
 pub enum Cleanup {
     /// Cleanup is running.
     Running,
-    /// Credential Manager refused part of it; Retry or the next start tries again.
+    /// The OS credential store refused part of it; Retry or the next start tries again.
     Refused,
     /// The sign-out couldn't be recorded, so a restart before Retry signs in again.
     NotDurable,
