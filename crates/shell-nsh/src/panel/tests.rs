@@ -408,6 +408,112 @@ fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control()
     assert!(core.listens(radio, EventKind::Press), "same Look control");
 }
 
+#[test]
+fn each_theme_choice_is_a_card_whose_edge_follows_its_radio() {
+    use nsh_core::Checked;
+    /// Day's `primary` and `border` (12% of its foreground), the look a fresh core draws.
+    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
+    const DAY_BORDER: u32 = 0x1B1A_2B1F;
+    /// Dusk's and Day's `background`.
+    const DUSK_PANEL: u32 = 0x1413_1CFF;
+    const DAY_PANEL: u32 = 0xFAF9_FFFF;
+    let (_core, items) = mount::<BareSettings>();
+    let mut seen = Vec::new();
+    for label in ["Match system", "Dusk", "Day"] {
+        let radio = appearance_radio(&items, label);
+        let checked = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == radio => props.accessibility.state.checked,
+            _ => None,
+        });
+        let card = appearance_card(&items, radio);
+        let hidden = items.iter().rev().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == card && props.accessibility.hidden)
+        });
+        let edge = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == card => {
+                    Some((style.borders.widths.top, style.borders.colors[0].0))
+                }
+                _ => None,
+            })
+            .expect("the card's style");
+        seen.push((label, checked, hidden, edge));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "Match system",
+                Some(Checked::True),
+                true,
+                (Points(2.0), DAY_PRIMARY)
+            ),
+            (
+                "Dusk",
+                Some(Checked::False),
+                true,
+                (Points(2.0), DAY_BORDER)
+            ),
+            ("Day", Some(Checked::False), true, (Points(2.0), DAY_BORDER)),
+        ]
+    );
+
+    // Each picture's panel is its own look's `background`, whatever look shows the cards.
+    let panels = |label: &str| {
+        let mut under = vec![appearance_radio(&items, label)];
+        let mut fills = Vec::new();
+        while let Some(node) = under.pop() {
+            for item in &items {
+                match item {
+                    MountItem::Insert { parent, child, .. } if *parent == node => {
+                        under.push(*child);
+                    }
+                    MountItem::ViewStyle { id, style } if *id == node => {
+                        let fill = style.background_color.0;
+                        if [DUSK_PANEL, DAY_PANEL].contains(&fill) {
+                            fills.push(fill);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fills.sort_unstable();
+        fills
+    };
+    assert_eq!(panels("Match system"), [DUSK_PANEL, DAY_PANEL]);
+    assert_eq!(panels("Dusk"), [DUSK_PANEL]);
+    assert_eq!(panels("Day"), [DAY_PANEL]);
+}
+
+#[test]
+fn an_appearance_card_dims_while_its_choice_cant_be_made() {
+    let style = |items: &[MountItem]| {
+        let card = appearance_card(items, appearance_radio(items, "Dusk"));
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == card => Some(style.opacity),
+            _ => None,
+        })
+    };
+    let (_core, offline) = mount::<BareSettings<true>>();
+    let (_core, online) = mount::<BareSettings>();
+    assert_eq!((style(&offline), style(&online)), (Some(0.5), Some(1.0)));
+}
+
+/// The card of appearance radio `radio`: its first child.
+fn appearance_card(items: &[MountItem], radio: NodeId) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == radio => Some(*child),
+            _ => None,
+        })
+        .expect("the radio's first child, its card")
+}
+
 fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
     let text = items
         .iter()
