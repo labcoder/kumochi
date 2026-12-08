@@ -159,6 +159,8 @@ fn disarming_gives_esc_back_and_only_a_drag_arms_it_again() {
         "and the drag's end gives nothing back twice"
     );
     let drag = lease.drag(3).expect("a drag arms on its own target");
+    assert_eq!(system.held.get(), 1);
+    drop(drag);
     assert_eq!(
         system.held.get(),
         1,
