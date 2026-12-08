@@ -28,7 +28,7 @@ impl Shell {
         false
     }
 
-    fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {
+    pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {
         let runs = self.chat.runs();
         let Scenes::Drawn(drawings) = &self.scenes else {
             let activity = Activity {

@@ -725,6 +725,44 @@ fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
 }
 
+/// Whether the box's Esc keeps the panel, as the pump's next settle tells the box, if it changed.
+fn stops(shell: &mut Shell) -> Option<bool> {
+    shell.chat_settle(Instant::now());
+    shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::Composer(shown)) => Some(shown.stops),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_box_keeps_its_field_for_an_esc_that_stops_a_drawing_alone() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = escapable(&jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let visit = chat::Visit::new(chat::Host::Panel(1));
+    let _ = shell.native(NativeEvent::Chat(visit, chat::Input::Enter), Instant::now());
+    assert_eq!(
+        stops(&mut shell),
+        Some(true),
+        "no run works, and Esc stops the drawing, so the panel stays"
+    );
+    let mut press = || typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert_eq!(
+        press(),
+        Vec::<String>::new(),
+        "the first press stops the drawing"
+    );
+    assert_eq!(press(), Vec::<String>::new(), "the second clears it");
+    assert_eq!(
+        stops(&mut shell),
+        Some(false),
+        "with the drawing cleared, the next Esc dismisses"
+    );
+}
+
 #[test]
 fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
     let jobs = Jobs::default();

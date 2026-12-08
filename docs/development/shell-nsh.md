@@ -1286,7 +1286,8 @@ sequenceDiagram
   panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
   since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
-  Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
+  Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
+  it on Esc.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

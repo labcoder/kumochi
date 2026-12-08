@@ -76,7 +76,7 @@ pub(crate) struct Composer {
     pub(crate) online: bool,
     /// This chat's own turn works, so Stop shows instead of Send.
     pub(crate) working: bool,
-    /// Esc stops something, another task's run included, so the panel stays.
+    /// The panel's Esc stops or clears something, another task's run included, so the panel stays.
     pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
@@ -316,8 +316,12 @@ impl Shell {
 
     /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
     /// the box what changed.
-    pub(super) fn compose_settle(&mut self) {
+    pub(super) fn compose_settle(&mut self, now: Instant) {
         let online = self.open_session().is_some();
+        let stops = !matches!(
+            self.escape_decision(escape::Panel::Open, now),
+            escape::Escape::Dismiss
+        );
         // Read under a shared borrow: admission reads the runs too.
         let (asking, held) = {
             let m = self.chat.0.borrow();
@@ -347,7 +351,7 @@ impl Shell {
             online: online && !m.runs.maintenance_connection(),
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
-            stops: online && m.runs.working(),
+            stops,
             asking: m.compose.asking.as_ref().map(|(_, offer)| {
                 let working = offer.working();
                 Asking {
