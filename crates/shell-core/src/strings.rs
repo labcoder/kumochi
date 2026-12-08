@@ -449,6 +449,7 @@ texts! {
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
+    SettingsChoose => "settings-choose",
     SettingsOffline => "settings-offline",
     RenameBusy => "rename-busy",
     SettingsUnavailable => "settings-unavailable",

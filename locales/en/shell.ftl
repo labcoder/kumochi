@@ -550,6 +550,7 @@ settings-default-model = Model
 settings-model-on-connection = { $model } ({ $connection })
 settings-models-not-listed = No models listed yet. Connect an account to choose one.
 settings-saving = Saving…
+settings-choose = Choose one
 settings-offline = Reconnect to change settings.
 rename-busy = The assistant's name is still saving. Try again in a moment.
 settings-unavailable = Couldn't send that change. Try again in a moment.
