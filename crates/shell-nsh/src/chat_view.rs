@@ -25,7 +25,7 @@ use nsh_core::{
 use time::{Date, UtcDateTime, macros::format_description};
 
 use super::shell::chat::{Chat, Input, Visit};
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, compact};
 use crate::ui::control::{Pressable, focus_ring};
 
 #[path = "chat_view/answer.rs"]
@@ -465,18 +465,18 @@ impl List {
     fn older_button(self, focusable: impl Fn() -> bool + 'static) -> impl IntoElement {
         let visit = self.visit.get();
         view().items_center().child(
-            action(
+            compact(
                 self.conversation
                     .strings
                     .with(|s| s.get(Text::OlderMessages)),
-                Kind::Plain,
+                Kind::Quiet,
                 move || !self.active.get(),
-                move || {
-                    if self.accepts(visit) {
-                        self.older();
-                    }
-                },
             )
+            .on_press(move || {
+                if self.accepts(visit) {
+                    self.older();
+                }
+            })
             .focusable(focusable),
         )
     }

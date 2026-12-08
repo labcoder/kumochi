@@ -4,7 +4,7 @@
 
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
-    button::{Kind, action_button},
+    button::{Kind, action_button, compact},
     control::{Pressable, clear},
     motion::ComposerFrame,
     theme::{Size, Tone, text_input},
@@ -446,12 +446,11 @@ fn send_row(
             move || {
                 let (named, offline) = (named.clone(), offline.clone());
                 let send = send.clone();
-                action_button(
+                compact(
                     Strings::english().get(Text::MessageSend),
                     Kind::Primary,
                     move || !sendable(),
                 )
-                .py(px(4.0))
                 .accessibility_label(move || {
                     Some(
                         if composer.with(|c| c.online) {
@@ -473,12 +472,11 @@ fn send_row(
         ))
         .child(when(working, move || {
             let stop = stop.clone();
-            action_button(
+            compact(
                 Strings::english().get(Text::MessageStop),
-                Kind::Plain,
+                Kind::Secondary,
                 move || !admitted.get(),
             )
-            .py(px(4.0))
             .on_press(move || {
                 stop(compose::Input::Stop);
                 field.focus();
@@ -542,7 +540,7 @@ fn question(
             .child(
                 action_button(
                     Strings::english().get(Text::TaskReplaceNotNow),
-                    Kind::Plain,
+                    Kind::Secondary,
                     move || !admitted.get(),
                 )
                 .element_ref(&not_now)
@@ -551,7 +549,7 @@ fn question(
             .child(
                 action_button(
                     Strings::english().get(Text::TaskReplaceConfirm),
-                    Kind::Destructive,
+                    Kind::Primary,
                     move || !admitted.get(),
                 )
                 .on_press(move || confirmed(compose::Input::Replace(draft.get_untracked()))),

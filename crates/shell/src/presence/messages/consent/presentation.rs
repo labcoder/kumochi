@@ -2,9 +2,11 @@ use super::super::*;
 use super::connection;
 use super::machine::{ReviewControl, review_control};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{ScrollHandle, StatefulInteractiveElement as _};
 use kumochi_protocol::message::{IssueCard, IssueOp};
+use kumochi_shell_core::button::Kind;
+
+use crate::button::Button;
 
 pub(in crate::presence::messages) struct Preview {
     title: SharedString,
@@ -160,9 +162,8 @@ pub(in crate::presence::messages) fn controls(
         if let ReviewControl::Open { disabled } = review {
             let view = view.clone();
             buttons = buttons.child(
-                Button::new(("issue-file", draft.0))
+                Button::new(("issue-file", draft.0), labels.open.clone(), Kind::Primary)
                     .debug_selector(move || format!("issue-file-{}", draft.0))
-                    .label(labels.open.clone())
                     .disabled(disabled)
                     .on_click(move |_, window, cx| {
                         let _gone = view.update(cx, |view, cx| {
@@ -174,45 +175,51 @@ pub(in crate::presence::messages) fn controls(
         if matches!(card.state, ActionState::Unknown { .. }) {
             let view = view.clone();
             buttons = buttons.child(
-                Button::new(("issue-check", draft.0))
-                    .debug_selector(move || format!("issue-check-{}", draft.0))
-                    .label(labels.check.clone())
-                    .outline()
-                    .disabled(pending)
-                    .on_click(move |_, window, cx| {
-                        let _gone = view.update(cx, |view, cx| {
-                            view.issue_action(IssueOp::CheckAgain { draft }, window, cx);
-                        });
-                    }),
+                Button::new(
+                    ("issue-check", draft.0),
+                    labels.check.clone(),
+                    Kind::Secondary,
+                )
+                .debug_selector(move || format!("issue-check-{}", draft.0))
+                .disabled(pending)
+                .on_click(move |_, window, cx| {
+                    let _gone = view.update(cx, |view, cx| {
+                        view.issue_action(IssueOp::CheckAgain { draft }, window, cx);
+                    });
+                }),
             );
         }
         let view = view.clone();
         if let Some(review) = entry.pending_review_request() {
             let owner = owner.clone();
             buttons = buttons.child(
-                Button::new(("issue-cancel-review", draft.0))
-                    .debug_selector(move || format!("issue-cancel-review-{}", draft.0))
-                    .label(labels.cancel.clone())
-                    .outline()
-                    .on_click(move |_, window, cx| {
-                        if window.is_window_active() && window.is_visible() {
-                            let _gone =
-                                owner.update(cx, |owner, cx| owner.cancel_issue_review(review, cx));
-                        }
-                    }),
+                Button::new(
+                    ("issue-cancel-review", draft.0),
+                    labels.cancel.clone(),
+                    Kind::Secondary,
+                )
+                .debug_selector(move || format!("issue-cancel-review-{}", draft.0))
+                .on_click(move |_, window, cx| {
+                    if window.is_window_active() && window.is_visible() {
+                        let _gone =
+                            owner.update(cx, |owner, cx| owner.cancel_issue_review(review, cx));
+                    }
+                }),
             );
         }
         buttons = buttons.child(
-            Button::new(("issue-dismiss", draft.0))
-                .debug_selector(move || format!("issue-dismiss-{}", draft.0))
-                .label(labels.dismiss.clone())
-                .ghost()
-                .disabled(pending)
-                .on_click(move |_, window, cx| {
-                    let _gone = view.update(cx, |view, cx| {
-                        view.issue_action(IssueOp::Discard { draft }, window, cx);
-                    });
-                }),
+            Button::new(
+                ("issue-dismiss", draft.0),
+                labels.dismiss.clone(),
+                Kind::Secondary,
+            )
+            .debug_selector(move || format!("issue-dismiss-{}", draft.0))
+            .disabled(pending)
+            .on_click(move |_, window, cx| {
+                let _gone = view.update(cx, |view, cx| {
+                    view.issue_action(IssueOp::Discard { draft }, window, cx);
+                });
+            }),
         );
         controls = controls.child(buttons);
         if let ReviewControl::Unavailable { listing_hint } = review {

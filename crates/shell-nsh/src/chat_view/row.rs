@@ -16,7 +16,7 @@ use nsh_core::element::{
 
 use super::answer;
 use super::{Conversation, Input, List};
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, compact};
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
 
@@ -49,16 +49,16 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
                 }))),
         )
         .gap(|| px(length(Size::GapCard, 6.0)))
-        .child(action(
-            strings.get(Text::ChatTryAgain),
-            Kind::Plain,
-            move || !list.active.get(),
-            move || {
+        .child(
+            compact(strings.get(Text::ChatTryAgain), Kind::Quiet, move || {
+                !list.active.get()
+            })
+            .on_press(move || {
                 if list.accepts(visit) {
                     list.send(Input::Retry);
                 }
-            },
-        )),
+            }),
+        ),
         (RowKey::Notice(Notice::Unavailable, _), _) => {
             centered(caption(strings.get(Text::ChatUnavailable)))
         }

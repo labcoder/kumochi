@@ -56,8 +56,9 @@ in [ipc](ipc.md#deleting-a-thread).
 Consequential confirmations use `shell/confirmation.rs`: Cancel owns the initial keyboard
 focus and participates in Tab traversal. Enter never confirms an unfocused default action,
 so a held Enter that opened Delete can't commit it. Enter on Cancel and Escape dismiss without
-deleting; Tab to the danger button, then Enter or Space, or click it to confirm. Enter is
-routed only to the focused Cancel or danger button, never an unfocused default action.
+deleting; Tab to the commit button, then Enter or Space, or click it to confirm. Enter is
+routed only to the focused Cancel or commit button, never an unfocused default action. Cancel
+is secondary; the commit is destructive, or primary where it files rather than deletes (an issue).
 The one-shot callback is consumed before it runs, and Kit restores the previous focus on
 dismissal. `open` returns the Cancel focus handle, or `None` when another dialog is active
 or a previous confirmation is still exiting. A weak per-window lifetime guard follows the

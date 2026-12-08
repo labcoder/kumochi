@@ -16,7 +16,7 @@ use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, action_button};
+use crate::ui::button::{Kind, compact};
 use kumochi_shell_core::presence::typing;
 
 #[derive(Clone, Copy)]
@@ -339,13 +339,13 @@ fn host_controls(
         admitted,
         ..
     } = header;
-    let action = action_button(
+    let action = compact(
         Strings::english().get(if floating {
             Text::BackToDock
         } else {
             Text::OpenAsWindow
         }),
-        Kind::Plain,
+        Kind::Secondary,
         move || !admitted.get(),
     )
     .on_press(move || {

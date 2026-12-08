@@ -306,7 +306,7 @@ impl QuitQuestion {
                     .justify_end()
                     .gap(px(8.0))
                     .child(
-                        action_button(strings.get(Text::QuitCancel), Kind::Plain, || false)
+                        action_button(strings.get(Text::QuitCancel), Kind::Secondary, || false)
                             .element_ref(&cancel)
                             .on_press(move || cancelled.answer(ticket, Decision::Cancel)),
                     )

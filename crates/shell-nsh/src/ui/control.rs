@@ -1,9 +1,9 @@
-//! The states every pressable control shares, set here once: under the pointer the control's ink,
-//! the colour of its label, fades in over its fill, a press deepens it and settles the control a
-//! touch, and a keyboard focus shows the ring. The platform animates each change; nothing here
-//! runs per frame.
+//! The states every pressable control that isn't a button shares, set here once: under the pointer
+//! the control's ink, the colour of its label, fades in over its fill, a press deepens it, and a
+//! keyboard focus shows the ring. They keep Buttons v2's timing; only buttons sink on a press. The
+//! platform animates each change; nothing here runs per frame.
 
-use nsh_base::theme;
+use kumochi_shell_core::button::{DAY, DUSK, RING, motion};
 use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::{
     AdaptiveColor, ComponentBuilder, StyleRefinement, Styled, px, reduce_motion,
@@ -13,8 +13,6 @@ use nsh_core::element::{
 const HOVER: f32 = 0.06;
 /// How much while pressed.
 const PRESS: f32 = 0.12;
-/// How far a press settles the control.
-const PRESS_SCALE: f32 = 0.98;
 /// How long a state takes to settle, in milliseconds.
 pub(super) const SETTLE_MS: f32 = 120.0;
 
@@ -30,17 +28,27 @@ pub(crate) trait Pressable: ComponentBuilder + Styled + Sized {
     ) -> Self {
         let (hover, press, disabled) = (fill.clone(), fill.clone(), fill.clone());
         let pressed_ink = ink.clone();
+        let [x1, y1, x2, y2] = motion::EASE_OUT;
         self.bg(fill)
             .transition()
-            .duration(SETTLE_MS)
-            .ease_out()
-            .hover(move |s| s.bg(move || inked(hover(), ink(), HOVER)))
+            .ease_bezier(x1, y1, x2, y2)
+            .duration(motion::HOVER_OUT_MS)
+            .hover(move |s| {
+                s.bg(move || inked(hover(), ink(), HOVER))
+                    .duration(motion::HOVER_IN_MS)
+            })
             .active(move |s| {
                 s.bg(move || inked(press(), pressed_ink(), PRESS))
-                    .scale(|| if reduce_motion() { 1.0 } else { PRESS_SCALE })
+                    .duration(|| {
+                        if reduce_motion() {
+                            0.0
+                        } else {
+                            motion::PRESS_MS
+                        }
+                    })
             })
             .focus_visible(focus_ring)
-            .disabled_style(move |s| s.bg(disabled).scale(1.0))
+            .disabled_style(move |s| s.bg(disabled).duration(motion::STATE_MS))
     }
 }
 
@@ -51,12 +59,17 @@ pub(crate) fn clear() -> AdaptiveColor {
     AdaptiveColor::TRANSPARENT
 }
 
-/// The keyboard focus ring, drawn outside the control.
+/// The keyboard focus ring, drawn outside the control at once, with a gap that shows the surface
+/// under it.
 pub(crate) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+    let [light, dark] = [DAY.ring, DUSK.ring].map(|ring| {
+        let [r, g, b, a] = ring.channels();
+        Hsla::from(Rgba { r, g, b, a })
+    });
     style
-        .ring(px(2.0))
-        .ring_color(|| theme().ring)
-        .ring_offset(px(2.0))
+        .outline(px(RING))
+        .outline_color(AdaptiveColor { light, dark })
+        .outline_offset(px(RING))
 }
 
 /// `fill` with `ink` laid over it at `amount`, in each look.

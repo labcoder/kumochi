@@ -1,10 +1,10 @@
 use super::SettingsView;
+use crate::button::Button;
 use crate::settings::{STT_UNLOAD_OPTIONS, Save, VoiceAction, VoiceIntent};
 use crate::strings::{Strings, Text};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use kumochi_protocol::message::SttUnload;
 use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+use kumochi_shell_core::button::Kind;
 
 fn stt_unload_id(policy: SttUnload) -> &'static str {
     match policy {
@@ -390,37 +391,41 @@ impl SettingsView {
             (SpokenReplies, VoiceAction::Retry) => Some(Text::SpokenRepliesRetryAccessible),
             _ => None,
         };
-        let button = Button::new(format!("{id}-action"))
-            .label(strings.get(intent.label()))
-            .disabled(self.model.read(cx).voice_setup_pending(part))
-            .when_some(accessible, |button, text| {
-                button.accessibility_label(strings.get(text))
-            })
-            .when(part == SpeechInput, |button| {
-                button.track_focus(&self.voice_focus[1])
-            })
-            .on_click(move |_, window, cx| {
-                let Some(settings) = settings.upgrade() else {
-                    return;
-                };
-                let gone = owner
-                    .update(cx, |owner, cx| owner.voice_setup_action(intent, cx))
-                    .is_err();
-                if gone || part == SpeechInput {
-                    settings.update(cx, |view, cx| {
-                        if gone {
-                            view.model.update(cx, |state, cx| {
-                                if state.apply_save(Save::Voice(intent), None).notify {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        if part == SpeechInput {
-                            window.focus(&view.focus, cx);
-                        }
-                    });
-                }
-            });
+        let button = Button::new(
+            format!("{id}-action"),
+            strings.get(intent.label()),
+            Kind::Secondary,
+        )
+        .when(intent.action == VoiceAction::Remove, Button::compact)
+        .disabled(self.model.read(cx).voice_setup_pending(part))
+        .when_some(accessible, |button, text| {
+            button.accessibility_label(strings.get(text))
+        })
+        .when(part == SpeechInput, |button| {
+            button.track_focus(&self.voice_focus[1])
+        })
+        .on_click(move |_, window, cx| {
+            let Some(settings) = settings.upgrade() else {
+                return;
+            };
+            let gone = owner
+                .update(cx, |owner, cx| owner.voice_setup_action(intent, cx))
+                .is_err();
+            if gone || part == SpeechInput {
+                settings.update(cx, |view, cx| {
+                    if gone {
+                        view.model.update(cx, |state, cx| {
+                            if state.apply_save(Save::Voice(intent), None).notify {
+                                cx.notify();
+                            }
+                        });
+                    }
+                    if part == SpeechInput {
+                        window.focus(&view.focus, cx);
+                    }
+                });
+            }
+        });
         #[cfg(test)]
         let button = button.debug_selector(move || format!("{id}-action"));
         button

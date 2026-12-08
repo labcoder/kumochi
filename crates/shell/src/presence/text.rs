@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use async_channel::Sender;
 use gpui_kit::component::input::{Escape as EscapeKey, Input, InputEvent};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, button::Button};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, WeakEntity, Window, div,
 };
 use kumochi_protocol::message::{Action, RunId};
+use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::presence::typing::{self, Admission, Submission};
 pub(super) use kumochi_shell_core::presence::typing::{Hide, Typing};
 
@@ -21,6 +22,7 @@ use super::{
     PresenceSurface, SharedString, configure_surface, constants, diagnostics, options, platform,
     send,
 };
+use crate::button::Button;
 use crate::chat_notice::{Notice, Route};
 use crate::link::Session;
 use crate::link::output::TurnBlock;
@@ -744,26 +746,30 @@ impl TextView {
                     .child(context),
             )
             .children(back_label.map(|back_label| {
-                Button::new("back-to-kumo")
-                    .label(back_label)
+                Button::new("back-to-kumo", back_label, Kind::Quiet)
+                    .compact()
                     .on_click(move |_, _, cx| {
                         let _gone = back_owner.update(cx, Presence::back_to_kumo);
                     })
             }))
             .child(
                 div().debug_selector(|| "chat-tasks-control".into()).child(
-                    Button::new("chat-tasks")
-                        .label(cx.global::<Strings>().get(Text::OpenThreads))
-                        .on_click(move |_, _, cx| {
-                            let owner = tasks_owner.clone();
-                            // Opening Tasks hides this window, which GPUI can't update while it
-                            // dispatches this click.
-                            cx.defer(move |cx| {
-                                if let Ok(Err(_)) = owner.update(cx, Presence::open_threads) {
-                                    tracing::warn!("can't open tasks from chat");
-                                }
-                            });
-                        }),
+                    Button::new(
+                        "chat-tasks",
+                        cx.global::<Strings>().get(Text::OpenThreads),
+                        Kind::Secondary,
+                    )
+                    .compact()
+                    .on_click(move |_, _, cx| {
+                        let owner = tasks_owner.clone();
+                        // Opening Tasks hides this window, which GPUI can't update while it
+                        // dispatches this click.
+                        cx.defer(move |cx| {
+                            if let Ok(Err(_)) = owner.update(cx, Presence::open_threads) {
+                                tracing::warn!("can't open tasks from chat");
+                            }
+                        });
+                    }),
                 ),
             );
         #[cfg(debug_assertions)]
@@ -802,33 +808,41 @@ impl TextView {
                     )
                     .child(
                         div().debug_selector(|| "chat-retry-control".into()).child(
-                            Button::new("chat-history-retry")
-                                .label(cx.global::<Strings>().get(Text::Retry))
-                                .disabled(!online || reading)
-                                .on_click(move |_, _, cx| {
-                                    let _gone = retry_owner.update(cx, |owner, cx| {
-                                        owner.chat.update(cx, |state, cx| {
-                                            state.refresh();
-                                            if let Some(thread) = state.open {
-                                                state.run_state(thread);
-                                            }
-                                            cx.notify();
-                                        });
-                                        owner.request_pages(cx);
+                            Button::new(
+                                "chat-history-retry",
+                                cx.global::<Strings>().get(Text::Retry),
+                                Kind::Quiet,
+                            )
+                            .compact()
+                            .disabled(!online || reading)
+                            .on_click(move |_, _, cx| {
+                                let _gone = retry_owner.update(cx, |owner, cx| {
+                                    owner.chat.update(cx, |state, cx| {
+                                        state.refresh();
+                                        if let Some(thread) = state.open {
+                                            state.run_state(thread);
+                                        }
+                                        cx.notify();
                                     });
-                                }),
+                                    owner.request_pages(cx);
+                                });
+                            }),
                         ),
                     )
             }))
             .children(
                 more.then(|| {
                     div().px_3().child(
-                        Button::new("chat-older-messages")
-                            .label(cx.global::<Strings>().get(Text::OlderMessages))
-                            .disabled(!online || reading)
-                            .on_click(move |_, _, cx| {
-                                messages.update(cx, Messages::older);
-                            }),
+                        Button::new(
+                            "chat-older-messages",
+                            cx.global::<Strings>().get(Text::OlderMessages),
+                            Kind::Quiet,
+                        )
+                        .compact()
+                        .disabled(!online || reading)
+                        .on_click(move |_, _, cx| {
+                            messages.update(cx, Messages::older);
+                        }),
                     )
                 })
                 .map(|control| control.debug_selector(|| "chat-older-control".into())),
@@ -862,9 +876,13 @@ impl Render for TextView {
         let stop = self.stop.then(|| {
             let events = self.events.clone();
             let owner = self.owner.clone();
-            Button::new("stop")
-                .label(cx.global::<Strings>().get(Text::Stop))
-                .on_click(move |_, _, cx| super::send_escape(&events, Some(&owner), cx))
+            Button::new(
+                "stop",
+                cx.global::<Strings>().get(Text::Stop),
+                Kind::Secondary,
+            )
+            .compact()
+            .on_click(move |_, _, cx| super::send_escape(&events, Some(&owner), cx))
         });
         let failed = self.model.read(cx).failed;
         let empty = self.messages.read(cx).is_empty().then(|| {

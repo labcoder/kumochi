@@ -235,7 +235,7 @@ fn navigation(
         .children(step.previous().map(|_| {
             action(
                 strings.get(Text::OnboardingBack),
-                Kind::Plain,
+                Kind::Secondary,
                 blocked,
                 move || {
                     send(WelcomeInput::Back);
@@ -245,7 +245,7 @@ fn navigation(
         .child(
             action(
                 strings.get(Text::OnboardingClose),
-                Kind::Plain,
+                Kind::Quiet,
                 finishing,
                 finish_later,
             )

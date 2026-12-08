@@ -7,13 +7,13 @@ use std::{
 
 use gpui_kit::component::{
     WindowExt as _,
-    button::{Button, ButtonVariants as _},
     dialog::{AlertDialog, DialogFooter},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AccessibleAction, App, FocusHandle, Global, Interactivity, SharedString, Window, WindowId,
-};
+use gpui_kit::{AccessibleAction, App, FocusHandle, Global, SharedString, Window, WindowId};
+use kumochi_shell_core::button::Kind;
+
+use crate::button::Button;
 
 type Decision = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
 type Pending = RefCell<Option<Decision>>;
@@ -83,25 +83,13 @@ pub(crate) fn retire_in(window: &Window, cx: &App) {
 }
 
 fn bind_ax_click(button: Button, click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
-    struct StatefulButton(Button);
-
-    impl InteractiveElement for StatefulButton {
-        fn interactivity(&mut self) -> &mut Interactivity {
-            self.0.interactivity()
-        }
-    }
-
-    impl StatefulInteractiveElement for StatefulButton {}
-
-    StatefulButton(button)
-        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-            click(window, cx);
-        })
-        .0
+    button.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+        click(window, cx);
+    })
 }
 
-/// Opens an alert with Cancel focused; Enter activates only a focused button.
-/// Returns no handle while another dialog is active or this confirmation is exiting.
+/// Opens an alert with Cancel focused and a destructive commit; Enter activates only a focused
+/// button. Returns no handle while another dialog is active or this confirmation is exiting.
 pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
@@ -117,7 +105,7 @@ pub(crate) fn open(
         title,
         move |alert, _, _| alert.description(body.clone()),
         cancel,
-        confirm,
+        (confirm, Kind::Destructive),
         move |confirmed, window, cx| {
             if confirmed {
                 on_confirm(window, cx);
@@ -133,7 +121,7 @@ pub(crate) fn open_content(
     title: SharedString,
     content: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
     cancel: SharedString,
-    confirm: SharedString,
+    confirm: (SharedString, Kind),
     on_decision: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) -> Option<Handle> {
     open_dialog(
@@ -170,7 +158,7 @@ pub(crate) fn open_during_exit(
             let description = body.clone();
             alert.description(description)
         },
-        (cancel, confirm),
+        (cancel, (confirm, Kind::Destructive)),
         DuringExit::Allow,
         on_decision,
     )
@@ -191,7 +179,7 @@ fn open_dialog(
     cx: &mut App,
     title: SharedString,
     content: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    (cancel, confirm): (SharedString, SharedString),
+    (cancel, (confirm, commit)): (SharedString, (SharedString, Kind)),
     during_exit: DuringExit,
     on_decision: impl FnOnce(bool, &mut Window, &mut App) + 'static,
 ) -> Option<Handle> {
@@ -244,8 +232,7 @@ fn open_dialog(
             .footer(
                 DialogFooter::new()
                     .child(
-                        Button::new("confirmation-cancel")
-                            .label(cancel.clone())
+                        Button::new("confirmation-cancel", cancel.clone(), Kind::Secondary)
                             .track_focus(&cancel_focus)
                             .on_click(move |_, window, cx| cancelled(false, window, cx))
                             .when(a11y_active, |button| {
@@ -266,9 +253,7 @@ fn open_dialog(
                             }),
                     )
                     .child(
-                        Button::new("confirmation-confirm")
-                            .label(confirm.clone())
-                            .danger()
+                        Button::new("confirmation-confirm", confirm.clone(), commit)
                             .track_focus(&confirm_focus)
                             .on_click(move |_, window, cx| confirmed(true, window, cx))
                             .when(a11y_active, |button| {

@@ -4,17 +4,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::Link;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IndexPath};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Window, div,
 };
 use kumochi_protocol::message::{GitHubOp, GitHubView, RepoName, VERIFICATION_URI};
+use kumochi_shell_core::button::Kind;
 
 use super::super::Presence;
 use super::{SettingsTab, SettingsView};
+use crate::button::Button;
 use crate::link::Session;
 use crate::strings::{Strings, Text};
 
@@ -183,10 +185,16 @@ impl SettingsView {
         let configured = configured(self) || *op != GitHubOp::Connect;
         let allowed = configured && state.allows(self.github_generation(cx), op);
         let owner = self.owner.clone();
+        let kind = if *op == GitHubOp::RefreshRepos {
+            Kind::Quiet
+        } else {
+            Kind::Secondary
+        };
+        let compact = *op == GitHubOp::SignOut;
         let op = op.clone();
-        Button::new(id)
+        Button::new(id, cx.global::<Strings>().get(label), kind)
+            .when(compact, Button::compact)
             .debug_selector(move || id.into())
-            .label(cx.global::<Strings>().get(label))
             .disabled(!allowed)
             .on_click(move |_, _, cx| {
                 if !configured {
@@ -246,17 +254,19 @@ impl SettingsView {
                                 .child(text),
                         )
                         .child(
-                            Button::new("github-copy-code")
-                                .debug_selector(|| "github-copy-code".into())
-                                .outline()
-                                .label(strings.get(Text::GitHubCopyCode))
-                                .on_click(move |_, _, cx| {
-                                    if allow_copy(cx) {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            clipboard.clone(),
-                                        ));
-                                    }
-                                }),
+                            Button::new(
+                                "github-copy-code",
+                                strings.get(Text::GitHubCopyCode),
+                                Kind::Quiet,
+                            )
+                            .debug_selector(|| "github-copy-code".into())
+                            .on_click(move |_, _, cx| {
+                                if allow_copy(cx) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        clipboard.clone(),
+                                    ));
+                                }
+                            }),
                         ),
                 )
                 .child(

@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 #[cfg(test)]
 use gpui_kit::{ClipboardEntry, ClipboardItem};
@@ -10,6 +9,7 @@ use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
 use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell, KeyView};
+use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::key_paste::{ClipboardAttempt, KeyPaste, Removal};
 use kumochi_shell_core::platform::clipboard::ClipboardRefusal;
 #[cfg(not(test))]
@@ -18,6 +18,7 @@ use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use zeroize::Zeroizing;
 
 use super::SettingsView;
+use crate::button::Button;
 use crate::presence::Presence;
 use crate::strings::{Strings, Text};
 
@@ -25,21 +26,23 @@ impl SettingsView {
     pub(super) fn anthropic(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let strings = cx.global::<Strings>();
         let state = &self.model.read(cx).key_paste;
-        let paste = Button::new("anthropic-paste")
-            .debug_selector(|| "anthropic-paste".into())
-            .label(strings.get(Text::AnthropicPaste))
-            .disabled(!state.can_paste())
-            .on_click(cx.listener(|view, _, _, cx| view.paste_key(cx)));
+        let paste = Button::new(
+            "anthropic-paste",
+            strings.get(Text::AnthropicPaste),
+            Kind::Secondary,
+        )
+        .debug_selector(|| "anthropic-paste".into())
+        .disabled(!state.can_paste())
+        .on_click(cx.listener(|view, _, _, cx| view.paste_key(cx)));
         let retry = state.check_available().then(|| {
             let label = if state.saved() && state.removal() == Removal::None {
                 Text::AnthropicCheck
             } else {
                 Text::AnthropicRetry
             };
-            Button::new("anthropic-check")
+            Button::new("anthropic-check", strings.get(label), Kind::Quiet)
+                .compact()
                 .debug_selector(|| "anthropic-check".into())
-                .outline()
-                .label(strings.get(label))
                 .on_click(cx.listener(|view, _, _, cx| {
                     let _gone = view.owner.update(cx, |owner, cx| {
                         owner.with_key_session(cx, |state, _, send| state.check(send));
@@ -47,11 +50,14 @@ impl SettingsView {
                 }))
         });
         let remove = state.removal_confirmation().map(|_| {
-            Button::new("anthropic-remove")
-                .debug_selector(|| "anthropic-remove".into())
-                .outline()
-                .label(strings.get(Text::AnthropicRemoveOpen))
-                .on_click(cx.listener(|view, _, window, cx| view.confirm_remove_key(window, cx)))
+            Button::new(
+                "anthropic-remove",
+                strings.get(Text::AnthropicRemoveOpen),
+                Kind::Secondary,
+            )
+            .compact()
+            .debug_selector(|| "anthropic-remove".into())
+            .on_click(cx.listener(|view, _, window, cx| view.confirm_remove_key(window, cx)))
         });
         div()
             .id("anthropic-accounts")
