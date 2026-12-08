@@ -6,14 +6,13 @@ use std::os::windows::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use kumochi_storage::checked::{Aces, Kind, Security, Trusted, check, open};
-use kumochi_storage::{Untrusted, hold_chain, owner_only_dir};
 use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_READ_DATA, GetDriveTypeW};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use super::{ANCHOR, Folder, stage_name};
 use crate::platform::windows::{check_marker, file_id, publish_file};
-use crate::platform::{hold_plain, private_dir};
+use crate::platform::{Untrusted, hold_chain, hold_plain, owner_only_dir, private_dir};
 
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 pub(in crate::platform::host_machine) fn local_root() -> Option<PathBuf> {

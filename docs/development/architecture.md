@@ -308,12 +308,17 @@ and the owner, mode and link-count checks. `platform/macos/` keeps what only Dar
 the APFS volume policy, dataless files, `sysdir` and the Keychain) and the policy built on both.
 The crate builds only for Windows and macOS.
 
-The brain reaches every protected operation through one facade, `platform/protected.rs`, with one
-signature per operation on every target. On Windows it forwards to `kumochi-storage`. On macOS
-only the chain checks forward; markers, plain holds, deletion and model storage return
-`Unsupported` until the native adapters are activated. A marker is a `Marker` on both systems,
-read with `len` and deleted with `unmark`. One difference remains: the macOS `remove_tree` stops
-32 folders deep and flushes the folder it deleted from, and the Windows walk does neither.
+The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
+with one signature per operation on every target; Windows-only checks such as `hold_file` stay
+direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
+`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
+already private, and model holds use the generic chain; markers, plain holds, deletion and the
+other model operations return `Unsupported` until the native adapters are activated, except that
+an absent marker reads as none, so a profile that never owed anything opens. A marker is a
+`Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
+durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
+tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
+parent and has no bound (OSC-1506).
 
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the

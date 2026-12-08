@@ -1,5 +1,6 @@
-//! The user's known folders, and the test hooks of kumochi-storage's protected operations, which
-//! the brain reaches through its shared facade in `platform::protected`.
+//! The user's known folders, the Windows-only checks the host machine's files use, and the test
+//! hooks of kumochi-storage's protected operations, which the brain reaches through its shared
+//! facade in `platform::protected`.
 
 use std::io;
 use std::path::PathBuf;
