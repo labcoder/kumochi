@@ -32,6 +32,7 @@ use windows_numerics::Vector2;
 
 use super::text::Shaper;
 use crate::limits::{LABEL_TEXT_UNITS, PAGE, label_cell};
+use crate::stage::platform::whole;
 use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
@@ -272,19 +273,6 @@ const OPAQUE: D2D1_COLOR_F = D2D1_COLOR_F {
     b: 1.0,
     a: 1.0,
 };
-
-/// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole value, checked to be in range first"
-)]
-fn whole(value: f32) -> Option<u16> {
-    (0.0..=f32::from(u16::MAX))
-        .contains(&value)
-        .then_some(value as u16)
-}
 
 /// This thread's single-threaded apartment, joined once. It owns a count to give back when
 /// `CoInitializeEx` answered `S_OK` or `S_FALSE`; a thread already in the multithreaded one

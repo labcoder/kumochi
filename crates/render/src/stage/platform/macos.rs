@@ -1,11 +1,14 @@
 //! The Mac's side of the stage's system: Metal as the back end, the alpha mode and configure step
-//! a surface will use, the device's marker watch and the stage thread's one wake, and Core Text's
-//! shaping for the owner side's measure. No Mac build opens a host window yet.
+//! a surface will use, the device's marker watch and the stage thread's one wake, Core Text's
+//! shaping for the owner side's measure, and the label raster. No Mac build opens a host window
+//! yet.
 
+mod raster;
 mod text;
 mod wake;
 mod watch;
 
+pub(crate) use self::raster::Raster;
 pub(crate) use self::text::Shaper;
 pub(crate) use self::wake::{Signal, Timer, wait};
 pub(crate) use self::watch::Watch;

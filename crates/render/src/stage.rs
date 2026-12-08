@@ -24,7 +24,7 @@ pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, Vi
 #[cfg(all(test, windows))]
 pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) use label::colour_glyphs;
 pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
