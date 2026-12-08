@@ -235,9 +235,10 @@ impl Pointer {
     /// Checks the held bar against the mouse `buttons` down now. The first check that finds the
     /// left one up may still have the release queued, so a second in a row for the same drag ends
     /// it.
+    // shortcut: a main-thread stall of over 0.1 s after the first up check can cancel a real drop
+    // (the dock goes back, Esc too); peek the event queue for the release if first light sees it.
     fn watch(&mut self, buttons: usize) -> Watch {
         let Some(stamp) = self.rules.held_stamp() else {
-            self.up = None;
             return Watch::Stop;
         };
         if buttons & LEFT != 0 {
@@ -247,7 +248,6 @@ impl Pointer {
         if self.up.replace(stamp) != Some(stamp) {
             return Watch::Again;
         }
-        self.up = None;
         Watch::Lost(self.interrupt())
     }
 
@@ -405,7 +405,7 @@ pub(super) fn retry(offer: Weak<u64>) {
 #[cfg(not(test))]
 #[expect(
     unsafe_code,
-    reason = "the pointer panel's own view class, the view's initializer and its tracking area"
+    reason = "the pointer panel's own view class, the view's initializer, its tracking area and its delayed check"
 )]
 mod native {
     use std::cell::{Cell, RefCell};
@@ -629,7 +629,7 @@ mod native {
 
     /// Checks the held bar's button from `view` a tenth of a second from now.
     fn watch_later(view: &View) {
-        // SAFETY: the view's own `watchRelease`, which takes no argument.
+        // SAFETY: the view's own `watchRelease`, a method with no argument, which this call takes.
         unsafe { view.performSelector_withObject_afterDelay(sel!(watchRelease), None, 0.1) };
     }
 }

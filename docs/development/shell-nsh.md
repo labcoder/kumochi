@@ -169,7 +169,8 @@ ends the drag and its preview; with no drag in progress the press does nothing. 
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
 one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
 second check in a row that finds the left one up for the same drag ends it, since the first may
-still have the release queued. When the system refuses Esc (another app holds it), the drag goes on without
+still have the release queued. A main-thread stall of over 0.1 s after that first check can still
+cancel a real drop. When the system refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
 while another process holds Esc, and registering again after a release are measured in a
 command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
