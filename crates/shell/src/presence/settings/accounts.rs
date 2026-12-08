@@ -297,11 +297,14 @@ fn account_actions(
         Some(AccountView::SignedIn { .. }) if state.sign_in_again() => {
             actions = actions
                 .debug_selector(|| "account-sign-in-recovery".into())
-                .child(button(
-                    "account-sign-in-again",
-                    Text::AccountSignInAgain,
-                    AccountOp::SignIn,
-                ));
+                .child(
+                    button(
+                        "account-sign-in-again",
+                        Text::AccountSignInAgain,
+                        AccountOp::SignIn,
+                    )
+                    .compact(),
+                );
         }
         Some(AccountView::SignedIn {
             plan: PlanState::Declined,

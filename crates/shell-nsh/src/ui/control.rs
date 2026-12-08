@@ -62,10 +62,7 @@ pub(crate) fn clear() -> AdaptiveColor {
 /// The keyboard focus ring, drawn outside the control at once, with a gap that shows the surface
 /// under it.
 pub(crate) fn focus_ring(style: StyleRefinement) -> StyleRefinement {
-    let [light, dark] = [DAY.ring, DUSK.ring].map(|ring| {
-        let [r, g, b, a] = ring.channels();
-        Hsla::from(Rgba { r, g, b, a })
-    });
+    let [light, dark] = [DAY.ring, DUSK.ring].map(super::button::hsla);
     style
         .outline(px(RING))
         .outline_color(AdaptiveColor { light, dark })

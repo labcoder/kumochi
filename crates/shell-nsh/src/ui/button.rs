@@ -6,8 +6,9 @@
 //! change natively; nothing runs at rest, and Enter or Space press without any motion.
 
 pub(crate) use kumochi_shell_core::button::Kind;
-use kumochi_shell_core::button::Size;
-use kumochi_shell_core::button::{self as tokens, DAY, DUSK, Face, Faces, Rgba, Shadow, motion};
+use kumochi_shell_core::button::{
+    self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
+};
 use nsh_base::{ButtonElement, button};
 use nsh_core::color::{Hsla, Rgba as Channels};
 use nsh_core::element::{
@@ -33,7 +34,7 @@ pub(crate) fn action_button(
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    sized(label, kind, Size::Default, disabled)
+    sized(label, kind, Size::Default.metrics(), disabled)
 }
 
 /// A compact button, for headers, rows and the message box.
@@ -42,18 +43,25 @@ pub(crate) fn compact(
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    sized(label, kind, Size::Compact, disabled)
+    sized(label, kind, Size::Compact.metrics(), disabled)
 }
 
-/// A button of `kind` and `size` reading `label`.
+/// A compact pill that floats over content, like Latest.
+pub(crate) fn floating(label: impl IntoReactive<SharedString>, kind: Kind) -> ButtonElement {
+    let metrics = Size::Compact.metrics();
+    let radius = metrics.height / 2.0;
+    sized(label, kind, Metrics { radius, ..metrics }, || false)
+}
+
+/// A button of `kind` and `metrics` reading `label`.
 fn sized(
     label: impl IntoReactive<SharedString>,
     kind: Kind,
-    size: Size,
+    metrics: Metrics,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let metrics = size.metrics();
     let (face_off, label_off, weight_off) = (disabled.clone(), disabled.clone(), disabled.clone());
+    let [x1, y1, x2, y2] = motion::EASE_OUT;
     button()
         .disabled(disabled)
         .group()
@@ -76,7 +84,7 @@ fn sized(
                     motion::PRESS_SCALE
                 }
             })
-            .ease_bezier(ease()[0], ease()[1], ease()[2], ease()[3])
+            .ease_bezier(x1, y1, x2, y2)
             .duration(motion::PRESS_MS)
         })
         .disabled_style(|s| s.scale(1.0))
@@ -88,7 +96,7 @@ fn sized(
                 .rounded(px(metrics.radius))
                 .border_1()
                 .transition()
-                .ease_bezier(ease()[0], ease()[1], ease()[2], ease()[3])
+                .ease_bezier(x1, y1, x2, y2)
                 .style_with(move |s| {
                     if face_off() {
                         disabled_face(s)
@@ -121,10 +129,6 @@ fn sized(
                     }))
                 }),
         )
-}
-
-fn ease() -> [f32; 4] {
-    motion::EASE_OUT
 }
 
 fn palette() -> &'static tokens::Palette {
@@ -165,7 +169,7 @@ fn painted(s: StyleRefinement, face: Face) -> StyleRefinement {
         .bg(solid(face.fill))
         .bg_linear_to_b()
         .gradient_from(solid(face.light))
-        .gradient_to(solid(Rgba(face.light.0 & !0xFF)))
+        .gradient_to(solid(face.light.faded()))
         .gradient_to_position(Percentage(tokens::LIGHT_STOP))
         .shadow([
             layer(face.shadow),
@@ -193,7 +197,7 @@ fn solid(color: Rgba) -> AdaptiveColor {
     }
 }
 
-fn hsla(color: Rgba) -> Hsla {
+pub(super) fn hsla(color: Rgba) -> Hsla {
     let [r, g, b, a] = color.channels();
     Channels { r, g, b, a }.into()
 }

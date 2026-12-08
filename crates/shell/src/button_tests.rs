@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Modifiers, Render, TestAppContext, VisualTestContext};
@@ -134,7 +136,8 @@ fn a_press_sinks_and_the_release_springs_past_rest() {
                 .scale
         })
         .fold(0.0, f32::max);
-    assert!(peak > 1.0, "{peak}");
+    // cubic-bezier(0.34, 1.36, 0.64, 1) peaks near 1.0431, so 0.97 springs to about 1.0013.
+    assert!((peak - 1.0013).abs() < 0.0002, "{peak}");
 }
 
 #[test]
@@ -207,6 +210,49 @@ impl Render for Host {
             .p(px(100.0))
             .child(Button::new("save", "Save", Kind::Primary).debug_selector(|| "save".into()))
     }
+}
+
+struct Counted {
+    loading: bool,
+    clicks: Rc<Cell<usize>>,
+}
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        let clicks = Rc::clone(&self.clicks);
+        div().size_full().p(px(100.0)).child(
+            Button::new("save", "Save", Kind::Primary)
+                .debug_selector(|| "save".into())
+                .when(self.loading, Button::loading)
+                .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_loading_button_takes_no_click(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let clicks = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| Counted {
+        loading: true,
+        clicks: Rc::clone(&clicks),
+    });
+    cx.run_until_parked();
+    let save = cx
+        .debug_bounds("save")
+        .expect("the button is drawn")
+        .center();
+    cx.simulate_click(save, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(clicks.get(), 0);
+    view.update(cx, |view, cx| {
+        view.loading = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_click(save, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(clicks.get(), 1);
 }
 
 fn frames(cx: &mut VisualTestContext) -> usize {

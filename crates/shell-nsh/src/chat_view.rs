@@ -10,12 +10,12 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
     AnswerHandoff, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
 };
-use nsh_base::{button, theme};
+use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
     ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
     Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, px,
-    request_animation_frame, signal, spawn, stored, text, timer, view, virtual_list, when,
+    request_animation_frame, signal, spawn, stored, timer, view, virtual_list, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, percentage};
 use nsh_core::{
@@ -25,8 +25,8 @@ use nsh_core::{
 use time::{Date, UtcDateTime, macros::format_description};
 
 use super::shell::chat::{Chat, Input, Visit};
-use crate::ui::button::{Kind, compact};
-use crate::ui::control::{Pressable, focus_ring};
+use crate::ui::button::{Kind, compact, floating};
+use crate::ui::control::focus_ring;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
@@ -725,32 +725,24 @@ pub(crate) fn content(
             },
             move || {
                 let visit = list.visit.get();
-                view().items_center().child(
-                    button()
-                        .rounded(px(16.0))
-                        .px(px(12.0))
-                        .py(px(4.0))
-                        .pressable(|| theme().secondary, || theme().foreground)
-                        .on_press(move || {
-                            if list.accepts(visit) {
-                                list.latest();
+                let label = move || {
+                    conversation.page.with(|p| {
+                        conversation.strings.with(|s| {
+                            if p.writing {
+                                s.with_names(Text::ChatAnsweringLatest, &p.assistant)
+                            } else {
+                                s.get(Text::ChatLatest)
                             }
                         })
-                        .child(
-                            text(move || {
-                                conversation.page.with(|p| {
-                                    conversation.strings.with(|s| {
-                                        if p.writing {
-                                            s.with_names(Text::ChatAnsweringLatest, &p.assistant)
-                                        } else {
-                                            s.get(Text::ChatLatest)
-                                        }
-                                    })
-                                })
-                            })
-                            .text_color(|| theme().foreground),
-                        ),
-                )
+                    })
+                };
+                view()
+                    .items_center()
+                    .child(floating(label, Kind::Secondary).on_press(move || {
+                        if list.accepts(visit) {
+                            list.latest();
+                        }
+                    }))
             },
         ))
 }

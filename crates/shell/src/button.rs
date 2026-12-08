@@ -5,7 +5,6 @@
 //! Interaction, focus, keyboard activation and accessibility are `gpui_kit::base::Button`'s; this
 //! adds the look and the motion. Enter and Space click without any motion.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -164,24 +163,20 @@ impl RenderOnce for Button {
         } else {
             Pace::Full
         };
-        let motion = window.use_keyed_state(
-            ElementId::NamedChild(Arc::new(self.id.clone()), "motion".into()),
-            cx,
-            |_, _| Motion::default(),
-        );
-        let focus = self.focus.unwrap_or_else(|| {
-            window
-                .use_keyed_state(
-                    ElementId::NamedChild(Arc::new(self.id.clone()), "focus".into()),
-                    cx,
-                    |_, cx| cx.focus_handle(),
-                )
-                .read(cx)
-                .clone()
+        let held = window.use_keyed_state(self.id.clone(), cx, |_, cx| Held {
+            motion: Motion::default(),
+            focus: cx.focus_handle(),
         });
+        let focus = self.focus.unwrap_or_else(|| held.read(cx).focus.clone());
         let disabled = self.availability == Availability::Disabled;
         let loading = self.availability == Availability::Loading;
-        let (pose, moving) = motion.update(cx, |motion, _| {
+        let ready = self.availability == Availability::Ready;
+        let (pose, moving) = held.update(cx, |Held { motion, .. }, _| {
+            if !ready {
+                // It hears no pointer meanwhile, so it comes back at rest, not in a stale hover.
+                motion.hovered = false;
+                motion.pressed = false;
+            }
             let state = motion.state(self.availability);
             motion.step(
                 state,
@@ -199,7 +194,7 @@ impl RenderOnce for Button {
         let label = self.label.clone();
 
         self.base
-            .disabled(disabled)
+            .disabled(!ready)
             .when(loading, |button| button.accessibility_label(label.clone()))
             .track_focus(&focus)
             .relative()
@@ -207,9 +202,7 @@ impl RenderOnce for Button {
             .h(px(metrics.height))
             .px(px(metrics.padding_x))
             .text_size(px(tokens::LABEL_SIZE))
-            .when(self.availability == Availability::Ready, |button| {
-                follow_pointer(button, &motion)
-            })
+            .when(ready, |button| follow_pointer(button, &held))
             .child(chrome(face, pose.scale, metrics.radius).when(disabled, Styled::border_dashed))
             .when(ring, |button| {
                 button.child(focus_ring(palette.ring, metrics.radius))
@@ -235,27 +228,28 @@ impl RenderOnce for Button {
     }
 }
 
-/// Keeps `motion` told where the pointer is and whether it presses.
-fn follow_pointer(
-    button: gpui_kit::base::Button,
-    motion: &Entity<Motion>,
-) -> gpui_kit::base::Button {
+/// Keeps the motion told where the pointer is and whether it presses.
+fn follow_pointer(button: gpui_kit::base::Button, held: &Entity<Held>) -> gpui_kit::base::Button {
     let press = |pressed| {
-        let motion = motion.clone();
+        let held = held.clone();
         move |cx: &mut App| {
-            motion.update(cx, |motion, cx| {
-                motion.pressed = pressed;
-                cx.notify();
+            held.update(cx, |held, cx| {
+                if held.motion.pressed != pressed {
+                    held.motion.pressed = pressed;
+                    cx.notify();
+                }
             });
         }
     };
     let (down, up, up_out) = (press(true), press(false), press(false));
-    let hover = motion.clone();
+    let hover = held.clone();
     button
         .on_hover(move |hovered, _, cx| {
-            hover.update(cx, |motion, cx| {
-                motion.hovered = *hovered;
-                cx.notify();
+            hover.update(cx, |held, cx| {
+                if held.motion.hovered != *hovered {
+                    held.motion.hovered = *hovered;
+                    cx.notify();
+                }
             });
         })
         .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
@@ -408,16 +402,18 @@ impl Pose {
         Self { face, scale }
     }
 
-    /// `self` moved `t` of the way to `to`; past 1 it overshoots.
+    /// `self` moved `t` of the way to `to`. Past 1 only the scale overshoots; the face stops
+    /// at its end.
     fn toward(self, to: Self, t: f32) -> Self {
+        let f = t.min(1.0);
         Self {
             face: Face {
-                fill: mix(self.face.fill, to.face.fill, t),
-                edge: mix(self.face.edge, to.face.edge, t),
-                label: mix(self.face.label, to.face.label, t),
-                light: mix(self.face.light, to.face.light, t),
-                inset: shadow_toward(self.face.inset, to.face.inset, t),
-                shadow: shadow_toward(self.face.shadow, to.face.shadow, t),
+                fill: mix(self.face.fill, to.face.fill, f),
+                edge: mix(self.face.edge, to.face.edge, f),
+                label: mix(self.face.label, to.face.label, f),
+                light: mix(self.face.light, to.face.light, f),
+                inset: shadow_toward(self.face.inset, to.face.inset, f),
+                shadow: shadow_toward(self.face.shadow, to.face.shadow, f),
             },
             scale: lerp(self.scale, to.scale, t),
         }
@@ -456,6 +452,12 @@ impl Timing {
             (_, State::Rest) => eased(motion::HOVER_OUT_MS),
         }
     }
+}
+
+/// What a button keeps between frames.
+struct Held {
+    motion: Motion,
+    focus: FocusHandle,
 }
 
 /// A button's pointer state and the change it is easing through.
@@ -558,7 +560,7 @@ fn mix(from: Rgba, to: Rgba, t: f32) -> Rgba {
     Rgba(u32::from_be_bytes(bytes))
 }
 
-/// A channel in `0.0..=1.0` as a byte. The release overshoots on purpose; a colour can't.
+/// A channel in `0.0..=1.0` as a byte.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

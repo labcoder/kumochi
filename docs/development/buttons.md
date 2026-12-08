@@ -46,7 +46,7 @@ shadow. Day and Dusk each have a full set.
 - **Focus.** A two-point ring two points outside the button. The gap shows the surface under it.
   The ring shows only for keyboard focus, and it shows at once.
 - **Loading** (GPUI). The button keeps its look and width, a spinner replaces the label, and it
-  takes no activation.
+  takes no click, key or accessibility activation.
 
 `crates/shell-core/src/button_tests.rs` checks the contrast rules on both surfaces in both looks:
 - every active label reads at 4.5:1 or better;
@@ -78,7 +78,10 @@ stateDiagram-v2
 Nothing runs at rest. Each shell runs a transition only while a change is under way:
 - **NativeShell.** The platform runs native transitions. The button is a group: its face is a layer
   under the label that takes the group's hover and press, and the button itself carries the
-  scale. That lets the scale spring back on release while the colours ease.
+  scale. That lets the scale spring back on release while the colours ease. A native transition
+  takes the duration of the state it lands in, so a button enabled again eases over the rest
+  face's 200 ms, and with Reduce motion a release's colours take the hover timings, not 160 ms.
+  The floating Latest pill is the same button with a radius of half its height.
 - **GPUI.** The button keeps its pointer state and the change in progress in keyed state. It asks for
   an animation frame only while that change is unfinished, and samples it from the same tokens. A
   GPUI test checks that a window with a button at rest asks for no more frames than an empty one,
