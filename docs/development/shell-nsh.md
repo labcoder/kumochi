@@ -1819,7 +1819,9 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    it ended. Then a no-op queued on the UI thread after the
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
    1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
-   however they end. The no-op is a best-effort barrier, not proof that the retire ran.
+   however they end. The no-op is a best-effort barrier, not proof that the retire ran. It
+   first calls `kumochi_render::retire_all`, which closes the Mac's host panels on main
+   (render.md) and does nothing on Windows.
 5. It calls `Host::release` on the blocking pool and waits for it: nothing on Windows, where
    `main` holds the lock until the process ends; the Mac's slot empties.
 6. It calls NativeShell's `quit()`, once.

@@ -48,6 +48,15 @@ pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
 /// same release and a second more.
 pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long the Mac's stage thread waits for main to answer one op on its host [proposal,
+/// unmeasured]. A retire's teardown waits for at most four: the blank and the hide, which are the
+/// same op, a destroy after one of them fails, and the last destroy. All four fit the second
+/// [`RETIRE_DEADLINE`] holds beyond its release.
+pub const MAIN_OP_DEADLINE: Duration = Duration::from_millis(250);
+const _: () = assert!(
+    4 * MAIN_OP_DEADLINE.as_millis() <= Duration::from_secs(1).as_millis(),
+    "a teardown's main ops fit the second a retire holds beyond its release"
+);
 /// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
 /// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
 /// it from the cold at-limit build.

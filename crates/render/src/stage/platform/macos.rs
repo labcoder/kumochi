@@ -1,13 +1,22 @@
 //! The Mac's side of the stage's system: Metal as the back end, the alpha mode and configure step
 //! a surface will use, the device's marker watch and the stage thread's one wake, Core Text's
-//! shaping for the owner side's measure, and the label raster. No Mac build opens a host window
-//! yet.
+//! shaping for the owner side's measure, the label raster, and the registry that owns host panels
+//! on main. No Mac build opens a host window yet.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "D5b's host window posts its ops here; until then only quit's sweep is reached"
+    )
+)]
+mod hosts;
 mod raster;
 mod text;
 mod wake;
 mod watch;
 
+pub use self::hosts::retire_all;
 pub(crate) use self::raster::Raster;
 pub(crate) use self::text::Shaper;
 pub(crate) use self::wake::{Signal, Timer, wait};
