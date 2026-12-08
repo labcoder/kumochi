@@ -6,7 +6,8 @@ use nsh_core::element::{
     Element, ElementRef, IntoElement, ParentElement, Styled, View, element_ref, px, view,
 };
 
-use super::text::body;
+use super::text::{body, heading};
+use super::theme::Size;
 
 /// A row named `label`, with `notes` (its description, status and errors) under the label. The
 /// control is made with the notes' ref, for screen readers to read them after its name.
@@ -39,4 +40,9 @@ pub(crate) fn row<C: IntoElement>(
                 .gap(px(8.0))
                 .child(control(described)),
         )
+}
+
+/// A Settings section's heading, as Paper sizes it.
+pub(crate) fn title(content: String) -> impl IntoElement {
+    heading(content, Size::TextHeading, Size::LeadingHeading)
 }

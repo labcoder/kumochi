@@ -363,15 +363,20 @@ Settings is drawn as Paper lays it out, from five more:
 - `ui::setting::row`: the label and its notes (description, status, errors) on the left, the
   control on the right, and a `border` divider below. The row makes the control with the notes'
   ref. A switch or dropdown the notes are about points `accessibility_described_by` at it, so
-  screen readers read the notes after the control's name.
+  screen readers read the notes after the control's name. `ui::setting::title` is a section's
+  heading, at Paper's 20/26 (`text-heading`).
 - `ui::switch::switch` for a setting that is on or off: a 36 × 20 track that fills with `primary`
   while the thumb slides to its end, without the slide under reduced motion.
 - `ui::dropdown::dropdown` for one of a list: NativeShell's `select` behind an outlined trigger
   that shows the choice. Its items are named by their place in the list. With none chosen, the
   trigger shows the caller's placeholder, muted, and screen readers hear it as the value: the
   microphone's "Choose one" when the saved one isn't connected.
-- `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
-  fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
+- `ui::radio::choice` for one of a few side by side (Theme, Backdrop): a ring that fills with a
+  `primary` dot. `ui::tab::section_tab` is the section list's row.
+
+The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
+Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
+shows Saving… and a refusal in its notes.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
@@ -422,7 +427,7 @@ it and whenever the root reports a change of the look as shown, so a drawing beg
 window catches up still takes the system's palette. For a Gate preset's look the owner takes the
 palette of the look as shown, which the root sends at start and on each change. A drawing already
 shown keeps its palette, and the next one takes the new palette.
-The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
+The same confirmed snapshot controls Kumo's frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
 ### The backdrop
@@ -520,7 +525,9 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 
 ## Voice settings
 
-The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows.
+The typing panel and the pop-out, which tray Settings opens, mount the same Voice rows. Each switch
+and the idle dropdown carry Paper's one-line description, and Settings ends the page with the note
+that voice runs on this computer and only the words reach the model, as text.
 `Settings::voice_section` projects the current model status, progress and available operations;
 the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
