@@ -225,7 +225,9 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     // A sleeping search hit shows while Sleeping is hidden; Hide shows only for the choice.
     let hidable = move || {
         group == Group::Sleeping
-            && state.cards.with(|c| c.sleeping == Sleeping::Shown && !c.searching)
+            && state
+                .cards
+                .with(|c| c.sleeping == Sleeping::Shown && !c.searching)
     };
     let name = strings.get(match group {
         Group::NeedsYou => Text::TasksNeedsYou,
