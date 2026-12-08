@@ -54,8 +54,9 @@ impl Pki {
     }
 
     /// The same issuer key under a subject re-encoded as a `PrintableString`, while the leaf's
-    /// issuer field keeps its `UTF8String`: one name, two encodings.
-    fn reencoded_issuer_subject(self) -> Self {
+    /// issuer field keeps its `UTF8String`: one name, two encodings. Also returns the re-encoded
+    /// issuer's params, for delegates that name it as it names itself.
+    fn reencoded_issuer_subject(self) -> (Self, CertificateParams) {
         let mut params = CertificateParams::new(Vec::new()).expect("issuer params");
         params.distinguished_name = rcgen::DistinguishedName::new();
         params.distinguished_name.push(
@@ -64,10 +65,11 @@ impl Pki {
         );
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let issuer = params.self_signed(&self.issuer_key).expect("issuer");
-        Self {
+        let pki = Self {
             issuer: issuer.der().to_vec(),
             ..self
-        }
+        };
+        (pki, params)
     }
 
     /// A Must-Staple leaf that `issuer` signed.
@@ -595,7 +597,7 @@ fn a_tampered_or_unsupported_signature_refuses() {
 
 #[test]
 fn the_cert_id_hashes_the_leafs_issuer_field_as_encoded() {
-    let pki = Pki::new().reencoded_issuer_subject();
+    let (pki, _) = Pki::new().reencoded_issuer_subject();
     assert_ne!(subject_of(&pki.issuer), issuer_of(&pki.leaf));
     assert_eq!(pki.check(&pki.good()), Ok(Status::Good));
     let of_the_subject = Spec {
@@ -609,17 +611,42 @@ fn the_cert_id_hashes_the_leafs_issuer_field_as_encoded() {
 }
 
 #[test]
-fn the_issuer_and_its_delegates_are_named_by_the_leafs_issuer_field_as_encoded() {
-    let pki = Pki::new().reencoded_issuer_subject();
+fn the_issuer_is_named_as_it_names_itself_or_as_the_leaf_names_it() {
+    let (pki, own) = Pki::new().reencoded_issuer_subject();
     let by_name = |name: Vec<u8>| Spec {
         responder: Id::Name(name),
         ..pki.good()
     };
     assert_eq!(pki.check(&by_name(issuer_of(&pki.leaf))), Ok(Status::Good));
-    assert_eq!(pki.check(&by_name(subject_of(&pki.issuer))), Err(Refused));
-    let delegate = pki.responder(None, |_| {});
-    assert_eq!(issuer_of(&delegate.0), issuer_of(&pki.leaf));
-    assert_eq!(pki.check(&pki.delegated(&delegate)), Ok(Status::Good));
+    assert_eq!(
+        pki.check(&by_name(subject_of(&pki.issuer))),
+        Ok(Status::Good)
+    );
+    assert_eq!(pki.check(&by_name(subject_of(&pki.leaf))), Err(Refused));
+    let as_the_leaf_names_it = pki.responder(None, |_| {});
+    assert_eq!(issuer_of(&as_the_leaf_names_it.0), issuer_of(&pki.leaf));
+    assert_eq!(
+        pki.check(&pki.delegated(&as_the_leaf_names_it)),
+        Ok(Status::Good)
+    );
+    let pki = Pki {
+        issuer_params: own,
+        ..pki
+    };
+    let as_it_names_itself = pki.responder(None, |_| {});
+    assert_eq!(issuer_of(&as_it_names_itself.0), subject_of(&pki.issuer));
+    assert_eq!(
+        pki.check(&pki.delegated(&as_it_names_itself)),
+        Ok(Status::Good)
+    );
+    let mut other = CertificateParams::new(Vec::new()).expect("issuer params");
+    other.distinguished_name = name("Kumochi Other CA");
+    let pki = Pki {
+        issuer_params: other,
+        ..pki
+    };
+    let misnamed = pki.responder(None, |_| {});
+    assert_eq!(pki.check(&pki.delegated(&misnamed)), Err(Refused));
 }
 
 #[test]

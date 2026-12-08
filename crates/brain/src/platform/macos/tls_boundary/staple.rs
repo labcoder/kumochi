@@ -95,11 +95,17 @@ pub(super) fn check(
     no_critical(data.optional(EXPLICIT_1)?)?;
     data.end()?;
 
+    // The issuer's name as its own certificate encodes it, or as the leaf's issuer field does:
+    // SecTrust chained the two, and only the issuer's key can sign for either.
+    let issuer_names = [issuer.subject().as_raw(), leaf.issuer().as_raw()];
     let delegate;
-    let signer = if responder.names(leaf.issuer().as_raw(), issuer_key) {
+    let signer = if issuer_names
+        .iter()
+        .any(|name| responder.names(name, issuer_key))
+    {
         &issuer
     } else {
-        delegate = delegated(certs, &responder, &leaf, &issuer, now, algorithms)?;
+        delegate = delegated(certs, &responder, &issuer_names, &issuer, now, algorithms)?;
         &delegate
     };
     verify(
@@ -142,12 +148,12 @@ impl Responder<'_> {
 
 /// The one certificate in `certs` the responder ID names, if the issuer delegated OCSP signing
 /// to it: an end entity the issuer signed, current, with `digitalSignature` if it states key
-/// usage, `OCSPSigning` as its only purpose, and no other critical extension. The issuer's name
-/// is the leaf's issuer field as encoded, as in the `CertID`.
+/// usage, `OCSPSigning` as its only purpose, and no other critical extension. Its issuer field
+/// must be one of `issuer_names`.
 fn delegated<'a>(
     certs: Option<&'a [u8]>,
     responder: &Responder<'_>,
-    leaf: &X509Certificate<'_>,
+    issuer_names: &[&[u8]],
     issuer: &X509Certificate<'_>,
     now: u64,
     algorithms: &WebPkiSupportedAlgorithms,
@@ -168,7 +174,7 @@ fn delegated<'a>(
     let current = u64::try_from(cert.validity().not_before.timestamp())
         .is_ok_and(|from| from <= now)
         && u64::try_from(cert.validity().not_after.timestamp()).is_ok_and(|to| now <= to);
-    if cert.issuer().as_raw() != leaf.issuer().as_raw() || !current {
+    if !issuer_names.contains(&cert.issuer().as_raw()) || !current {
         return Err(Refused);
     }
     // x509-parser reads a handled extension that didn't parse as absent, so each one must parse.
