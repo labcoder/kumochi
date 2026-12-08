@@ -26,7 +26,7 @@ crates/shell/      bin kumochi: the GPUI app
 crates/shell-nsh/  the NativeShell shell that will replace the GPUI one (package kumochi-shell-nsh)
 crates/session/    the Mac shell-brain session: Noise handshake and records, no I/O
 crates/audio/      shared signal processing for speech and capture: the streaming resampler
-crates/storage/    protected filesystem operations: the application data roots and the folder check
+crates/storage/    protected filesystem operations: the application data roots, the folder check, markers, deletion and model storage
 xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi

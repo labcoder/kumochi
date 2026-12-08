@@ -1057,8 +1057,8 @@ Nothing in the module is `Send`.
 
 The threat is code that isn't this user at medium integrity: another account, or a
 lower-integrity process running as this user. Medium-integrity code running as this user can
-already change the brain, so it isn't defended against. `platform::windows::protected` holds the
-policy.
+already change the brain, so it isn't defended against. `kumochi-storage`'s
+`platform::windows::protected` holds the policy.
 
 - **Root.** In production `root` is Kumochi's folder in the local application data folder that
   `SHGetKnownFolderPath` reports. The `LOCALAPPDATA` variable isn't consulted, because a value
