@@ -287,7 +287,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(root, natives.clone(), settings, asker(&owner));
+        let show = app_shower(root, natives.clone(), settings);
         hear_quits(asker(&owner));
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
@@ -431,12 +431,7 @@ impl Component for EmptyApp {
 type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 
 /// What the root does with each screen the pump hands it: shows it in the one app window.
-fn app_shower(
-    root: Owner,
-    natives: Sender<NativeEvent>,
-    settings: Settings,
-    leave: impl Fn() + Clone + 'static,
-) -> impl Fn(Screen) {
+fn app_shower(root: Owner, natives: Sender<NativeEvent>, settings: Settings) -> impl Fn(Screen) {
     let screen = settings.screen;
     let app: AppWindow = Rc::default();
     let tried = Rc::new(std::cell::Cell::new(0_u64));
@@ -450,14 +445,7 @@ fn app_shower(
             window.focus();
         }
         screen.set(next);
-        show_app(
-            (page, id),
-            root,
-            (&app, &tried),
-            settings,
-            &natives,
-            leave.clone(),
-        );
+        show_app((page, id), root, (&app, &tried), settings, &natives);
     }
 }
 
@@ -470,7 +458,6 @@ fn show_app(
     (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
     settings: Settings,
     natives: &Sender<NativeEvent>,
-    leave: impl Fn() + Clone + 'static,
 ) {
     let shown = app.borrow_mut().take();
     match shown {
@@ -525,14 +512,7 @@ fn show_app(
         .default_size(nsh_core::element::size(px(width), px(height)))
         .on_close_press(move |_| closed(Press::Close { window: id }))
         .content(move || {
-            erase_view::content(
-                id,
-                settings,
-                tell.clone(),
-                onboard.clone(),
-                leave.clone(),
-                retry.clone(),
-            )
+            erase_view::content(id, settings, tell.clone(), onboard.clone(), retry.clone())
         });
     let Some(window) = open_window(declared) else {
         unshown();

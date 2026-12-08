@@ -189,7 +189,6 @@ pub(crate) struct Status {
     pub(crate) try_again: Option<u64>,
     /// The link's Retry, under its offer's id.
     pub(crate) retry: Option<u64>,
-    pub(crate) quit: bool,
 }
 
 pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64>) -> Status {
@@ -202,7 +201,6 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
                 lines: vec![Line::Status(Text::EraseOpening)],
                 try_again: None,
                 retry: None,
-                quit: false,
             };
         }
         Maintenance::Starting | Maintenance::Opening => {
@@ -214,7 +212,6 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
                 }],
                 try_again: None,
                 retry: retry.filter(|_| failed),
-                quit: true,
             };
         }
         Maintenance::Erasing => (vec![Line::Status(Text::EraseErasing), owed], None),
@@ -242,7 +239,6 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         lines,
         try_again,
         retry: None,
-        quit: true,
     }
 }
 
@@ -301,7 +297,6 @@ pub(crate) fn content(
     settings: Settings,
     tell: impl Fn(Press) + Clone + 'static,
     onboard: impl Fn(u64, u64, Welcome, WelcomeInput) + Clone + 'static,
-    quit: impl Fn() + Clone + 'static,
     retry: impl Fn(u64) + Clone + 'static,
 ) -> impl IntoElement {
     let screen = settings.screen;
@@ -323,12 +318,11 @@ pub(crate) fn content(
             match page.get() {
                 Page::Maintenance => scroll()
                     .size_full()
-                    .child(view().p(pad).child(maintenance_page(
-                        screen,
-                        tell,
-                        quit.clone(),
-                        retry.clone(),
-                    )))
+                    .child(
+                        view()
+                            .p(pad)
+                            .child(maintenance_page(screen, tell, retry.clone())),
+                    )
                     .into_element(),
                 Page::Welcome(step) => view()
                     .key(step.recorded().progress().to_string())
@@ -589,7 +583,6 @@ pub(super) fn delete_button(
 fn maintenance_page(
     screen: Signal<Screen>,
     tell: impl Fn(Press) + 'static,
-    quit: impl Fn() + 'static,
     retry: impl Fn(u64) + 'static,
 ) -> AnyElement {
     let strings = Strings::english();
@@ -606,7 +599,7 @@ fn maintenance_page(
     let control = match page.try_again {
         Some(offer) => action(
             strings.get(Text::EraseTryAgain),
-            Kind::Secondary,
+            Kind::Destructive,
             || false,
             move || tell(Press::TryAgain { offer }),
         )
@@ -645,23 +638,14 @@ fn maintenance_page(
                 .child(erase_row(under, Some(control))),
         )
         .child(below)
-        .child(
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .children(
-                    page.quit
-                        .then(|| action(strings.get(Text::Quit), Kind::Secondary, || false, quit)),
-                )
-                .children(page.retry.map(|id| {
-                    action(
-                        strings.get(Text::Retry),
-                        Kind::Secondary,
-                        || false,
-                        move || retry(id),
-                    )
-                })),
-        )
+        .child(view().flex_row().children(page.retry.map(|id| {
+            action(
+                strings.get(Text::Retry),
+                Kind::Secondary,
+                || false,
+                move || retry(id),
+            )
+        })))
         .into_element()
 }
 
@@ -777,7 +761,6 @@ mod tests {
                 ],
                 try_again: Some(4),
                 retry: None,
-                quit: true,
             }
         );
         let logs = maintenance(
@@ -858,7 +841,6 @@ mod tests {
                 lines: vec![Line::Status(Text::EraseOpening)],
                 try_again: None,
                 retry: None,
-                quit: false,
             }
         );
         for state in [Maintenance::Opening, Maintenance::Starting] {
@@ -868,7 +850,6 @@ mod tests {
                     lines: vec![Line::Problem(Text::Failed)],
                     try_again: None,
                     retry: Some(3),
-                    quit: true,
                 }
             );
         }
@@ -878,7 +859,6 @@ mod tests {
                 lines: vec![Line::Status(Text::Reconnecting)],
                 try_again: None,
                 retry: None,
-                quit: true,
             }
         );
         assert_eq!(

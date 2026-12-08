@@ -1258,6 +1258,42 @@ fn a_page_no_window_shows_never_waits() {
     assert_eq!(sent(&heard), []);
 }
 
+/// Closing the maintenance window quits: the erase stays owed and nothing is asked of the brain,
+/// and the next shell, hearing that the brain still owes it, opens on the maintenance page again.
+#[test]
+fn closing_maintenance_quits_and_the_next_shell_resumes_it() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(erased(1, None, EraseState::Erasing));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Maintenance);
+    shell.owed.clear();
+    close(&mut shell);
+    assert!(shell.quit);
+    assert_eq!(
+        shell
+            .owed
+            .iter()
+            .filter(|owed| matches!(owed, Owed::Act(Act::Quit)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        shell.erase_status(),
+        EraseStatus::Maintenance(Maintenance::Erasing),
+        "the erase stays owed"
+    );
+    assert_eq!(sent(&heard), []);
+
+    let mut next = Shell::new(LinkHandle::detached());
+    connect(&mut next, 1);
+    next.apply(erased(1, None, EraseState::Erasing));
+    next.erase_screen();
+    assert_eq!(next.screen.page, Page::Maintenance);
+    assert!(next.inert());
+}
+
 /// A close or unshown press about an app window the page has since left changes nothing: the
 /// window shown after it stays, and only its own report ends it.
 #[test]
@@ -1822,8 +1858,7 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
     );
 }
 
-/// A maintenance start holds the window and the profile: no close, one Try again
-/// per Incomplete, the link's own Retry when it fails, and the profile opens only from an
+/// A maintenance start holds the profile: one Try again per Incomplete, the link's own Retry when it fails, and the profile opens only from an
 /// ordinary snapshot after the handover.
 #[test]
 fn maintenance_holds_the_window_until_the_new_profile_opens() {
@@ -1845,12 +1880,6 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         shell.prefs.view_generation(),
         None,
         "a maintenance connection's settings place no dock"
-    );
-    close(&mut shell);
-    assert_eq!(
-        shell.screen.page,
-        Page::Maintenance,
-        "a close doesn't end it"
     );
     let first = offer(&shell);
     press(&mut shell, Press::TryAgain { offer: first });
