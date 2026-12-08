@@ -42,7 +42,7 @@ use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presence::wanted::{
-    Ending, Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
+    Event as SurfaceEvent, Front, Generation, PeekEvent, Primary, Tab, WindowReport,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
@@ -130,6 +130,7 @@ mod erase;
 mod escape;
 #[path = "shell/hold.rs"]
 mod hold;
+pub(crate) use hold::{Join, Listen, MicEvent};
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]
@@ -222,6 +223,8 @@ pub(crate) enum NativeEvent {
     },
     /// The dock's keys couldn't be armed.
     KeysLost,
+    /// What the root heard of the admitted hold's microphone.
+    Mic(MicEvent),
     Shortcut(ShortcutEvent),
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
@@ -280,6 +283,7 @@ impl fmt::Debug for NativeEvent {
             Self::Keys { .. } => "Keys",
             Self::Hold { .. } => "Hold",
             Self::KeysLost => "KeysLost",
+            Self::Mic(_) => "Mic",
             Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
             Self::Display(_) => "Display",
@@ -531,6 +535,10 @@ pub(crate) enum Next {
     Escape(EscapeAsk),
     /// Give the talk Esc back if this hold's keys still hold it.
     TalkEscape(GestureId),
+    /// Watch the admitted hold's started microphone.
+    Listen(Box<Listen>),
+    /// Forward the microphone's packets and await its receipt.
+    Join(Box<Join>),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -732,6 +740,9 @@ impl Shell {
                 self.chat.disconnected();
             }
             self.owed.push(Owed::Act(act));
+        }
+        for (session, sent) in drawings.take_told() {
+            self.hold.sent(session, sent);
         }
         Some(out)
     }
@@ -1042,18 +1053,18 @@ impl Shell {
                 self.hold_key(stamp, key, now);
                 None
             }
+            NativeEvent::Mic(event) => {
+                self.hold_mic(event, now);
+                None
+            }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
                 self.keys.escape_failed = true;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
-                if self.keys.current.take().is_some() {
-                    self.surface(
-                        SurfaceEvent::Peek(PeekEvent::TurnEnded(Ending::Dropped)),
-                        now,
-                    );
-                }
+                self.keys.current = None;
+                self.hold_cancel();
                 self.capture.revoke();
                 None
             }
@@ -1162,6 +1173,10 @@ impl Shell {
                     Voice::On
                 },
                 run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
+                listening: matches!(
+                    self.hold.state.status,
+                    Some(Text::HoldListening | Text::HoldNearLimit)
+                ),
                 ..Facts::READY
             },
         };
@@ -1271,8 +1286,8 @@ impl Shell {
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
-    /// is dropped. This is the keys' role, which hold's keys are down for the peek; the hold itself
-    /// is the hold owner's (`hold.rs`), and its end's capture is refused.
+    /// is dropped. This is the keys' role, which hold's keys are down; the hold and its peek are
+    /// the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         let failed = match effect {
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.keys.escape_failed,
@@ -1281,7 +1296,6 @@ impl Shell {
         if failed || stamp < self.keys.stamp {
             return;
         }
-        let held = self.keys.current.is_some();
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
@@ -1311,14 +1325,6 @@ impl Shell {
             KeyEffect::Escape(owner) => self.key_escape(owner, now),
             KeyEffect::EscapeRefused(refused) => self.keys.refused = refused,
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
-        }
-        if held != self.keys.current.is_some() {
-            let event = if held {
-                PeekEvent::TurnEnded(Ending::Dropped)
-            } else {
-                PeekEvent::TurnBegan
-            };
-            self.surface(SurfaceEvent::Peek(event), now);
         }
     }
 

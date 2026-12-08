@@ -70,6 +70,15 @@ impl StopSignal {
     pub(crate) fn requested(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
+
+    /// A signal no worker waits on, for a test's playing session.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            worker: std::thread::current(),
+            stop: Arc::default(),
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

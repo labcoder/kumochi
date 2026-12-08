@@ -227,6 +227,8 @@ pub(crate) struct Drawings {
     mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
+    /// What each stop sent the brain came to, for the pump's speaker.
+    told: Vec<(Session, Sent)>,
     /// The capture lease the host is opened and counted under, as the capture owner last set it.
     lease: Option<Lease>,
     /// The capture asks whose exclude and restore are out, keyed by the renderer's request.
@@ -285,6 +287,7 @@ impl Drawings {
             host_scale: None,
             mismatch: None,
             acts: Vec::new(),
+            told: Vec::new(),
             lease: None,
             covers: Covers::default(),
             bound: Vec::new(),
@@ -409,6 +412,11 @@ impl Drawings {
     /// What the root must do, in order.
     pub(crate) fn take_acts(&mut self) -> std::vec::Drain<'_, Act> {
         self.acts.drain(..)
+    }
+
+    /// What the stops sent since the last take came to, in order.
+    pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, Sent)> {
+        self.told.drain(..)
     }
 
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
@@ -874,7 +882,7 @@ impl Port for Driver<'_> {
     }
 
     /// A control the brain must read; one refused on an open session seals it here and ends it
-    /// once, off the engine thread. No speaker plays here, so a run's stop is only told.
+    /// once, off the engine thread. The pump's speaker follows what the stop came to.
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
         let Some(session) = self.session.clone() else {
             return false;
@@ -886,8 +894,9 @@ impl Port for Driver<'_> {
         );
         if let Sent::Seal(_) = sent {
             session.close();
-            self.end(session);
+            self.end(session.clone());
         }
+        self.drawings.told.push((session, sent));
         sent.told()
     }
 

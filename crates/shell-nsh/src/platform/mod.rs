@@ -47,6 +47,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../hold_source.rs"]
+mod hold_source;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
