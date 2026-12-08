@@ -6,13 +6,13 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::tasks::{Group, List, Sleeping};
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
-use kumochi_shell_core::presence::typing::Submission;
+use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
 use crate::platform::shell::chat::compose::{self, Told};
-use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, SEARCH_DELAY};
+use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, SEARCH_DELAY, answered_early};
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
 fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
@@ -597,6 +597,98 @@ fn a_refused_or_blank_reply_returns_input_to_kumo() {
         [(ThreadId(3), Submission::Blank)]
     );
     assert_eq!(target(&shell), Target::Kumo, "nothing sent holds nothing");
+}
+
+fn revision(shell: &Shell) -> u64 {
+    shell.chat.runs_mut().revision()
+}
+
+#[test]
+fn a_blank_reply_never_moves_the_target() {
+    let (mut shell, visit, sent) = answerable();
+    let before = revision(&shell);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "  "),
+        [(ThreadId(3), Submission::Blank)]
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(revision(&shell), before, "no switch to the task and back");
+}
+
+#[test]
+fn a_reply_the_pair_cant_take_is_answered_before_its_task_is_selected() {
+    let busy = Some(Submission::Refused(Text::TurnBusy));
+    let early = |admission| answered_early(false, admission, "21 to 25");
+    assert_eq!(early(Admission::Ignore), Some(Submission::Blank));
+    assert_eq!(early(Admission::Wait), busy);
+    assert_eq!(
+        early(Admission::Refused(Text::TurnOffline)),
+        Some(Submission::Refused(Text::TurnOffline))
+    );
+    assert_eq!(
+        early(Admission::Proceed),
+        None,
+        "only this selects the task"
+    );
+    assert_eq!(answered_early(true, Admission::Proceed, "21 to 25"), busy);
+    assert_eq!(
+        answered_early(false, Admission::Proceed, " "),
+        Some(Submission::Blank)
+    );
+}
+
+#[test]
+fn a_reply_while_another_task_works_says_one_task_works_at_a_time() {
+    let (mut shell, visit, sent) = answerable();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Refused(Text::TasksOneAtATime))]
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+#[test]
+fn a_reply_returns_input_to_kumo_when_its_pair_drops() {
+    let (mut shell, visit, _sent) = answerable();
+    let before = revision(&shell);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert_eq!(revision(&shell), before + 1, "the reply selected its task");
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(revision(&shell), before + 2, "one switch back");
+}
+
+#[test]
+fn a_reply_whose_task_is_deleted_switches_back_to_kumo_once() {
+    let (mut shell, visit, _sent) = answerable();
+    let before = revision(&shell);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert!(shell.chat.runs_mut().confirm_delete(ThreadId(3)));
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(
+        revision(&shell),
+        before + 2,
+        "the delete moved input, so the release doesn't move it again"
+    );
 }
 
 #[test]

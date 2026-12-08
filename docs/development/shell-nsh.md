@@ -1387,7 +1387,10 @@ tray also read.
 
 Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
 Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
-own decision (`typing::decide`), so a reply is refused, waits or goes for the same reasons.
+own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
+wait or ask: `Wait` becomes a `TurnBusy` refusal, and `Ask` becomes "One task works at a time."
+Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
+they move nothing.
 `Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
 the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
 forgets held texts.
@@ -1417,6 +1420,9 @@ Release rules, in `tasks_settle`:
 
 The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
 keeps them with its notice under the field, and a reply sent as it still reads closes the field.
+Closing and reopening the same card keeps a refused reply's words; opening another card clears them.
+A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
+by then (a shortcut in `tasks_settle`).
 
 shortcut: a reply while another task works says "One task works at a time." instead of asking to
 stop it, until cards get the one-task question (OSC-945). The reply field's "Open the task",

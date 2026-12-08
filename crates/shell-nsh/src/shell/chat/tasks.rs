@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{Phase, TaskCounts, ThreadId};
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Group, Line, List, Overview, Sleeping};
@@ -129,6 +129,8 @@ impl Shell {
         let mut m = self.chat.0.borrow_mut();
         // Named, refused, unsent or dropped with the pair: input returns to Kumo, unless
         // something else moved it meanwhile.
+        // shortcut: a sign-in failure after the run is named restores nothing, since the target is
+        // Kumo's by then, so the reply's words are lost; keep them with the card if replies restore.
         if let Some(thread) = m.overview.answering.filter(|_| !m.runs.turn_owed()) {
             m.overview.answering = None;
             if m.runs.target() == Target::Task(thread) {
@@ -186,7 +188,9 @@ impl Shell {
             if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
                 return;
             }
-            if m.overview.answering.is_some() || !m.runs.select_thread(Some(thread)) {
+            if let Some(early) = answered_early(m.overview.answering.is_some(), admission, &words) {
+                early
+            } else if !m.runs.select_thread(Some(thread)) {
                 Submission::Refused(Text::TurnBusy)
             } else {
                 m.overview.answering = Some(thread);
@@ -210,6 +214,19 @@ impl Shell {
                 submission,
             },
         )));
+    }
+}
+
+/// A reply's answer when it is known before its task is selected: each switch of the target
+/// cancels a hold and forgets held texts, so a reply that can't go moves nothing.
+pub(crate) fn answered_early(busy: bool, admission: Admission, words: &str) -> Option<Submission> {
+    match admission {
+        _ if busy => Some(Submission::Refused(Text::TurnBusy)),
+        _ if words.trim().is_empty() => Some(Submission::Blank),
+        Admission::Proceed => None,
+        Admission::Ignore => Some(Submission::Blank),
+        Admission::Wait => Some(Submission::Refused(Text::TurnBusy)),
+        Admission::Refused(text) => Some(Submission::Refused(text)),
     }
 }
 
