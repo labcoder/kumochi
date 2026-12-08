@@ -1,3 +1,4 @@
+mod files;
 mod folders;
 mod instance;
 mod item;
@@ -9,6 +10,9 @@ mod shell_files;
 mod stage;
 
 pub use crate::platform::unix::AcquisitionError;
+pub use files::{
+    Marker, hold_or_create_plain, hold_plain, mark, mark_len, marker, remove_tree, unmark,
+};
 pub use folders::{ApplicationSupportError, application_support_dir};
 pub use instance::{Added, INSTANCE_LEN, InstanceItem, InstanceWriter};
 pub use item::{ItemError, Role, instance_edition, wiped_view};

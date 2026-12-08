@@ -1,5 +1,5 @@
-//! Protected filesystem operations: Windows' application data roots and folder chain check, and
-//! dormant macOS shell-file primitives.
+//! Protected filesystem operations: Windows' application data roots, folder chain check, marker
+//! files, private folders and deletion, and dormant macOS shell-file primitives.
 
 #![cfg(any(target_os = "macos", windows))]
 
@@ -17,27 +17,32 @@ pub use platform::Untrusted;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,
-    INSTANCE_LEN, InstanceItem, InstanceWriter, ItemError, Product, ProductFolder, Retention, Role,
-    Seal, SettingsWriteError, ShellStorage, StageReader, StageWriter, Support, admit_support,
-    application_support_dir, check_named, check_product_folder, create_private_dir,
-    create_private_file, discard_entry, hold_chain, hold_private_chain, instance_edition,
-    keep_sealed, open_private_write, open_sealed, open_shell_storage, owner_only_dir, private_tree,
-    read_settings, remove_private_tree, replace_settings, resume_private_write, seal_and_publish,
-    validate_private_path, wiped_view,
+    INSTANCE_LEN, InstanceItem, InstanceWriter, ItemError, Marker, Product, ProductFolder,
+    Retention, Role, Seal, SettingsWriteError, ShellStorage, StageReader, StageWriter, Support,
+    admit_support, application_support_dir, check_named, check_product_folder, create_private_dir,
+    create_private_file, discard_entry, hold_chain, hold_or_create_plain, hold_plain,
+    hold_private_chain, instance_edition, keep_sealed, mark, mark_len, marker, open_private_write,
+    open_sealed, open_shell_storage, owner_only_dir, private_tree, read_settings,
+    remove_private_tree, remove_tree, replace_settings, resume_private_write, seal_and_publish,
+    unmark, validate_private_path, wiped_view,
 };
 #[cfg(windows)]
 pub use platform::windows::{
-    AppDataError, SQLITE_FILES, Today, admit_leaf, check_leaf, hold_chain, known_folder,
-    local_app_data, new_owner_only_dir, owner_only_dir, product_folder, roaming_app_data, user_sid,
+    AppDataError, SQLITE_FILES, Today, admit_leaf, check_leaf, hold_chain, hold_file,
+    hold_or_create_plain, hold_plain, known_folder, local_app_data, mark, mark_len, marker,
+    new_owner_only_dir, owner_only_dir, private_dir, product_folder, remove_tree, roaming_app_data,
+    unmark, user_sid,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
-pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};
+pub use platform::windows::{
+    DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, set_junction,
+};
 
 /// The checks [`hold_chain`] is built from, for the brain's own protected operations.
 #[cfg(windows)]
 pub mod checked {
     pub use crate::platform::windows::{
-        Aces, Kind, Security, Trusted, attributes, check, final_path_matches, open, open_checked,
-        same_final_path,
+        Aces, Kind, Security, Trusted, attributes, check, check_marker, file_id,
+        final_path_matches, names, open, open_checked, same_final_path, unlink_on_close,
     };
 }

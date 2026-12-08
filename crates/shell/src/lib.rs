@@ -2,6 +2,7 @@
 
 /// Assets bundled with the shell.
 pub mod assets;
+pub mod button;
 mod local_dock;
 #[path = "platform/presence_platform.rs"]
 pub mod presence_platform;

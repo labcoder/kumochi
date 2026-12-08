@@ -531,7 +531,10 @@ fn refresh(worker: &mut Worker, now: Duration) {
 }
 
 fn physical(worker: &mut Worker, generation: u64, occupied: &'static AtomicBool) -> FakePlayback {
-    let control = Arc::new(Control::new(thread::current()));
+    let control = Arc::new(Control::new(
+        thread::current(),
+        crate::voice::level::VoiceLevel::default(),
+    ));
     let (transport, playback) = FakePlayback::open(control, occupied);
     worker.physical = Some(Physical {
         generation,
@@ -718,7 +721,10 @@ fn failed_backend_start_and_idle_exit_notify_without_an_ingress_packet() {
                     true
                 },
                 |_| panic!("the healthy worker did not refuse a report"),
-                Speech::new(async_channel::bounded(1).0),
+                Speech::new(
+                    async_channel::bounded(1).0,
+                    crate::voice::level::VoiceLevel::default(),
+                ),
             ),
             |_, provided| {
                 assert_eq!(provided, origin);

@@ -595,19 +595,14 @@ mod tests {
         let mut shell = shell();
         shell.linked = LinkState::StoreFull;
         shell.offer = Offer::Asked(9);
+        let full = Strings::english().get(Text::PeekStoreFull);
         let now = Instant::now();
         shell.native(NativeEvent::Offered { id: 8, shown: true }, now);
-        assert_lines(&mut shell, "Credential Manager is full.", "", None, true);
+        assert_lines(&mut shell, &full, "", None, true);
         shell.native(NativeEvent::Offered { id: 9, shown: true }, now);
-        assert_lines(
-            &mut shell,
-            "Credential Manager is full.",
-            "Retry",
-            Some(9),
-            true,
-        );
+        assert_lines(&mut shell, &full, "Retry", Some(9), true);
         shell.native(NativeEvent::Picked(Pick::Retry(9)), now);
-        assert_lines(&mut shell, "Credential Manager is full.", "", None, true);
+        assert_lines(&mut shell, &full, "", None, true);
     }
 
     #[test]

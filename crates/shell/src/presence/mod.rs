@@ -73,11 +73,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -85,9 +82,11 @@ use gpui_kit::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 use kumochi_protocol::constants;
+use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::presence::{frame_rate, geometry, kumo, perch, pulling, thread_selection};
 use kumochi_shell_core::presenter::owner;
 
+use crate::button::Button;
 use crate::escape::{
     Activity, Escape, EscapeHold, Panel as EscapePanel, SpeechEscapeOwner, SpeechPress, TalkEscape,
 };
@@ -364,13 +363,50 @@ impl Presence {
         self.line.contains(point) || self.layout.panel_contains(point, panel)
     }
 
+    fn listening(&self) -> bool {
+        matches!(
+            self.voice.state.status,
+            Some(Text::HoldListening | Text::HoldNearLimit)
+        )
+    }
+
+    /// Kumo listens while a hold collects, which outranks speaking while the speaker plays, and
+    /// follows the level of whichever it shows.
+    fn refresh_mood(&self, cx: &mut Context<'_, Self>) {
+        let listening = self.listening();
+        let now = Instant::now();
+        let speaking = self.speech.get().is_some_and(|(.., until)| until > now);
+        let mood = Facts {
+            listening,
+            voice: if speaking {
+                kumo::Voice::Speaking
+            } else {
+                kumo::Voice::On
+            },
+            ..Facts::READY
+        }
+        .mood(now);
+        if self.kumo.read(cx).mood() == mood {
+            return;
+        }
+        let heard = self
+            .voice
+            .state
+            .pending
+            .as_ref()
+            .filter(|_| listening)
+            .map_or_default(|hold| hold.level().clone());
+        let spoken = self.link.output().spoken_level();
+        let motion = kumo_view::motion(cx);
+        self.kumo.update(cx, |kumo, cx| {
+            kumo.set_mood(mood, motion, heard, spoken, cx);
+        });
+    }
+
     /// Follows confirmed microphone collection and the settings notice in the status panel.
     // shortcut: the line carries no notice, so the offline and settings notices show only in the status panel; B2b's peek shows them by the line.
     fn refresh_dock(&self, cx: &mut Context<'_, Self>) {
-        let listening = matches!(
-            self.voice.state.status,
-            Some(Text::HoldListening | Text::HoldNearLimit)
-        );
+        let listening = self.listening();
         let was_listening = self.dock.update(cx, |dock, cx| {
             cx.notify();
             std::mem::replace(&mut dock.listening, listening)
@@ -380,22 +416,8 @@ impl Presence {
                 cx,
                 format_args!("listening {}", if listening { "on" } else { "off" }),
             );
-            let motion = kumo_view::motion(cx);
-            let mood = Facts {
-                listening,
-                ..Facts::READY
-            }
-            .mood(Instant::now());
-            let heard = self
-                .voice
-                .state
-                .pending
-                .as_ref()
-                .filter(|_| listening)
-                .map_or_default(|hold| hold.level().clone());
-            self.kumo
-                .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, cx));
         }
+        self.refresh_mood(cx);
         let notice = self
             .settings
             .read(cx)
@@ -557,6 +579,7 @@ impl Presence {
                 let _gone = this.update(cx, Self::refresh_speech);
             })
         });
+        self.refresh_mood(cx);
         if let Err(error) = self.runs_changed_at(now, cx) {
             tracing::error!(%error, "can't follow speech for Esc");
         }
@@ -830,9 +853,8 @@ impl Render for Panel {
         let settings_owner = self.threads.clone();
         let retry = self.state.lead().retry.then(|| {
             let events = self.events.clone();
-            Button::new("retry")
-                .small()
-                .label(strings.get(Text::Retry))
+            Button::new("retry", strings.get(Text::Retry), Kind::Secondary)
+                .compact()
                 .on_click(move |_, _, _| {
                     send(&events, PresenceEvent::Retry);
                 })
@@ -841,9 +863,8 @@ impl Render for Panel {
         let stop = self.stop.then(|| {
             let events = self.events.clone();
             let owner = self.threads.clone();
-            let button = Button::new("stop")
-                .small()
-                .label(strings.get(Text::Stop))
+            let button = Button::new("stop", strings.get(Text::Stop), Kind::Secondary)
+                .compact()
                 .on_click(move |_, _, cx| {
                     send_escape(&events, owner.as_ref(), cx);
                 })
@@ -905,30 +926,26 @@ impl Render for Panel {
                 action(
                     "chat",
                     strings.get(Text::Chat),
+                    Kind::Primary,
                     chat_owner,
                     Presence::open_text,
                 )
-                .primary()
                 .debug_selector(|| "presence-chat".into()),
             )
-            .child(
-                action(
-                    "threads",
-                    strings.get(Text::OpenThreads),
-                    threads_owner,
-                    Presence::open_threads,
-                )
-                .ghost(),
-            )
-            .child(
-                action(
-                    "settings",
-                    strings.get(Text::OpenSettings),
-                    settings_owner,
-                    Presence::toggle_settings,
-                )
-                .ghost(),
-            );
+            .child(action(
+                "threads",
+                strings.get(Text::OpenThreads),
+                Kind::Secondary,
+                threads_owner,
+                Presence::open_threads,
+            ))
+            .child(action(
+                "settings",
+                strings.get(Text::OpenSettings),
+                Kind::Secondary,
+                settings_owner,
+                Presence::toggle_settings,
+            ));
         // The theme fill over the blur, so the peek stays readable where glass isn't drawn.
         div()
             .size_full()
@@ -951,12 +968,12 @@ impl Render for Panel {
 fn action(
     id: &'static str,
     label: String,
+    kind: Kind,
     owner: Option<WeakEntity<Presence>>,
     open: fn(&mut Presence, &mut Context<'_, Presence>) -> Result<(), OpenError>,
 ) -> Button {
-    Button::new(id)
-        .small()
-        .label(label)
+    Button::new(id, label, kind)
+        .compact()
         .on_click(move |_, _, cx| {
             if let Some(owner) = owner.clone() {
                 cx.defer(move |cx| {

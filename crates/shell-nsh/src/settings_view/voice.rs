@@ -15,7 +15,7 @@ use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::Mode;
-use crate::ui::button::{Kind, action, action_button};
+use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::row;
 use crate::ui::switch::switch;
@@ -219,7 +219,7 @@ fn preview(
                 Text::VoicePlay
             })
         },
-        Kind::Plain,
+        Kind::Secondary,
         disabled,
     )
     .on_press(move || {
@@ -296,7 +296,7 @@ fn microphone(
             let press = press.clone();
             action(
                 local(Text::VoiceMicrophoneOpenWindowsSettings),
-                Kind::Plain,
+                Kind::Secondary,
                 disabled,
                 move || press(VoicePress::MicrophonePrivacy(revision)),
             )
@@ -416,18 +416,26 @@ fn model(
     let buttons = dynamic(move || {
         let press = press.clone();
         let [setup, remove] = intents.get();
-        view()
-            .flex_row()
-            .gap(px(8.0))
-            .children([setup, remove].into_iter().flatten().map(move |intent| {
-                let press = press.clone();
-                action(
-                    local(intent.label()),
-                    Kind::Plain,
-                    || false,
-                    move || press(VoicePress::Model(intent)),
-                )
-            }))
+        view().flex_row().gap(px(8.0)).children(
+            setup
+                .map(|intent| {
+                    (
+                        intent,
+                        action_button(local(intent.label()), Kind::Secondary, || false),
+                    )
+                })
+                .into_iter()
+                .chain(remove.map(|intent| {
+                    (
+                        intent,
+                        compact(local(intent.label()), Kind::Secondary, || false),
+                    )
+                }))
+                .map(move |(intent, button)| {
+                    let press = press.clone();
+                    button.on_press(move || press(VoicePress::Model(intent)))
+                }),
+        )
     });
     row(local(label), notes, buttons)
 }

@@ -1,17 +1,18 @@
 //! Claude Code's Accounts section: snapshots and explicit connection commands.
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::{
     App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Stateful,
     Styled as _, div,
 };
 use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
+use kumochi_shell_core::button::Kind;
 
 use super::{
     SettingsView,
     accounts::{ProviderLayout, provider_row},
 };
+use crate::button::Button;
 use crate::claude_accounts::ClaudeAccounts;
 use crate::settings::Settings;
 use crate::strings::{Strings, Text};
@@ -49,20 +50,23 @@ impl SettingsView {
 
     pub(super) fn claude(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let owner = self.owner.clone();
-        let disconnect = Button::new("claude-disconnect")
-            .debug_selector(|| "claude-disconnect".into())
-            .outline()
-            .label(cx.global::<Strings>().get(Text::ClaudeDisconnect))
-            .disabled(
-                !self
-                    .model
-                    .read(cx)
-                    .claude
-                    .allows(ConnectionOp::DisconnectClaudeCode),
-            )
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.confirm_claude_disconnect(window, cx);
-            }));
+        let disconnect = Button::new(
+            "claude-disconnect",
+            cx.global::<Strings>().get(Text::ClaudeDisconnect),
+            Kind::Secondary,
+        )
+        .compact()
+        .debug_selector(|| "claude-disconnect".into())
+        .disabled(
+            !self
+                .model
+                .read(cx)
+                .claude
+                .allows(ConnectionOp::DisconnectClaudeCode),
+        )
+        .on_click(cx.listener(|view, _, window, cx| {
+            view.confirm_claude_disconnect(window, cx);
+        }));
         claude_section(
             &self.model,
             move |op, cx| {
@@ -87,9 +91,8 @@ pub(in crate::presence) fn claude_section(
         state.connect_screen && matches!(state.view, Some(ClaudeCodeView::SignedOut { .. }));
     let button = |id: &'static str, text: Text, op: ConnectionOp| {
         let route = route.clone();
-        Button::new(id)
+        Button::new(id, strings.get(text), Kind::Secondary)
             .debug_selector(move || id.into())
-            .label(strings.get(text))
             .disabled(!state.allows(op))
             .on_click(move |_, _, cx| route(op, cx))
     };
@@ -97,16 +100,19 @@ pub(in crate::presence) fn claude_section(
     if matches!(state.view, Some(ClaudeCodeView::SignedOut { .. })) && !state.connect_screen {
         let model = model.clone();
         actions = actions.child(
-            Button::new("claude-review")
-                .debug_selector(|| "claude-review".into())
-                .label(strings.get(Text::ClaudeReview))
-                .disabled(!state.allows(ConnectionOp::FindClaudeCode))
-                .on_click(move |_, _, cx| {
-                    model.update(cx, |state, cx| {
-                        state.claude.open_connect();
-                        cx.notify();
-                    });
-                }),
+            Button::new(
+                "claude-review",
+                strings.get(Text::ClaudeReview),
+                Kind::Secondary,
+            )
+            .debug_selector(|| "claude-review".into())
+            .disabled(!state.allows(ConnectionOp::FindClaudeCode))
+            .on_click(move |_, _, cx| {
+                model.update(cx, |state, cx| {
+                    state.claude.open_connect();
+                    cx.notify();
+                });
+            }),
         );
     }
     if reviewing {

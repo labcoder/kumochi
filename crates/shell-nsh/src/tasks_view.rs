@@ -149,7 +149,7 @@ pub(crate) fn content(
                             view().items_center().child(
                                 action_button(
                                     move || strings.counted(Text::TasksShowSleeping, hidden()),
-                                    Kind::Plain,
+                                    Kind::Link,
                                     || false,
                                 )
                                 .on_press(move || show(TasksInput::Sleeping(Sleeping::Shown))),
@@ -160,7 +160,7 @@ pub(crate) fn content(
                         let hide = unhide.clone();
                         view().items_center().child(action(
                             footed.get(Text::TasksHideSleepingAll),
-                            Kind::Plain,
+                            Kind::Link,
                             || false,
                             move || hide(TasksInput::Sleeping(Sleeping::Hidden)),
                         ))
@@ -257,7 +257,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
                 .child(view().flex_1())
                 .child(when(hidable, move || {
                     let hide = hide.clone();
-                    action_button(hide_label.clone(), Kind::Plain, || false)
+                    action_button(hide_label.clone(), Kind::Link, || false)
                         .on_press(move || hide(TasksInput::Sleeping(Sleeping::Hidden)))
                 })),
         )

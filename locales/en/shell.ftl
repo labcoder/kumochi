@@ -7,7 +7,10 @@ status-connected = Ready
 status-reconnecting = Reconnecting…
 status-failed = Can't reach Kumochi's background process.
 status-output-unavailable = Couldn't confirm that speech stopped. Restart the app to reconnect.
-status-store-full = Credential Manager is full. Free some entries, then choose Retry.
+status-store-full = No room in { $store }. Clear entries, then choose Retry.
+credential-store-windows = Credential Manager
+credential-store-macos = your keychain
+credential-store-other = your key store
 action-retry = Retry
 action-stop = Stop
 action-quit = Quit
@@ -67,7 +70,7 @@ peek-check-shortcut = Check your shortcut settings.
 peek-check-connections = Check your connections.
 peek-keyboard-open = Double-tap the shortcut, or choose Open { $app } in the notification area menu.
 peek-keyboard-retry = Choose Retry in the notification area menu.
-peek-store-full = Credential Manager is full.
+peek-store-full = No room in { $store }.
 peek-reply-failed = The reply failed.
 peek-chatgpt-signed-out = ChatGPT is signed out.
 peek-chatgpt-limit = Your ChatGPT plan is used up for now.
@@ -111,6 +114,7 @@ chat-broke-off = The answer broke off.
 chat-stopped = Stopped
 chat-issue = Saved issue
 chat-screen = Screen sharing note
+chat-copy = Copy
 chat-copy-code = Copy code
 chat-copied = Copied
 chat-copy-failed = Couldn't copy
@@ -596,8 +600,8 @@ erase-complete-unconfirmed = This profile’s local data was deleted. Not all pr
 clear-chat-title = Clear { $assistant }’s chat
 clear-chat-open = Clear…
 erase-others-left = { $count ->
-    [one] 1 other { $app } sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of { $app } or an earlier install.
-   *[other] { $count } other { $app } sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of { $app } or an earlier install.
+    [one] 1 other { $app } sign-in entry was left in { $store }. This profile didn't create it, so it wasn't touched. It may belong to another copy of { $app } or an earlier install.
+   *[other] { $count } other { $app } sign-in entries were left in { $store }. This profile didn't create them, so they weren't touched. They may belong to another copy of { $app } or an earlier install.
 }
 
 # Onboarding
@@ -730,7 +734,7 @@ accounts-send-failed = Couldn't send that account action. Try again.
 accounts-local = On this computer
 accounts-remote = At OpenAI
 accounts-sign-out-needs-retry = Sign-out needs attention
-accounts-cleanup-refused-help = The app stopped using this account, but Windows Credential Manager refused part of the sign-out. Retry tries again now; the app also retries at each start.
+accounts-cleanup-refused-help = The app stopped using this account, but { $store } refused part of the sign-out. Retry tries again now; the app also retries at each start.
 accounts-not-durable-help = The app stopped using this account for now, but couldn't record the sign-out. Choose Retry to finish.
 accounts-backlog-lead = Still ending earlier ChatGPT sessions. A new sign-in can't start yet.
 accounts-backlog-retry = Retry tries now. The app also retries the next time it starts.

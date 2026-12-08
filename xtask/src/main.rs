@@ -122,8 +122,9 @@ tasks:
                     against paint and take with a fake stage, paced at the refresh
   bench memory      the drawing device's memory in release on the default adapter beside a
                     shader device: committed, working set and GPU bytes across a host's life
-  bench voice       the audio side's voice level per chunk in release: p50 and p99
-                    nanoseconds at 960 and 3,840 samples, beside the timer's own
+  bench voice       the audio side's voice level in release: p50 and p99 nanoseconds
+                    for a heard chunk of 960 and 3,840 samples and a played stereo buffer
+                    of 480 and 1,024 frames, beside the timer's own
   live account      print only the dev brain's non-secret account state; never signs in
                     or sends a model request; refuses while any product process runs
   live signin       sign the dev brain in to its account: the brain opens the browser,

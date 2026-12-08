@@ -130,7 +130,8 @@ use panel::{Location, Placement, Shaped};
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
 use shell::{
-    Announcement, DockGeometry, NativeEvent, Presentation, TypingAsk, TypingEvent, WatchAsk,
+    Announcement, DockGeometry, EscapeAsk, NativeEvent, Presentation, TypingAsk, TypingEvent,
+    WatchAsk,
 };
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
@@ -169,6 +170,10 @@ pub(crate) trait Keys {
     /// Routes the armed listener to `to`, on the engine thread, if it is newer than the last. It also
     /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
     fn route(to: Route);
+
+    /// Holds or gives back plain Esc on the dock's keys, for a shown drawing, on the UI thread; its
+    /// press comes back as a key effect.
+    fn escape(ask: EscapeAsk);
 
     /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
     /// the UI thread. `live` is cleared when a newer action in that section supersedes it.

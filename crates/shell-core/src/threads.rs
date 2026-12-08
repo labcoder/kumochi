@@ -565,6 +565,11 @@ impl Threads {
         self.search.is_some()
     }
 
+    /// The words the list was last searched for, trimmed; none while it lists everything.
+    pub fn query(&self) -> Option<&str> {
+        self.search.as_deref()
+    }
+
     pub fn listing(&self) -> bool {
         self.list_pending.is_some() || self.list_needed.is_some() || !self.reread.is_empty()
     }

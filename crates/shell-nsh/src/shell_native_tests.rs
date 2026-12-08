@@ -101,6 +101,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::ReadKey(_) => "read key",
         Next::WriteKey(_) => "write key",
         Next::Shortcut(_) => "shortcut",
+        Next::Escape(_) => "escape",
         Next::Appearance(_) => "appearance",
         Next::Microphone(_) => "microphone settings",
     }

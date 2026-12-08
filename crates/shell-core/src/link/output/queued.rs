@@ -946,7 +946,7 @@ impl OutputOwner {
         shared: Weak<Shared>,
     ) -> bool {
         let proof = Arc::new(AtomicU8::new(0));
-        let speech = Speech::new(self.changed.clone());
+        let speech = Speech::new(self.changed.clone(), self.spoken.clone());
         let (output, wake, narrated) = {
             let mut state = self.lock();
             let Some((output, owner)) = state.queue(session).filter(|(_, q)| {

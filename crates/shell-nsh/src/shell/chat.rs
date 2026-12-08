@@ -69,7 +69,8 @@ pub(crate) enum Input {
 /// searched words.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum TasksInput {
-    Enter,
+    /// A tab shows the overview, with the search field's words as they stand.
+    Enter(String),
     Leave,
     /// The search field's words, as typed.
     Search(String),
@@ -85,7 +86,7 @@ pub(crate) enum TasksInput {
 impl fmt::Debug for TasksInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Enter => f.write_str("Enter"),
+            Self::Enter(words) => f.debug_struct("Enter").field("len", &words.len()).finish(),
             Self::Leave => f.write_str("Leave"),
             Self::Search(words) => f.debug_struct("Search").field("len", &words.len()).finish(),
             Self::Sleeping(sleeping) => f.debug_tuple("Sleeping").field(sleeping).finish(),
@@ -349,19 +350,23 @@ impl Chat {
         let mut m = self.0.borrow_mut();
         let mut due = None;
         match input {
-            TasksInput::Enter => {
+            TasksInput::Enter(words) => {
                 m.tasks = Some(visit);
                 m.browse.show();
                 m.requests = true;
                 m.overview.entered();
+                // A field's edit while no visit was current never reached Browse.
+                let asked = m.overview.search_at.as_ref().map_or_else(
+                    || m.browse.query().unwrap_or_default(),
+                    |(_, pending)| pending.trim(),
+                ) != words.trim();
+                if asked {
+                    due = Some(m.overview.search_later(words, now));
+                }
             }
             _ if m.tasks.as_ref() != Some(&visit) => return None,
             TasksInput::Leave => m.leave_tasks(),
-            TasksInput::Search(words) => {
-                let at = now + tasks::SEARCH_DELAY;
-                m.overview.search_at = Some((at, words));
-                due = Some(at);
-            }
+            TasksInput::Search(words) => due = Some(m.overview.search_later(words, now)),
             TasksInput::Sleeping(sleeping) => m.overview.sleeping = sleeping,
             // The Shell answers it, since it sends on the pair.
             TasksInput::Answer { .. } => return None,
