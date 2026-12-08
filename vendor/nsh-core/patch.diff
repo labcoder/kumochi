@@ -1604,7 +1604,12 @@ diff --git a/src/text.rs b/src/text.rs
 diff --git a/src/core/classes.rs b/src/core/classes.rs
 --- a/src/core/classes.rs
 +++ b/src/core/classes.rs
-@@ -552,8 +552,11 @@ impl<M: TextEngine> Core<M> {
+@@ -548,12 +548,15 @@ impl<M: TextEngine> Core<M> {
+     }
+ 
+     /// Whether the focus moving now is the keyboard's, by the surface's
+-    /// last input: unless that was a pointer, so the keyboard's moves
++    /// last input: when that was a key, so the keyboard's moves
      /// count (Tab, a group's arrows, a shortcut) and so does a move the
      /// app makes (`focus()`, a calendar or a dialog moving it as it opens)
      /// after a key, while a press, a tap or a move after one do not.
@@ -1654,7 +1659,17 @@ diff --git a/src/core/tests.rs b/src/core/tests.rs
  }
  
  #[test]
-@@ -38780,11 +38785,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -13158,6 +13163,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
+         ],
+     );
+     c.commit();
++    c.set_states(2, FOCUSED);
++    c.commit();
++    assert!(focus_visible(&c, 2), "a field focused before any input shows its focus");
+     c.set_input_modality(InputModality::Pointer);
+     c.set_states(2, FOCUSED);
+     c.commit();
+@@ -38780,11 +38788,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -1670,7 +1685,7 @@ diff --git a/src/core/tests.rs b/src/core/tests.rs
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -38798,7 +38804,7 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -38798,7 +38807,7 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();

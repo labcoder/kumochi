@@ -358,10 +358,12 @@ Every pressable control takes its states from `ui::control::Pressable`, set once
   control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
   control at rest, as the selected header tab does over its pill.
 - Keyboard focus draws `focus_ring`: two points of `ring`, two points out. A window keeps its
-  focus hidden until the keyboard is used in it, as Windows does with focus rectangles: focus a
-  window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings section) is
-  there for Enter and Esc but shows no ring until a key is typed, even when a hotkey opened the
-  window. That's the vendored core's one change to `focus-visible:` (`keyboard_moves_focus`).
+  focus hidden until the keyboard is used in it, as Windows does with focus rectangles by default:
+  focus a window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings section)
+  is there for Enter and Esc but shows no ring until a key is typed, even when a hotkey opened the
+  window. A text field still shows its focus, since it takes typing. Windows' setting that shows
+  focus cues at all times isn't read yet. That's the vendored core's one change to
+  `focus-visible:` (`keyboard_moves_focus`).
 - Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
   changes, never per frame. A disabled control keeps its resting fill.
 

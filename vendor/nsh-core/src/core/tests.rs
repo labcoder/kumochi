@@ -13163,6 +13163,9 @@ fn an_input_that_edits_shows_its_focus_whatever_gave_it() {
         ],
     );
     c.commit();
+    c.set_states(2, FOCUSED);
+    c.commit();
+    assert!(focus_visible(&c, 2), "a field focused before any input shows its focus");
     c.set_input_modality(InputModality::Pointer);
     c.set_states(2, FOCUSED);
     c.commit();

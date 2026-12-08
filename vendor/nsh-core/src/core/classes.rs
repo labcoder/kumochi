@@ -548,7 +548,7 @@ impl<M: TextEngine> Core<M> {
     }
 
     /// Whether the focus moving now is the keyboard's, by the surface's
-    /// last input: unless that was a pointer, so the keyboard's moves
+    /// last input: when that was a key, so the keyboard's moves
     /// count (Tab, a group's arrows, a shortcut) and so does a move the
     /// app makes (`focus()`, a calendar or a dialog moving it as it opens)
     /// after a key, while a press, a tap or a move after one do not.
