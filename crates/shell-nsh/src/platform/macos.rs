@@ -39,7 +39,7 @@ pub(crate) struct Mac;
 
 impl Dormant for Mac {}
 
-/// Nothing to hold: the engine's timers already fire on time on macOS.
+/// Nothing to hold: macOS timers are taken to fire on time (assumed, unmeasured).
 pub(crate) struct OnTime;
 
 impl Timers for Mac {

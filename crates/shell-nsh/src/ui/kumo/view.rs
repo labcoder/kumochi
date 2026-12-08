@@ -379,7 +379,9 @@ fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
 /// The next display frame `stage` steps on, asked for only when its cap would draw one.
 async fn admitted(stage: &RefCell<Stage>, input: Input, refresh: Option<Duration>) -> Instant {
     loop {
-        let ask = stage.borrow().request_at(input);
+        // shortcut: a rate change waits out the ask under way, at most one capped interval;
+        // cancel the wait on a change if that ever shows.
+        let ask = stage.borrow().request_at(input).filter(|&ask| ask > now());
         if let Some(ask) = ask {
             let _fine = Os::fine();
             timer_until(ask).await;

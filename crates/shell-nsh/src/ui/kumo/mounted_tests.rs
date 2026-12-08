@@ -300,7 +300,7 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
 }
 
 #[test]
-fn a_capped_kumo_asks_only_for_the_refreshes_it_draws_and_holds_fine_timers_only_between_them() {
+fn a_capped_kumo_asks_for_two_refreshes_a_frame_and_holds_fine_timers_only_between_them() {
     let refresh = Duration::from_nanos(6_944_444);
     REFRESH_HZ.set(Some(144.0));
     let (mut working, _) = mount("working", &[]);
@@ -317,19 +317,20 @@ fn a_capped_kumo_asks_only_for_the_refreshes_it_draws_and_holds_fine_timers_only
             );
         }
     }
-    // Balanced in focus draws 48 a second at 144 Hz, asks for no other refresh, and holds fine
-    // timers on exactly the refreshes it waits through.
-    assert_eq!((asked, drawn), (48, 48));
+    // Balanced in focus draws 48 a second at 144 Hz, asks for the refresh before each drawn one
+    // and no other, and holds fine timers on exactly the refreshes it waits through.
+    assert_eq!((asked, drawn), (96, 48));
     drop(working);
 
     REFRESH_HZ.set(Some(144.0));
     let (mut ready, _) = mount("ready", &[]);
+    let blink = ready.at + Duration::from_millis(3600);
     for _ in 0..300 {
         ready.refresh(refresh);
     }
     // Between blinks a Ready Kumo waits on its deadline alone, holding no fine timers.
     assert!(!ready.core.wants_frame());
-    assert!(ready.core.next_task_timer().is_some());
+    assert_eq!(ready.core.next_task_timer(), Some(blink));
     assert_eq!(fine_held(), 0);
 }
 
