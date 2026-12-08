@@ -418,6 +418,15 @@ fn refusals_before_any_request_ask_nothing_of_the_framework() {
     }
 }
 
+/// A wake clock paused through sleep still reads the grant as live; only the stamp is spent.
+#[test]
+fn a_stamp_spent_before_the_capture_starts_asks_nothing_of_the_framework() {
+    let fake = Arc::new(Fake::new());
+    fake.spend();
+    assert_eq!(shot(&fake, LONG, LONG), Err(Refusal::Expired.into()));
+    assert_eq!(fake.counts(), [0, 0, 0, 0]);
+}
+
 #[test]
 fn expiry_inside_the_callback_submits_nothing() {
     let mut spent_in_prepare = Fake::new();
