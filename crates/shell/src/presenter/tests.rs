@@ -47,7 +47,11 @@ fn a_failed_weak_entity_update_retires_its_captured_completion(cx: &mut gpui_kit
         4,
         "log, step, aliased run and probe"
     );
-    assert_eq!(Arc::strong_count(&theme), 3, "presenter, result and probe");
+    assert_eq!(
+        Arc::strong_count(&theme),
+        4,
+        "presenter, scene, result and probe"
+    );
 
     let recipient = cx.update(|cx| {
         let entity = cx.new(|_| ());
@@ -82,7 +86,7 @@ fn a_failed_weak_entity_update_retires_its_captured_completion(cx: &mut gpui_kit
     );
     assert_eq!(
         Arc::strong_count(&theme),
-        3,
+        4,
         "closure disposal queues its theme"
     );
     drop(release);
@@ -91,7 +95,7 @@ fn a_failed_weak_entity_update_retires_its_captured_completion(cx: &mut gpui_kit
         "the dropper releases both ticket aliases"
     );
     assert!(
-        drained(&theme, 2),
+        drained(&theme, 3),
         "the dropper releases the result's theme"
     );
     assert_eq!(
@@ -101,7 +105,7 @@ fn a_failed_weak_entity_update_retires_its_captured_completion(cx: &mut gpui_kit
     );
     assert_eq!(
         Arc::strong_count(&theme),
-        2,
-        "only the presenter and probe remain"
+        3,
+        "only the presenter, scene and probe remain"
     );
 }

@@ -251,6 +251,11 @@ impl Presenter {
         }
     }
 
+    /// The palette scenes begun or recovered from now on take; a shown scene keeps its own.
+    pub fn set_theme(&mut self, theme: Arc<Theme>) {
+        self.theme = theme;
+    }
+
     /// A new connection preserves clear intent because stored scene ids survive brain restarts.
     pub fn connected(&mut self, generation: u64) {
         self.disconnected();
@@ -887,8 +892,9 @@ impl Presenter {
                 let bytes = state.attributed_bytes();
                 let state = SceneBinding::bind(Deferred::new(state, bytes), &mut self.global)
                     .map_err(|_| Broken::Scenes)?;
+                let theme = Arc::clone(&self.theme);
                 self.install(
-                    *scene, state, rest, retained, view, frame, cache, activation,
+                    *scene, state, rest, retained, view, frame, cache, activation, theme,
                 );
                 if on_screen(header) {
                     let mirrored = self.scenes.get_mut(scene);
@@ -1148,7 +1154,7 @@ impl Presenter {
                     preparation,
                     scene.tip().clone(),
                     self.surface,
-                    Arc::clone(&self.theme),
+                    Arc::clone(&scene.theme),
                 )
             })
             .transpose();
