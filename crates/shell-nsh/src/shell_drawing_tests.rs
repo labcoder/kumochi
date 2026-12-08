@@ -17,7 +17,7 @@ use kumochi_shell_core::presenter::owner::{self, Port};
 
 use super::tests::{active, controls, open, owed, place, recording, typed};
 use super::*;
-use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns};
+use crate::drawing::tests::{Jobs, queued, staged, system_dark, system_turns_light};
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
@@ -975,7 +975,7 @@ fn the_look_as_shown_reaches_the_next_drawing_s_palette() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
     let _ = shell.apply(scene(1, begin(A), 10));
-    system_turns(false);
+    system_turns_light();
     let _ = shell.native(
         NativeEvent::Palette(Arc::new(Theme::light())),
         Instant::now(),
@@ -1050,7 +1050,7 @@ fn a_gate_preset_s_look_keeps_the_shown_palette_over_a_saved_one() {
 
 #[test]
 fn match_system_s_first_drawing_takes_the_system_s_palette_before_the_window_reports_it() {
-    system_turns(false);
+    system_turns_light();
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = escapable(&jobs);
     let _ = shell.apply(scene(1, begin(A), 10));

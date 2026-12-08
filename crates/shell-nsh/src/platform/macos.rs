@@ -42,6 +42,7 @@ impl Dormant for Mac {}
 impl Scheme for Mac {
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
     /// by the look, leaves alone; light when the key is absent.
+    // shortcut: unchecked on a Mac (Auto appearance, how soon a change is seen, agreement with the window's System); check before the Mac's Drawing role turns on.
     fn system_dark() -> bool {
         NSUserDefaults::standardUserDefaults()
             .stringForKey(ns_string!("AppleInterfaceStyle"))

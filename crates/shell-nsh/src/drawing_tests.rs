@@ -35,7 +35,8 @@ pub(crate) fn staged() -> Presenter {
 }
 
 thread_local! {
-    /// The system's scheme on this test's thread: dark until the test turns it.
+    /// The system's scheme on this test's thread, dark until the test turns it light; a pump run on
+    /// another thread would read dark.
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
 }
 
@@ -44,9 +45,9 @@ pub(crate) fn system_dark() -> bool {
     SYSTEM_DARK.get()
 }
 
-/// The system turns dark or light for the rest of this test.
-pub(crate) fn system_turns(dark: bool) {
-    SYSTEM_DARK.set(dark);
+/// The system turns light for the rest of this test.
+pub(crate) fn system_turns_light() {
+    SYSTEM_DARK.set(false);
 }
 
 /// Preparations the owner asked for, held until the test runs them.
