@@ -1370,6 +1370,11 @@ sequenceDiagram
   conformance tests that run on every system; each system supplies only the registration. As in
   D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
   sees it only once the drawing is gone.
+- **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
+  keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
+  give-backs check afterwards, the drag's release and each drawing ask from the pump
+  (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line and lose the bound
+  proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold Esc again.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
   has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
   which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
