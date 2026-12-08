@@ -4,13 +4,15 @@
 
 use std::rc::Rc;
 
-use crate::platform::shell::chat::compose::{self, Asking, Composer};
+use crate::platform::shell::chat::compose::{self, Asking, Composer, Trailing};
 use crate::ui::{
     button::{Kind, action_button, compact},
     control::{Pressable, clear},
-    motion::ComposerFrame,
+    keycap::keycap,
+    motion::{ComposerFrame, LIGHT_MS},
     theme::{Size, Tone, text_input},
 };
+use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::presence::navigation::{Intent, Navigation};
 use kumochi_shell_core::presence::typing::{self, Notice};
 use kumochi_shell_core::presence::wanted::Tab;
@@ -19,8 +21,8 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, color, computed, effect,
-    element_ref, px, request_animation_frame, stored, text, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed,
+    effect, element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
 
@@ -458,9 +460,11 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     }
 }
 
-/// Row two: Send, or Stop while Kumo works. Send is pressable only with words, a pair and no
-/// open question, and its name says why it can't be. A press hands the focus back to the field,
-/// since the pressed button leaves as Kumo starts or stops.
+/// Row two: the talk keys while the box is empty, Send once it holds words, Stop while Kumo
+/// works, cross-fading in `LIGHT_MS`. Send is pressable only with words, a pair and no open
+/// question, and its name says why it can't be. A press hands the focus back to the field, since
+/// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
+/// of a screen reader's way.
 fn send_row(
     state: BoxState,
     field: ElementRef,
@@ -473,65 +477,85 @@ fn send_row(
         ..
     } = state;
     let strings = Strings::english();
-    let working = move || composer.with(|c| c.working);
-    let sendable = move || {
-        admitted.get()
-            && composer.with(|c| c.online && c.asking.is_none())
-            && draft.with(|d| !d.trim().is_empty())
-    };
-    let (send, stop) = (compose.clone(), compose);
+    let shows =
+        move |end: Trailing| move || composer.with(|c| draft.with(|d| c.trailing(d))) == end;
+    let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
+    let (send_with, stop_with) = (compose.clone(), compose);
     let (named, offline) = (
         strings.get(Text::MessageSend),
         strings.get(Text::MessageSendOffline),
     );
-    view()
+    let send = compact(strings.get(Text::MessageSend), Kind::Primary, move || {
+        !(shows(Trailing::Send)() && sendable())
+    })
+    .accessibility_label(move || {
+        Some(
+            if composer.with(|c| c.online) {
+                &named
+            } else {
+                &offline
+            }
+            .clone()
+            .into(),
+        )
+    })
+    .on_press(move || {
+        if shows(Trailing::Send)() && sendable() {
+            send_with(compose::Input::Send(draft.get_untracked()));
+        }
+        field.focus();
+    });
+    let stop = compact(strings.get(Text::MessageStop), Kind::Secondary, move || {
+        !(shows(Trailing::Stop)() && admitted.get())
+    })
+    .on_press(move || {
+        if shows(Trailing::Stop)() {
+            stop_with(compose::Input::Stop);
+        }
+        field.focus();
+    });
+    let keys = view()
         .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .accessible(true)
+        .label(strings.talk_keys(shortcut::HEARD))
+        .children(strings.keycaps(shortcut::HEARD).into_iter().map(keycap));
+    view()
+        .relative()
         .h(px(28.0))
         .mx(px(8.0))
         .mb(px(8.0))
+        .child(end(shows(Trailing::Keys), keys))
+        .child(end(shows(Trailing::Send), send))
+        .child(end(shows(Trailing::Stop), stop))
+}
+
+/// One of row two's ends, at its right edge; only the shown one is opaque and heard.
+fn end(shown: impl Fn() -> bool + Copy + 'static, content: impl IntoElement) -> View {
+    view()
+        .absolute()
+        .h_full()
+        .flex_row()
         .items_center()
-        .justify_end()
-        .child(when(
-            move || !working(),
-            move || {
-                let (named, offline) = (named.clone(), offline.clone());
-                let send = send.clone();
-                compact(
-                    Strings::english().get(Text::MessageSend),
-                    Kind::Primary,
-                    move || !sendable(),
-                )
-                .accessibility_label(move || {
-                    Some(
-                        if composer.with(|c| c.online) {
-                            &named
-                        } else {
-                            &offline
-                        }
-                        .clone()
-                        .into(),
-                    )
-                })
-                .on_press(move || {
-                    if sendable() {
-                        send(compose::Input::Send(draft.get_untracked()));
-                    }
-                    field.focus();
-                })
-            },
-        ))
-        .child(when(working, move || {
-            let stop = stop.clone();
-            compact(
-                Strings::english().get(Text::MessageStop),
-                Kind::Secondary,
-                move || !admitted.get(),
-            )
-            .on_press(move || {
-                stop(compose::Input::Stop);
-                field.focus();
-            })
-        }))
+        .accessibility_elements_hidden(move || !shown())
+        .pointer_events(move || {
+            if shown() {
+                nsh_core::PointerEvents::Auto
+            } else {
+                nsh_core::PointerEvents::None
+            }
+        })
+        .style_with(move |s| {
+            let s = s.right(px(0.0)).top(px(0.0));
+            let s = if reduce_motion() {
+                s
+            } else {
+                s.transition_all().duration(LIGHT_MS).ease_out()
+            };
+            s.opacity(if shown() { 1.0 } else { 0.0 })
+        })
+        .child(content)
 }
 
 /// "Pricing notes is working. Sending this stops it." Not now takes the focus as the question
@@ -1082,6 +1106,7 @@ mod tests {
         static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         static SHOWN: std::cell::Cell<compose::Composer> = std::cell::Cell::default();
         static REPLAY: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
+        static DRAFT: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     }
 
     struct Sending;
@@ -1094,7 +1119,10 @@ mod tests {
             let state = BoxState {
                 composer: signal(SHOWN.take()),
                 replay: signal(REPLAY.take()),
-                ..BoxState::fixture(signal("hello".into()), signal(true))
+                ..BoxState::fixture(
+                    signal(DRAFT.take().unwrap_or_else(|| "hello".into())),
+                    signal(true),
+                )
             };
             field(
                 element_ref(),
@@ -1147,6 +1175,81 @@ mod tests {
             })
             .collect();
         (core, input, said)
+    }
+
+    /// Which of row two's ends a screen reader hears, as [keys, Send, Stop].
+    fn heard_ends(shown: compose::Composer, draft: &str) -> [bool; 3] {
+        DRAFT.set(Some(draft.to_owned()));
+        SHOWN.set(shown);
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Sending>(|| ()));
+        let items = core.commit().expect("the box mounted").items;
+        let hidden = |node: &nsh_core::NodeId| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if id == node => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            }) == Some(true)
+        };
+        let strings = Strings::english();
+        [
+            strings.talk_keys(shortcut::HEARD),
+            strings.get(Text::MessageSend),
+            strings.get(Text::MessageStop),
+        ]
+        .map(|label| {
+            let end = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some(label.as_str()) =>
+                    {
+                        Some(*id)
+                    }
+                    MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                    _ => None,
+                })
+                .expect("each end mounts");
+            let mut path = vec![end];
+            while let Some(parent) = items.iter().rev().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if Some(child) == path.last() => {
+                    Some(*parent)
+                }
+                _ => None,
+            }) {
+                path.push(parent);
+            }
+            !path.iter().any(hidden)
+        })
+    }
+
+    #[test]
+    fn only_the_end_the_box_shows_is_heard_keys_then_send_then_stop() {
+        let online = compose::Composer {
+            online: true,
+            ..compose::Composer::default()
+        };
+        let working = compose::Composer {
+            working: true,
+            ..online.clone()
+        };
+        assert_eq!(
+            [
+                heard_ends(online.clone(), ""),
+                heard_ends(online, "hi"),
+                heard_ends(working, "hi"),
+            ],
+            [
+                [true, false, false],
+                [false, true, false],
+                [false, false, true]
+            ]
+        );
     }
 
     #[test]

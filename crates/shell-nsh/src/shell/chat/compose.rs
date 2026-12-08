@@ -89,6 +89,28 @@ pub(crate) struct Composer {
     pub(crate) asking: Option<Asking>,
 }
 
+/// What ends the message box's second row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Trailing {
+    /// The talk keys, a reminder while the box is empty.
+    Keys,
+    Send,
+    Stop,
+}
+
+impl Composer {
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    pub(crate) fn trailing(&self, draft: &str) -> Trailing {
+        if self.working {
+            Trailing::Stop
+        } else if draft.trim().is_empty() {
+            Trailing::Keys
+        } else {
+            Trailing::Send
+        }
+    }
+}
+
 /// The question a send asks while a task works.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Asking {
@@ -237,6 +259,11 @@ impl Shell {
 
     /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when
     /// none is open.
+    /// An open question, which Esc closes ahead of anything else.
+    pub(crate) fn asking(&self) -> bool {
+        self.chat.0.borrow().compose.asking.is_some()
+    }
+
     pub(crate) fn close_question(&mut self) -> bool {
         self.chat.0.borrow_mut().compose.asking.take().is_some()
     }

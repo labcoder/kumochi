@@ -20,7 +20,7 @@ use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::chat_notice::Source;
 pub(crate) use kumochi_shell_core::escape::EscapeAsk;
-use kumochi_shell_core::escape::SpeechEscapeOwner;
+use kumochi_shell_core::escape::{Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -108,6 +108,8 @@ pub(crate) enum Pick {
     Open,
     Position(DockPosition),
     Retry(u64),
+    /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
+    Escape(Escape),
     Window(Tab),
     Quit,
 }
@@ -304,6 +306,8 @@ pub(crate) enum KeyEffect {
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
     Escape(SpeechEscapeOwner),
+    /// Windows refused plain Esc for a drawing (`true`), or it is held or given back.
+    EscapeRefused(bool),
 }
 
 /// What the dock's keys tell the pump's hold owner of a held talk chord.
@@ -340,8 +344,13 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
+    /// Plain Esc not wired, or its keys lost: final, and apart from `failed`, since a system can
+    /// give plain Esc without the hold chord.
+    escape_failed: bool,
     /// What plain Esc was last asked.
     escape: EscapeAsk,
+    /// Windows refused that ask's hold.
+    refused: bool,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -783,6 +792,7 @@ impl Shell {
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        self.keys.escape_failed |= report.get(Role::Escape) != Capability::Available;
         self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
@@ -1034,6 +1044,7 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                self.keys.escape_failed = true;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -1179,7 +1190,8 @@ impl Shell {
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
-        );
+        )
+        .escape(self.escape_control(now));
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session
@@ -1246,7 +1258,11 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Retry(_) => None,
+            Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
+                self.escape(Panel::Closed);
+                None
+            }
+            Pick::Retry(_) | Pick::Escape(_) => None,
             Pick::Quit => {
                 self.ask_tray_quit();
                 None
@@ -1258,13 +1274,19 @@ impl Shell {
     /// is dropped. This is the keys' role, which hold's keys are down for the peek; the hold itself
     /// is the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
-        if self.keys.failed || stamp < self.keys.stamp {
+        let failed = match effect {
+            KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.keys.escape_failed,
+            _ => self.keys.failed,
+        };
+        if failed || stamp < self.keys.stamp {
             return;
         }
         let held = self.keys.current.is_some();
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
+                failed: self.keys.failed,
+                escape_failed: self.keys.escape_failed,
                 escape: self.keys.escape,
                 ..KeysRole::default()
             };
@@ -1287,6 +1309,7 @@ impl Shell {
                     .ok();
             }
             KeyEffect::Escape(owner) => self.key_escape(owner, now),
+            KeyEffect::EscapeRefused(refused) => self.keys.refused = refused,
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {

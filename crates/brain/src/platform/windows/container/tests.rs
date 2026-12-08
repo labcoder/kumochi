@@ -19,7 +19,8 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use super::Container;
 use crate::platform::Job;
-use crate::platform::windows::{dacl_entries, hold_chain};
+use crate::platform::hold_chain;
+use crate::platform::windows::dacl_entries;
 use crate::test_support::Scratch;
 
 const PROBE: &str = "platform::windows::container::tests::contained_probe";

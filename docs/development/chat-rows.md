@@ -59,9 +59,11 @@ flowchart LR
   row is always collapsed.
 - **Stored.** Consecutive `Note`, `ToolCall`, `SceneStep` and `NoVisual` events of one run
   fold into one row keyed by its newest event, which an older page never changes, with counted
-  facts (`Tally`) and its first and last event; `stored_work` reads its entries again when it
-  opens. Stored order can differ from live order around a drawing's steps, and live rows don't
-  count steps, which the shell draws apart from the chat.
+  facts (`Tally`) and its first and last event; `stored_work` reads its notes and calls again
+  when it opens. Steps are only counted, so an opened row never repeats its line, and a row of
+  steps alone (`Tally::lists` is false) has nothing to open. Stored order can differ from live
+  order around a drawing's steps, and live rows don't count steps, which the shell draws apart
+  from the chat.
 - **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the
   stored row in its place, newest first, text with text and work with work. A text row facing
   work has nothing on its side, such as a stopped turn's status-only part, and is passed over;

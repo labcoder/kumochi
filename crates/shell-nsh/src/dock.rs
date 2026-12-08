@@ -153,7 +153,7 @@ pub(super) fn content(
             reveal,
             copy,
             appearance,
-            <Os as Dock>::peek_retry,
+            <Os as Dock>::peek_action,
         ))
 }
 

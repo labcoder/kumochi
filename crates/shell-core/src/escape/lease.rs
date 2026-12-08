@@ -21,28 +21,37 @@ pub enum EscapeAsk {
 type Register<T, H, E> = Box<dyn Fn(T) -> Result<H, E>>;
 
 /// Plain Esc, registered on the armed target with `register` while a drawing is shown or a drag
-/// is held. A refusal is logged, and the next change tries again.
+/// is held. A refusal is logged, and the next change tries again. Whether the drawing's hold is
+/// refused is told on each change, so the pump can offer Esc's control in its place.
 pub struct EscapeLease<T, H, E> {
     register: Register<T, H, E>,
     target: Cell<Option<T>>,
     held: RefCell<EscapeHold<H>>,
     drawing: Cell<bool>,
     dragging: Cell<bool>,
+    refused: Cell<bool>,
+    tell: Box<dyn Fn(bool)>,
 }
 
 /// A drag's hold on plain Esc, given back as it drops.
 pub struct DragEscape<T: Copy, H, E: Display>(Rc<EscapeLease<T, H, E>>);
 
 impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
-    /// A lease that holds Esc through `register`. Neither `register` nor dropping an `H` may call
-    /// back into the lease: it is borrowed while they run.
-    pub fn new(register: impl Fn(T) -> Result<H, E> + 'static) -> Rc<Self> {
+    /// A lease that holds Esc through `register` and tells `tell` each change in whether the
+    /// drawing's hold is refused. Neither `register` nor dropping an `H` may call back into the
+    /// lease: it is borrowed while they run. `tell` runs after, so it may.
+    pub fn new(
+        register: impl Fn(T) -> Result<H, E> + 'static,
+        tell: impl Fn(bool) + 'static,
+    ) -> Rc<Self> {
         Rc::new(Self {
             register: Box::new(register),
             target: Cell::new(None),
             held: RefCell::default(),
             drawing: Cell::new(false),
             dragging: Cell::new(false),
+            refused: Cell::new(false),
+            tell: Box::new(tell),
         })
     }
 
@@ -50,13 +59,19 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
     fn sync(&self) -> bool {
         let mut held = self.held.borrow_mut();
         let wanted = self.drawing.get() || self.dragging.get();
-        if let Some(target) = self.target.get().filter(|_| wanted) {
+        let taken = if let Some(target) = self.target.get().filter(|_| wanted) {
             held.acquire(|| (self.register)(target));
             !held.shows_stop()
         } else {
             held.release();
             false
+        };
+        let refused = self.drawing.get() && held.shows_stop();
+        drop(held);
+        if self.refused.replace(refused) != refused {
+            (self.tell)(refused);
         }
+        taken
     }
 
     /// Registers on `target` from now, for the holders already in.

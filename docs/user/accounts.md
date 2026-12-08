@@ -175,6 +175,13 @@ its first words and its history can stay unshortened.
 Anthropic. Removing the key or replacing it stops a reply that is still using it. Tasks and
 their history stay.
 
+## Delete everything
+
+**Delete everything** removes this profile's chats, tasks, saved connections, settings and logs
+from this computer. Kumochi restarts into a window that shows the deletion. You can't use the
+profile until deletion finishes. Closing that window, Alt+F4 included, quits Kumochi; the
+deletion continues the next time you open Kumochi.
+
 ## If a profile is too old to erase
 
 A profile made by an older version of Kumochi can't use Delete everything. Every copy of that

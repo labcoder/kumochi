@@ -4,22 +4,24 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::Section;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceSaving};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    Accessible, AnyElement, Element, ElementRef, IntoElement, IntoReactive, ParentElement, Signal,
-    Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
+    Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
+    ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
 };
 use nsh_core::geometry::Axis;
 
 use super::erase::{self, Screen, row};
 use super::shell::connections::{Input, Projection};
 use crate::ui::button::{Kind, action};
+use crate::ui::dropdown::dropdown;
 use crate::ui::radio::choice;
+use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
-use crate::ui::text::{body, heading, muted};
+use crate::ui::text::{body, muted};
 use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
@@ -63,8 +65,8 @@ pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 const SECTIONS: [(Section, Text); 6] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
-    (Section::Voice, Text::Voice),
     (Section::Connections, Text::Connections),
+    (Section::Voice, Text::Voice),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
 ];
@@ -120,7 +122,6 @@ pub(super) fn content(
             );
         }
     });
-    let strings = Strings::english();
     view()
         .flex_1()
         .min_h(px(0.0))
@@ -139,17 +140,14 @@ pub(super) fn content(
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
                     match selected_section.get() {
                         Section::General => {
-                            let assistant = screen.with(|s| s.assistant.clone());
-                            view()
-                                .gap(px(8.0))
-                                .child(heading(
-                                    strings.get(Text::General),
-                                    Size::TextTitle,
-                                    Size::LeadingTitle,
-                                ))
-                                .child(muted(strings.get(Text::AssistantName)))
-                                .child(body(assistant))
-                                .into_element()
+                            let generation = displayed_generation.get();
+                            let preference = preference.clone();
+                            general(screen, appearance, move |change| {
+                                if let Some(generation) = generation {
+                                    preference(generation, PreferencePress::Appearance(change));
+                                }
+                            })
+                            .into_element()
                         }
                         Section::Appearance => {
                             let generation = displayed_generation.get();
@@ -258,17 +256,14 @@ fn appearance_section(
 ) -> impl IntoElement {
     let strings = Strings::english();
     let look = save.clone();
-    let backdrop = save.clone();
+    let backdrop = save;
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-        .child(heading(
-            strings.get(Text::Appearance),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
+        .child(title(strings.get(Text::Appearance)))
         .child(appearance_choices(
             screen,
             Text::AppearanceLook,
+            None,
             [
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
@@ -282,46 +277,102 @@ fn appearance_section(
             move || appearance.drawable.get() == Backdrop::Blurred,
             move || {
                 let backdrop = backdrop.clone();
-                appearance_choices(
-                    screen,
-                    Text::AppearanceBackdrop,
-                    [
-                        (Backdrop::Blurred, Text::AppearanceBlurred),
-                        (Backdrop::Solid, Text::AppearanceSolid),
-                    ],
-                    move || appearance.saved.get().backdrop,
-                    |saving| saving.backdrop,
-                    move |choice| backdrop(AppearanceChange::Backdrop(choice)),
-                )
-            },
-        ))
-        .child(appearance_choices(
-            screen,
-            Text::AppearanceKumoRate,
-            [
-                (KumoRate::Balanced, Text::AppearanceKumoBalanced),
-                (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
-            ],
-            move || appearance.saved.get().kumo_rate,
-            |saving| saving.kumo_rate,
-            move |choice| save(AppearanceChange::KumoRate(choice)),
-        ))
-        .child(when(
-            move || screen.with(|screen| screen.appearance_error),
-            move || {
                 view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+                    .child(appearance_choices(
+                        screen,
+                        Text::AppearanceBackdrop,
+                        Some(Text::AppearanceBackdropHelp),
+                        [
+                            (Backdrop::Blurred, Text::AppearanceBlurred),
+                            (Backdrop::Solid, Text::AppearanceSolid),
+                        ],
+                        move || appearance.saved.get().backdrop,
+                        |saving| saving.backdrop,
+                        move |choice| backdrop(AppearanceChange::Backdrop(choice)),
+                    ))
+                    .child(muted(Strings::english().get(Text::AppearanceBackdropNote)))
             },
         ))
+        .child(not_saved(screen, |refused| {
+            refused.look || refused.backdrop
+        }))
+}
+
+/// The refusal of a save of the choices `mine` picks, said where they are made.
+fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl IntoElement {
+    when(
+        move || screen.with(|screen| mine(screen.appearance_error)),
+        move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(body(Strings::english().get(Text::AppearanceNotSaved)))
+        },
+    )
+}
+
+fn general(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    save: impl Fn(AppearanceChange) + 'static,
+) -> impl IntoElement {
+    let strings = Strings::english();
+    view()
+        .gap(px(8.0))
+        .child(title(strings.get(Text::General)))
+        .child(muted(strings.get(Text::AssistantName)))
+        .child(body(screen.with(|s| s.assistant.clone())))
+        .child(frame_rate(screen, appearance, save))
+}
+
+/// Kumo's frame rate, a General row as Paper places it, saved with the appearance.
+fn frame_rate(
+    screen: Signal<Screen>,
+    appearance: LiveAppearance,
+    save: impl Fn(AppearanceChange) + 'static,
+) -> impl IntoElement {
+    const RATES: [(KumoRate, Text); 2] = [
+        (KumoRate::Balanced, Text::AppearanceKumoBalanced),
+        (KumoRate::Uncapped, Text::AppearanceKumoUncapped),
+    ];
+    let strings = Strings::english();
+    let label = strings.get(Text::AppearanceKumoRate);
+    let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
+    let notes = view()
+        .child(muted(strings.get(Text::AppearanceKumoRateHelp)))
+        .child(when(saving, move || {
+            view()
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(muted(Strings::english().get(Text::SettingsSaving)))
+        }))
+        .child(not_saved(screen, |refused| refused.kumo_rate));
+    setting::row(label.clone(), notes, move |notes| {
+        dropdown(
+            label,
+            RATES.map(|(_, text)| strings.get(text)).to_vec(),
+            None,
+            move || {
+                let saved = appearance.saved.get().kumo_rate;
+                RATES.iter().position(|(rate, _)| *rate == saved)
+            },
+            move || screen.with(|screen| screen.appearance_generation.is_none()) || saving(),
+            move |place| {
+                if let Some((rate, _)) = RATES.get(place) {
+                    save(AppearanceChange::KumoRate(*rate));
+                }
+            },
+        )
+        .accessibility_described_by(move || Option::<ElementTarget>::from(notes))
+    })
 }
 
 fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
     screen: Signal<Screen>,
     label: Text,
+    help: Option<Text>,
     choices: [(T, Text); N],
     selected: impl Fn() -> T + Copy + 'static,
-    pending: fn(AppearanceSaving) -> bool,
+    pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
@@ -342,6 +393,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                         .child(muted(Strings::english().get(Text::SettingsSaving)))
                 })),
         )
+        .children(help.map(|help| muted(strings.get(help))))
         .child(
             radio_group()
                 .accessibility_label(label)
@@ -390,11 +442,7 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
         );
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
-        .child(heading(
-            strings.get(Text::Privacy),
-            Size::TextTitle,
-            Size::LeadingTitle,
-        ))
+        .child(title(strings.get(Text::Privacy)))
         .child(
             view()
                 .gap(|| px(length(Size::GapCard, 6.0)))

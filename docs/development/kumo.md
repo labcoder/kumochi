@@ -465,7 +465,7 @@ flowchart LR
   sizes that nothing in this shell reaches yet. Kumo's rate always comes from the last
   confirmed Settings view, including while a Gate preset supplies the pose.
 
-Under **Appearance → Kumo frame rate**, Balanced caps Kumo at 60 in focus or 30 when ambient;
+Under **General → Kumo’s frame rate**, Balanced caps Kumo at 60 in focus or 30 when ambient;
 Uncapped steps on every display callback while an animation wants frames. Changing it
 updates the mounted stage's pacing policy without replacing or stepping its presenter. The
 Balanced interval starts at the last admitted callback, even if that callback ran uncapped.

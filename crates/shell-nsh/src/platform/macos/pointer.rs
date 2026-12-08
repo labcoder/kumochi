@@ -40,11 +40,11 @@ type EscapeLease = escape::EscapeLease<(), native::Escape, native::EscapeRefused
 type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
 
 /// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, the
-/// Retry offer, and plain Esc while the bar is held.
+/// peek's visible button, and plain Esc while the bar is held.
 struct Pointer {
     geometry: Option<DockGeometry>,
     rules: PeekPointer,
-    retry: Weak<u64>,
+    action: Weak<kumochi_shell_core::presence::geometry::peek::Action>,
     escape: Rc<EscapeLease>,
     held: Option<DragEscape>,
     /// The held bar's stamp the last check found its button up for.
@@ -56,8 +56,8 @@ impl Default for Pointer {
         Self {
             geometry: None,
             rules: PeekPointer::default(),
-            retry: Weak::new(),
-            escape: EscapeLease::new(native::escape),
+            action: Weak::new(),
+            escape: EscapeLease::new(native::escape, |_| {}),
             held: None,
             up: None,
         }
@@ -101,7 +101,7 @@ impl Pointer {
             self.rules.drop_press();
         }
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
-            self.retry = Weak::new();
+            self.action = Weak::new();
         }
         // The bar moves under the pointer while it previews; the drop's next move enters again.
         if geometry.is_some_and(|g| g.preview.is_some()) {
@@ -122,8 +122,10 @@ impl Pointer {
         {
             return None;
         }
-        let retry = self.retry.upgrade().map(|id| *id);
-        let hit = g.shapes.hit_with_retry(at, g.visibility?, g.scale, retry)?;
+        let action = self.action.upgrade().map(|action| *action);
+        let hit = g
+            .shapes
+            .hit_with_action(at, g.visibility?, g.scale, action)?;
         Some(Press {
             hit,
             touch_or_pen: false,
@@ -400,10 +402,10 @@ pub(super) fn acts_on() -> Option<DockGeometry> {
     POINTER.with_borrow(|pointer| pointer.geometry)
 }
 
-/// Keeps the peek's visible Retry `offer`, so a press can take it while it lives.
-pub(super) fn retry(offer: Weak<u64>) {
+/// Keeps the peek's visible button, so a press can take it while it lives.
+pub(super) fn action(offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>) {
     if offer.strong_count() != 0 {
-        POINTER.with_borrow_mut(|pointer| pointer.retry = offer);
+        POINTER.with_borrow_mut(|pointer| pointer.action = offer);
     }
 }
 

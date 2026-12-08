@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use kumochi_protocol::message::{AppearanceSettings, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::{
@@ -28,7 +28,7 @@ use crate::ui::theme::Backdrop;
 use crate::ui::{card, theme};
 
 thread_local! {
-    static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
+    static OFFER: RefCell<Weak<Action>> = const { RefCell::new(Weak::new()) };
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
     static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
@@ -123,7 +123,7 @@ impl Component for Peek {
             second: "Retry".into(),
             dot: false,
             model: String::new(),
-            retry: Some(7),
+            action: Some(Action::Retry(7)),
             destructive: true,
         });
         if preset.is_none() {
@@ -954,7 +954,7 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
         publish.run();
     }
     let first = OFFER.with_borrow(Clone::clone);
-    assert_eq!(first.upgrade().as_deref(), Some(&7));
+    assert_eq!(first.upgrade().as_deref(), Some(&Action::Retry(7)));
     let mut reopened = false;
     for frame in 1..=75 {
         let items = peek.step();
@@ -966,7 +966,7 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
             reopened |= texts(&items).contains(&"Retry");
             assert_eq!(
                 OFFER.with_borrow(|offer| offer.upgrade().as_deref().copied()),
-                reopened.then_some(7)
+                reopened.then_some(Action::Retry(7))
             );
         }
     }

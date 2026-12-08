@@ -6,7 +6,7 @@
 use kumochi_shell_core::button::{DAY, DUSK, RING, motion};
 use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::{
-    AdaptiveColor, ComponentBuilder, StyleRefinement, Styled, px, reduce_motion,
+    AdaptiveColor, ComponentBuilder, Interactive, StyleRefinement, Styled, View, px, reduce_motion,
 };
 
 /// How much of the ink lies over the fill under the pointer.
@@ -15,6 +15,25 @@ const HOVER: f32 = 0.06;
 const PRESS: f32 = 0.12;
 /// How long a state takes to settle, in milliseconds.
 pub(super) const SETTLE_MS: f32 = 120.0;
+
+/// Rests `$control` on `$fill`, with the shared states laid over it in `$ink`. A component and a
+/// view name their state styles in different traits, so each kind gets these from here.
+macro_rules! pressable {
+    ($control:expr, $fill:expr, $ink:expr) => {{
+        let (fill, ink) = ($fill, $ink);
+        let (hover, press, disabled) = (fill.clone(), fill.clone(), fill.clone());
+        let [x1, y1, x2, y2] = motion::EASE_OUT;
+        $control
+            .bg(fill)
+            .transition()
+            .ease_bezier(x1, y1, x2, y2)
+            .duration(motion::HOVER_OUT_MS)
+            .hover(hovered(hover, ink.clone()))
+            .active(pressed(press, ink))
+            .focus_visible(focus_ring)
+            .disabled_style(move |s| s.bg(disabled).duration(motion::STATE_MS))
+    }};
+}
 
 /// The shared hover, press and focus states, for any pressable control.
 pub(crate) trait Pressable: ComponentBuilder + Styled + Sized {
@@ -26,33 +45,47 @@ pub(crate) trait Pressable: ComponentBuilder + Styled + Sized {
         fill: impl Fn() -> AdaptiveColor + Clone + 'static,
         ink: impl Fn() -> AdaptiveColor + Clone + 'static,
     ) -> Self {
-        let (hover, press, disabled) = (fill.clone(), fill.clone(), fill.clone());
-        let pressed_ink = ink.clone();
-        let [x1, y1, x2, y2] = motion::EASE_OUT;
-        self.bg(fill)
-            .transition()
-            .ease_bezier(x1, y1, x2, y2)
-            .duration(motion::HOVER_OUT_MS)
-            .hover(move |s| {
-                s.bg(move || inked(hover(), ink(), HOVER))
-                    .duration(motion::HOVER_IN_MS)
-            })
-            .active(move |s| {
-                s.bg(move || inked(press(), pressed_ink(), PRESS))
-                    .duration(|| {
-                        if reduce_motion() {
-                            0.0
-                        } else {
-                            motion::PRESS_MS
-                        }
-                    })
-            })
-            .focus_visible(focus_ring)
-            .disabled_style(move |s| s.bg(disabled).duration(motion::STATE_MS))
+        pressable!(self, fill, ink)
     }
 }
 
 impl<C: ComponentBuilder + Styled> Pressable for C {}
+
+/// [`Pressable::pressable`] for a view that takes presses itself, as a dropdown's trigger does.
+pub(crate) fn pressable_view(
+    view: View,
+    fill: impl Fn() -> AdaptiveColor + Clone + 'static,
+    ink: impl Fn() -> AdaptiveColor + Clone + 'static,
+) -> View {
+    pressable!(view, fill, ink)
+}
+
+/// The pointer's state: `ink` faded in over `fill`.
+pub(crate) fn hovered(
+    fill: impl Fn() -> AdaptiveColor + 'static,
+    ink: impl Fn() -> AdaptiveColor + 'static,
+) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |s| {
+        s.bg(move || inked(fill(), ink(), HOVER))
+            .duration(motion::HOVER_IN_MS)
+    }
+}
+
+/// A press: `ink` deeper over `fill`.
+pub(crate) fn pressed(
+    fill: impl Fn() -> AdaptiveColor + 'static,
+    ink: impl Fn() -> AdaptiveColor + 'static,
+) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |s| {
+        s.bg(move || inked(fill(), ink(), PRESS)).duration(|| {
+            if reduce_motion() {
+                0.0
+            } else {
+                motion::PRESS_MS
+            }
+        })
+    }
+}
 
 /// No fill: the control shows only while hovered or pressed.
 pub(crate) fn clear() -> AdaptiveColor {
