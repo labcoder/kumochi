@@ -12,6 +12,7 @@ use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use crate::platform::tls_control::{ConnectCut, Control};
 
 mod connect;
+mod staple;
 mod trust;
 
 #[cfg(test)]

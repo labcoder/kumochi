@@ -15,6 +15,8 @@ use security_framework::trust::SecTrust;
 use x509_parser::der_parser::der::{parse_der_sequence_of_v, parse_der_u32};
 use x509_parser::der_parser::oid;
 
+use super::staple;
+
 const REVOCATION: RevocationPolicy = RevocationPolicy::USE_ANY_METHOD_AVAILABLE;
 
 #[cfg(test)]
@@ -104,8 +106,8 @@ impl ServerCertVerifier for Verifier {
             let parsed =
                 ParsedCertificate::try_from(leaf).map_err(|_| CertificateError::BadEncoding)?;
             verify_server_name(&parsed, name).map_err(|_| CertificateError::NotValidForName)?;
-            if must_staple(leaf)? {
-                // shortcut: SecTrust cannot attest the staple itself; refuse until it can be authenticated.
+            let must_staple = must_staple(leaf)?;
+            if must_staple && staple.is_empty() {
                 return Err(CertificateError::UnknownRevocationStatus.into());
             }
             let name = name.to_str();
@@ -158,6 +160,26 @@ impl ServerCertVerifier for Verifier {
                     refused()
                 }
             })?;
+            if must_staple {
+                // SecTrust may have passed on its cache, so the staple must vouch for the leaf
+                // itself, under the issuer of the chain SecTrust built.
+                // shortcut: `certificate_at_index` is deprecated; switch to `SecTrust::chain()`
+                // (security-framework's `macos-12` feature) once the project sets a macOS 12+ floor.
+                #[expect(
+                    deprecated,
+                    reason = "`chain()` needs macOS 12, and a security fix mustn't set the platform floor"
+                )]
+                let issuer = trust
+                    .certificate_at_index(1)
+                    .ok_or(CertificateError::UnknownRevocationStatus)?;
+                match staple::check(staple, leaf, &issuer.to_der(), now, &self.signatures) {
+                    Ok(staple::Status::Good) => {}
+                    Ok(staple::Status::Revoked) => return Err(CertificateError::Revoked.into()),
+                    Err(staple::Refused) => {
+                        return Err(CertificateError::UnknownRevocationStatus.into());
+                    }
+                }
+            }
             Ok(ServerCertVerified::assertion())
         })
         .map_err(|_| refused())?

@@ -3317,3 +3317,127 @@ fn a_gate_run_names_why_a_hold_ended_before_listening(cx: &mut TestAppContext) {
         ]
     );
 }
+
+#[gpui::test]
+fn kumo_follows_the_listening_holds_level_until_release(cx: &mut TestAppContext) {
+    let (owner, _data, _controls) = ready(cx);
+    let (open, finish, started, samples) = source(&owner, cx, None);
+    let (_token, stamp) = hold(&owner, 1, cx);
+    status(&owner, 1, 1, HoldStatus::Admitted, cx);
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    open.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| o.voice.state.status == Some(Text::HoldListening))
+    });
+    samples.recv_timeout(Duration::from_secs(3)).unwrap();
+    let heard = |cx: &mut TestAppContext| {
+        owner.read_with(cx, |owner, cx| owner.kumo.read(cx).voice_level().to_bits())
+    };
+    assert_eq!(heard(cx), 0.0f32.to_bits(), "nothing heard yet");
+    owner.update(cx, |owner, _| {
+        let hold = owner.voice.state.pending.as_ref().unwrap();
+        hold.level().hear_for_tests(&[i16::MIN; 960]);
+    });
+    assert_eq!(heard(cx), 1.0f32.to_bits(), "the hold's full-scale chunk");
+    owner.update(cx, |owner, cx| {
+        owner.link.microphone_gate().release(GestureId(1));
+        owner.voice_intent(
+            Intent::End {
+                gesture: GestureId(1),
+                cancelled: false,
+            },
+            stamp,
+            443,
+            None,
+            TalkHeld::default(),
+            cx,
+        );
+    });
+    assert_eq!(heard(cx), 0.0f32.to_bits(), "released");
+    finish.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| {
+            o.voice
+                .state
+                .pending
+                .as_ref()
+                .is_some_and(|h| matches!(h.source(), Source::Sent))
+        })
+    });
+}
+
+#[gpui::test]
+fn a_listening_hold_outranks_kumos_own_voice_and_kumo_follows_the_one_it_shows(
+    cx: &mut TestAppContext,
+) {
+    use kumochi_shell_core::presence::kumo::Mood;
+
+    let (owner, _data, _controls) = ready(cx);
+    // The speaker plays 0.1 of full scale, -20 dBFS: three quarters of the way from -50 dBFS.
+    owner.read_with(cx, |owner, _| {
+        owner.link.output().spoken_level().play_for_tests(&[0.1; 8]);
+    });
+    // The output presents a reply, as its lease says until it stops.
+    let presenting = |cx: &mut TestAppContext| {
+        owner.update(cx, |owner, cx| {
+            let pair = owner.session.as_ref().unwrap().generation();
+            let until = Instant::now() + Duration::from_secs(60);
+            owner.speech.set(Some((pair, RunId(1), until)));
+            owner.refresh_mood(cx);
+            let kumo = owner.kumo.read(cx);
+            (kumo.mood(), kumo.voice_level())
+        })
+    };
+    let (mood, level) = presenting(cx);
+    assert_eq!(mood, Mood::Speaking);
+    assert!((level - 0.75).abs() < 1e-4, "{level}");
+    let (open, finish, started, samples) = source(&owner, cx, None);
+    let (_token, stamp) = hold(&owner, 1, cx);
+    status(&owner, 1, 1, HoldStatus::Admitted, cx);
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    open.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| o.voice.state.status == Some(Text::HoldListening))
+    });
+    samples.recv_timeout(Duration::from_secs(3)).unwrap();
+    owner.update(cx, |owner, _| {
+        let hold = owner.voice.state.pending.as_ref().unwrap();
+        hold.level().hear_for_tests(&[i16::MIN; 960]);
+    });
+    assert_eq!(
+        presenting(cx),
+        (Mood::Listening, 1.0),
+        "the hold outranks the reply"
+    );
+    owner.update(cx, |owner, cx| {
+        owner.link.microphone_gate().release(GestureId(1));
+        owner.voice_intent(
+            Intent::End {
+                gesture: GestureId(1),
+                cancelled: false,
+            },
+            stamp,
+            443,
+            None,
+            TalkHeld::default(),
+            cx,
+        );
+    });
+    let (mood, level) = presenting(cx);
+    assert_eq!(
+        mood,
+        Mood::Speaking,
+        "the reply shows again once the hold ends"
+    );
+    assert!((level - 0.75).abs() < 1e-4, "{level}");
+    finish.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| {
+            o.voice
+                .state
+                .pending
+                .as_ref()
+                .is_some_and(|h| matches!(h.source(), Source::Sent))
+        })
+    });
+}

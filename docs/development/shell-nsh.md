@@ -359,14 +359,23 @@ states from `ui::control::Pressable`, set once there:
 - Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%. Only buttons
   sink on a press. A clear ink leaves the control at rest, as the selected header tab does over
   its pill.
-- Keyboard focus draws `focus_ring`: Buttons v2's ring, two points wide and two points out, at once.
+- Keyboard focus draws `focus_ring`: Buttons v2's ring, two points wide and two points out, at once. A window
+  keeps its focus hidden until the keyboard is used in it, as Windows does with focus rectangles by
+  default: focus a window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings
+  section) is there for Enter and Esc but shows no ring until a key is typed, even when a hotkey
+  opened the window. A text field still shows its focus, since it takes typing. Windows' setting
+  that shows focus cues at all times isn't read yet. That's the vendored core's one change to
+  `focus-visible:` (`keyboard_moves_focus`).
 - Each change animates natively on Buttons v2's timing: in over 120 ms and out over 200 ms on its
   ease-out, a press in 100 ms (at once with Reduce motion), and enabled ↔ disabled in 160 ms.
   Styles resolve when a state changes, never per frame. A disabled control keeps its resting fill.
 
 Text views can't take that trait, so their classes carry the same states. A link tints under the
 pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
-Copy code floats in only under the pointer, so it also shows while the keyboard is on it.
+Copy code always shows, as two sheets and the word Copy while its button keeps the name Copy code:
+at 60% at rest, and in full under the pointer or with the focus. A press
+says Copied or Copy failed in the answer's note. On the pinned text view the button itself can't
+say it, and it has no focus ring of its own (OSC-1477).
 
 A token is named for its role, never its look or the component that first used it
 (`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
@@ -1290,12 +1299,25 @@ sequenceDiagram
   can't be pressed. Editing clears a refusal. Send's accessible name carries the reason too.
 - **Keys.** Enter sends (`SubmitBehavior::Submit`); Shift + Enter breaks the line. During an
   input-method composition the pin's editor keeps Enter and Esc and reports neither. Esc goes to
-  the pump in one order: an open question closes as Not now does, stopping nothing; else a working
-  run stops (`Runs::stop`), even a sent turn's run that hasn't started yet; else the panel
-  dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order, since the
-  root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
+  one decision in the pump (`shell/escape.rs`), with the panel and the pop-out as its sources: an
+  open question closes as Not now does, stopping nothing, and a playing voice sample stops; else
+  shell-core's `escape` order decides. A working run or a moving drawing stops first, through one
+  stop path (`Runs::stop`, and for a drawing held or moving, the presenter's cut before the brain
+  hears), even a sent turn's run that hasn't started yet; else a shown drawing clears; else the
+  panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
+  since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
-  Esc from the field that stops takes the focus back too, since the pin's navigation takes it on Esc.
+  Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
+  it on Esc.
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
+  the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
+  registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
+  other, and a held drag takes the press first. Any other press reaches the same order as the
+  pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
+  A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
+  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
+  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
+  shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

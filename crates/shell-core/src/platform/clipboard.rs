@@ -5,6 +5,16 @@ use std::time::Instant;
 use kumochi_protocol::constants::ProductIdentity;
 use zeroize::Zeroizing;
 
+#[cfg_attr(
+    not(any(
+        test,
+        windows,
+        all(target_os = "macos", feature = "key-paste-acceptance")
+    )),
+    expect(dead_code, reason = "only a native key clipboard reader drives it")
+)]
+pub(in crate::platform) mod board;
+
 pub(crate) const MAX_KEY_CLIPBOARD_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

@@ -35,6 +35,18 @@ impl VoiceLevel {
         self.store(level(rms_f32(out)));
     }
 
+    /// [`Self::hear`] for another crate's tests, which stand in for the forwarder.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hear_for_tests(&self, samples: &[i16]) {
+        self.hear(samples);
+    }
+
+    /// [`Self::play`] for tests and the benchmark, which stand in for the speaker's callback.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn play_for_tests(&self, out: &[f32]) {
+        self.play(out);
+    }
+
     /// Nothing is heard or played any more.
     pub(crate) fn clear(&self) {
         self.store(0.0);

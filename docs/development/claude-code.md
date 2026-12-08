@@ -197,8 +197,11 @@ attribute query must leave the ACL out, which rules out an empty ACL too. A fold
 umask or an inherited ACL left unprivate is refused and stays. kumochi-storage's macOS
 `private_tree` walk is no longer called by the brain. `user_folders` is `Unsupported` on macOS,
 so a sign-in can't start there yet. The real Application Support base isn't admitted yet.
-Markers and deletion (`mark`, `marker`, `remove_tree`) still refuse, so Disconnect can't finish
-there. The Mac checks are stricter than the Windows ones on exact owner, mode and ACL, and macOS
+kumochi-storage now has the macOS markers, plain holds and tree deletion (`mark`, `marker`,
+`unmark`, `hold_plain`, `hold_or_create_plain`, `remove_tree`), each tested in a temporary folder,
+but the brain's macOS facade still refuses them, so Disconnect can't finish there. Unlike
+Windows, a held file doesn't stop a rename or a deletion, and `hold_plain` must never be called on
+a file SQLite has open, since closing its descriptor drops the process's record locks on it. The Mac checks are stricter than the Windows ones on exact owner, mode and ACL, and macOS
 has nothing like integrity labels. Modes don't inherit the way a DACL does, so before Claude Code
 runs on macOS its launch must give the child, and only the child, umask 077, and must create
 Kumochi's own `mcp.json` exclusively at 0600. Before it's turned on, the base must also be shown

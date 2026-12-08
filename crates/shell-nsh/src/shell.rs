@@ -17,6 +17,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
+use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -119,6 +120,8 @@ pub(crate) mod chat;
 pub(crate) mod connections;
 #[path = "shell/erase.rs"]
 mod erase;
+#[path = "shell/escape.rs"]
+mod escape;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]
@@ -283,6 +286,18 @@ pub(crate) enum KeyEffect {
     CheckedHold(ShortcutLease, GestureId),
     /// A hold ended, released or cancelled.
     Ended(GestureId),
+    /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
+    Escape(SpeechEscapeOwner),
+}
+
+/// What the pump asks of the dock's plain Esc.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EscapeAsk {
+    /// A drawing is shown: hold it.
+    Hold,
+    /// Give it back.
+    #[default]
+    Release,
 }
 
 /// The dock's keys as the pump follows them.
@@ -294,6 +309,8 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
+    /// What plain Esc was last asked.
+    escape: EscapeAsk,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -466,6 +483,8 @@ pub(crate) enum Next {
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     Shortcut(ShortcutSection),
+    /// Hold plain Esc for a shown drawing, or give it back.
+    Escape(EscapeAsk),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -1192,6 +1211,7 @@ impl Shell {
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
+                escape: self.keys.escape,
                 ..KeysRole::default()
             };
         }
@@ -1212,6 +1232,7 @@ impl Shell {
                 self.request_capture(CaptureFor::Gesture(gesture), refused, now)
                     .ok();
             }
+            KeyEffect::Escape(owner) => self.key_escape(owner, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {
@@ -2056,6 +2077,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
+    shell.escape_settle();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

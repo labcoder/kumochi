@@ -316,6 +316,11 @@ impl Drawings {
         Ok((Self::new(presenter, painter, spawn), events))
     }
 
+    /// What is drawn and moving, for Esc's decision.
+    pub(crate) fn presenter(&self) -> &Presenter {
+        &self.presenter
+    }
+
     /// The stage drawings were last given.
     #[cfg(test)]
     pub(crate) fn stage(&self) -> Option<Rect> {
@@ -433,8 +438,9 @@ impl Driver<'_> {
     }
 
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
-    /// presenter credits. Every frame is a live run's until this shell records stopped runs
-    /// and maps them through `scene_disposition`, so a stopped run's late commit is still prepared.
+    /// presenter credits. Esc's stop of a drawing held or moving reaches the presenter, which drops
+    /// its run's later commits; no other stop is recorded in the runs here, so every frame is a
+    /// live run's to them and none goes through `scene_disposition`.
     /// A frame of the current session places the drawings first, so a new one takes the best stage.
     pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
         if self.generation() == Some(generation) {

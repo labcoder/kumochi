@@ -6,7 +6,6 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::Path;
 
@@ -14,8 +13,8 @@ use super::protected::{ObjectKind, hold_from, inspect_private};
 use super::shell_files::{Entries, Next, writable_volume};
 use crate::Untrusted;
 use crate::platform::unix::{
-    AcquisitionError, FILE_FLAGS, components, named, open_directory, same_entry, same_inspection,
-    stat, user,
+    AcquisitionError, FILE_FLAGS, components, entry_stat, named, open_directory, same_entry,
+    same_inspection, stat, user,
 };
 
 /// How far a private walk goes before it refuses.
@@ -62,7 +61,7 @@ pub fn private_tree(path: &Path) -> Result<(), Untrusted> {
     private_at(&parent, &name, user, LIMITS)
 }
 
-fn held_parent(path: &Path) -> Result<(File, CString, libc::uid_t), Untrusted> {
+pub(super) fn held_parent(path: &Path) -> Result<(File, CString, libc::uid_t), Untrusted> {
     if !path.is_absolute() {
         return Err(Untrusted::Unsafe);
     }
@@ -151,24 +150,10 @@ fn private_file(
 }
 
 pub(super) fn look(parent: &File, name: &CStr) -> Result<libc::stat, Untrusted> {
-    let mut metadata = MaybeUninit::uninit();
-    // SAFETY: parent is held, name is terminated and metadata is writable stat storage.
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            metadata.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(match io::Error::last_os_error().raw_os_error() {
-            Some(libc::ENOENT) => Untrusted::Missing,
-            _ => Untrusted::Io,
-        });
-    }
-    // SAFETY: successful fstatat initialized metadata.
-    let metadata = unsafe { metadata.assume_init() };
+    let metadata = entry_stat(parent, name).map_err(|error| match error.raw_os_error() {
+        Some(libc::ENOENT) => Untrusted::Missing,
+        _ => Untrusted::Io,
+    })?;
     // An entry already dataless here has its contents with a file provider; opening it could
     // fetch them. This samples the look; activation still needs a base outside file providers.
     if metadata.st_flags & DATALESS != 0 {
@@ -248,6 +233,39 @@ pub(super) fn list(
             return Err(Untrusted::Io);
         }
         names.push(name);
+    }
+}
+
+pub(super) fn kind(seen: &libc::stat, expected: libc::mode_t) -> Result<(), Untrusted> {
+    match seen.st_mode & libc::S_IFMT {
+        found if found == expected => Ok(()),
+        libc::S_IFLNK => Err(Untrusted::Reparse),
+        _ => Err(Untrusted::Unsafe),
+    }
+}
+
+pub(super) fn unlink(folder: &File, name: &CStr, flags: libc::c_int) -> Result<(), Untrusted> {
+    // SAFETY: folder is held and name a validated component just compared; it isn't followed.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) } != 0 {
+        return Err(Untrusted::Io);
+    }
+    Ok(())
+}
+
+/// `fsync` of a held folder, which records its entries.
+pub(super) fn sync(folder: &File) -> Result<(), Untrusted> {
+    // SAFETY: folder is a held descriptor this call doesn't consume.
+    if unsafe { libc::fsync(folder.as_raw_fd()) } != 0 {
+        return Err(Untrusted::Io);
+    }
+    Ok(())
+}
+
+/// Something the look found that's gone by the open.
+pub(super) fn vanished(error: Untrusted) -> Untrusted {
+    match error {
+        Untrusted::Missing => Untrusted::Io,
+        error => error,
     }
 }
 

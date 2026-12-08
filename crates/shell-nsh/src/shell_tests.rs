@@ -36,13 +36,13 @@ fn session(generation: u64) -> Session {
 }
 
 /// A link whose scene refusals the test reads.
-fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
+pub(super) fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
     let controls = link.record_controls();
     (link, controls)
 }
 
-fn controls(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
+pub(super) fn controls(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
     std::iter::from_fn(|| heard.try_recv().ok()).collect()
 }
 
@@ -637,8 +637,12 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
 /// Retry, and the dock's surface.
-fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
-    let mut shell = Shell::new(link);
+pub(super) fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
+    place(Shell::new(link), now)
+}
+
+/// `shell` bound and its dock placed.
+pub(super) fn place(mut shell: Shell, now: Instant) -> (Shell, SurfaceId) {
     let bind = shell.start(WIRED, now).expect("wired");
     assert!(shell.native(answered(&bind), now).is_none(), "bound");
     let place = shell.settings(Position::Center, now).expect("asked");
@@ -648,7 +652,7 @@ fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
 
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
 /// these and have their own tests, which read them with [`told`].
-fn owed(shell: &mut Shell) -> Vec<String> {
+pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
         .drain(..)
@@ -678,6 +682,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::Screen(_)) => "screen".to_owned(),
             Owed::Next(Next::Shortcut(_)) => "shortcut".to_owned(),
+            Owed::Next(Next::Escape(ask)) => format!("escape {ask:?}"),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Present(want)) => match want.panel {
                 Some(id) => format!("panel {id} mask {:?}", want.peek),
@@ -1474,7 +1479,10 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
 }
 
 /// The typing panel's `events` in order, then what they owed the root.
-fn typed(shell: &mut Shell, events: impl IntoIterator<Item = TypingEvent>) -> Vec<String> {
+pub(super) fn typed(
+    shell: &mut Shell,
+    events: impl IntoIterator<Item = TypingEvent>,
+) -> Vec<String> {
     for event in events {
         let next = shell.native(NativeEvent::Typing(event), Instant::now());
         assert!(next.is_none(), "the panel asks no request of the binding");
@@ -1483,7 +1491,7 @@ fn typed(shell: &mut Shell, events: impl IntoIterator<Item = TypingEvent>) -> Ve
 }
 
 /// The explicit request to type, then what it owed the root.
-fn open(shell: &mut Shell) -> Vec<String> {
+pub(super) fn open(shell: &mut Shell) -> Vec<String> {
     assert!(
         shell
             .native(NativeEvent::OpenTyping, Instant::now())
@@ -1493,7 +1501,7 @@ fn open(shell: &mut Shell) -> Vec<String> {
 }
 
 /// Opening `opening` shown and activated, owing nothing.
-fn active(shell: &mut Shell, opening: u64) {
+pub(super) fn active(shell: &mut Shell, opening: u64) {
     let events = [TypingEvent::Shown(opening), TypingEvent::Activated(opening)];
     assert_eq!(typed(shell, events).len(), 0);
 }

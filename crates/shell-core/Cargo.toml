@@ -127,5 +127,13 @@ first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []
 
+# The audio side's voice level per chunk, which `cargo xtask bench voice` runs.
+[[bench]]
+name = "voice-level"
+path = "benches/voice_level.rs"
+harness = false
+test = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true
