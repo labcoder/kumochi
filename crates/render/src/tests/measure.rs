@@ -254,7 +254,8 @@ fn a_measure_prints_no_label_and_zeroes_its_copy() {
 const MAC_UI: &str = ".AppleSystemUIFont";
 
 /// Labels across the scripts, emoji and symbols the brain's charge has a range for, which the
-/// Mac measures no larger than the brain charges.
+/// Mac measures no larger than the brain charges. Measured on macOS 26: a failure after a runner
+/// or system upgrade is first a sign the system's fonts changed, not the measure.
 #[cfg(target_os = "macos")]
 const WITHIN_THE_CHARGE: [&str; 22] = [
     "The quick brown fox jumps over the lazy dog",
@@ -334,11 +335,11 @@ fn the_cascade_covers_other_scripts_and_emoji_but_not_an_unassigned_character() 
 fn a_wrap_never_splits_a_cluster() {
     let mut measure = shipped();
     let [one, _] = measure.measure("e\u{301}", REGULAR, None).expect("shaped");
-    let wrap = 1.5 * one;
+    let wrap = 0.5 * one;
     assert_eq!(
         measure.measure("e\u{301}e\u{301}", REGULAR, Some(wrap)),
         Ok([wrap, 2.0 * LINE]),
-        "two letters, each with its accent"
+        "one letter a line, each with its accent"
     );
     let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}";
     let [whole, _] = measure.measure(family, REGULAR, None).expect("shaped");
@@ -357,11 +358,11 @@ fn a_label_past_the_label_width_wraps_at_it_and_one_past_the_label_height_keeps_
     let mut measure = shipped();
     let [one, _] = measure.measure("W", REGULAR, None).expect("shaped");
     let per_line = (LABEL_WIDTH / one).floor();
+    assert!(200.0 * one < 2.0 * LABEL_WIDTH, "two lines, not three");
     assert_eq!(
         measure.measure(&"W".repeat(200), REGULAR, None),
         Ok([LABEL_WIDTH, (200.0 / per_line).ceil() * LINE])
     );
-    assert!(200.0 * one < 2.0 * LABEL_WIDTH, "two lines, not three");
     let [a, _] = measure.measure("a", REGULAR, None).expect("shaped");
     assert_eq!(
         measure.measure(&"a\n".repeat(100), REGULAR, None),
@@ -398,4 +399,12 @@ fn a_wrap_moves_a_whole_word_to_the_next_line_when_it_fits_there() {
         Ok([wrap, 3.0 * LINE]),
         "a word a line, where breaking inside one would take two"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_family_is_found_by_its_family_name_in_any_case() {
+    for family in ["Avenir Next", "helvetica neue"] {
+        assert!(Measure::new(family).is_ok(), "{family}");
+    }
 }

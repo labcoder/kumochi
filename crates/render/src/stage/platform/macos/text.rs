@@ -8,7 +8,8 @@ use objc2_core_foundation::{
     CFArray, CFAttributedString, CFDictionary, CFIndex, CFRange, CFRetained, CFString, CFType,
 };
 use objc2_core_text::{
-    CTFont, CTFontSymbolicTraits, CTLine, CTRun, CTTypesetter, kCTFontAttributeName,
+    CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTLine, CTRun, CTTypesetter,
+    kCTFontAttributeName, kCTFontFamilyNameAttribute,
 };
 
 use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
@@ -28,15 +29,22 @@ pub(crate) struct Shaper {
 }
 
 impl Shaper {
-    /// A shaper for `family`; none when the system has no family of that name, since Core Text
-    /// would otherwise substitute one without saying so. A family with no bold face is bold in
-    /// its regular one, as DirectWrite takes the nearest weight.
+    /// A shaper for `family`, looked up by family name as DirectWrite's collection is, case
+    /// aside; none when the system has no family of that name, since Core Text would otherwise
+    /// substitute one without saying so. A family with no bold face is bold in its regular one,
+    /// as DirectWrite takes the nearest weight.
     pub(crate) fn new(family: &str) -> Option<Self> {
         let name = CFString::from_str(family);
-        // SAFETY: a name that outlives the call and no matrix.
-        let regular = unsafe { CTFont::with_name(&name, 0.0, ptr::null()) };
+        // SAFETY: a constant Core Text exports.
+        let key = unsafe { kCTFontFamilyNameAttribute };
+        let attributes = CFDictionary::<CFString, CFString>::from_slices(&[key], &[&name]);
+        // SAFETY: a dictionary of font attribute names to values, which the call copies.
+        let descriptor = unsafe { CTFontDescriptor::with_attributes(attributes.as_opaque()) };
+        // SAFETY: a descriptor that outlives the call, the default size and no matrix.
+        let regular = unsafe { CTFont::with_font_descriptor(&descriptor, 0.0, ptr::null()) };
         // SAFETY: takes nothing.
-        if unsafe { regular.family_name() }.to_string() != family {
+        let found = unsafe { regular.family_name() }.to_string();
+        if found.to_lowercase() != family.to_lowercase() {
             return None;
         }
         // SAFETY: no matrix, so the size and matrix stay.
@@ -73,7 +81,7 @@ impl Shaper {
         if !(line.is_finite() && line > 0.0 && line <= LABEL_LINE) {
             return None;
         }
-        let font = self.font(weight, size)?;
+        let font = self.font(weight, size);
         let attributed = attributed(text, &font)?;
         // SAFETY: an attributed string the typesetter keeps for as long as it lives.
         let typesetter = unsafe { CTTypesetter::with_attributed_string(&attributed) };
@@ -128,32 +136,33 @@ impl Shaper {
             && runs.iter().all(|run| {
                 // SAFETY: takes nothing.
                 let untyped = unsafe { run.attributes() };
-                // SAFETY: the one value read, the font attribute, is a `CTFont`.
-                let fonts = unsafe {
-                    CFRetained::cast_unchecked::<CFDictionary<CFString, CTFont>>(untyped)
+                // SAFETY: a run's attributes are keyed by attribute name.
+                let keyed = unsafe {
+                    CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(untyped)
                 };
-                fonts.get(key).is_some_and(|font| {
-                    // SAFETY: takes nothing.
-                    unsafe { font.post_script_name() }.to_string() != LAST_RESORT
-                })
+                keyed
+                    .get(key)
+                    .and_then(|value| value.downcast::<CTFont>().ok())
+                    .is_some_and(|font| {
+                        // SAFETY: takes nothing.
+                        unsafe { font.post_script_name() }.to_string() != LAST_RESORT
+                    })
             })
     }
 
     /// `weight`'s face at `size`, kept for the next ask at the same size.
-    fn font(&mut self, weight: Weight, size: f32) -> Option<CFRetained<CTFont>> {
+    fn font(&mut self, weight: Weight, size: f32) -> CFRetained<CTFont> {
         let at = index(weight);
         if let Some((bits, font)) = &self.sized[at]
             && *bits == size.to_bits()
         {
-            return Some(font.clone());
+            return font.clone();
         }
-        let empty = CTFontSymbolicTraits::empty();
-        // SAFETY: no matrix, and no trait changed: the same face at `size`.
-        let font = unsafe {
-            self.faces[at].copy_with_symbolic_traits(f64::from(size), ptr::null(), empty, empty)
-        }?;
+        // SAFETY: no matrix and no attributes: the same face at `size`.
+        let font =
+            unsafe { self.faces[at].copy_with_attributes(f64::from(size), ptr::null(), None) };
         self.sized[at] = Some((size.to_bits(), font.clone()));
-        Some(font)
+        font
     }
 }
 

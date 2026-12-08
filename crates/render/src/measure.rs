@@ -1,5 +1,5 @@
-//! The preparation worker's text measure on DirectWrite or Core Text, with the GPUI measure's bounds and
-//! refusals (docs/development/render.md).
+//! The preparation worker's text measure on DirectWrite or Core Text, with the GPUI measure's
+//! bounds and refusals (docs/development/render.md).
 
 use std::fmt;
 
@@ -12,8 +12,8 @@ use kumochi_shell_core::presenter::text_profile;
 
 use crate::stage::{Shaper, Weight, units};
 
-/// Measures labels with the system's shaper on the thread that made it. A label is user content: its
-/// UTF-16 copy is zeroed after each call, and `Debug` prints only the copy's room.
+/// Measures labels with the system's shaper on the thread that made it. A label is user content:
+/// its UTF-16 copy is zeroed after each call, and `Debug` prints only the copy's room.
 pub struct Measure {
     shaper: Shaper,
     text16: Vec<u16>,

@@ -61,6 +61,7 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 objc2-core-text = { version = "=0.3.2", default-features = false, features = [
     "std",
     "CTFont",
+    "CTFontDescriptor",
     "CTFontTraits",
     "CTLine",
     "CTRun",
