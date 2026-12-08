@@ -281,11 +281,11 @@ impl Header {
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
-        let host = computed(host);
+        // Read on each admission, never memoized: a host's cells change with no signal.
+        let host = std::rc::Rc::new(host);
         let on = move |tab| {
-            move || {
-                (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host.get())?
-            }
+            let host = std::rc::Rc::clone(&host);
+            move || (self.admitted.get() && self.navigation.get().tab() == tab).then(|| host())?
         };
         let visit = visits(on(Tab::Chat), natives.clone(), |visit, entered| {
             NativeEvent::Chat(
@@ -656,6 +656,64 @@ mod tests {
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == reopened
         ));
         assert!(reports.is_empty());
+    }
+
+    /// The panel's host reads its opening and draft stamp from cells it sets as it activates, so
+    /// a visit reads them when admission comes, never as the mount first saw them.
+    #[test]
+    fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let (natives, reports) = async_channel::unbounded();
+        let conversation = Conversation::new(chat::Chat::default());
+        let state = ViewState::with_chat(conversation);
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(false),
+            targets: None,
+        };
+        let opening = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
+        let writer = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+        let _mount = header.chat_mount(
+            conversation,
+            state.search(),
+            {
+                let (opening, writer) = (opening.clone(), writer.clone());
+                move || {
+                    if !state.owns(writer.get()) {
+                        return None;
+                    }
+                    opening.get().map(chat::Host::Panel)
+                }
+            },
+            natives,
+        );
+        for id in [1, 2] {
+            opening.set(Some(id));
+            writer.set(state.claim());
+            header.admitted.set(true);
+            let Ok(NativeEvent::Chat(visit, chat::Input::Enter)) = reports.try_recv() else {
+                panic!("opening {id} entered Chat once activated");
+            };
+            assert_eq!(visit.host(), chat::Host::Panel(id));
+            header.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Chat(left, chat::Input::Leave)) if left == visit
+            ));
+            let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(_))) = reports.try_recv()
+            else {
+                panic!("opening {id} entered Tasks");
+            };
+            assert_eq!(tasks.host(), chat::Host::Panel(id));
+            header.admitted.set(false);
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Tasks(left, chat::TasksInput::Leave)) if left == tasks
+            ));
+            header.navigation.set(Navigation::default());
+            assert!(reports.is_empty());
+        }
     }
 
     struct TwoMounts;
