@@ -5,7 +5,9 @@ use kumochi_protocol::message::{
     ThreadKind, ThreadRow,
 };
 
-use super::{Card, Group, Line, List, Open, Pending, Sleeping, apply, overview, reconcile};
+use super::{
+    Ago, Card, Group, Line, List, Open, Pending, Sleeping, ago, apply, overview, reconcile,
+};
 use crate::link::LinkEvent;
 use crate::presence::kumo::task::Attention;
 use crate::presence::wanted::Tab;
@@ -416,4 +418,21 @@ fn a_working_card_shows_thinking_until_its_answer_streams() {
         shown.groups[0].1[0].line,
         Some(Line::Phase(Phase::Thinking))
     );
+}
+
+#[test]
+fn a_cards_time_counts_whole_units_and_a_time_ahead_is_now() {
+    const MINUTE: i64 = 60_000;
+    let at = |minutes: i64| ago(AT - minutes * MINUTE, AT);
+    assert_eq!(ago(AT - MINUTE + 1, AT), Ago::Now);
+    assert_eq!(ago(AT + 5 * MINUTE, AT), Ago::Now, "a clock ahead of ours");
+    assert_eq!(at(1), Ago::Minutes(1));
+    assert_eq!(at(59), Ago::Minutes(59));
+    assert_eq!(at(60), Ago::Hours(1));
+    assert_eq!(at(24 * 60 - 1), Ago::Hours(23));
+    assert_eq!(at(24 * 60), Ago::Days(1));
+    assert_eq!(at(7 * 24 * 60 - 1), Ago::Days(6));
+    assert_eq!(at(7 * 24 * 60), Ago::Weeks(1));
+    assert_eq!(at(22 * 24 * 60), Ago::Weeks(3));
+    assert_eq!(ago(i64::MIN, i64::MAX), Ago::Weeks(u32::MAX), "no overflow");
 }

@@ -190,6 +190,7 @@ texts! {
     OpenThreads => "action-threads",
     NewThread => "action-new-thread",
     SearchThreads => "threads-search",
+    TasksSearch => "tasks-search",
     EmptyThreads => "threads-empty",
     EmptyThreadSearch => "threads-search-empty",
     ThreadGone => "thread-gone",
@@ -204,6 +205,27 @@ texts! {
     ThreadsOffline => "threads-offline",
     ThreadSearchTooLong => "threads-search-too-long",
     ThreadsFailed => "threads-failed",
+    TasksLoading => "tasks-loading",
+    TasksNone => "tasks-none",
+    TasksNoneLine => "tasks-none-line",
+    TasksNoMatch => "tasks-no-match",
+    TasksNeedYou => "tasks-need-you",
+    TasksNeedsYou => "tasks-group-needs-you",
+    TasksWorking => "tasks-group-working",
+    TasksDone => "tasks-group-done",
+    TasksEarlier => "tasks-group-earlier",
+    TasksSleeping => "tasks-group-sleeping",
+    TasksOneAtATime => "tasks-one-at-a-time",
+    TasksThinking => "tasks-thinking",
+    TasksAnswering => "tasks-answering",
+    TasksShowSleeping => "tasks-show-sleeping",
+    TasksHideSleeping => "tasks-hide-sleeping",
+    TasksHideSleepingAll => "tasks-hide-sleeping-all",
+    TasksAgoNow => "tasks-ago-now",
+    TasksAgoMinutes => "tasks-ago-minutes",
+    TasksAgoHours => "tasks-ago-hours",
+    TasksAgoDays => "tasks-ago-days",
+    TasksAgoWeeks => "tasks-ago-weeks",
     DeleteThread => "thread-delete",
     DeleteThreadTitle => "thread-delete-title",
     DeleteThreadBody => "thread-delete-body",
@@ -249,7 +271,6 @@ texts! {
     // The panel's header
     PanelChat => "panel-chat",
     PanelSections => "panel-sections",
-    PanelTasksLater => "panel-tasks-later",
     OpenAsWindow => "open-as-window",
     BackToDock => "back-to-dock",
 
@@ -971,6 +992,13 @@ impl Strings {
     pub fn with_task(&self, text: Text, task: &str) -> String {
         let mut args = FluentArgs::new();
         args.set("task", task);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// A text that quotes what the user searched for.
+    pub fn with_words(&self, text: Text, words: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("words", words);
         self.format(text.id(), Some(&args))
     }
 
