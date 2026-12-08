@@ -19,7 +19,7 @@ choose **Match system**, **Dusk**, or **Day**. You can also choose **Blurred** o
 where the system supports blur. If blur isn't available, the dock uses Solid without changing
 your preference. **Kumo frame rate** offers **Balanced** (up to 60 FPS when Kumo is the focus,
 30 when it is ambient) or **Uncapped** (the display's refresh rate while Kumo is animating).
-Use the arrow keys to change a focused choice. Each group shows **Saving…** and keeps its
+Each choice is a round button. Use the arrow keys to change a focused choice. Each group shows **Saving…** and keeps its
 previous selection until the save settles. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous

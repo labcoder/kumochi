@@ -1,7 +1,7 @@
 //! The app's button: one look per kind, with the shared states from `ui::control`.
 
 use nsh_base::{ButtonElement, button, theme};
-use nsh_core::element::{ParentElement, Styled, px, text};
+use nsh_core::element::{IntoReactive, ParentElement, SharedString, Styled, px, text};
 
 use super::control::Pressable;
 use super::theme::{Size, length};
@@ -26,7 +26,7 @@ pub(crate) fn action(
 }
 
 pub(crate) fn action_button(
-    label: String,
+    label: impl IntoReactive<SharedString>,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {

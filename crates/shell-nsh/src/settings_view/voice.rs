@@ -5,22 +5,22 @@ use kumochi_shell_core::settings::{
     STT_UNLOAD_OPTIONS, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{button, checkbox, progress, radio, radio_group, theme};
+use nsh_base::{progress, theme};
 use nsh_core::element::{
-    ComponentBuilder, IntoElement, ParentElement, Signal, Styled, computed, dynamic, px, text,
-    view, when,
+    IntoElement, ParentElement, Signal, Styled, computed, dynamic, px, view, when,
 };
-use nsh_core::geometry::Axis;
 
 use super::super::erase::Screen;
 use super::super::shell::voice_settings::{
     MicrophoneView, Observation, SampleView, welcome_offers,
 };
 use super::Mode;
-use crate::ui::button::{Kind, action};
-use crate::ui::control::{Pressable, focus_ring};
-use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::{Size, length};
+use crate::ui::button::{Kind, action, action_button};
+use crate::ui::dropdown::dropdown;
+use crate::ui::setting::row;
+use crate::ui::switch::switch;
+use crate::ui::text::{heading, muted};
+use crate::ui::theme::Size;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -129,7 +129,7 @@ pub(super) fn content(
     let mic = press.clone();
     let sample = press.clone();
     view()
-        .gap(|| px(length(Size::GapGroup, 20.0)))
+        .gap(px(4.0))
         .children((mode == Mode::Settings).then(|| {
             heading(
                 strings.get(Text::Voice),
@@ -142,6 +142,7 @@ pub(super) fn content(
         }))
         .child(toggle(
             Text::VoiceUse,
+            view(),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -162,6 +163,14 @@ pub(super) fn content(
         .child(microphone(screen, mic))
         .child(toggle(
             Text::SpeakAnswersAloud,
+            line(move || {
+                screen.with(|s| {
+                    s.voice
+                        .as_ref()
+                        .is_some_and(|v| v.speak_restart_needed)
+                        .then(|| local(Text::SpokenRepliesRestartToHear))
+                })
+            }),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -171,14 +180,6 @@ pub(super) fn content(
             },
             move |on| speak(VoicePress::SpeakAnswers(on)),
         ))
-        .child(line(move || {
-            screen.with(|s| {
-                s.voice
-                    .as_ref()
-                    .is_some_and(|v| v.speak_restart_needed)
-                    .then(|| local(Text::SpokenRepliesRestartToHear))
-            })
-        }))
         .child(model(
             Text::VoiceTalkingBack,
             Text::SpokenRepliesModel,
@@ -210,57 +211,37 @@ fn preview(
             !can_play
         }
     };
-    view()
-        .gap(px(6.0))
-        .child(body(local(Text::VoiceKumo)))
-        .child(
-            view()
-                .gap(px(8.0))
-                .child(muted(local(Text::VoiceJuniper)))
-                .child(
-                    button()
-                        .disabled(disabled)
-                        .px(px(14.0))
-                        .py(px(8.0))
-                        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-                        .pressable(
-                            move || {
-                                if disabled() {
-                                    theme().muted
-                                } else {
-                                    theme().secondary
-                                }
-                            },
-                            || theme().foreground,
-                        )
-                        .on_press(move || {
-                            press(if status().0.active {
-                                VoicePress::StopSample
-                            } else {
-                                VoicePress::PlaySample
-                            });
-                        })
-                        .child(
-                            text(move || {
-                                local(if status().0.active {
-                                    Text::VoiceStopPreview
-                                } else {
-                                    Text::VoicePlay
-                                })
-                            })
-                            .text_color(move || {
-                                if disabled() {
-                                    theme().muted_foreground
-                                } else {
-                                    theme().foreground
-                                }
-                            }),
-                        ),
-                ),
-        )
-        .child(line(move || {
-            status().0.failed.then(|| local(Text::VoicePreviewFailed))
-        }))
+    let play = action_button(
+        move || {
+            local(if status().0.active {
+                Text::VoiceStopPreview
+            } else {
+                Text::VoicePlay
+            })
+        },
+        Kind::Plain,
+        disabled,
+    )
+    .on_press(move || {
+        press(if status().0.active {
+            VoicePress::StopSample
+        } else {
+            VoicePress::PlaySample
+        });
+    });
+    // shortcut: Juniper is the one voice, so its dropdown offers only itself until more ship.
+    let voice = dropdown(
+        local(Text::VoiceKumo),
+        vec![local(Text::VoiceJuniper)],
+        || Some(0),
+        || false,
+        |_| {},
+    );
+    row(
+        local(Text::VoiceKumo),
+        line(move || status().0.failed.then(|| local(Text::VoicePreviewFailed))),
+        view().flex_row().gap(px(8.0)).child(play).child(voice),
+    )
 }
 
 fn microphone(
@@ -273,9 +254,7 @@ fn microphone(
     let disabled = move || {
         read().is_none_or(|mic| mic.busy) || screen.with(|s| s.appearance_generation.is_none())
     };
-    view()
-        .gap(px(6.0))
-        .child(body(label.clone()))
+    let notes = view()
         .child(line(move || read()?.current().notice().map(local)))
         .child(line(move || {
             read()?
@@ -291,64 +270,58 @@ fn microphone(
                 return Some(local(Text::VoiceMicrophoneSelectedUnavailable));
             }
             None
-        }))
-        .child(dynamic(move || match inventory.get() {
-            Some((revision, Observation::Available { devices, .. })) => {
-                let options = std::iter::once((None, local(Text::VoiceMicrophoneDefault), None))
-                    .chain(devices.iter().enumerate().map(|(i, device)| {
-                        (Some(i), device.name.clone(), Some(device.id.clone()))
-                    }));
-                radio_group()
-                    .accessibility_label(label.clone())
-                    .axis(Some(Axis::Vertical))
-                    .flex_col()
-                    .gap(px(6.0))
-                    .children(options.map(|(item, label, id)| {
-                        let press = press.clone();
-                        let checked = move || read().is_some_and(|mic| mic.selected == id);
-                        let checked_fill = checked.clone();
-                        let checked_text = checked.clone();
-                        let ink = move || {
-                            if checked_text() {
-                                theme().primary_foreground
-                            } else {
-                                theme().foreground
-                            }
-                        };
-                        radio()
-                            .checked(checked)
-                            .disabled(disabled)
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .pressable(
-                                move || {
-                                    if checked_fill() {
-                                        theme().primary
-                                    } else {
-                                        theme().secondary
-                                    }
-                                },
-                                ink.clone(),
-                            )
-                            .on_change(move |_: &bool| {
-                                press(VoicePress::Microphone { revision, item });
-                            })
-                            .child(text(label).text_color(ink))
-                    }))
-                    .into_element()
-            }
-            Some((revision, Observation::Blocked)) => {
-                let press = press.clone();
-                action(
-                    local(Text::VoiceMicrophoneOpenWindowsSettings),
-                    Kind::Plain,
-                    disabled,
-                    move || press(VoicePress::MicrophonePrivacy(revision)),
-                )
-                .into_element()
-            }
-            _ => view().into_element(),
-        }))
+        }));
+    let control = dynamic(move || match inventory.get() {
+        Some((revision, Observation::Available { devices, .. })) => {
+            let press = press.clone();
+            let titles = std::iter::once(local(Text::VoiceMicrophoneDefault))
+                .chain(devices.iter().map(|device| device.name.clone()))
+                .collect();
+            let ids: Vec<_> = devices.iter().map(|device| device.id.clone()).collect();
+            dropdown(
+                label.clone(),
+                titles,
+                move || microphone_place(read()?.selected.as_ref(), &ids),
+                disabled,
+                move |place| {
+                    press(VoicePress::Microphone {
+                        revision,
+                        item: microphone_item(place),
+                    });
+                },
+            )
+            .into_element()
+        }
+        Some((revision, Observation::Blocked)) => {
+            let press = press.clone();
+            action(
+                local(Text::VoiceMicrophoneOpenWindowsSettings),
+                Kind::Plain,
+                disabled,
+                move || press(VoicePress::MicrophonePrivacy(revision)),
+            )
+            .into_element()
+        }
+        _ => view().into_element(),
+    });
+    row(local(Text::VoiceMicrophone), notes, control)
+}
+
+/// Where the saved microphone sits in its dropdown: the system default first, then each device.
+/// A saved device that isn't connected has no place.
+fn microphone_place<T: PartialEq>(selected: Option<&T>, devices: &[T]) -> Option<usize> {
+    match selected {
+        None => Some(0),
+        Some(id) => devices
+            .iter()
+            .position(|device| device == id)
+            .map(|i| i + 1),
+    }
+}
+
+/// The device a place in the microphone dropdown names: none for the system default.
+fn microphone_item(place: usize) -> Option<usize> {
+    place.checked_sub(1)
 }
 
 fn local(text: Text) -> String {
@@ -375,40 +348,23 @@ fn feedback<T>(value: &Preference<T>) -> Option<String> {
 
 fn toggle(
     label: Text,
+    note: impl IntoElement,
     read: impl Fn() -> Preference<bool> + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
-    let checked = move || read().choice == Some(true);
-    view()
-        .gap(px(4.0))
-        .child(
-            checkbox()
-                .checked(checked)
-                .disabled(move || {
-                    let state = read();
-                    state.choice.is_none() || state.pending
-                })
-                .on_change(move |next: &bool| set(*next))
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .focus_visible(focus_ring)
-                .indicator_style(|s| {
-                    s.size(px(18.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .border_2()
-                        .border_color(|| theme().input)
-                        .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
-                })
-                .indicator(
-                    text(move || if checked() { "✓" } else { "" })
-                        .text_color(|| theme().primary_foreground),
-                )
-                .child(body(local(label))),
-        )
-        .child(line(move || feedback(&read())))
+    row(
+        local(label),
+        view().child(note).child(line(move || feedback(&read()))),
+        switch(
+            local(label),
+            move || read().choice == Some(true),
+            move || {
+                let state = read();
+                state.choice.is_none() || state.pending
+            },
+            set,
+        ),
+    )
 }
 
 fn model(
@@ -429,9 +385,8 @@ fn model(
                 .map(|i| i.filter(|i| mode == Mode::Settings || welcome_offers(i.action)))
         })
     });
-    view()
-        .gap(px(6.0))
-        .child(heading(local(label), Size::TextBody, Size::LeadingBody))
+    let notes = view()
+        .gap(px(2.0))
         .child(muted(local(details)))
         .child(line(move || read_model().map(|m| local(m.status))))
         .child(when(
@@ -444,21 +399,6 @@ fn model(
                     .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
             },
         ))
-        .child(dynamic(move || {
-            let press = press.clone();
-            view()
-                .flex_row()
-                .gap(px(8.0))
-                .children(intents.get().into_iter().flatten().map(move |intent| {
-                    let press = press.clone();
-                    action(
-                        local(intent.label()),
-                        Kind::Plain,
-                        || false,
-                        move || press(VoicePress::Model(intent)),
-                    )
-                }))
-        }))
         .child(line(move || {
             read_model()?
                 .pending
@@ -472,7 +412,24 @@ fn model(
                     .map(|error| Strings::english().error(error))
                     .or_else(|| m.notice.map(local))
             })
-        }))
+        }));
+    let buttons = dynamic(move || {
+        let press = press.clone();
+        let [setup, remove] = intents.get();
+        view()
+            .flex_row()
+            .gap(px(8.0))
+            .children([setup, remove].into_iter().flatten().map(move |intent| {
+                let press = press.clone();
+                action(
+                    local(intent.label()),
+                    Kind::Plain,
+                    || false,
+                    move || press(VoicePress::Model(intent)),
+                )
+            }))
+    });
+    row(local(label), notes, buttons)
 }
 
 fn percent(state: Option<PartState>) -> f32 {
@@ -494,45 +451,57 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
         })
     };
     let label = local(Text::VoiceFreeMemory);
-    view()
-        .gap(px(6.0))
-        .child(body(label.clone()))
-        .child(
-            radio_group()
-                .accessibility_label(label)
-                .axis(Some(Axis::Vertical))
-                .flex_col()
-                .gap(px(6.0))
-                .children(STT_UNLOAD_OPTIONS.into_iter().map(move |(policy, label)| {
-                    let press = press.clone();
-                    let ink = move || {
-                        if read().choice == Some(policy) {
-                            theme().primary_foreground
-                        } else {
-                            theme().foreground
-                        }
-                    };
-                    radio()
-                        .checked(move || read().choice == Some(policy))
-                        .disabled(move || {
-                            let state = read();
-                            state.choice.is_none() || state.pending
-                        })
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .pressable(
-                            move || {
-                                if read().choice == Some(policy) {
-                                    theme().primary
-                                } else {
-                                    theme().secondary
-                                }
-                            },
-                            ink,
-                        )
-                        .on_change(move |_: &bool| press(VoicePress::Idle(policy)))
-                        .child(text(local(label)).text_color(ink))
-                })),
-        )
-        .child(line(move || feedback(&read())))
+    row(
+        label.clone(),
+        line(move || feedback(&read())),
+        dropdown(
+            label,
+            STT_UNLOAD_OPTIONS
+                .into_iter()
+                .map(|(_, title)| local(title))
+                .collect(),
+            move || {
+                let choice = read().choice?;
+                STT_UNLOAD_OPTIONS
+                    .iter()
+                    .position(|(policy, _)| *policy == choice)
+            },
+            move || {
+                let state = read();
+                state.choice.is_none() || state.pending
+            },
+            move |place| {
+                if let Some((policy, _)) = STT_UNLOAD_OPTIONS.get(place) {
+                    press(VoicePress::Idle(*policy));
+                }
+            },
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{microphone_item, microphone_place};
+
+    #[test]
+    fn the_saved_microphone_sits_after_the_system_default() {
+        let devices = ["usb".to_owned(), "headset".to_owned()];
+        assert_eq!(microphone_place(None, &devices), Some(0));
+        assert_eq!(microphone_place(Some(&"usb".to_owned()), &devices), Some(1));
+        assert_eq!(
+            microphone_place(Some(&"headset".to_owned()), &devices),
+            Some(2)
+        );
+        assert_eq!(microphone_place(Some(&"gone".to_owned()), &devices), None);
+    }
+
+    #[test]
+    fn choosing_a_place_names_the_device_it_shows() {
+        let devices = ["usb".to_owned(), "headset".to_owned()];
+        assert_eq!(microphone_item(0), None);
+        for (i, id) in devices.iter().enumerate() {
+            let place = microphone_place(Some(id), &devices).expect("a connected device");
+            assert_eq!(microphone_item(place), Some(i));
+        }
+    }
 }
