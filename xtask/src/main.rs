@@ -145,7 +145,7 @@ tasks:
                     identity: the owner pastes both keys and types the printed prompts; at most
                     three model-list GETs and three Messages POSTs in fixed per-launch slices
                     that are never refunded; stops at the first unexpected state; run only on
-                    the owner's go, with the owner present (cargo run --release --package xtask
+                    the owner's go, given in person (cargo run --release --package xtask
                     --features kumochi-protocol/gate-identity -- live anthropic-key)
   live anthropic-key quiet
                     only that check's last launch: the gate shell and brain with no key and
@@ -238,7 +238,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Some("input-quiet") => platform::input_session::quiet(quiet_seconds(args)?),
         #[cfg(not(windows))]
-        Some("bench") => bail!("idle benchmarking requires Windows on the reference machine"),
+        Some("bench") => bail!("idle benchmarking requires Windows"),
         Some(other) => bail!("unknown task {other:?}\n\n{}", usage()),
     }
 }

@@ -5,7 +5,7 @@ use kumochi_protocol::geometry::PhysicalRect;
 use super::*;
 
 /// The reference machine's display.
-const REZ: [u32; 2] = [2560, 1440];
+const REFERENCE_DISPLAY: [u32; 2] = [2560, 1440];
 
 fn recorder(size: [u32; 2]) -> PathRecorder {
     let display = PhysicalRect {
@@ -19,7 +19,7 @@ fn recorder(size: [u32; 2]) -> PathRecorder {
 fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
     let start = Instant::now();
     let after = |millis: u64| start + Duration::from_millis(millis);
-    let mut sampler = Sampler::new(GestureId(3), recorder(REZ));
+    let mut sampler = Sampler::new(GestureId(3), recorder(REFERENCE_DISPLAY));
     assert_eq!(sampler.gesture(), GestureId(3));
     assert!(
         !sampler.sample(PhysicalPoint([10, 0]), start),

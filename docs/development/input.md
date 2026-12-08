@@ -559,8 +559,8 @@ purged. No input, foreground transfer, elevation or fixture is involved. Launch 
 profile already marked onboarded, so onboarding's own start cost is unmeasured.
 
 `gate-session` replaces the old per-phase `input-session` launcher. Preparation, a green build,
-or a Good feel verdict does not authorize desktop input. Invoke it only after fresh owner
-approval and the owner's go, with the gate xtask and its release images already built (see
+or a Good feel verdict does not authorize desktop input. Invoke it only after the owner's
+fresh approval, with the gate xtask and its release images already built (see
 [the gate identity](gate-identity.md)) and no builds or other heavy work running. It refuses existing product processes and never retries a failed
 input phase.
 

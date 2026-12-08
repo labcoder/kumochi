@@ -430,7 +430,7 @@ binary=$(ls -t target/debug/deps/screen-*.exe | head -n 1)
 "$binary" --exact hang_uses_one_absolute_deadline_and_kills_all_pending_work --ignored --nocapture
 ```
 
-Remove the lock afterward. The strict fixture asserts 1,500–1,600 ms and prints the measured time;
+The strict fixture asserts 1,500–1,600 ms and prints the measured time;
 record the reference machine's scale with that result.
 
 ## The worker's loop

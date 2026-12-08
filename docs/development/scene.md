@@ -1219,7 +1219,7 @@ that would pass it is written uncounted: its scene drops its layouts and stays u
 the shell's guard is then the final check for every scene and may refuse a step late. With no
 shell showing steps, up to that cap stays kept until the scene is cut or ends.
 
-D1's reference-machine admission target at the cap is p95 ≤1 ms and p99 ≤1.1 ms, with the sampled
+The reference-machine admission target at the cap is p95 ≤1 ms and p99 ≤1.1 ms, with the sampled
 maximum reported separately; clear, cut and eviction retain their ≤2 ms target, global clear
 included. The diagnostic painter measurements alone do not establish full preparation or
 text-shaping latency. The final locked native preparation fixture measures real admission,
@@ -2129,8 +2129,8 @@ post-recovery steady-state draws (`166..167`) remain zero-extra-App-allocation. 
 existing headless fixture does not render or paint a mounted visible status or typing panel
 inside `160..161`, deferred frees occur later on the `scene-dropper` thread after the hold
 gate releases (`241..242`), and process-wide heap/RSS, real-font/atlas retention,
-real Win32 HWND/DWM/capture-exclusion behavior and native the reference machine before-and-after
-measurements remain unmeasured; a `160..161` count alone does not close the recovery or
+real Win32 HWND/DWM/capture-exclusion behavior and native before-and-after measurements on the
+reference machine remain unmeasured; a `160..161` count alone does not close the recovery or
 acceptance gates.
 
 The five episodes run in plain `cargo test`: `the_recovery_episodes_pass_in_fresh_processes`

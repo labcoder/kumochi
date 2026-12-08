@@ -8,7 +8,7 @@ use kumochi_shell_core::voice::line::centre;
 use super::*;
 
 /// The reference machine's display.
-const REZ: [u32; 2] = [2560, 1440];
+const REFERENCE_DISPLAY: [u32; 2] = [2560, 1440];
 
 fn recorder(size: [u32; 2]) -> PathRecorder {
     let display = PhysicalRect {
@@ -40,7 +40,7 @@ fn zigzag(points: usize) -> Vec<Vec2> {
 #[test]
 fn a_display_s_shrink_follows_the_picture_s_fit_and_never_enlarges() {
     for (display, expected) in [
-        (REZ, 2.0_f32),
+        (REFERENCE_DISPLAY, 2.0_f32),
         ([1280, 720], 1.0),
         ([800, 600], 1.0),
         ([3840, 1080], 3.0),
@@ -60,7 +60,7 @@ fn the_line_is_a_white_edge_under_a_pink_core_at_the_picture_s_widths() {
     let mut scratch = Scratch::new();
     // On the reference machine one image pixel is two physical ones: 10 of white under 6 of pink. A
     // 3840 by 2160 display at 150% shrinks by three: 15 and 9 physical, which are 10 and 6 logical.
-    for (display, scale) in [(REZ, 1.0_f32), ([3840, 2160], 1.5)] {
+    for (display, scale) in [(REFERENCE_DISPLAY, 1.0_f32), ([3840, 2160], 1.5)] {
         let points = [100.5, 200.5].map(|x| Vec2::new(x * scale, 100.5 * scale));
         let [(edge, white), (core, pink)] = strokes(&mut scratch, &points, display, scale)
             .expect("a two-point line builds")
@@ -89,7 +89,7 @@ fn a_corner_is_round_like_the_painter_s_capsules() {
     // A right angle on the reference machine, where the white edge is 5 logical pixels either side.
     let corner = Vec2::new(200.5, 100.5);
     let points = [Vec2::new(100.5, 100.5), corner, Vec2::new(200.5, 200.5)];
-    let [(edge, _), _] = strokes(&mut scratch, &points, REZ, 1.0)
+    let [(edge, _), _] = strokes(&mut scratch, &points, REFERENCE_DISPLAY, 1.0)
         .expect("the corner builds")
         .expect("two segments draw");
     // Past both segments, on the corner's outer side.
@@ -129,7 +129,7 @@ fn nothing_to_draw_builds_nothing_and_allocates_nothing() {
         (&segment[..], f32::NAN),
     ] {
         let (built, counts) =
-            crate::allocation::activity(|| strokes(&mut scratch, points, REZ, scale));
+            crate::allocation::activity(|| strokes(&mut scratch, points, REFERENCE_DISPLAY, scale));
         assert!(
             matches!(built, Ok(None)),
             "{} points at scale {scale}",
@@ -200,7 +200,7 @@ fn measure_the_hold_line() {
         let mut handed = [0, 0];
         for sample in 0..WARMUPS + SAMPLES {
             let start = Instant::now();
-            let built = strokes(&mut scratch, black_box(&line), REZ, 1.0)
+            let built = strokes(&mut scratch, black_box(&line), REFERENCE_DISPLAY, 1.0)
                 .expect("the line builds")
                 .expect("the line draws");
             let took = start.elapsed().as_nanos();

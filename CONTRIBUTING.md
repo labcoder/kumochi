@@ -62,7 +62,7 @@ A fix is finished when the bug cannot come back in a neighbouring form, not when
 6. **A stateful fix tests the nearest competing transition**: cancel then completion, reconnect then late credit, failed storage then retry, a destroyed host then a late paint. A refusal stays refused: send valid input after it and show that nothing changes.
 7. **If this is the second fix for one symptom**, link the first and say why it did not hold.
 8. **If the change adds a decision a second shell would have to repeat**, name its owner in `shell-core` and the effect the host applies. The brain, the protocol and the store keep their own decisions.
-9. **A hot path** (rendering, the pipe, stream parsing, audio) carries the same workload measured before and after on the project's reference machine (Windows 11, Intel Core i9-10900K, NVIDIA RTX 3090). Logs and errors carry kinds, lengths and counts, never content.
+9. **A hot path** (rendering, the pipe, stream parsing, audio) carries the same workload measured before and after on the project's reference machine (Windows 11, Intel Core i9-10900K, NVIDIA RTX 3090, one 2560×1440 display at 144 Hz and 100% scale). Logs and errors carry kinds, lengths and counts, never content.
 
 ## Tests and harnesses
 

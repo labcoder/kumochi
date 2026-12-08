@@ -456,8 +456,8 @@ sequenceDiagram
 
 The foreign keys have no cascade, so the second transaction names every table (`events`, `tool_calls`,
 `runs`, the thread's own `summaries`, `threads`) and fails if it misses one, rather than leaving rows
-behind. Deleting the rows isn't enough on its own, as the
-a review found, because two kinds of copy survive secure-delete:
+behind. Deleting the rows isn't enough on its own, as a
+review found, because two kinds of copy survive secure-delete:
 
 - **Page gaps.** When SQLite rebuilds a b-tree page it repacks the cells but never zeroes the gap
   between the cell pointers and the content, so an old copy of a moved cell can stay there after

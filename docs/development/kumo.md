@@ -137,7 +137,7 @@ neck's and the body's bands.
 
 `coverage::device_spans` takes a source width plus one row hull per source row, so the goo's rectangles map to device spans as the body's square does.
 
-Measured on the reference machine, release build, quiet (04:20:50–04:21:33Z), at this head. Each frame is timed on its own, 140 frames per case, two runs, with the output black-boxed and checksummed and the shape built outside the loop. The goo belongs to an 84 px body:
+Measured on the reference machine, release build, no other heavy work running (04:20:50–04:21:33Z), at this head. Each frame is timed on its own, 140 frames per case, two runs, with the output black-boxed and checksummed and the shape built outside the loop. The goo belongs to an 84 px body:
 
 | Piece, scale | Region, px | Median, µs | Slowest frame, µs |
 |---|---|---|---|

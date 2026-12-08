@@ -235,9 +235,9 @@ mod windows {
 
     /// Manual, on Windows: copies the real twenty from `VOICE_GPU_NATIVES`, loads them, binds every
     /// symbol, reads the GPU's memory and checks every default against b12774's values. Don't run
-    /// it while measuring.
+    /// it during a measurement.
     #[test]
-    #[ignore = "manual, on Windows: loads the pinned llama.cpp natives into this process"]
+    #[ignore = "manual, on Windows with a discrete GPU: loads the pinned llama.cpp natives into this process"]
     fn measure_real_natives() {
         let source =
             PathBuf::from(std::env::var_os("VOICE_GPU_NATIVES").expect("set VOICE_GPU_NATIVES"));
@@ -250,7 +250,7 @@ mod windows {
         let natives = super::super::load(&dir).expect("the pinned natives load");
         let memory = natives
             .gpu_memory()
-            .expect("the machine has a discrete GPU");
+            .expect("this machine has a discrete GPU");
         let (cpu, score) = natives.cpu;
         println!("gpu memory: {memory:?}; cpu variant: {cpu} scored {score}");
         assert!(0 < memory.free && memory.free <= memory.total, "{memory:?}");
