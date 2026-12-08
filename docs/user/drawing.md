@@ -20,6 +20,10 @@ recap afterwards. A step counts once Kumochi has prepared it, which isn't always
 paints. If a step fails or is refused while the answer is still going, the model gets another
 turn to fix it or explain.
 
+In NativeShell, drawings follow **Appearance** in Settings: Day draws in a light palette and
+Dusk in a dark one, and Match system follows Windows. A drawing already on screen keeps its
+colors; the next drawing takes the new look.
+
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 
