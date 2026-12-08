@@ -21,8 +21,8 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed,
-    effect, element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
+    IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed, effect,
+    element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
 

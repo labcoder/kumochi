@@ -24,7 +24,7 @@ mod host;
 mod label;
 mod measure;
 mod painter;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod profile;
 #[cfg(windows)]
 mod raster;
