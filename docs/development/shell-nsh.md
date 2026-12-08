@@ -161,8 +161,12 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. There's no Esc during the drag, since the panels never take the
-keyboard.
+panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
+through the shared lease, as a Carbon hot key (`MacEscape`), which needs no permission. A press
+ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
+drag gives Esc back. When the system refuses Esc (another app holds it), the drag goes on without
+it, unlike on Windows, whose drag is a capture that needs the hot key. While another app has
+Secure Event Input on, Carbon delivers no hot-key press, so Esc doesn't end the drag then.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it

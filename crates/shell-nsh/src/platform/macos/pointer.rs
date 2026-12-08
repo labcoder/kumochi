@@ -4,8 +4,10 @@
 //! of the dock passes the pointer through.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Weak;
 
+use kumochi_shell_core::escape;
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::Position;
@@ -34,13 +36,29 @@ enum Heard {
     Drag(Dragged),
 }
 
-/// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, and the
-/// Retry offer.
-#[derive(Default)]
+type EscapeLease = escape::EscapeLease<(), native::Escape, native::EscapeRefused>;
+type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
+
+/// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, the
+/// Retry offer, and plain Esc while the bar is held.
 struct Pointer {
     geometry: Option<DockGeometry>,
     rules: PeekPointer,
     retry: Weak<u64>,
+    escape: Rc<EscapeLease>,
+    held: Option<DragEscape>,
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Self {
+            geometry: None,
+            rules: PeekPointer::default(),
+            retry: Weak::new(),
+            escape: EscapeLease::new(native::escape),
+            held: None,
+        }
+    }
 }
 
 thread_local! {
@@ -74,6 +92,7 @@ impl Pointer {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         if geometry.is_none() {
             self.rules.cancel();
+            self.give_back();
         }
         if std::mem::replace(&mut self.geometry, geometry) != geometry {
             self.rules.drop_press();
@@ -108,8 +127,15 @@ impl Pointer {
         })
     }
 
-    /// Acts on `contact`; a drop waiting for its replay ignores the pointer.
+    /// Acts on `contact`, and gives plain Esc back once the bar isn't held.
     fn on(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
+        let heard = self.contact(contact, holds_peek);
+        self.give_back();
+        heard
+    }
+
+    /// Acts on `contact`; a drop waiting for its replay ignores the pointer.
+    fn contact(&mut self, contact: Contact, holds_peek: fn() -> bool) -> Option<Heard> {
         if self.rules.awaiting_replay().is_some() {
             return None;
         }
@@ -130,9 +156,14 @@ impl Pointer {
                 let corridor = |g: DockGeometry| g.shapes.bar_or_corridor(at);
                 let start = self.geometry.is_some_and(corridor).then_some(at);
                 self.rules.press(target, start);
-                if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start) {
-                    self.rules
-                        .press_bar(at, g.area, g.scale, input(Input::stamp));
+                if let (Some(g), Some(_), Some(_)) = (self.geometry, target, start)
+                    && self
+                        .rules
+                        .press_bar(at, g.area, g.scale, input(Input::stamp))
+                {
+                    // shortcut: a drag whose Esc is refused goes on without it, unlike Windows',
+                    // whose drag is a capture that needs the hot key; AppKit's needs none.
+                    self.held = self.escape.drag(());
                 }
                 None
             }
@@ -156,8 +187,6 @@ impl Pointer {
 
     /// Acts on `contact` while the bar is pressed. `AppKit` sends the pressing panel the drag and
     /// its release wherever the pointer goes, so no capture is needed.
-    // shortcut: no Esc during a drag, since the panels never take the keyboard; a local key
-    // monitor while it's held could add it, if first light wants it.
     fn dragging(&mut self, contact: Contact) -> Option<Heard> {
         let (event, at) = match contact {
             Contact::Dragged(at) => (
@@ -188,6 +217,24 @@ impl Pointer {
             target,
             self.geometry,
         )))
+    }
+
+    /// Plain Esc while the bar is held ends its drag and press; whether a preview ended. Esc with
+    /// no drag in progress leaves the pointer alone.
+    fn interrupt(&mut self) -> bool {
+        if self.rules.held_stamp().is_none() {
+            return false;
+        }
+        let moved = self.rules.cancel();
+        self.give_back();
+        moved
+    }
+
+    /// Gives plain Esc back once the bar isn't held.
+    fn give_back(&mut self) {
+        if self.rules.held_stamp().is_none() {
+            self.held = None;
+        }
     }
 
     fn retain_tap(&self, target: Option<Press>, at: [i32; 2]) {
@@ -245,7 +292,18 @@ pub(super) fn preview() -> Option<Position> {
 
 /// Ends the bar's drag and any press; whether a preview ended.
 pub(super) fn cancel() -> bool {
-    POINTER.with_borrow(|pointer| pointer.rules.cancel())
+    POINTER.with_borrow_mut(|pointer| {
+        let moved = pointer.rules.cancel();
+        pointer.give_back();
+        moved
+    })
+}
+
+/// Plain Esc was pressed: it ends the bar's drag, and the dock shows at its place again.
+fn escape_pressed() {
+    if POINTER.with_borrow_mut(Pointer::interrupt) {
+        dock::moved();
+    }
 }
 
 /// Ends the preview of the release `stamp`; whether it did.
@@ -314,8 +372,13 @@ mod native {
     };
     use nsh_platform_macos::objc2_foundation::{NSObject, NSPoint, NSRect};
 
+    use kumochi_shell_core::platform::macos::escape::on_press;
+    pub(super) use kumochi_shell_core::platform::macos::escape::{
+        MacEscape as Escape, MacEscapeRefused as EscapeRefused,
+    };
+
     use super::super::dock;
-    use super::{Contact, DockGeometry, POINTER, act, owned, physical};
+    use super::{Contact, DockGeometry, POINTER, act, escape_pressed, owned, physical};
 
     thread_local! {
         /// One panel per owned rectangle, made as first needed.
@@ -472,6 +535,13 @@ mod native {
         physical(NSEvent::mouseLocation(), g?.scale, primary?)
     }
 
+    /// Holds plain Esc for the bar's drag, its presses going to the pointer.
+    pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
+        let mtm = MainThreadMarker::new().ok_or(EscapeRefused)?;
+        on_press(mtm, escape_pressed);
+        Escape::register(mtm)
+    }
+
     /// Acts on `event` in `view` as `contact` at its point, or as leaving where it has none.
     fn heard(view: &View, contact: fn([i32; 2]) -> Contact, event: &NSEvent) {
         let Some(window) = view.window() else {
@@ -490,15 +560,39 @@ mod native {
     }
 }
 
-/// Without `AppKit`: no panels, and a pointer where the test puts it.
+/// Without `AppKit` or Carbon: no panels, a pointer where the test puts it, and a plain Esc the
+/// test counts and can refuse.
 #[cfg(test)]
 pub(super) mod native {
     use std::cell::Cell;
+
+    pub(super) use kumochi_shell_core::platform::macos::escape::MacEscapeRefused as EscapeRefused;
 
     use super::DockGeometry;
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
+        /// The plain Esc registrations held now.
+        pub(super) static ESCAPES: Cell<u32> = const { Cell::new(0) };
+        /// Whether the system refuses plain Esc.
+        pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[derive(Debug)]
+    pub(super) struct Escape;
+
+    impl Drop for Escape {
+        fn drop(&mut self) {
+            ESCAPES.set(ESCAPES.get() - 1);
+        }
+    }
+
+    pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
+        if REFUSE.get() {
+            return Err(EscapeRefused);
+        }
+        ESCAPES.set(ESCAPES.get() + 1);
+        Ok(Escape)
     }
 
     pub(super) fn show(_g: Option<DockGeometry>) -> Option<[i32; 2]> {

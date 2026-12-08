@@ -499,3 +499,85 @@ fn a_screen_point_falls_in_the_physical_pixel_under_it() {
     assert_eq!(physical(NSPoint::new(1e12, 0.0), 1.0, 900.0), None);
     assert_eq!(physical(NSPoint::new(f64::NAN, 0.0), 1.0, 900.0), None);
 }
+
+fn escapes() -> u32 {
+    native::ESCAPES.get()
+}
+
+#[test]
+fn a_bar_drag_holds_plain_esc_until_it_ends_whichever_way_it_ends() {
+    let mut rest = pointer(Visibility::Rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1, "the bar's press takes it");
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(escapes(), 1, "once");
+    rest.at(Contact::Up(SIDE), AWAY);
+    assert_eq!(escapes(), 0, "a drop gives it back");
+    replayed(&mut rest);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1);
+    assert_eq!(rest.at(Contact::Up(BAND), AWAY), None, "a mouse tap");
+    assert_eq!(escapes(), 0, "gives it back too");
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.at(Contact::Other, AWAY), MOVED);
+    assert_eq!(escapes(), 0, "and a lost drag");
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert_eq!(rest.to(None, None), None);
+    assert_eq!(escapes(), 0, "and no dock");
+    assert_eq!(rest.to(Some(placed(Visibility::Rest)), None), None);
+    rest.at(Contact::Down(BAND), AWAY);
+    rest.at(Contact::Dragged(SIDE), AWAY);
+    assert!(rest.interrupt(), "Esc ends the preview");
+    assert_eq!(escapes(), 0, "and the drag's Esc");
+    assert_eq!(
+        (rest.rules.held_stamp(), rest.rules.preview()),
+        (None, None)
+    );
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), None, "nothing dropped");
+}
+
+#[test]
+fn esc_or_a_cancel_ends_the_shared_pointer_s_drag_and_gives_esc_back() {
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+    drag(BAND, SIDE);
+    assert_eq!((escapes(), preview().is_some()), (1, true));
+    escape_pressed();
+    assert_eq!((escapes(), preview()), (0, None));
+    drag(BAND, SIDE);
+    assert!(cancel());
+    assert_eq!((escapes(), preview()), (0, None));
+}
+
+#[test]
+fn a_refused_esc_leaves_the_drag_going_without_it() {
+    let mut rest = pointer(Visibility::Rest);
+    native::REFUSE.set(true);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(rest.rules.held_stamp(), Some(1), "the bar is held");
+    assert_eq!(rest.at(Contact::Dragged(SIDE), AWAY), MOVED);
+    assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
+    assert_eq!(escapes(), 0);
+    replayed(&mut rest);
+    native::REFUSE.set(false);
+    rest.at(Contact::Down(BAND), AWAY);
+    assert_eq!(escapes(), 1, "the next drag asks again");
+}
+
+#[test]
+fn esc_with_no_drag_in_progress_leaves_a_press_alone() {
+    let mut open = pointer(Visibility::Open);
+    assert_eq!(open.at(Contact::Down(CARD), AWAY), None);
+    assert!(!open.interrupt());
+    assert_eq!(open.at(Contact::Up(CARD), AWAY), CLICKED);
+}
+
+/// The top-centre bar let go on the left side, under `stamp`.
+fn dropped_at_side(stamp: u64) -> Told {
+    Told::Dropped {
+        from: Position::TopCenter,
+        position: DockPosition::MiddleLeft,
+        stamp,
+    }
+}
