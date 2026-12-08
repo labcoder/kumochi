@@ -278,6 +278,12 @@ pub(crate) trait Watch {
     fn backdrop_stop();
 }
 
+/// The system's own color scheme, which drawings under Match system take.
+pub(crate) trait Scheme {
+    /// Whether the system's apps are dark now, whatever look the app's windows show; any thread.
+    fn system_dark() -> bool;
+}
+
 /// What the system lends a person beyond the windows: a screen reader's announcements and the
 /// microphone's devices.
 pub(crate) trait Aids {

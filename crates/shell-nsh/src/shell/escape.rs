@@ -74,8 +74,13 @@ impl Shell {
 
     /// The peek's Esc control while Windows refuses the plain Esc a drawing wants: what a press
     /// of it does, `Stop` or `Clear`, as [`Self::escape`] decides it for the key.
+    /// None while an open question or a playing voice sample would take the press first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !self.keys.refused || self.escape_wanted() != Some(true) {
+        if !self.keys.refused
+            || self.escape_wanted() != Some(true)
+            || self.asking()
+            || self.sample_view().active
+        {
             return None;
         }
         Some(self.escape_decision(Panel::Closed, now))

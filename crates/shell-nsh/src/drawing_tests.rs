@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,6 +32,22 @@ pub(crate) fn staged() -> Presenter {
         Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
     presenter.connected(1);
     presenter
+}
+
+thread_local! {
+    /// The system's scheme on this test's thread, dark until the test turns it light; a pump run on
+    /// another thread would read dark.
+    static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether the system is dark, as this test's thread last turned it.
+pub(crate) fn system_dark() -> bool {
+    SYSTEM_DARK.get()
+}
+
+/// The system turns light for the rest of this test.
+pub(crate) fn system_turns_light() {
+    SYSTEM_DARK.set(false);
 }
 
 /// Preparations the owner asked for, held until the test runs them.
@@ -99,7 +115,7 @@ impl Rig {
             heard,
             session: Some(Session::detached(1, Incarnation(1))),
             prefs: Settings::default(),
-            drawings: Drawings::new(staged(), painter, queued(&jobs)),
+            drawings: Drawings::new(staged(), painter, queued(&jobs), system_dark),
             stage,
             jobs,
         };
@@ -1165,7 +1181,7 @@ fn only_a_gate_build_whose_platform_wires_the_stage_draws() {
     assert!(!draws::<true>(unstaged), "no stage, no drawings");
     assert!(!draws::<false>(staged), "not a Gate build");
     let (natives, _heard) = async_channel::unbounded();
-    let started = Drawings::started(staged, &natives).map(|started| started.is_ok());
+    let started = Drawings::started(staged, system_dark, &natives).map(|started| started.is_ok());
     assert_eq!(started, GATE_IDENTITY.then_some(true));
 }
 
