@@ -14,12 +14,13 @@ use gpui_kit::{
     RenderImage, Styled as _, Task, Window, canvas, div, img, px,
 };
 
-use super::kumo::{Animator, CARRY_WIDTH, Look, Mood, Motion, Renderer, Silhouette};
+use super::kumo::{Animator, CARRY_WIDTH, Look, Mood, Motion, Renderer, Silhouette, voice_level};
 use super::line::{on_next_frame, slot};
 use super::pull_picture::{PullArt, PullPicture, Rows, largest_area};
 use super::pulling::Pulling;
 use super::{Presence, diagnostics};
 use crate::presenter::overlay_input::DragLease;
+use kumochi_shell_core::voice::level::VoiceLevel;
 pub(super) use pull::{LeaseReturned, PullChanged, PullSite, bridge};
 
 /// Kumo's size in the peek, in logical pixels.
@@ -35,6 +36,12 @@ pub(super) struct KumoView {
     renderer: Option<Arc<Renderer>>,
     bake: Option<Task<()>>,
     animator: Animator,
+    /// The mood last set, which picks the level the face follows.
+    mood: Mood,
+    /// The pending hold's level while it listens.
+    heard: VoiceLevel,
+    /// Kumo's own voice: nothing plays into it yet.
+    spoken: VoiceLevel,
     image: Option<Arc<RenderImage>>,
     /// The image the last frame replaced, dropped from GPUI's atlas a frame later.
     retired: Option<Arc<RenderImage>>,
@@ -83,6 +90,9 @@ impl KumoView {
             renderer: None,
             bake: None,
             animator: Animator::new(Mood::Ready, 1),
+            mood: Mood::Ready,
+            heard: VoiceLevel::default(),
+            spoken: VoiceLevel::default(),
             image: None,
             retired: None,
             shown: false,
@@ -182,13 +192,27 @@ impl KumoView {
         self.pull_event(super::drag::Event::SourceClosed, cx);
     }
 
-    /// Listening began or ended, under the motion policy read at that edge.
-    pub(super) fn set_mood(&mut self, mood: Mood, motion: Motion, cx: &mut Context<'_, Self>) {
+    /// Listening began or ended, under the motion policy read at that edge, with the level of
+    /// the hold it heard.
+    pub(super) fn set_mood(
+        &mut self,
+        mood: Mood,
+        motion: Motion,
+        heard: VoiceLevel,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.animator.set_motion(motion);
         self.animator.set_mood(mood);
+        self.mood = mood;
+        self.heard = heard;
         if self.wants_frame() {
             cx.emit(WantsFrames);
         }
+    }
+
+    /// The level the face follows now, picked by the mood last set.
+    pub(super) fn voice_level(&self) -> f32 {
+        voice_level(self.mood, &self.heard, &self.spoken)
     }
 
     /// Whether the next frame has something to draw or to drop. A pull's frames come from the
@@ -228,7 +252,7 @@ impl KumoView {
         if self.shades()
             && let Some(renderer) = self.renderer.clone()
         {
-            let frame = self.animator.tick(dt, 0.0);
+            let frame = self.animator.tick(dt, self.voice_level());
             if super::launch::RECORDER {
                 self.reshades += 1;
                 self.unchanged += u64::from(self.last == Some(frame));
@@ -391,7 +415,7 @@ mod tests {
         AppContext as _, Context, Entity, IntoElement, Render, Window, WindowOptions, div,
     };
 
-    use super::{KumoView, Mood, Motion};
+    use super::{KumoView, Mood, Motion, VoiceLevel};
 
     /// The still pose is `SIZE` at the scale it's baked for, clear at the corner and solid at
     /// the centre.
@@ -463,6 +487,35 @@ mod tests {
 
     fn shaded(cx: &mut TestAppContext, view: &Entity<KumoView>) -> u64 {
         view.read_with(cx, |view, _| view.totals().0[0])
+    }
+
+    /// The frame a Listening view shows after `frames` steps at 72 fps, with its hold at `level`.
+    fn listening_frame(
+        cx: &mut TestAppContext,
+        heard: &VoiceLevel,
+        frames: usize,
+    ) -> Option<super::super::kumo::FrameState> {
+        let (view, _) = baked(cx, 1.0);
+        view.update(cx, |view, cx| {
+            view.show(Motion::Full, cx);
+            view.set_mood(Mood::Listening, Motion::Full, heard.clone(), cx);
+        });
+        assert_eq!(
+            step_up_to(cx, &view, frames),
+            frames,
+            "Listening keeps moving"
+        );
+        view.read_with(cx, |view, _| view.last)
+    }
+
+    #[gpui::test]
+    fn a_listening_face_follows_its_holds_level(cx: &mut TestAppContext) {
+        let loud = VoiceLevel::default();
+        loud.hear_for_tests(&[i16::MIN; 960]);
+        let silent = listening_frame(cx, &VoiceLevel::default(), 4);
+        let heard = listening_frame(cx, &loud, 4);
+        assert!(silent.is_some(), "a shaded frame");
+        assert_ne!(heard, silent, "the level moves the face");
     }
 
     /// A full-motion blink at 72 fps: its 0.17 s close and open end on the 13th frame.
@@ -559,13 +612,17 @@ mod tests {
         );
         assert_eq!(shaded(cx, &view), opened + 1);
         let before = shaded(cx, &view);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx);
+        });
         assert_eq!(settle(cx, &view), 1, "Listening shows one still pose");
         assert_eq!(shaded(cx, &view), before + 1);
         cx.update(|cx| cx.set_reduce_motion(false));
         let motion = cx.update(super::motion);
         assert_eq!(motion, Motion::Full);
-        view.update(cx, |view, cx| view.set_mood(Mood::Listening, motion, cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Listening, motion, VoiceLevel::default(), cx);
+        });
         assert_eq!(
             step_up_to(cx, &view, 10),
             10,
@@ -573,7 +630,9 @@ mod tests {
         );
         cx.update(|cx| cx.set_reduce_motion(true));
         let motion = cx.update(super::motion);
-        view.update(cx, |view, cx| view.set_mood(Mood::Ready, motion, cx));
+        view.update(cx, |view, cx| {
+            view.set_mood(Mood::Ready, motion, VoiceLevel::default(), cx);
+        });
         assert_eq!(
             settle(cx, &view),
             1,

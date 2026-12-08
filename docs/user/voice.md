@@ -73,6 +73,8 @@ If normal turn capacity closes while speech is being transcribed, the hold ends 
 without saving the words or calling a model; it is not queued for a later retry.
 
 The dock/status panel shows preparing, listening, stopping, transcribing and thinking.
+While it listens, Kumo's light follows how loudly you speak, so you can see the microphone
+hearing you. With reduced motion on, Kumo stays still.
 The answer opens in the existing chat panel without taking focus from your app. Empty speech
 creates no message. Recognized words become ordinary deletable chat history; raw audio is not
 saved.

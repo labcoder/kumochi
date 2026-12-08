@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::link::LinkState;
 use crate::presence::frame_rate::{Focus, FrameLoop, kumo_cap};
 use crate::strings::Text;
+use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
 
 mod coverage;
@@ -683,6 +684,16 @@ impl Presenter {
             }
         }
         accent
+    }
+}
+
+/// The voice level Kumo follows in `mood`: what it hears while listening, what it plays while
+/// speaking, and nothing otherwise.
+pub fn voice_level(mood: Mood, heard: &VoiceLevel, spoken: &VoiceLevel) -> f32 {
+    match mood {
+        Mood::Listening => heard.read(),
+        Mood::Speaking => spoken.read(),
+        _ => 0.0,
     }
 }
 
