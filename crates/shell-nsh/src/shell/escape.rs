@@ -11,9 +11,13 @@ use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
-    /// (`Panel::Closed`). An open question or a playing voice sample takes it first. True when
-    /// the press dismisses the panel.
+    /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
+    /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel) -> bool {
+        if self.hold.state.escape_owner().is_some() {
+            self.hold_cancel();
+            return false;
+        }
         if self.close_question() || self.stop_sample() {
             return false;
         }

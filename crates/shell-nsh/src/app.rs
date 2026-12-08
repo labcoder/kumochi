@@ -373,6 +373,11 @@ impl Component for EmptyApp {
                     shortcut.set(next);
                 }
                 Next::Escape(want) => drop(run_on_main_thread(move || <Os as Keys>::escape(want))),
+                Next::TalkEscape(gesture) => {
+                    drop(run_on_main_thread(move || {
+                        <Os as Keys>::release_talk(gesture);
+                    }));
+                }
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),

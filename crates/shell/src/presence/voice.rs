@@ -645,7 +645,7 @@ impl Presence {
         for step in steps {
             match step {
                 // The chord follows the hold's keys; a hold waiting on the speech it cut keeps it.
-                Step::Notice { release } => {
+                Step::Notice { release, .. } => {
                     if release && self.cut_gesture().is_none() {
                         self.talk_escape.release();
                     }
