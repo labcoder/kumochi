@@ -85,6 +85,15 @@ impl Drop for Native {
     }
 }
 
+/// Clears what an opened stream played once the stream is gone, after its last callback.
+struct Quiet(Arc<Control>);
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        self.0.quiet();
+    }
+}
+
 fn spawn_with<S: 'static>(
     owner: Thread,
     origin: Instant,
@@ -107,7 +116,7 @@ fn serve<S>(
     mut open: impl FnMut(&Arc<Control>, Instant) -> OpenResult<S>,
     apply_power: fn(&S, Power) -> bool,
 ) {
-    let mut stream: Option<(u64, S, Native)> = None;
+    let mut stream: Option<(u64, S, Native, Quiet)> = None;
     while let Ok(request) = requests.recv() {
         let reply = match request {
             Request::Open(generation, control) => {
@@ -117,7 +126,7 @@ fn serve<S>(
                     && !control.stopped()
                     && apply_power(&opened, Power::Playing)
                 {
-                    stream = Some((generation, opened, permit));
+                    stream = Some((generation, opened, permit, Quiet(control)));
                     Some(transport)
                 } else {
                     None
@@ -126,14 +135,18 @@ fn serve<S>(
             }
             Request::Power(generation, power) => Reply::Powered(
                 generation,
-                stream.as_ref().is_some_and(|(current, stream, _)| {
-                    *current == generation && apply_power(stream, power)
+                stream.as_ref().is_some_and(|(current, stream, _, quiet)| {
+                    let applied = *current == generation && apply_power(stream, power);
+                    if applied && power == Power::Paused {
+                        quiet.0.quiet();
+                    }
+                    applied
                 }),
             ),
             Request::Retire(generation) => {
                 if stream
                     .as_ref()
-                    .is_some_and(|(current, _, _)| *current == generation)
+                    .is_some_and(|(current, ..)| *current == generation)
                 {
                     drop(stream.take());
                 }

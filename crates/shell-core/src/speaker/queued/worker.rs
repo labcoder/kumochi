@@ -907,7 +907,10 @@ impl Worker {
             && !self.route_closed
             && let Some(generation) = self.engine.request(now)
         {
-            let control = Arc::new(Control::new(thread::current()));
+            let control = Arc::new(Control::new(
+                thread::current(),
+                self.speech.spoken.clone(),
+            ));
             self.dispatch(Request::Open(generation, control));
             if self.route_closed {
                 self.engine.opened(generation, Opened::Unavailable, now);

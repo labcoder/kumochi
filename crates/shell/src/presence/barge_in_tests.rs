@@ -367,6 +367,44 @@ fn a_held_chord_stops_the_live_reply_and_listens_only_once_it_is_quiet(cx: &mut 
     reply.end(cx);
 }
 
+
+#[gpui::test]
+fn kumo_speaks_while_the_reply_plays_and_stops_speaking_with_it(cx: &mut TestAppContext) {
+    use kumochi_shell_core::presence::kumo::Mood;
+
+    let _device = fixture::serialize_playback();
+    let mut reply = speaking(cx);
+    let kumo = |reply: &Speaking, cx: &mut TestAppContext| {
+        reply.owner.read_with(cx, |owner, cx| {
+            let kumo = owner.kumo.read(cx);
+            (kumo.mood, kumo.voice_level().to_bits())
+        })
+    };
+    let mut samples = [0.0; 48];
+    reply.playback.render(&mut samples);
+    assert_eq!(samples.map(f32::to_bits), [TONE.to_bits(); 48]);
+    // The tone is -6.5 dBFS, past the loudest level.
+    assert_eq!(kumo(&reply, cx), (Mood::Speaking, 1.0f32.to_bits()));
+    let deliver = native(&reply.owner, cx);
+    let at = Instant::now();
+    chord(&deliver, Edge::Down, at);
+    deliver(Event::Deadline, after(at, 301));
+    reply.stopped(cx);
+    let deadline = Instant::now() + WAIT;
+    while kumo(&reply, cx).0 == Mood::Speaking {
+        assert!(
+            Instant::now() < deadline,
+            "Kumo stops speaking: {}",
+            reply.context(cx)
+        );
+        reply.quiet();
+        reply.pump(cx, |_| {});
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(kumo(&reply, cx), (Mood::Ready, 0));
+    chord(&deliver, Edge::Up, at + Duration::from_millis(400));
+    reply.end(cx);
+}
 /// Shows the reply still answering, unstopped, and no hold of the chord anywhere.
 fn uncut(reply: &Speaking, started: &Receiver<()>, cx: &mut TestAppContext) {
     reply.settle(cx, |event| {

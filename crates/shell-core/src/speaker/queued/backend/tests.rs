@@ -330,3 +330,37 @@ fn detached_worker_cannot_give_a_successor_its_pending_native_permit() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
 }
+
+#[test]
+fn pausing_or_retiring_the_stream_clears_what_it_played() {
+    static POOL: AtomicBool = AtomicBool::new(false);
+    let _serial = serialize_playback();
+    let (requests, replies) = spawn_with(
+        thread::current(),
+        Instant::now(),
+        |control, _| {
+            let (transport, playback) = FakePlayback::open(Arc::clone(control), &POOL);
+            Ok((playback, transport))
+        },
+        |_, _| true,
+    )
+    .unwrap();
+    let spoken = crate::voice::level::VoiceLevel::default();
+    let control = Control::new(thread::current(), spoken.clone());
+    requests.send(Request::Open(1, Arc::new(control))).unwrap();
+    let Ok(Reply::Opened(1, Some(transport))) = replies.recv_timeout(WAIT) else {
+        panic!("the fake stream opens");
+    };
+    let step = |request, played: bool| {
+        spoken.play_for_tests(&[0.1; 8]);
+        requests.send(request).unwrap();
+        replies.recv_timeout(WAIT).unwrap();
+        assert_eq!(spoken.read() > 0.0, played);
+    };
+    step(Request::Power(1, Power::Playing), true);
+    step(Request::Power(1, Power::Paused), false);
+    step(Request::Power(1, Power::Playing), true);
+    step(Request::Retire(1), false);
+    drop(transport);
+    wait_for_playback_disposal(&[&POOL]);
+}

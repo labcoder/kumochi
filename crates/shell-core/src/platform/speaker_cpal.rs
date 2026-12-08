@@ -513,6 +513,11 @@ impl Playback {
     fn fill_at(&mut self, out: &mut [f32], start: Option<Duration>) {
         self.control.note_callback();
         self.render(out, start, Control::begin_copy, || {});
+        if self.control.stopped() {
+            self.control.spoken.clear();
+        } else {
+            self.control.spoken.play(out);
+        }
     }
 
     fn render(

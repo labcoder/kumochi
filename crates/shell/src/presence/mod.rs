@@ -364,13 +364,49 @@ impl Presence {
         self.line.contains(point) || self.layout.panel_contains(point, panel)
     }
 
+    fn listening(&self) -> bool {
+        matches!(
+            self.voice.state.status,
+            Some(Text::HoldListening | Text::HoldNearLimit)
+        )
+    }
+
+    /// Kumo listens while a hold collects, which outranks speaking while the speaker plays, and
+    /// follows the level of whichever it shows.
+    fn refresh_mood(&self, cx: &mut Context<'_, Self>) {
+        let listening = self.listening();
+        let now = Instant::now();
+        let speaking = self.speech.get().is_some_and(|(.., until)| until > now);
+        let mood = Facts {
+            listening,
+            voice: if speaking {
+                kumo::Voice::Speaking
+            } else {
+                kumo::Voice::On
+            },
+            ..Facts::READY
+        }
+        .mood(now);
+        if self.kumo.read(cx).mood == mood {
+            return;
+        }
+        let heard = self
+            .voice
+            .state
+            .pending
+            .as_ref()
+            .filter(|_| listening)
+            .map_or_default(|hold| hold.level().clone());
+        let spoken = self.link.output().spoken_level();
+        let motion = kumo_view::motion(cx);
+        self.kumo
+            .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, spoken, cx));
+    }
+
     /// Follows confirmed microphone collection and the settings notice in the status panel.
     // shortcut: the line carries no notice, so the offline and settings notices show only in the status panel; B2b's peek shows them by the line.
     fn refresh_dock(&self, cx: &mut Context<'_, Self>) {
-        let listening = matches!(
-            self.voice.state.status,
-            Some(Text::HoldListening | Text::HoldNearLimit)
-        );
+        let listening = self.listening();
         let was_listening = self.dock.update(cx, |dock, cx| {
             cx.notify();
             std::mem::replace(&mut dock.listening, listening)
@@ -380,22 +416,8 @@ impl Presence {
                 cx,
                 format_args!("listening {}", if listening { "on" } else { "off" }),
             );
-            let motion = kumo_view::motion(cx);
-            let mood = Facts {
-                listening,
-                ..Facts::READY
-            }
-            .mood(Instant::now());
-            let heard = self
-                .voice
-                .state
-                .pending
-                .as_ref()
-                .filter(|_| listening)
-                .map_or_default(|hold| hold.level().clone());
-            self.kumo
-                .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, cx));
         }
+        self.refresh_mood(cx);
         let notice = self
             .settings
             .read(cx)
@@ -557,6 +579,7 @@ impl Presence {
                 let _gone = this.update(cx, Self::refresh_speech);
             })
         });
+        self.refresh_mood(cx);
         if let Err(error) = self.runs_changed_at(now, cx) {
             tracing::error!(%error, "can't follow speech for Esc");
         }

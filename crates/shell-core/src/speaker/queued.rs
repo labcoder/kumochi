@@ -13,6 +13,7 @@ use kumochi_protocol::message::{
 use zeroize::Zeroize as _;
 
 use super::SPEECH_GRACE;
+use crate::voice::level::VoiceLevel;
 
 mod backend;
 mod receipts;
@@ -106,6 +107,8 @@ pub(crate) struct Speech {
     /// The playback frontier, packed: started and finished as id + 1 (0 for none), and silent.
     frontier: Arc<AtomicU64>,
     changed: async_channel::Sender<()>,
+    /// What the speaker plays, shared by every run of one output owner.
+    spoken: VoiceLevel,
 }
 
 impl fmt::Debug for Speech {
@@ -115,12 +118,13 @@ impl fmt::Debug for Speech {
 }
 
 impl Speech {
-    pub(crate) fn new(changed: async_channel::Sender<()>) -> Self {
+    pub(crate) fn new(changed: async_channel::Sender<()>, spoken: VoiceLevel) -> Self {
         Self {
             base: Instant::now(),
             until: Arc::default(),
             frontier: Arc::default(),
             changed,
+            spoken,
         }
     }
 
