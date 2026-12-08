@@ -176,9 +176,18 @@ impl Drop for DragEscape {
 }
 
 impl Hold {
+    /// Tries once for the talk Esc on `proxy`, unless the keys were lost.
+    fn take_talk(&self, proxy: HWND, keys: &Weak<Keys>) -> bool {
+        !self.lost.get()
+            && keys.upgrade().is_some_and(|keys| {
+                let register = || EscapeHotkey::register_with_talk_keys(proxy, &keys);
+                self.talk.borrow_mut().acquire(register).is_ok()
+            })
+    }
+
     /// Reduces `event`, tells the pump what it means and returns the gesture's next deadline. A
-    /// recognized hold tries once for the talk Esc on `proxy`, and only a taken one is told; a
-    /// refused one's generation is retired here.
+    /// recognized hold tries once for the talk Esc on `proxy`: a taken one, or one that armed no
+    /// generation, is told; a refused one's generation is retired here.
     fn deliver(
         &self,
         stamp: u64,
@@ -238,30 +247,31 @@ impl Hold {
                     });
                     continue;
                 }
+                // One that armed no generation, as while the owner still holds the last one's,
+                // takes no Esc: the owner hears it unarmed and says so.
                 Intent::Recognized {
                     gesture,
-                    generation: Ok(generation),
+                    generation,
                 } => {
-                    let taken = !self.lost.get()
-                        && keys.upgrade().is_some_and(|keys| {
-                            let mut talk = self.talk.borrow_mut();
-                            let register = || EscapeHotkey::register_with_talk_keys(proxy, &keys);
-                            talk.acquire(register).is_ok()
-                        });
-                    if !taken {
+                    let taken = generation.is_ok() && self.take_talk(proxy, keys);
+                    if let (Ok(generation), false) = (&generation, taken) {
                         generation.discard_unstarted().ok();
                         continue;
                     }
-                    self.talking.set(Some(gesture));
+                    let effect = taken.then(|| {
+                        self.talking.set(Some(gesture));
+                        permit.map_or(KeyEffect::Recognized(gesture), |serial| {
+                            KeyEffect::CheckedHold(serial, gesture)
+                        })
+                    });
                     hold(HoldKey::Recognized {
                         gesture,
                         generation,
                         qpc: qpc(),
                         checked: permit,
                     });
-                    permit.map_or(KeyEffect::Recognized(gesture), |serial| {
-                        KeyEffect::CheckedHold(serial, gesture)
-                    })
+                    let Some(effect) = effect else { continue };
+                    effect
                 }
                 Intent::End { gesture, cancelled } => {
                     self.release_talk();
@@ -272,7 +282,7 @@ impl Hold {
                     });
                     KeyEffect::Ended(gesture)
                 }
-                Intent::Recognized { .. } | Intent::Unavailable => continue,
+                Intent::Unavailable => continue,
             };
             self.send(NativeEvent::Keys { stamp, effect });
         }
@@ -420,6 +430,7 @@ pub(super) mod tests {
     use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     use kumochi_shell_core::input::{Edge, Key};
+    use kumochi_shell_core::platform::microphone::MicError;
     use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUTLANGCHANGE};
 
     use super::super::binding::tests::{Window, panel_under};
@@ -450,7 +461,11 @@ pub(super) mod tests {
             .filter_map(|event| match event {
                 NativeEvent::Keys { stamp, effect } => Some((stamp, effect)),
                 NativeEvent::Hold {
-                    key: HoldKey::Recognized { generation, .. },
+                    key:
+                        HoldKey::Recognized {
+                            generation: Ok(generation),
+                            ..
+                        },
                     ..
                 } => {
                     generation.discard_unstarted().ok();
@@ -542,6 +557,37 @@ pub(super) mod tests {
                 (1, Ended(GestureId(2)))
             ],
             "the owner retired the first hold's gate, so the second arms"
+        );
+    }
+
+    /// A hold recognized while the owner still holds the last one's generation arms none: the
+    /// owner is told it unarmed, so it can say so, and no Esc is taken for it. Mutation: drop an
+    /// unarmed recognition here.
+    #[test]
+    fn a_hold_recognized_before_the_owner_retires_the_last_is_told_unarmed() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        release(&keys, due);
+        hold(&keys, due + LATER);
+        assert!(!talk_held(), "an unarmed hold takes no Esc");
+        let recognized: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::Hold {
+                    key:
+                        HoldKey::Recognized {
+                            gesture,
+                            generation,
+                            ..
+                        },
+                    ..
+                } => Some((gesture, generation.err())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recognized,
+            [(GestureId(1), None), (GestureId(2), Some(MicError::Stale))]
         );
     }
 

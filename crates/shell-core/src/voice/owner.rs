@@ -598,8 +598,10 @@ impl Owner<'_> {
     }
 }
 
-/// How a hold that ends with `text` ends its turn.
-pub fn ending(text: Text) -> Ending {
+/// How a hold whose notice is `text` ends its turn: a refusal or failure the user must read is
+/// `Failed`, and progress, a cancel or hold-to-talk turned off is `Dropped`. `None` for a text
+/// that is no hold notice.
+pub fn ending(text: Text) -> Option<Ending> {
     match text {
         Text::TurnBusy
         | Text::HoldUnavailable
@@ -607,11 +609,30 @@ pub fn ending(text: Text) -> Ending {
         | Text::HoldUnconfirmed
         | Text::HoldFailed
         | Text::HoldNoConnection
+        | Text::HoldEmpty
         | Text::HoldLost
         | Text::HoldLostRestored
         | Text::HoldLostPictured
-        | Text::HoldLostRestoredPictured => Ending::Failed,
-        _ => Ending::Dropped,
+        | Text::HoldLostRestoredPictured
+        | Text::VoiceStatusUnknown
+        | Text::VoiceNotInstalled
+        | Text::VoiceUnloaded
+        | Text::VoiceVerifying
+        | Text::VoiceDownloading
+        | Text::VoiceRestartRequired
+        | Text::VoiceInstalledFailed
+        | Text::VoiceNotInstalledFailed => Some(Ending::Failed),
+        Text::HoldPreparing
+        | Text::HoldListening
+        | Text::HoldNearLimit
+        | Text::HoldStopping
+        | Text::HoldTranscribing
+        | Text::HoldThinking
+        | Text::HoldCancelled
+        | Text::HoldDisabled
+        | Text::VoiceLoading
+        | Text::VoiceReady => Some(Ending::Dropped),
+        _ => None,
     }
 }
 

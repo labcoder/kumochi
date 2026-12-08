@@ -1540,13 +1540,15 @@ thread:
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
   the event and unregisters it right after. A refused hold's collection generation is retired at
   once and nothing is told. A taken hold's generation goes to the pump's hold owner (below),
-  with its key-down and its end, and the keys' role is told `Recognized`.
+  with its key-down and its end, and the keys' role is told `Recognized`. A hold recognized
+  before the pump retires the last one's generation arms none and takes no Esc: the owner hears it
+  unarmed and shows the unarmed notice, as in the GPUI shell.
   `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
   its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
   release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
   key as a reset, so it refuses later holds and double taps until a rebuilt dock brings new keys.
-- Plain Esc is the drawing's (Held Esc, above). `owns_escape` answers only whether the typing
-  panel is in front.
+- Plain Esc is one registration shared by a shown drawing and the dock's drag (Held Esc, above).
+  `owns_escape` answers only whether the typing panel is in front.
 - Each effect goes to the pump as `NativeEvent::Keys { stamp, effect }` (`KeyEffect::OpenInput`,
   `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), and each
   hold step as `NativeEvent::Hold { stamp, key }` (`HoldKey::Warm`, `Recognized` with its
@@ -1588,8 +1590,10 @@ applies each call's steps at once.
 - **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
-  never shows the screen or draws its line. The panels stay through a hold, as before the owner,
-  and with no speaker nothing spoken is fenced; each is a `shortcut:` in the host.
+  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+  Speech plays through the ordinary queued speaker: key-down's inhibit pauses it rather than
+  cutting it, and the spoken run's fence isn't wired, so a hold recognized over speech fails until
+  the fence lands with the microphone. Each is a `shortcut:` in the host.
 - **No microphone yet.** An admitted hold's start is refused: its reservation retires and the
   hold ends `HoldMicrophoneUnavailable` (`shortcut:` until the microphone source).
 - **Peek.** A notice whose turn ends `Failed` (`owner::ending`) opens the peek for the failure's

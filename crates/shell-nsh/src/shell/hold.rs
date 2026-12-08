@@ -99,8 +99,8 @@ impl Shell {
             HoldKey::Warm { gesture, qpc } => {
                 let off = self.prefs.hold_to_talk_notice();
                 self.hold.gates.follow(off.is_none());
-                // shortcut: no speaker plays here, so key-down cuts nothing; a hold that cuts
-                // speech takes the inhibit once it is quiet, as GPUI's, once this shell speaks.
+                // shortcut: key-down's inhibit pauses the queued speaker's speech instead of
+                // cutting it as GPUI's barge-in does; cut it with the fence (OSC-953 PR 9b).
                 let gates = &self.hold.gates;
                 gates.warm(self.link.output(), gesture, stamp.session, stamp.choice);
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
@@ -112,17 +112,26 @@ impl Shell {
                 qpc,
                 checked,
             } => {
-                self.hold.escape = Some(gesture);
-                self.hold.gates.recognized(gesture, true);
-                if self.inert()
+                if generation.is_ok() {
+                    self.hold.escape = Some(gesture);
+                }
+                let refused = self.inert()
                     || matches!(self.page, Page::Welcome(_))
-                    || checked.is_some_and(|lease| !self.shortcut_current(lease))
-                {
-                    owner::unused(&self.hold.gates, &self.link, &generation, None);
+                    || checked.is_some_and(|lease| !self.shortcut_current(lease));
+                // A refused gate arms nothing, so the dispatcher retires it and its inhibit.
+                self.hold
+                    .gates
+                    .recognized(gesture, generation.is_ok() && !refused);
+                if refused {
+                    if let Ok(token) = &generation {
+                        owner::unused(&self.hold.gates, &self.link, token, None);
+                    }
                     self.release_talk();
                     return;
                 }
-                self.link.track_input_on(gesture, stamp.session);
+                if generation.is_ok() {
+                    self.link.track_input_on(gesture, stamp.session);
+                }
                 self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(),
@@ -130,7 +139,7 @@ impl Shell {
                     show_pending: self.prefs.show_screen_pending(),
                 };
                 self.owner(|mut owner, cx| {
-                    owner.recognized(cx, facts, gesture, Ok(generation), stamp, qpc, None)
+                    owner.recognized(cx, facts, gesture, generation, stamp, qpc, None)
                 })
             }
             HoldKey::End {
@@ -142,8 +151,8 @@ impl Shell {
                 if self.hold.escape == Some(gesture) {
                     self.hold.escape = None;
                 }
-                // shortcut: no screen hold is admitted here yet, so a release is voice
-                // only and never covers presence.
+                // shortcut: no screen hold is admitted here yet, so a release is voice only and
+                // never covers presence; admit screen holds (OSC-953 PR 11).
                 let screen = Screen {
                     inputs: (false, None),
                     show: None,
@@ -294,7 +303,7 @@ impl Shell {
 
     /// A newly noticed failure: the peek opens for its linger with `text` as line one.
     fn hold_failed(&mut self, text: Text, now: Instant) {
-        if owner::ending(text) == Ending::Failed {
+        if owner::ending(text) == Some(Ending::Failed) {
             self.hold.failed = Some((now, text));
             self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
         }
@@ -326,14 +335,14 @@ impl Shell {
                         .owner(|mut owner, cx| owner.dismissed(&cx, ticket, true, now, || held));
                     self.apply_hold(steps, now);
                 }
-                // shortcut: no speaker plays here, so nothing spoken is fenced; this refuses the
-                // hold until this shell speaks.
+                // shortcut: the spoken run's fence isn't wired here, so a hold recognized over the
+                // queued speaker's speech fails; wire the fence (OSC-953 PR 9b).
                 Step::Fence(ticket, _) => {
                     let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, false));
                     self.apply_hold(steps, now);
                 }
-                // shortcut: voice only, with no screen offer or inputs, until a screen hold is
-                // admitted.
+                // shortcut: voice only, with no screen offer or inputs; admit screen holds
+                // (OSC-953 PR 11).
                 Step::Begin(ticket) => {
                     let steps =
                         self.owner(|mut owner, cx| owner.begin(cx, ticket, None, false, None));

@@ -304,11 +304,15 @@ pub(crate) enum KeyEffect {
 pub(crate) enum HoldKey {
     /// The chord's keys went down.
     Warm { gesture: GestureId, qpc: u64 },
-    /// The hold was recognized and took the talk Esc; its generation is the owner's to start or
-    /// retire. `checked` is the shortcut lease it was heard under, if any.
+    /// The hold was recognized and took the talk Esc, its generation the owner's to start or
+    /// retire; or it armed none and took no Esc. `checked` is the shortcut lease it was heard
+    /// under, if any.
     Recognized {
         gesture: GestureId,
-        generation: kumochi_shell_core::platform::microphone::Generation,
+        generation: Result<
+            kumochi_shell_core::platform::microphone::Generation,
+            kumochi_shell_core::platform::microphone::MicError,
+        >,
         qpc: u64,
         checked: Option<ShortcutLease>,
     },
@@ -1245,8 +1249,8 @@ impl Shell {
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
-    /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here, and its
-    /// end's capture is refused.
+    /// is dropped. This is the keys' role, which hold's keys are down for the peek; the hold itself
+    /// is the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         if self.keys.failed || stamp < self.keys.stamp {
             return;
