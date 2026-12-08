@@ -51,6 +51,11 @@ saving an active edit as if you had left the field.
 If the taskbar or display work area changes, choose the position again to realign the dock.
 Display-scale changes currently require restarting the shell.
 
+In NativeShell you can also drag the line to move the dock: it shows where it will go, and
+letting go places it there. While you drag, Kumochi holds [Esc](escape.md) from other apps, and pressing
+it cancels the drag so the dock goes back to its place. If another app already holds Esc, the
+drag doesn't start on Windows; on the Mac it goes on without Esc.
+
 In NativeShell, right-click the icon for the tray menu. **Open as window** opens Chat in a
 separate window, and **Settings** opens Settings there. **Retry** appears for a failed
 background connection after automatic retries end.
