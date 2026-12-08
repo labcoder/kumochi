@@ -1789,9 +1789,10 @@ applies each call's steps at once.
 - **Edge fence.** The keys revoke a hold's input before the pump hears its end, so the link's
   writer drops its queued PCM: a cancelled end its own hold's, and a reset or a lost route
   whichever input is tracked, while the reducer (on reset) or `lose()` (on loss) cancels the
-  current generation's capture. That
-  can be a released hold's tail while a newer hold isn't tracked yet; the pump then hears that
-  hold ended cancelled too. A release keeps its tail.
+  current generation's capture. That can be a released hold's tail while a newer hold isn't
+  tracked yet; the pump then hears that hold ended cancelled too. A release keeps its tail. The
+  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), so a
+  newer hold refused at recognition leaves an older hold's tail to cross.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
   (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
   so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for

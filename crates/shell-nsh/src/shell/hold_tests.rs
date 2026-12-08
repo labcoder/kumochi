@@ -9,7 +9,9 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
-use kumochi_shell_core::platform::microphone::{Finalization, MicError, MicOwner, Mode, Running};
+use kumochi_shell_core::platform::microphone::{
+    Finalization, MicError, MicOwner, Mode, Running, StopReceipt,
+};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
@@ -371,6 +373,10 @@ pub(in crate::platform::shell) fn admitted(
             {
                 std::thread::park_timeout(Duration::from_millis(1));
             }
+            assert!(
+                Instant::now() < deadline,
+                "the fake worker's hold never ended"
+            );
             Ok(Finalization::Discarded(MicError::Cancelled))
         })
     }));
@@ -419,14 +425,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         qpc: 3,
     };
     key(shell, end, now);
-    let mut receipt = std::pin::pin!(mic.receipt());
-    let receipt = loop {
-        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
-        if let std::task::Poll::Ready(receipt) = receipt.as_mut().poll(cx) {
-            break receipt;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    };
+    let receipt = joined(&mut mic);
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
     let receipt = MicEvent::Receipt {
         gesture,
@@ -435,6 +434,58 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         stopped: None,
     };
     shell.native(NativeEvent::Mic(receipt), now);
+}
+
+/// `mic`'s receipt once its worker is joined; one that doesn't come in 5 s fails the test.
+fn joined(mic: &mut MicOwner) -> Result<StopReceipt, MicError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut receipt = std::pin::pin!(mic.receipt());
+    loop {
+        let cx = &mut std::task::Context::from_waker(std::task::Waker::noop());
+        if let std::task::Poll::Ready(receipt) = receipt.as_mut().poll(cx) {
+            return receipt;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the microphone's receipt never came"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Hold 1 is released and its device joined while its forwarder still drains its tail; hold 2 is
+/// recognized then and refused (no inhibit). Hold 1 keeps its input, so its tail still crosses,
+/// and it finishes with its key-up. Mutation: track a hold's input at recognition.
+#[test]
+fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
+    let now = Instant::now();
+    let (mut shell, heard) = ready(now, settings_at(1, DockPosition::Center));
+    let Join { mut mic, token, .. } = listening(&mut shell, G1, now);
+    // As the keys' reducer does before the pump hears the release.
+    shell.link.microphone_gate().release(G1);
+    let end = HoldKey::End {
+        gesture: G1,
+        cancelled: false,
+        qpc: 3,
+    };
+    key(&mut shell, end, now);
+    assert!(joined(&mut mic).is_ok(), "its device joined");
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    recognize(&mut shell, G2, now);
+    assert!(
+        shell.link.input_is(G1),
+        "hold 2's refusal left hold 1's tail"
+    );
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt: Ok(Finalization::Released { packets: 2 }),
+        count: 2,
+        stopped: None,
+    };
+    shell.native(NativeEvent::Mic(receipt), now);
+    let key_ups = std::iter::from_fn(|| heard.try_recv().ok())
+        .filter(|told| matches!(told, ControlToBrain::KeyUp { gesture: G1, .. }));
+    assert_eq!(key_ups.count(), 1, "hold 1 finished");
 }
 
 /// A connected shell whose dock rests placed, so the peek's changes are told.

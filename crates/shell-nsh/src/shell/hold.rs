@@ -217,9 +217,6 @@ impl Shell {
                     self.release_talk();
                     return;
                 }
-                if generation.is_ok() {
-                    self.link.track_input_on(gesture, stamp.session);
-                }
                 self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(),
@@ -663,6 +660,9 @@ impl Shell {
                 // shortcut: this shell's panels stay through a hold, as they did before it had an
                 // owner; hide them first once its surfaces take a hold event.
                 Step::Dismiss(ticket) => {
+                    // Past the owner's refusals, its input may replace an older hold's tail.
+                    let session = ticket.session.generation();
+                    self.link.track_input_on(ticket.gesture, session);
                     let held = self.hold.escape == Some(ticket.gesture);
                     let steps = self
                         .owner(|mut owner, cx| owner.dismissed(&cx, ticket, true, now, || held));
