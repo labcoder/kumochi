@@ -126,10 +126,12 @@ pass the mesh's reservation, fails its picture as `Failure::Build`.
 ## Drawing with the GPU
 
 `Gpu` (`src/stage/gpu.rs`, with drawing in `gpu/draw.rs` and its shader `gpu/draw.wgsl`) is the
-stage side's one Direct3D 12 device. Only the stage side names wgpu.
+stage side's one device: Direct3D 12's on Windows and Metal's on the Mac, the back end the
+platform module names (`platform::BACKEND`). Only the stage side names wgpu. The Mac's device is
+dormant: no Mac build opens a host or draws yet, and only its tests open one.
 
-- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no Direct3D
-  12 back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
+- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no such
+  back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
   since wgpu panics without one) or no adapter answers. It refuses as `NoDevice` when the
   adapter lacks what drawing needs: 4x multisampling and resolve of `Bgra8Unorm`,
   sample-rate shading (`DownlevelFlags::MULTISAMPLED_SHADING`) and storage buffers in the
@@ -181,8 +183,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   tracked one by one; past them a release merges into the newest, which only holds that charge
   longer.
 - **The one poll.** That poll is the one call here wired to wgpu's fatal handler, for a poll
-  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 sets no wait,
-  so its only error is reading the fence, which never fails there. It must be rechecked if
+  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 or Metal sets
+  no wait, so its only error is reading the fence, which never fails there. It must be rechecked if
   another back end is ever enabled; check-core pins the feature set.
 - **Upload.** `Gpu::upload` takes the geometry the mesh last finished, `Mesh::geometry`, and
   stages its vertices, indices and pieces for buffers created unmapped, each encoded field by
@@ -242,14 +244,17 @@ and the colour is premultiplied by it once and blended over. A full reveal draws
 whole and an empty one nothing, without the comparison; fills are never revealed. A retraced leg
 is skipped when its line is drawn whole and undashed.
 
-The device tests build on Windows only. They ask for Direct3D 12's software adapter
-(`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
-never skip. They read the resolved image back and check pixels worked by hand. The software
+The pixel and loss device tests build on Windows only. They ask for Direct3D 12's software
+adapter (`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is
+absent; they never skip. They read the resolved image back and check pixels worked by hand. The software
 adapter faults when two devices in one process work on different threads at once, so the device
 tests take turns through one lock. Product code only drops a device and never calls
 `wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
-loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
-answers `NoAdapter`.
+loss tests' helper. On the Mac, five tests beside the watch (`platform/macos/watch/tests.rs`) open
+a Metal device, and two beside the wake test the signal with none. A device test skips, printing
+`skipped: this machine has no Metal adapter`, only when wgpu lists no Metal adapter, which it
+checks apart from `Gpu::open`; with one listed, `Gpu::open` must succeed. Without a back end in
+the build, on Linux, one test checks that `Gpu::open` answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
 handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
@@ -260,7 +265,9 @@ panics in `Gpu::open`, while one caught as the queue is built returns an error. 
 in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
-that hangs without being removed. These must be closed before a shell hosts the renderer.
+that hangs without being removed. On Metal, wgpu-hal's present unwraps the queue's
+`commandBuffer()` (`metal/mod.rs:611`), so a queue that gives none panics there. These must be
+closed before a shell hosts the renderer.
 A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
@@ -425,11 +432,26 @@ retains the device instead ("A device lost mid-frame").
   an `Open` whose configure meets the removal. That device is retained ("A device lost
   mid-frame").
 - **Another system's watch.** The contract is the platform module's: a wake when the device
-  finished what it was handed or is gone, and one read that tells the two apart. Metal has a
-  completed handler on the present's command buffer and a removal notification for the device.
-  Vulkan has a fence for a marker but no removal notification, so a loss at rest would go unseen
-  until the next call; that limit has to be stated before such a back end is enabled. Off Windows
-  `Watch` has no value and no device opens.
+  finished what it was handed or is gone, and one read that tells the two apart. Vulkan has a
+  fence for a marker but no removal notification, so a loss at rest would go unseen until the
+  next call; that limit has to be stated before such a back end is enabled. Without Windows or
+  the Mac, `Watch` has no value and no device opens.
+- **The Mac's watch** (`platform/macos/watch.rs`). A marker is an empty command buffer committed
+  on wgpu's own queue (`Queue::as_hal`), which runs one queue's command buffers in the order
+  committed, so it completes after the work before it. Every marker runs one completion handler,
+  made once with the watch, which counts it in a shared `completed`, latches `errored` for good
+  when its status isn't `Completed`, and signals the stage thread's semaphore. The watch counts
+  the markers it committed: `reached` answers reached only while `completed` equals that count,
+  so a completion read before a newer marker never stands for it, and none once `errored` is set,
+  whatever completes later. A queue that gives no command buffer commits nothing, so the work
+  stays `Handed`. Metal reports no removal on the device itself, so `platform::removed` only
+  fails closed for a device that isn't Metal's: a removal shows as a marker's error or wgpu's
+  loss callback, and a removal at rest goes unseen until the next marker. A marker's error
+  reaches `Gpu::gone` only through the next `observe`, whose `reached` latches it as lost;
+  until then `gone` reads the device as there, and every path that tears down reads `observe`
+  first. The tests run on a real
+  device, holding the queue behind a shared event, and simulate the error by marking the next
+  completion failed, since Metal can't remove a GPU on demand.
 
 Crashes out of runs in a standalone program that follows this crate's calls, on the software
 adapter (`d3d10warp.dll` 10.0.26100.9818), the device removed through
@@ -475,15 +497,17 @@ flowchart TD
     O -->|yes| X[every Open answers Device until restart]
 ```
 
-- **Independent devices.** `Gpu::open` gives wgpu's instance Direct3D 12's independent-device
-  factory on the system's own `D3D12Core.dll` (`platform::system_runtime` reads its folder and
-  the SDK version it exports; nothing ships with the app), so its device is never the adapter's
-  per-process singleton and a new one opens while a removed one is still held. It also keeps the
+- **Independent devices.** On Windows `Gpu::open` gives wgpu's instance Direct3D 12's
+  independent-device factory on the system's own `D3D12Core.dll` (`platform::independent` points
+  the backend options at its folder and the SDK version it exports; nothing ships with the app),
+  so its device is never the adapter's per-process singleton and a new one opens while a removed
+  one is still held. It also keeps the
   stage's device apart from another component's in the same process, such as NativeShell's shader
   device. Where the factory is missing, or offers only the software adapter while the singleton
   path offers another, the singleton path is used while nothing is retained; once a device is
   retained only the factory may open the next, since the singleton path could hand back the very
-  device retained.
+  device retained. The Mac has no such factory, so there one device dropped without proved rest
+  is retained and every later open answers `NoDevice` until restart.
 - **No completion from a removed fence.** A removed device's fence reads `u64::MAX`. The carried
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
@@ -897,7 +921,16 @@ and destroys its compositor target and host window itself, on its own queue.
   a paint, so a window marked for painting can't keep the drain going: one dispatch leaves a
   shown host with no paint pending. A show leaves one paint for the next dispatch, so the first
   wait after an open returns at once.
-- **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
+- **On the Mac** (`platform/macos/wake.rs`) `Signal`, `Timer` and `wait` share one dispatch
+  semaphore, made with the signal: a raise signals it once until the wait answers it, and the
+  device watch's completion handler signals it for each marker, with no lock or allocation per
+  wake. The wait sleeps on it until the timer's due and answers `Device` for a marker completed
+  since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
+  sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
+  then is still answered, since the wait reads the count first. Nothing signals while nothing is
+  handed, so an idle stage takes no wake. The Mac has no host window yet, so `dispatch` notes
+  nothing and `Window::open` refuses as off Windows.
+- **Elsewhere** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
 
 ## The host window

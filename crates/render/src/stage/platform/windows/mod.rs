@@ -119,7 +119,8 @@ pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
 /// Premultiplied, as render's pipeline writes its colour.
 pub(crate) const ALPHA: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMultiplied;
 
-/// Runs `configure`, wgpu's configure of `surface`; Windows needs nothing around it.
+/// Runs `configure` once, on this thread, so the caller's error scope sees its errors; Windows
+/// needs nothing around it.
 pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
     configure();
 }
@@ -134,10 +135,24 @@ pub(crate) fn surface(
     unsafe { instance.create_surface_unsafe(target) }.ok()
 }
 
+/// Points `options` at wgpu's independent-device factory on the system's own runtime; false,
+/// leaving them as they are, when the system has no such runtime.
+pub(crate) fn independent(options: &mut wgpu::BackendOptions) -> bool {
+    let Some((sdk_path, sdk_version)) = system_runtime() else {
+        return false;
+    };
+    options.dx12.agility_sdk = Some(wgpu::wgt::Dx12AgilitySDK {
+        sdk_version,
+        sdk_path,
+        on_load_failure: wgpu::wgt::Dx12AgilitySDKLoadFailure::Error,
+    });
+    true
+}
+
 /// The folder of the system's own `D3D12Core.dll` and the SDK version it exports: what wgpu's
 /// independent-device factory loads, so no runtime ships with the app. None when the system has
 /// no such runtime. Read once: the probe keeps the runtime loaded for the process.
-pub(crate) fn system_runtime() -> Option<(String, u32)> {
+fn system_runtime() -> Option<(String, u32)> {
     static RUNTIME: std::sync::OnceLock<Option<(String, u32)>> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(probe_runtime).clone()
 }

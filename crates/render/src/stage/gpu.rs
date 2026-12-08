@@ -1,15 +1,17 @@
-//! The GPU half of the stage side: one Direct3D 12 device, a budget of the resource bytes it
-//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Only a
-//! surface waits on the GPU; elsewhere wgpu answers its native futures at once, and a charge the
-//! GPU may still read is held until the submission that last reads it retires
-//! (docs/development/render.md).
+//! The GPU half of the stage side: one device, Direct3D 12's on Windows and Metal's on the Mac, a
+//! budget of the resource bytes it requests, meshes uploaded as [`Built`] geometries and
+//! [`Target`] images to draw into. Only a surface waits on the GPU; elsewhere wgpu answers its
+//! native futures at once, and a charge the GPU may still read is held until the submission that
+//! last reads it retires (docs/development/render.md).
 //!
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
 //! failures still panic inside wgpu: for example, wgpu-hal unwraps the timestamp frequency while a
 //! device opens, and dropping the device after a submission panics when a wait fails
-//! unexpectedly, or when its last wait runs out of memory or meets a hang. A release build aborts
-//! on panic, so these must be closed before a shell hosts the renderer.
+//! unexpectedly, or when its last wait runs out of memory or meets a hang. On Metal, wgpu-hal's
+//! present unwraps the queue's `commandBuffer()` (`metal/mod.rs` 611), so a queue that gives
+//! none panics there. A release build aborts on panic, so these must be closed before a shell
+//! hosts the renderer.
 
 mod draw;
 mod label;
@@ -57,8 +59,8 @@ static RETAINED: AtomicUsize = AtomicUsize::new(0);
 /// Why the GPU side can't do what it was asked: a fixed kind with no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GpuFailure {
-    /// No Direct3D 12 back end in this build, or no adapter of the kind asked for.
-    #[error("no Direct3D 12 adapter")]
+    /// No back end of the platform's in this build, or no adapter of the kind asked for.
+    #[error("no GPU adapter of the platform's back end")]
     NoAdapter,
     /// The adapter lacks what drawing needs, or wgpu didn't answer at once.
     #[error("the GPU can't open the device drawing needs")]
@@ -93,10 +95,10 @@ pub enum GpuFailure {
     Poisoned,
 }
 
-/// One Direct3D 12 device and what every draw on it shares.
+/// One device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
-    /// The device's marker fence and its wake, taken only by the drop. It drops before the device
+    /// The device's marker watch and its wake, taken only by the drop. It drops before the device
     /// it holds, or is retained with it.
     watch: Option<Watch>,
     /// Set once something leaves this device's work in doubt; never cleared.
@@ -136,11 +138,11 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// Opens the default Direct3D 12 adapter with `budget` bytes of resources to request, the
-    /// record buffer's first.
+    /// Opens the default adapter of the platform's back end with `budget` bytes of resources to
+    /// request, the record buffer's first.
     ///
     /// # Errors
-    /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
+    /// [`GpuFailure::NoAdapter`] without the back end or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
     /// shading or vertex-stage storage buffers, or when the device is lost, can't be watched or
     /// refuses its pipeline while opening, or once the process retains more devices than
@@ -203,7 +205,7 @@ impl Gpu {
         });
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
-        let watch = Watch::new(&device).ok_or(GpuFailure::NoDevice)?;
+        let watch = Watch::new(&device, &queue).ok_or(GpuFailure::NoDevice)?;
         let (records, layout, pipeline, labels) =
             scoped(&device, || draw::pipeline(&device, records_bytes))
                 .map_err(|_| GpuFailure::NoDevice)?;
@@ -497,8 +499,8 @@ impl Gpu {
             self.submit(None)?;
         }
         // The one call here wired to wgpu's fatal handler. A non-blocking poll can't reach it on
-        // Direct3D 12, whose only poll error is a fence read that never fails there; recheck this
-        // if another back end is ever enabled.
+        // Direct3D 12 or Metal, whose only poll error is a fence read that never fails there;
+        // recheck this if another back end is ever enabled.
         let polled = self.device.poll(wgpu::PollType::Poll).is_ok();
         // The poll runs the loss callback in the same pass as stale work-done callbacks.
         self.live()?;
@@ -921,17 +923,14 @@ fn adapter(
     let software = |adapter: &wgpu::Adapter| {
         !options.force_fallback_adapter && adapter.get_info().device_type == wgpu::DeviceType::Cpu
     };
-    let factory = platform::system_runtime().and_then(|(sdk_path, sdk_version)| {
-        let mut descriptor = descriptor();
-        descriptor.backend_options.dx12.agility_sdk = Some(wgpu::wgt::Dx12AgilitySDK {
-            sdk_version,
-            sdk_path,
-            on_load_failure: wgpu::wgt::Dx12AgilitySDKLoadFailure::Error,
-        });
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = ready(instance.request_adapter(options))?.ok()?;
-        Some((instance, adapter))
-    });
+    let mut independent = descriptor();
+    let factory = platform::independent(&mut independent.backend_options)
+        .then(|| {
+            let instance = wgpu::Instance::new(independent);
+            let adapter = ready(instance.request_adapter(options))?.ok()?;
+            Some((instance, adapter))
+        })
+        .flatten();
     let hardware = factory
         .as_ref()
         .is_some_and(|(_, adapter)| !software(adapter));
@@ -1198,7 +1197,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn without_direct3d_12_in_the_build_there_is_no_adapter() {
         assert_eq!(
