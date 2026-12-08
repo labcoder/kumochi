@@ -1,0 +1,167 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use super::{EscapeAsk, EscapeLease};
+
+/// The fake system: each registration attempt's target, the registrations held now, and whether
+/// it refuses.
+#[derive(Default)]
+struct System {
+    tries: RefCell<Vec<u8>>,
+    held: Cell<usize>,
+    refuses: Cell<bool>,
+}
+
+impl System {
+    fn tries(&self) -> Vec<u8> {
+        self.tries.borrow().clone()
+    }
+}
+
+struct Registered(Rc<System>);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        self.0.held.set(self.0.held.get() - 1);
+    }
+}
+
+type Lease = EscapeLease<u8, Registered, &'static str>;
+
+fn lease() -> (Rc<System>, Rc<Lease>) {
+    let system = Rc::new(System::default());
+    let seen = Rc::clone(&system);
+    let lease = EscapeLease::new(move |target| {
+        seen.tries.borrow_mut().push(target);
+        if seen.refuses.get() {
+            return Err("refused");
+        }
+        seen.held.set(seen.held.get() + 1);
+        Ok(Registered(Rc::clone(&seen)))
+    });
+    (system, lease)
+}
+
+#[test]
+fn a_drawing_and_a_drag_share_one_registration() {
+    let (system, lease) = lease();
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        system.tries(),
+        [0_u8; 0],
+        "nothing registers before the lease is armed"
+    );
+    lease.arm(1);
+    assert_eq!((system.tries(), system.held.get()), (vec![1], 1));
+    let drag = lease.drag(2).expect("a drag shares the drawing's Esc");
+    assert!(lease.drag(2).is_none(), "one drag at a time");
+    lease.draw(EscapeAsk::Release);
+    assert_eq!(
+        (system.tries(), system.held.get()),
+        (vec![1], 1),
+        "with the drawing cleared, the drag still holds the one registration"
+    );
+    drop(drag);
+    assert_eq!(system.held.get(), 0, "with neither, Esc is given back");
+    assert_eq!(system.tries(), [1]);
+}
+
+#[test]
+fn a_drag_alone_holds_esc_until_it_drops() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    assert_eq!(
+        system.tries(),
+        [0_u8; 0],
+        "an armed lease with no holder registers nothing"
+    );
+    let drag = lease.drag(2).expect("Esc for the drag");
+    assert_eq!((system.tries(), system.held.get()), (vec![1], 1));
+    drop(drag);
+    assert_eq!(system.held.get(), 0);
+    let again = lease.drag(2).expect("a later drag takes it again");
+    assert_eq!((system.tries(), system.held.get()), (vec![1, 1], 1));
+    drop(again);
+}
+
+#[test]
+fn an_unarmed_lease_s_drag_registers_on_the_drag_s_own_target() {
+    let (system, lease) = lease();
+    let drag = lease.drag(7).expect("the drag arms the lease");
+    assert_eq!((system.tries(), system.held.get()), (vec![7], 1));
+    drop(drag);
+    assert_eq!(system.held.get(), 0);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        (system.tries(), system.held.get()),
+        (vec![7, 7], 1),
+        "the drag's target stays armed for a later drawing"
+    );
+}
+
+#[test]
+fn a_refused_drag_gets_none_and_a_just_refused_drawing_waits_for_its_next_change() {
+    let (system, lease) = lease();
+    system.refuses.set(true);
+    lease.arm(1);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!((system.tries(), system.held.get()), (vec![1], 0));
+    assert!(lease.drag(2).is_none(), "a refused drag holds nothing");
+    assert_eq!(
+        system.tries(),
+        [1, 1],
+        "the drag tries once, and the drawing refused with it isn't tried again"
+    );
+    system.refuses.set(false);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        (system.tries(), system.held.get()),
+        (vec![1, 1, 1], 1),
+        "the drawing's next change tries again"
+    );
+}
+
+#[test]
+fn a_refused_drag_with_no_drawing_leaves_nothing_registered() {
+    let (system, lease) = lease();
+    system.refuses.set(true);
+    lease.arm(1);
+    assert!(lease.drag(2).is_none());
+    assert_eq!((system.tries(), system.held.get()), (vec![1], 0));
+    system.refuses.set(false);
+    let drag = lease.drag(2).expect("a later drag tries again");
+    assert_eq!((system.tries(), system.held.get()), (vec![1, 1], 1));
+    drop(drag);
+}
+
+#[test]
+fn disarming_gives_esc_back_and_only_a_drag_arms_it_again() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.held.get(), 1);
+    lease.disarm();
+    assert_eq!(system.held.get(), 0, "the target is going");
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        (system.tries(), system.held.get()),
+        (vec![1], 0),
+        "a drawing alone can't register without a target"
+    );
+    let drag = lease.drag(3).expect("a drag arms on its own target");
+    assert_eq!((system.tries(), system.held.get()), (vec![1, 3], 1));
+    drop(drag);
+    assert_eq!(
+        system.held.get(),
+        1,
+        "the drawing keeps Esc on the drag's target"
+    );
+    lease.arm(4);
+    lease.disarm();
+    lease.arm(5);
+    assert_eq!(
+        (system.tries(), system.held.get()),
+        (vec![1, 3, 5], 1),
+        "re-arming with a holder in registers at once"
+    );
+}

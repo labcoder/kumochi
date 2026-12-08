@@ -17,6 +17,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
+pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
@@ -288,16 +289,6 @@ pub(crate) enum KeyEffect {
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
     Escape(SpeechEscapeOwner),
-}
-
-/// What the pump asks of the dock's plain Esc.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum EscapeAsk {
-    /// A drawing is shown: hold it.
-    Hold,
-    /// Give it back.
-    #[default]
-    Release,
 }
 
 /// The dock's keys as the pump follows them.
