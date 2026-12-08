@@ -5,7 +5,8 @@
 The unshipped `kumochi-shell-nsh` links [NativeShell v0.8.0](https://github.com/longbridge/nsh/tree/v0.8.0)
 under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.8.0/LICENSE-APACHE). Its layout dependency
 [Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
-No NativeShell code is vendored, and its optional updater isn't linked.
+No NativeShell code is vendored (shell-core adapts one file, below), and its optional updater
+isn't linked.
 
 ## CLDR number spell-out data
 
@@ -160,6 +161,18 @@ https://github.com/zed-industries/zed), licensed Apache-2.0. The adaptation uses
 layout/glyph APIs with one current color and no underline, strikethrough or background runs;
 hard lines continue to use GPUI's public layout painter. No dependency source is modified.
 The full Apache-2.0 license is included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+
+## Mac plain Esc hot key
+
+`crates/shell-core/src/platform/macos/escape.rs` adapts the Carbon hot-key declarations, the
+handler's installation and the press handler from NativeShell's
+`crates/nsh-platform-macos/src/global_shortcut.rs` at revision
+`9a8afffa70042b74600217e0862ae7e364635e61` (https://github.com/longbridge/nsh), licensed
+Apache-2.0. The adaptation holds one exclusive plain Esc with a serial per hold and drops stale
+presses; it takes no shortcut parsing or keyboard-layout code. The full Apache-2.0 license is
+included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+
+Copyright 2026 Longbridge <https://longbridge.com>
 
 ## ptts 0.6.0 (`vendor/ptts/`)
 

@@ -150,7 +150,7 @@ included where it lies outside them.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
-pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+pointer goes, so the Mac needs no capture. Moving or leaving between panels during
 the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
 moves the dock's own window to the preview's envelope and confirms it with the saved `position`
 and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
@@ -161,8 +161,20 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. There's no Esc during the drag, since the panels never take the
-keyboard.
+panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
+through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+`platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
+so a press queued before Esc went back, or for an earlier hold, is dropped. A press
+ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
+drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
+second check in a row that finds the left one up for the same drag, with no release waiting in the
+event queue (peeked, not taken), ends it. A release still on its way, or waiting while the main
+thread is busy, arrives and drops as usual. When the system refuses Esc (another app holds it), the drag goes on without
+it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
+while another process holds Esc, and registering again after a release are measured in a
+command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
+light.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -284,6 +296,7 @@ registers its own components under them in `Host::run`.
 | | `route(to)` | engine |
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
+| `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
 | `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
@@ -291,7 +304,11 @@ What a backend reports from the UI thread, which writes no log, is a `Log`: the 
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
 type, named by an associated type, and the root writes it on the blocking pool, as fixed text with no content.
 
-`dormant.rs` answers every trait but `Host` for a backend that marks itself `Dormant`: the
+Each backend answers `Scheme` itself: Windows reads the registry value its windows follow for
+Match system (`AppsUseLightTheme`), the Mac reads `AppleInterfaceStyle`, which the app's own
+appearance leaves alone, and `Unsupported` says dark, the palette's default.
+
+`dormant.rs` answers every trait but `Host` and `Scheme` for a backend that marks itself `Dormant`: the
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
@@ -394,9 +411,11 @@ but never write the choices to disk.
 Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
 a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
 applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
-Match system, and for a Gate preset's look, the owner takes the palette of the look as shown,
-which the root sends at start and on each change. A drawing already shown keeps its palette, and
-the next one takes the new palette.
+Match system the owner reads the system's scheme through `Scheme` at start, when settings bring
+it and whenever the root reports a change of the look as shown, so a drawing begun before the
+window catches up still takes the system's palette. For a Gate preset's look the owner takes the
+palette of the look as shown, which the root sends at start and on each change. A drawing already
+shown keeps its palette, and the next one takes the new palette.
 The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
@@ -1986,7 +2005,8 @@ machine stretches them.
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
   2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
-  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  the dock's window following the preview, the drag's points while its panel moves under it, and
+plain Esc reaching the drag. The tests drive the pointer's rules and the
   preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
