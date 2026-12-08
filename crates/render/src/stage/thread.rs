@@ -813,7 +813,8 @@ impl Stage {
 
     /// A hidden host that reads visible again, after the turn's controls so a barrier taken in
     /// the same wake cuts first: the owner is told, then the shown list, the cut a barrier made,
-    /// is presented once before any frame, as the barrier would have. The tick held while it was hidden is due again from here.
+    /// is presented once before any frame, as the barrier would have. The tick held while it was
+    /// hidden is due again from here.
     fn reveal(&mut self) {
         if self.cut_short
             || !self.hidden()

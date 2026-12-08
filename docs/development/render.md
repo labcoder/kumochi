@@ -589,8 +589,8 @@ stage thread that reads them is "The stage thread" below.
 - **Visibility.** `Visibility { host }` carries no state. The stage writes the host's state to
   an atomic the `Inbox` shares with the handle (`Sight`) and posts the report only when none is
   unsettled; the handle's settle clears that flag, then reads the state into `Answer` for the
-  painter. However
-  often the host flips, the route holds at most one, and the settle reads the latest flip.
+  painter. However often the host flips, the route holds at most one, and the settle reads the
+  latest flip.
 - **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
   pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
   queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
@@ -969,13 +969,13 @@ body the first `open` spawns; tests drive a `Stage` built by hand, with the turn
 in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
-  presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran out and presents what is left, then takes at most one frame while
-  the device has room for it, then posts a tick that is due with no frame to ride, then reads
-  the device once (`Gpu::observe`). A turn that
-  took a frame looks again before waiting; one that found nothing arms the timer for the earlier
-  of the wanted tick and the next hold, or disarms it, and waits. The thread ends when the wait
-  answers none, or when the control queue is closed, which std reports only after every control
-  sent before the close.
+  presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
+  out and presents what is left, then takes at most one frame while the device has room for it,
+  then posts a tick that is due with no frame to ride, then reads the device once
+  (`Gpu::observe`). A turn that took a frame looks again before waiting; one that found nothing
+  arms the timer for the earlier of the wanted tick and the next hold, or disarms it, and waits.
+  The thread ends when the wait answers none, or when the control queue is closed, which std
+  reports only after every control sent before the close.
 - **In flight.** Before it takes a frame the turn reads the device's unretired submissions. At
   `limits::MAX_IN_FLIGHT`, 4 (the swap chain's two images, a present and the submit a short
   reservation makes), it polls once; still at the limit, it takes no frame, drops nothing and
