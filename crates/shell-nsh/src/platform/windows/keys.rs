@@ -3,14 +3,15 @@
 //! collection generation is retired before the pump hears of it, since this shell has no
 //! microphone yet: nothing reaches the wire. The pump hears each effect stamped with the dispatcher
 //! that made it, over a route of its own; once that route fails, the hold gives its Esc back and
-//! delivers nothing more.
+//! delivers nothing more. Plain Esc is one registration on the proxy, held while a drawing is shown
+//! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_shell_core::escape::TalkEscape;
+use kumochi_shell_core::escape::{EscapeHold, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::{Effect, Event, Gesture};
 use kumochi_shell_core::link::LinkHandle;
@@ -20,7 +21,7 @@ use kumochi_shell_core::platform::presence::focus;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use super::{binding, shortcut};
-use crate::platform::shell::{KeyEffect, NativeEvent};
+use crate::platform::shell::{EscapeAsk, KeyEffect, NativeEvent};
 
 /// The hold the dock's keys feed, one per UI thread for the process's life, so a rebuilt dock's
 /// holds stay newer than any its link's gate has seen.
@@ -31,6 +32,10 @@ struct Hold {
     gesture: Cell<Gesture>,
     presses: Cell<HoldPresses>,
     talk: RefCell<TalkEscape<EscapeHotkey>>,
+    /// The pump's last ask, which the newest keys follow.
+    drawing: Cell<EscapeAsk>,
+    /// The newest keys' plain Esc.
+    escape: RefCell<Weak<EscapeLease>>,
     /// The newest dispatcher's stamp.
     stamp: Cell<u64>,
     /// The route to the pump failed: final.
@@ -50,10 +55,105 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         gesture: Cell::default(),
         presses: Cell::default(),
         talk: RefCell::default(),
+        drawing: Cell::new(EscapeAsk::Release),
+        escape: RefCell::default(),
         stamp: Cell::new(0),
         lost: Cell::new(false),
     };
     HOLD.with(|cell| cell.set(Rc::new(hold))).ok();
+}
+
+/// Holds plain Esc while a drawing is shown, or gives it back; the pump's ask, on the UI thread.
+pub(super) fn escape(ask: EscapeAsk) {
+    HOLD.with(|cell| {
+        if let Some(hold) = cell.get() {
+            hold.draw(ask);
+        }
+    });
+}
+
+/// The dock keys' one plain Esc, registered on the armed proxy while a drawing is shown or a drag
+/// is held. A refusal is logged, and the next change tries again.
+pub(super) struct EscapeLease {
+    keys: Rc<Keys>,
+    proxy: Cell<Option<HWND>>,
+    held: RefCell<EscapeHold<EscapeHotkey>>,
+    drawing: Cell<bool>,
+    dragging: Cell<bool>,
+}
+
+/// A drag's hold on plain Esc, given back as it drops.
+pub(super) struct DragEscape(Rc<EscapeLease>);
+
+impl EscapeLease {
+    pub(super) fn new(keys: Rc<Keys>) -> Rc<Self> {
+        Rc::new(Self {
+            keys,
+            proxy: Cell::new(None),
+            held: RefCell::default(),
+            drawing: Cell::new(false),
+            dragging: Cell::new(false),
+        })
+    }
+
+    pub(super) fn keys(&self) -> &Rc<Keys> {
+        &self.keys
+    }
+
+    /// Registers or gives back Esc to match its holders: true when it is held.
+    fn sync(&self) -> bool {
+        let mut held = self.held.borrow_mut();
+        let wanted = self.drawing.get() || self.dragging.get();
+        if let Some(proxy) = self.proxy.get().filter(|_| wanted) {
+            held.acquire(|| EscapeHotkey::register(proxy, &self.keys));
+            !held.shows_stop()
+        } else {
+            held.release();
+            false
+        }
+    }
+
+    /// Registers on `proxy` from now, for the holders already in.
+    pub(super) fn arm(&self, proxy: HWND) {
+        self.proxy.set(Some(proxy));
+        self.sync();
+    }
+
+    /// Gives Esc back for good: the proxy is going.
+    fn disarm(&self) {
+        self.proxy.set(None);
+        self.sync();
+    }
+
+    pub(super) fn draw(&self, ask: EscapeAsk) {
+        self.drawing.set(ask == EscapeAsk::Hold);
+        self.sync();
+    }
+
+    /// Esc for a drag on `proxy`, until the guard drops; `None` while another drag holds it or
+    /// Windows refuses it.
+    pub(super) fn drag(self: &Rc<Self>, proxy: HWND) -> Option<DragEscape> {
+        if self.dragging.replace(true) {
+            return None;
+        }
+        self.proxy.set(Some(self.proxy.get().unwrap_or(proxy)));
+        if self.sync() {
+            return Some(DragEscape(Rc::clone(self)));
+        }
+        self.dragging.set(false);
+        // A drawing that wants Esc was just refused too: trying again now only spends an id.
+        if !self.drawing.get() {
+            self.sync();
+        }
+        None
+    }
+}
+
+impl Drop for DragEscape {
+    fn drop(&mut self) {
+        self.0.dragging.set(false);
+        self.0.sync();
+    }
 }
 
 impl Hold {
@@ -71,9 +171,13 @@ impl Hold {
         if self.lost.get() {
             return None;
         }
+        let owner = at.speech_escape_owner;
         let permit = match shortcut::legacy() {
             shortcut::Legacy::Active(permit) => Some(permit),
-            shortcut::Legacy::Suspended if event != Event::Reset => return None,
+            // Esc resets as Reset does, and a held Esc is the pump's whatever the route.
+            shortcut::Legacy::Suspended if !matches!(event, Event::Reset | Event::Escape) => {
+                return None;
+            }
             shortcut::Legacy::Unwired | shortcut::Legacy::Suspended => None,
         };
         let mut presses = self.presses.get();
@@ -124,6 +228,13 @@ impl Hold {
             };
             self.send(NativeEvent::Keys { stamp, effect });
         }
+        // The plain lease fires only with no modifier down, and a hold's own Esc comes as Reset
+        // through the talk chord, so every Escape is a press, even when the fence also ends a
+        // hold that was let go earlier.
+        if event == Event::Escape {
+            let effect = KeyEffect::Escape(owner);
+            self.send(NativeEvent::Keys { stamp, effect });
+        }
         if delivery.effects.contains(&Some(Effect::OpenInput)) {
             let effect = permit.map_or(KeyEffect::OpenInput, KeyEffect::CheckedOpen);
             self.send(NativeEvent::Keys { stamp, effect });
@@ -143,6 +254,20 @@ impl Hold {
     fn lose(&self) {
         self.lost.set(true);
         self.talk.borrow_mut().release();
+        self.draw(EscapeAsk::Release);
+    }
+
+    /// Follows the pump's drawing, which a lost hold no longer hears.
+    fn draw(&self, ask: EscapeAsk) {
+        let ask = if self.lost.get() {
+            EscapeAsk::Release
+        } else {
+            ask
+        };
+        self.drawing.set(ask);
+        if let Some(escape) = self.escape.borrow().upgrade() {
+            escape.draw(ask);
+        }
     }
 }
 
@@ -150,6 +275,7 @@ impl Hold {
 /// first, and armed on that proxy once it is made.
 pub(super) struct KeysUi {
     pub(super) keys: Rc<Keys>,
+    pub(super) escape: Rc<EscapeLease>,
     hold: Rc<Hold>,
     /// Counts the `KeysUi` made on this thread; told with every effect, so the pump drops an
     /// earlier one's.
@@ -166,8 +292,13 @@ impl KeysUi {
             .filter(|hold| !hold.lost.get())?;
         let stamp = hold.stamp.get() + 1;
         hold.stamp.set(stamp);
+        let keys = Rc::new(Keys::new(panel_owns_escape, None));
+        let escape = EscapeLease::new(Rc::clone(&keys));
+        escape.draw(hold.drawing.get());
+        hold.escape.replace(Rc::downgrade(&escape));
         Some(Self {
-            keys: Rc::new(Keys::new(panel_owns_escape, None)),
+            keys,
+            escape,
             hold,
             stamp,
             armed: Cell::new(false),
@@ -199,6 +330,7 @@ impl KeysUi {
         if dispatch::arm(proxy, &self.keys, Box::new(deliver)).is_ok() {
             self.armed.set(true);
             shortcut::armed(&self.keys, proxy);
+            self.escape.arm(proxy);
         } else {
             self.hold.send(NativeEvent::KeysLost);
             self.hold.lose();
@@ -211,6 +343,7 @@ impl KeysUi {
         let (keys, reset) = (Rc::downgrade(&self.keys), EventTime::new(Instant::now()));
         self.hold
             .deliver(self.stamp, proxy, &keys, Event::Reset, reset);
+        self.escape.disarm();
         if self.armed.get() {
             shortcut::disarm();
             dispatch::disarm(proxy, &self.keys);
@@ -229,12 +362,13 @@ pub(super) mod tests {
 
     use async_channel::Receiver;
     use kumochi_protocol::message::GestureId;
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
     use kumochi_shell_core::input::{Edge, Key};
-    use windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGE;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUTLANGCHANGE};
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::KeyEffect::{Ended, OpenInput, Recognized};
+    use crate::platform::shell::KeyEffect::{Ended, Escape, OpenInput, Recognized};
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -261,6 +395,11 @@ pub(super) mod tests {
                 other => panic!("not a key effect: {other:?}"),
             })
             .collect()
+    }
+
+    /// The hotkey id `keys` hold plain Esc under, if any.
+    pub(in crate::platform::windows) fn plain_id(keys: &Keys) -> Option<usize> {
+        (1..=0xBFFF).find(|&id| keys.plain_escape(WM_HOTKEY, WPARAM(id)))
     }
 
     pub(in crate::platform::windows) fn talk_held() -> bool {
@@ -453,6 +592,98 @@ pub(super) mod tests {
                 (1, Ended(GestureId(2)))
             ]
         );
+    }
+
+    #[test]
+    fn plain_escape_is_held_while_a_drawing_or_a_drag_holds_it() {
+        let escape = EscapeLease::new(Rc::new(Keys::new(|| false, None)));
+        let held = || plain_id(escape.keys()).is_some();
+        escape.draw(EscapeAsk::Hold);
+        assert!(!held(), "nothing is registered before the proxy is armed");
+        escape.arm(HWND::default());
+        assert!(held(), "a shown drawing holds Esc");
+        let drag = escape
+            .drag(HWND::default())
+            .expect("a drag shares the drawing's Esc");
+        assert!(escape.drag(HWND::default()).is_none(), "one drag at a time");
+        escape.draw(EscapeAsk::Release);
+        assert!(held(), "with the drawing cleared, the drag still holds Esc");
+        drop(drag);
+        assert!(!held(), "with neither, Esc is given back");
+    }
+
+    #[test]
+    fn the_pump_s_drawing_reaches_the_newest_keys_until_the_route_is_lost() {
+        let told = wired(ready());
+        escape(EscapeAsk::Hold);
+        let keys = KeysUi::new().expect("wired");
+        keys.escape.arm(HWND::default());
+        assert!(
+            plain_id(&keys.keys).is_some(),
+            "keys made after the ask hold Esc once armed"
+        );
+        escape(EscapeAsk::Release);
+        assert!(plain_id(&keys.keys).is_none());
+        escape(EscapeAsk::Hold);
+        assert!(told.close());
+        tap(&keys, Instant::now());
+        tap(&keys, Instant::now() + Duration::from_millis(100));
+        assert!(
+            plain_id(&keys.keys).is_none(),
+            "a lost route gives Esc back"
+        );
+        escape(EscapeAsk::Hold);
+        assert!(plain_id(&keys.keys).is_none(), "and takes no later ask");
+    }
+
+    #[test]
+    fn a_plain_escape_is_told_after_a_double_tap_and_a_released_hold() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let at = Instant::now();
+        keys.deliver(Event::Escape, at);
+        assert_eq!(heard(&told), [(1, Escape(SpeechEscapeOwner::Outside))]);
+        tap(&keys, at + LATER);
+        tap(&keys, at + LATER + Duration::from_millis(100));
+        assert_eq!(heard(&told), [(1, OpenInput)]);
+        keys.deliver(Event::Escape, at + LATER * 2);
+        assert_eq!(
+            heard(&told),
+            [
+                (1, Ended(GestureId(2))),
+                (1, Escape(SpeechEscapeOwner::Outside))
+            ],
+            "after a double tap, whose stale end goes along"
+        );
+        let due = hold(&keys, at + LATER * 3);
+        release(&keys, due);
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(3))), (1, Ended(GestureId(3)))]
+        );
+        keys.deliver(Event::Escape, due + LATER);
+        assert_eq!(
+            heard(&told),
+            [
+                (1, Ended(GestureId(3))),
+                (1, Escape(SpeechEscapeOwner::Outside))
+            ],
+            "the released hold's stale end goes along, and the press is still told"
+        );
+    }
+
+    #[test]
+    fn a_plain_escape_is_told_while_the_talk_shortcut_is_suspended() {
+        let told = wired(ready());
+        let (route, _events) = async_channel::unbounded();
+        shortcut::wire(route);
+        assert!(
+            matches!(shortcut::legacy(), shortcut::Legacy::Suspended),
+            "a wired route that isn't live"
+        );
+        let keys = KeysUi::new().expect("wired");
+        keys.deliver(Event::Escape, Instant::now());
+        assert_eq!(heard(&told), [(1, Escape(SpeechEscapeOwner::Outside))]);
     }
 
     #[test]
