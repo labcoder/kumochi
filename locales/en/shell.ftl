@@ -269,6 +269,37 @@ issue-status-discarded =
 threads-offline = Reconnect to load tasks.
 threads-search-too-long = That search is too long to send.
 threads-failed = Couldn't load tasks. Close this panel and open it again to retry.
+tasks-loading = Loading tasks…
+tasks-none = No tasks yet
+tasks-none-line = Start one for anything you'd like kept apart from our chat.
+tasks-no-match = Nothing matches “{ $words }”.
+# The Tasks tab's name while tasks need you, as a screen reader says it.
+tasks-need-you = { $count ->
+    [one] Tasks, 1 needs you
+   *[other] Tasks, { $count } need you
+}
+tasks-group-needs-you = Needs you
+tasks-group-working = Working
+tasks-group-done = Done
+tasks-group-earlier = Earlier
+tasks-group-sleeping = Sleeping
+tasks-one-at-a-time = One task works at a time.
+tasks-thinking = Thinking
+tasks-answering = Answering
+tasks-show-sleeping = Show sleeping · { $count }
+tasks-hide-sleeping = Hide
+# A card's time: how long ago its task last moved.
+tasks-ago-now = Now
+tasks-ago-minutes = { $count } min
+tasks-ago-hours = { $count } h
+tasks-ago-days = { $count ->
+    [one] Yesterday
+   *[other] { $count } days
+}
+tasks-ago-weeks = { $count ->
+    [one] 1 week
+   *[other] { $count } weeks
+}
 thread-delete = Delete
 thread-delete-title = Delete this task?
 thread-delete-body = This removes the task and its drawings from this PC. It can't remove issues you already filed on GitHub, or what your model provider keeps under its own terms.
@@ -294,7 +325,6 @@ task-focus = You're in: { $task }
 
 panel-chat = Chat
 panel-sections = Sections
-panel-tasks-later = Tasks come to this panel in a later version.
 open-as-window = Open as window
 back-to-dock = Back to the dock
 

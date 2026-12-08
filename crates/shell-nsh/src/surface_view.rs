@@ -11,10 +11,11 @@ use nsh_core::element::{
     computed, effect, element_ref, on_key, px, signal, view, when,
 };
 
+use super::tasks_view::{self, TasksState};
 use super::typing_view;
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
-use crate::platform::shell::chat::compose::{self, Composer, Told};
+use crate::platform::shell::chat::compose::{Composer, Told};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
 use crate::ui::button::{Kind, action_button};
 use kumochi_shell_core::presence::typing;
@@ -29,6 +30,7 @@ pub(super) struct ViewState {
     refusal: Signal<Option<Text>>,
     /// Words the box sends again once the pair opens, while it still holds exactly them.
     replay: Signal<Option<String>>,
+    tasks: TasksState,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -56,7 +58,12 @@ impl ViewState {
             composer: signal(Composer::default()),
             refusal: signal(None),
             replay: signal(None),
+            tasks: TasksState::new(),
         }
+    }
+
+    pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
+        self.tasks.cards.set(cards);
     }
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
@@ -212,18 +219,24 @@ pub(super) struct Mount {
 pub(super) struct ChatMount {
     conversation: Conversation,
     visit: Signal<Option<chat::Visit>>,
+    tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
 }
 
 impl ChatMount {
-    /// Sends the box's asks for the Chat tab this host shows now; a host without Chat sends none.
-    fn composer(mount: Option<&Self>) -> impl Fn(compose::Input) + Clone + 'static {
-        let route = mount.map(|m| (m.visit, m.natives.clone()));
+    /// Sends a tab's asks for the visit this host shows now (the Chat tab's for the box, the
+    /// Tasks tab's for its overview); a host without that tab sends none.
+    fn route<T: 'static>(
+        mount: Option<&Self>,
+        visit: fn(&Self) -> Signal<Option<chat::Visit>>,
+        event: fn(chat::Visit, T) -> NativeEvent,
+    ) -> impl Fn(T) + Clone + 'static {
+        let route = mount.map(|m| (visit(m), m.natives.clone()));
         move |input| {
             if let Some((visit, natives)) = &route
                 && let Some(visit) = visit.get_untracked()
             {
-                drop(natives.try_send(NativeEvent::Compose(visit, input)));
+                drop(natives.try_send(event(visit, input)));
             }
         }
     }
@@ -233,6 +246,7 @@ impl ChatMount {
             conversation,
             visit,
             natives,
+            ..
         } = self;
         let active = move || {
             header.admitted.get()
@@ -277,7 +291,7 @@ impl Header {
                 },
             )
         });
-        visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
+        let tasks = visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
             let input = if entered {
                 chat::TasksInput::Enter
             } else {
@@ -288,6 +302,7 @@ impl Header {
         ChatMount {
             conversation,
             visit,
+            tasks,
             natives,
         }
     }
@@ -371,6 +386,10 @@ fn host_controls(
 }
 
 impl Mount {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the header and one body per tab, mounted together"
+    )]
     pub(super) fn bodies(
         self,
         press: impl Fn(ViewPress) + Clone + 'static,
@@ -415,7 +434,9 @@ impl Mount {
                 .and_then(WindowRef::state)
                 .is_some_and(|s| s.content_bounds.size.width >= px(720.0))
         });
-        let (move_host, compose) = (press.clone(), ChatMount::composer(chat.as_ref()));
+        let (move_host, mount) = (press.clone(), chat.as_ref());
+        let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
+        let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -450,7 +471,10 @@ impl Mount {
                 admitted,
                 targets.tabs,
                 word,
-                move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
+                (
+                    move || settings.is_some_and(|s| s.connections.with(|p| p.needs_you)),
+                    move || state.tasks.needs_you(),
+                ),
                 choose,
                 host_controls(host, header, state, move_host),
             ))
@@ -471,7 +495,10 @@ impl Mount {
                             compose,
                         },
                     )))
-                    .child(body(move || inactive(Tab::Tasks)).child(typing_view::tasks()))
+                    .child(
+                        body(move || inactive(Tab::Tasks))
+                            .child(tasks_view::content(state.tasks, overview)),
+                    )
                     .children(settings_panel),
             )
     }

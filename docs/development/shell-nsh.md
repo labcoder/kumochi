@@ -1068,8 +1068,8 @@ the header, Settings controls or the field goes through the shell-core Escape de
 composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
 to close the panel and apply the opening's foreground-restore policy.
 Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
-the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
-panel. There is no task count yet. The Settings tab marks connection attention, including when
+the hidden field keeps its text. The Tasks tab carries a count of the tasks that need you
+([Tasks](#tasks)). The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
 The panel and pop-out render the same section views.
@@ -1304,6 +1304,47 @@ shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the mode
 which needs the chat's committed choice; + has nothing to offer before "Include my screen"
 (N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
 have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
+
+### Tasks
+
+The Tasks tab opens on the overview: a search field, then one group per state in the order
+`shell-core::tasks::overview` sets (Needs you, Working, Done, Earlier, then Sleeping). Each group has its
+header with its mark and card count; each card has its mark, title, its line and a time
+(`tasks::ago`). Working holds one card at most, with "One task works at a time." under it.
+Sleeping is hidden until "Show sleeping · n", and Hide beside its header puts it away; the
+choice lives in the pump for the session, so the panel and the window share it. Before or
+instead of cards the list says it is offline, failed, loading, has no tasks yet, or that nothing
+matches the search.
+
+The overview reads `Attention` (the working run, its phase and the brain's `TaskCounts`), which the
+Shell owns, beside Browse's rows and `Runs`, which the Chat model owns. So unlike chat rows, which
+the view reads from the model, the pump projects the overview and posts an owned `Cards`:
+
+```mermaid
+flowchart LR
+    E[Link event, except streamed data] --> D{dirty}
+    L[Browse's list reply] --> D
+    I[Enter, Search, Show or Hide] --> D
+    D --> S[tasks_settle: overview, then Cards]
+    S -->|changed| N[Next::Tasks]
+    N --> V[TasksState.cards signal in both hosts]
+    V --> H[the overview and the tab's count]
+```
+
+The projection runs once per pump turn and only after a change, never per streamed chunk, and is
+posted only when it differs from the last. It runs whether or not the tab shows, since the tab's
+count does. The count is the brain's `needs_you`, so sleeping tasks never count; none shows no chip,
+and the tab's accessible name says "Tasks, n need you". A typed search is read once typing rests
+for 150 ms (`defer_search` and a pump wake).
+
+Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
+read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
+tray also read.
+
+shortcut: a card isn't pressed yet. Answering a Needs you card in place is the next change, and
+opening a task and New task come with a task open (OSC-877 PR 4); deleting shows on cards with
+OSC-877 PR 5. The overview shows Browse's first page; card times refresh with each change or
+visit, not on a timer.
 
 ### Connections
 

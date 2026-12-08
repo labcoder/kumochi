@@ -10,7 +10,7 @@ use crate::runs::{Runs, Target};
 use crate::threads::Threads;
 
 /// The overview's groups, in the order they show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
     NeedsYou,
     Working,
@@ -151,6 +151,32 @@ fn group(state: TaskState) -> Group {
 
 fn said(row: &ThreadRow) -> Option<Line<'_>> {
     (!row.last_line.is_empty()).then_some(Line::Said(&row.last_line))
+}
+
+/// How long ago a card's task last moved, in the unit its time shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ago {
+    Now,
+    Minutes(u32),
+    Hours(u32),
+    Days(u32),
+    Weeks(u32),
+}
+
+/// The card's time from two Unix-millisecond clocks; a time ahead of `now_ms` is now.
+pub fn ago(then_ms: i64, now_ms: i64) -> Ago {
+    const HOUR: i64 = 60;
+    const DAY: i64 = 24 * HOUR;
+    const WEEK: i64 = 7 * DAY;
+    let minutes = now_ms.saturating_sub(then_ms) / 60_000;
+    let count = |unit: i64| u32::try_from(minutes / unit).unwrap_or(u32::MAX);
+    match minutes {
+        ..1 => Ago::Now,
+        1..HOUR => Ago::Minutes(count(1)),
+        HOUR..DAY => Ago::Hours(count(HOUR)),
+        DAY..WEEK => Ago::Days(count(DAY)),
+        _ => Ago::Weeks(count(WEEK)),
+    }
 }
 
 /// What the Tasks tab shows: the overview, a new task's empty conversation, or one task.

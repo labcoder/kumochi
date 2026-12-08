@@ -1,8 +1,12 @@
 //! The Tasks tab's reads through the pump: Browse lists tasks only while a tab shows them.
 
-use kumochi_protocol::message::{DataToBrain, DockPosition, PageOf, ThreadKind, ThreadRow};
+use kumochi_protocol::message::{
+    DataToBrain, DockPosition, PageOf, TaskCounts, ThreadKind, ThreadRow,
+};
+use kumochi_shell_core::tasks::{Group, List, Sleeping};
 
 use super::*;
+use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, SEARCH_DELAY};
 use crate::platform::shell::chat::{Host, TasksInput, Visit};
 
 fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
@@ -150,4 +154,249 @@ fn a_reconnect_reads_the_shown_list_again_and_a_stale_leave_keeps_it_shown() {
         [list(3)],
         "another visit's Leave kept the list shown"
     );
+}
+
+fn cards_posted(shell: &mut Shell, at: Instant) -> Vec<Cards> {
+    shell.chat_settle(at);
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Tasks(cards)) => Some(cards),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ids(cards: &Cards) -> Vec<(Group, Vec<u64>)> {
+    cards
+        .groups
+        .iter()
+        .map(|(group, cards)| (*group, cards.iter().map(|card| card.id.0).collect()))
+        .collect()
+}
+
+fn wall_ms() -> i64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970");
+    i64::try_from(since.as_millis()).expect("fits")
+}
+
+fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
+    ThreadRow {
+        id: ThreadId(id),
+        title: format!("task {id}"),
+        updated_ms: activity,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: RunId(id),
+                outcome: TaskRunOutcome::Done,
+            }),
+            last_activity_ms: activity,
+            state,
+        }),
+        last_line: String::new(),
+    }
+}
+
+/// A connected, opened shell whose Tasks tab shows, after its first list read went out.
+fn tasks_shown() -> (Shell, Visit, Receiver<DataToBrain>) {
+    let (link, sent) = LinkHandle::recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    let visit = Visit::new(Host::Panel(1));
+    assert!(
+        shell
+            .native(
+                NativeEvent::Tasks(visit.clone(), TasksInput::Enter),
+                Instant::now()
+            )
+            .is_none()
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(reads(&sent), [list(1)]);
+    shell.owed.clear();
+    (shell, visit, sent)
+}
+
+fn listed(shell: &mut Shell, request: u32, threads: Vec<ThreadRow>) {
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ThreadList {
+            request,
+            threads,
+            next: None,
+        },
+        bytes: 10,
+    });
+}
+
+#[test]
+fn the_overview_posts_its_groups_in_order_and_sleeping_only_once_shown() {
+    let (mut shell, visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    let six_days = 6 * 24 * 60 * 60 * 1000;
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(2, TaskState::Done, now - 10),
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+            task(5, TaskState::Earlier, now - 40),
+            task(6, TaskState::Done, now - six_days),
+        ],
+    );
+    let counts = TaskCounts {
+        needs_you: 1,
+        sleeping: 1,
+    };
+    let _ = shell.apply(LinkEvent::TaskCounts {
+        generation: 1,
+        counts,
+    });
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        origin: None,
+        error: None,
+    });
+    let posted = cards_posted(&mut shell, Instant::now());
+    let shown = posted.last().expect("the overview was posted");
+    assert_eq!(
+        ids(shown),
+        [
+            (Group::NeedsYou, vec![3]),
+            (Group::Working, vec![4]),
+            (Group::Done, vec![2]),
+            (Group::Earlier, vec![5]),
+        ]
+    );
+    assert_eq!(shown.counts, Some(counts));
+    assert_eq!(shown.list, List::Ready);
+
+    let shown_sleeping = TasksInput::Sleeping(Sleeping::Shown);
+    let _ = shell.native(NativeEvent::Tasks(visit, shown_sleeping), Instant::now());
+    let posted = cards_posted(&mut shell, Instant::now());
+    let shown = posted.last().expect("the choice was posted");
+    assert_eq!(
+        ids(shown).last(),
+        Some(&(Group::Sleeping, vec![6])),
+        "Sleeping joins as the last group"
+    );
+    assert_eq!(shown.sleeping, Sleeping::Shown);
+}
+
+#[test]
+fn the_tabs_count_is_posted_while_no_tasks_tab_shows() {
+    let (link, _sent) = LinkHandle::recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let counts = TaskCounts {
+        needs_you: 2,
+        sleeping: 0,
+    };
+    let _ = shell.apply(LinkEvent::TaskCounts {
+        generation: 1,
+        counts,
+    });
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(posted.last().and_then(|cards| cards.counts), Some(counts));
+}
+
+#[test]
+fn streamed_text_never_projects_the_overview_again() {
+    let (mut shell, _visit, _sent) = tasks_shown();
+    let now = wall_ms();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, now)]);
+    assert_eq!(cards_posted(&mut shell, Instant::now()).len(), 1);
+
+    shell.chat.fixture_list(vec![
+        task(3, TaskState::Done, now),
+        task(2, TaskState::Done, now),
+    ]);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(7),
+            delta: "a streamed chunk".into(),
+        },
+        bytes: 16,
+    });
+    assert!(
+        cards_posted(&mut shell, Instant::now()).is_empty(),
+        "a chunk projects nothing"
+    );
+    let _ = shell.apply(LinkEvent::ThreadsChanged);
+    let posted = cards_posted(&mut shell, Instant::now());
+    assert_eq!(
+        posted.iter().map(ids).collect::<Vec<_>>(),
+        [vec![(Group::Done, vec![3, 2])]],
+        "the next link event projects what changed meanwhile"
+    );
+}
+
+#[test]
+fn a_search_is_read_once_typing_rests_and_its_results_say_they_are_a_search() {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(&mut shell, 1, Vec::new());
+    let at = Instant::now();
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::Search(" lisbon ".into())),
+        at,
+    );
+    let posted = cards_posted(&mut shell, at);
+    assert!(posted.last().is_some_and(|cards| cards.searching));
+    assert_eq!(reads(&sent), [], "nothing is read while typing rests");
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::PageRequest {
+            request: 2,
+            page: PageOf::Threads {
+                search: Some("lisbon".into()),
+                after: None,
+            },
+        }]
+    );
+}
+
+#[test]
+fn the_overview_and_a_search_carry_no_words_into_debug() {
+    const MARK: &str = "private-task-sentinel";
+    let cards = Cards {
+        groups: vec![(
+            Group::NeedsYou,
+            vec![Card {
+                id: ThreadId(2),
+                title: MARK.into(),
+                line: Some(CardLine::Said(MARK.into())),
+                moved_ms: 0,
+            }],
+        )],
+        ..Cards::default()
+    };
+    let shown = [
+        format!("{:?}", Next::Tasks(cards)),
+        format!("{:?}", TasksInput::Search(MARK.into())),
+    ];
+    for shown in shown {
+        assert!(!shown.contains(MARK), "{shown}");
+        assert!(
+            !shown
+                .as_bytes()
+                .windows(MARK.len())
+                .any(|w| w == MARK.as_bytes())
+        );
+        assert!(!shown.contains(&format!("{:?}", MARK.as_bytes())[1..20]));
+    }
 }

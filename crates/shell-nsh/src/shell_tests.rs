@@ -651,7 +651,8 @@ pub(super) fn place(mut shell: Shell, now: Instant) -> (Shell, SurfaceId) {
 }
 
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
-/// these and have their own tests, which read them with [`told`].
+/// these and have their own tests, which read them with [`told`]; the Tasks overview has its own
+/// tests too.
 pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
@@ -665,6 +666,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                         | Next::Announce(_)
                         | Next::Shortcut(_)
                         | Next::Appearance(_)
+                        | Next::Tasks(_)
                 )
             )
         })
@@ -696,6 +698,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Appearance(_)) => "appearance".to_owned(),
             Owed::Next(Next::Connections(_)) => "connections".to_owned(),
             Owed::Next(Next::ChatChanged) => "chat changed".to_owned(),
+            Owed::Next(Next::Tasks(_)) => "tasks".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
