@@ -402,7 +402,10 @@ fn a_speaking_hold_needs_the_previous_runs_queued_receipt_not_its_local_quiet() 
         delivery: None,
         stop_accepted: false,
         run_end_by: None,
-        speech: Speech::new(async_channel::bounded(1).0),
+        speech: Speech::new(
+            async_channel::bounded(1).0,
+            crate::voice::level::VoiceLevel::default(),
+        ),
     });
     assert!(!owner.hold_ready(), "local quiet alone admits no hold");
     proof.fetch_or(RECEIPT_QUEUED, Ordering::AcqRel);
@@ -462,7 +465,10 @@ fn bound(proof: u8) -> Active {
         delivery: Some(Delivery::default()),
         stop_accepted: false,
         run_end_by: None,
-        speech: Speech::new(async_channel::bounded(1).0),
+        speech: Speech::new(
+            async_channel::bounded(1).0,
+            crate::voice::level::VoiceLevel::default(),
+        ),
     }
 }
 

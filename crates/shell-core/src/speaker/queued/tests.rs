@@ -1128,7 +1128,7 @@ fn the_frontier_wakes_the_shell_only_when_it_moves_and_silence_stays() {
     use crate::speaker::Frontier;
 
     let (wake, woken) = async_channel::bounded(1);
-    let speech = super::Speech::new(wake);
+    let speech = super::Speech::new(wake, crate::voice::level::VoiceLevel::default());
     let level = |started: Option<u32>, finished: Option<u32>, silent| Frontier {
         run: RUN,
         started: started.map(SegmentId),
@@ -1156,7 +1156,7 @@ fn speech_evidence_wakes_at_onset_and_runs_out_on_its_own() {
 
     let ms = Duration::from_millis;
     let (wake, woken) = async_channel::bounded(1);
-    let speech = super::Speech::new(wake);
+    let speech = super::Speech::new(wake, crate::voice::level::VoiceLevel::default());
     let now = Instant::now();
     assert_eq!(speech.until(), None);
     speech.hold(now.checked_sub(ms(500)).unwrap());

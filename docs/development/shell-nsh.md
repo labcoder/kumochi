@@ -357,7 +357,13 @@ Every pressable control takes its states from `ui::control::Pressable`, set once
 - Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
   control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
   control at rest, as the selected header tab does over its pill.
-- Keyboard focus draws `focus_ring`: two points of `ring`, two points out.
+- Keyboard focus draws `focus_ring`: two points of `ring`, two points out. A window keeps its
+  focus hidden until the keyboard is used in it, as Windows does with focus rectangles by default:
+  focus a window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings section)
+  is there for Enter and Esc but shows no ring until a key is typed, even when a hotkey opened the
+  window. A text field still shows its focus, since it takes typing. Windows' setting that shows
+  focus cues at all times isn't read yet. That's the vendored core's one change to
+  `focus-visible:` (`keyboard_moves_focus`).
 - Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
   changes, never per frame. A disabled control keeps its resting fill.
 
@@ -1300,6 +1306,15 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
+  the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
+  registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
+  other, and a held drag takes the press first. Any other press reaches the same order as the
+  pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
+  A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
+  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
+  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
+  shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

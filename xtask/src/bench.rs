@@ -301,8 +301,8 @@ fn voice() -> Result<()> {
     ensure!(
         stdout
             .lines()
-            .any(|line| line.starts_with("voice hear samples=3840 ")),
-        "the voice measurement printed no chunk, so nothing was measured"
+            .any(|line| line.starts_with("voice play frames=1024 ")),
+        "the voice measurement printed no callback buffer, so it ended early"
     );
     Ok(())
 }
