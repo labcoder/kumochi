@@ -53,8 +53,8 @@ impl Pki {
         )
     }
 
-    /// The same issuer key under a subject re-encoded as a PrintableString, while the leaf's
-    /// issuer field keeps its UTF8String: one name, two encodings.
+    /// The same issuer key under a subject re-encoded as a `PrintableString`, while the leaf's
+    /// issuer field keeps its `UTF8String`: one name, two encodings.
     fn reencoded_issuer_subject(self) -> Self {
         let mut params = CertificateParams::new(Vec::new()).expect("issuer params");
         params.distinguished_name = rcgen::DistinguishedName::new();
