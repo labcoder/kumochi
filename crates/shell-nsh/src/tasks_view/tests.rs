@@ -249,11 +249,17 @@ fn texts(items: &[MountItem]) -> Vec<String> {
         .collect()
 }
 
-fn sleeping(searching: bool, choice: Sleeping, groups: Vec<(Group, Vec<Card>)>) -> Cards {
+fn sleeping(choice: Sleeping, groups: Vec<(Group, Vec<Card>)>) -> Cards {
     Cards {
-        searching,
         sleeping: choice,
         ..ready(groups, 0)
+    }
+}
+
+fn searched(cards: Cards) -> Cards {
+    Cards {
+        searching: true,
+        ..cards
     }
 }
 
@@ -299,20 +305,17 @@ fn hide_shows_only_for_the_choice_and_stays_reachable_while_it_holds() {
         ["Hide", "Hide sleeping"].map(|label| texts.iter().any(|text| text == label))
     };
     assert_eq!(
-        hide(sleeping(true, Sleeping::Hidden, asleep())),
+        hide(searched(sleeping(Sleeping::Hidden, asleep()))),
         [false, false],
         "a sleeping search hit shows, but there is no choice to undo"
     );
     assert_eq!(
-        hide(sleeping(true, Sleeping::Shown, asleep())),
+        hide(searched(sleeping(Sleeping::Shown, asleep()))),
         [false, false]
     );
+    assert_eq!(hide(sleeping(Sleeping::Shown, asleep())), [true, false]);
     assert_eq!(
-        hide(sleeping(false, Sleeping::Shown, asleep())),
-        [true, false]
-    );
-    assert_eq!(
-        hide(sleeping(false, Sleeping::Shown, Vec::new())),
+        hide(sleeping(Sleeping::Shown, Vec::new())),
         [false, true],
         "no sleeping task on this page carries Hide, so the foot does"
     );

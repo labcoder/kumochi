@@ -355,7 +355,10 @@ fn a_search_is_read_once_typing_rests_and_its_results_say_they_are_a_search() {
         NativeEvent::Tasks(visit, TasksInput::Search(" lisbon ".into())),
         at,
     );
-    let rest = at + SEARCH_DELAY - Duration::from_millis(1);
+    let rest = at
+        + SEARCH_DELAY
+            .checked_sub(Duration::from_millis(1))
+            .expect("a delay over a millisecond");
     for now in [at, rest] {
         assert_eq!(
             cards_posted(&mut shell, now),
