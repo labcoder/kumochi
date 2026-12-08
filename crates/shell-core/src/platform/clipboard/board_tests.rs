@@ -231,3 +231,27 @@ fn a_second_read_while_one_is_in_flight_is_unavailable_and_the_slot_frees_after(
     assert!(held.get(), "the slot is held throughout the read");
     assert!(!slot.load(Ordering::Acquire), "the slot is given back");
 }
+
+#[test]
+fn a_row_gone_before_the_text_is_asked_for_is_never_asked() {
+    let fake = Fake::holding(KEY);
+    let slot = AtomicBool::new(false);
+    let current = || !fake.asked().contains(&"items");
+    assert_eq!(
+        read_from(|| Ok(&fake), &slot, 7, later(), current),
+        Err(ClipboardRefusal::Unavailable)
+    );
+    assert!(!fake.asked().contains(&"text"), "the text wasn't asked for");
+}
+
+#[test]
+fn a_new_owner_outranks_a_gone_row() {
+    let fake = Fake::holding(KEY).counts(&[8]);
+    let slot = AtomicBool::new(false);
+    let opened = Cell::new(false);
+    let current = || !opened.replace(true);
+    assert_eq!(
+        read_from(|| Ok(&fake), &slot, 7, later(), current),
+        Err(ClipboardRefusal::Changed)
+    );
+}

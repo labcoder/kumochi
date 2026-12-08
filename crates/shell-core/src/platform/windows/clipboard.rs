@@ -76,8 +76,8 @@ impl Board for Clipboard {
         Ok(text.ok().map(|text| HGLOBAL(text.0)))
     }
 
-    fn text(&self, text: &HGLOBAL) -> KeyClipboardResult {
-        let text = *text;
+    /// `text` is the handle [`Board::sole_item`] returned while this clipboard stays open.
+    fn text(&self, &text: &HGLOBAL) -> KeyClipboardResult {
         // SAFETY: the clipboard owns a live global allocation for CF_UNICODETEXT.
         let units = unsafe { GlobalSize(text) } / size_of::<u16>();
         if units == 0 {
