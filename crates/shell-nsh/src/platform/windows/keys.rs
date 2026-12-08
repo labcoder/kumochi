@@ -141,7 +141,10 @@ impl EscapeLease {
             return Some(DragEscape(Rc::clone(self)));
         }
         self.dragging.set(false);
-        self.sync();
+        // A drawing that wants Esc was just refused too: trying again now only spends an id.
+        if !self.drawing.get() {
+            self.sync();
+        }
         None
     }
 }
@@ -171,7 +174,10 @@ impl Hold {
         let owner = at.speech_escape_owner;
         let permit = match shortcut::legacy() {
             shortcut::Legacy::Active(permit) => Some(permit),
-            shortcut::Legacy::Suspended if event != Event::Reset => return None,
+            // Esc resets as Reset does, and a held Esc is the pump's whatever the route.
+            shortcut::Legacy::Suspended if !matches!(event, Event::Reset | Event::Escape) => {
+                return None;
+            }
             shortcut::Legacy::Unwired | shortcut::Legacy::Suspended => None,
         };
         let mut presses = self.presses.get();
@@ -645,6 +651,20 @@ pub(super) mod tests {
             [(1, Ended(GestureId(1)))],
             "the hold's own Esc"
         );
+    }
+
+    #[test]
+    fn a_plain_escape_is_told_while_the_talk_shortcut_is_suspended() {
+        let told = wired(ready());
+        let (route, _events) = async_channel::unbounded();
+        shortcut::wire(route);
+        assert!(
+            matches!(shortcut::legacy(), shortcut::Legacy::Suspended),
+            "a wired route that isn't live"
+        );
+        let keys = KeysUi::new().expect("wired");
+        keys.deliver(Event::Escape, Instant::now());
+        assert_eq!(heard(&told), [(1, Escape(SpeechEscapeOwner::Outside))]);
     }
 
     #[test]
