@@ -17,119 +17,13 @@ use nsh_platform_macos::objc2_app_kit::{
 use nsh_platform_macos::objc2_foundation::NSRect;
 
 use super::{binding, dock};
+use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
-/// Where the opening's one claim of the keyboard is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Claim {
-    #[default]
-    Ready,
-    TakingKey,
-    Tried,
-    FieldConfirmed,
-}
-
-/// The opening the UI thread serves, and whether its panel took the keyboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Serving {
-    opening: u64,
-    claim: Claim,
-    key: bool,
-}
-
 thread_local! {
-    static SERVING: Cell<Option<Serving>> = const { Cell::new(None) };
-}
-
-/// Serves `opening` from now, unless the dock is busy or the previous opening still holds or is
-/// taking the keyboard; whether it does.
-fn serve(opening: u64) -> bool {
-    if dock::busy()
-        || SERVING
-            .get()
-            .is_some_and(|s| s.claim == Claim::TakingKey || s.key)
-    {
-        return false;
-    }
-    SERVING.set(Some(Serving {
-        opening,
-        claim: Claim::Ready,
-        key: false,
-    }));
-    true
-}
-
-/// Claims the keyboard for the opening served, once: `Activated` when `take_key` reads it back
-/// key, else `Refused`. `Shown` for another opening or one already tried, `None` while the dock is
-/// busy.
-fn claim(opening: u64, take_key: impl FnOnce() -> bool) -> Option<TypingEvent> {
-    if dock::busy() {
-        return None;
-    }
-    let Some(serving) = SERVING
-        .get()
-        .filter(|s| s.opening == opening && s.claim == Claim::Ready)
-    else {
-        return Some(TypingEvent::Shown(opening));
-    };
-    SERVING.set(Some(Serving {
-        claim: Claim::TakingKey,
-        ..serving
-    }));
-    let key = take_key();
-    if let Some(serving) = SERVING.get().filter(|s| s.opening == opening) {
-        SERVING.set(Some(Serving {
-            claim: Claim::Tried,
-            key,
-            ..serving
-        }));
-    }
-    Some(if key {
-        TypingEvent::Activated(opening)
-    } else {
-        TypingEvent::Refused(opening)
-    })
-}
-
-/// Confirms the field once the panel that took the keyboard for `opening` still holds it (`key`).
-fn confirm(opening: u64, key: impl FnOnce() -> bool) -> bool {
-    let Some(serving) = SERVING
-        .get()
-        .filter(|s| s.opening == opening && s.claim == Claim::Tried && s.key)
-    else {
-        return false;
-    };
-    if !key() {
-        return false;
-    }
-    SERVING.set(Some(Serving {
-        claim: Claim::FieldConfirmed,
-        ..serving
-    }));
-    true
-}
-
-/// Stops serving the hide's opening: `Some(false)` for another opening or ask, `None` while the
-/// dock is busy or the keyboard is being taken.
-// shortcut: the keyboard goes back to the app in front, which a non-activating panel never took
-// it from, only as the panel orders out after its fade; until then keys reach the blurred panel.
-// Order the panel out on a restore hide if first light shows keys lost during the fade.
-fn stop(ask: &TypingAsk) -> Option<bool> {
-    if dock::busy() {
-        return None;
-    }
-    let TypingAsk::Hide { opening, .. } = *ask else {
-        return Some(false);
-    };
-    let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
-        return Some(false);
-    };
-    if serving.claim == Claim::TakingKey {
-        return None;
-    }
-    SERVING.set(None);
-    Some(true)
+    /// The opening served; what its claim holds is the panel taking the keyboard.
+    static SERVING: Slot<(), ()> = const { Cell::new(None) };
 }
 
 /// What holds the keyboard as the panel's opening is checked.
@@ -187,7 +81,9 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        serve(opening).then(|| dock::admit_panel(opening, position).map(Placement::from))
+        SERVING
+            .with(|slot| serving::serve(slot, opening, dock::busy, ()))
+            .then(|| dock::admit_panel(opening, position).map(Placement::from))
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
@@ -230,27 +126,34 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn show(opening: u64) -> Option<TypingEvent> {
-        claim(opening, || {
-            MainThreadMarker::new()
-                .and_then(binding::panel)
-                .filter(|window| window.isVisible() && window.ignoresMouseEvents())
-                .is_some_and(|window| {
-                    window.makeKeyWindow();
-                    window.isKeyWindow()
-                })
+        SERVING.with(|slot| {
+            serving::claim(slot, opening, dock::busy, || {
+                MainThreadMarker::new()
+                    .and_then(binding::panel)
+                    .filter(|window| window.isVisible() && window.ignoresMouseEvents())
+                    .is_some_and(|window| {
+                        window.makeKeyWindow();
+                        window.isKeyWindow()
+                    })
+                    .then_some(())
+            })
         })
     }
 
     fn confirm_field(opening: u64) -> bool {
-        confirm(opening, || {
-            MainThreadMarker::new()
-                .and_then(binding::panel)
-                .is_some_and(|window| window.isVisible() && window.isKeyWindow())
+        SERVING.with(|slot| {
+            serving::confirm(slot, opening, |()| {
+                MainThreadMarker::new()
+                    .and_then(binding::panel)
+                    .is_some_and(|window| window.isVisible() && window.isKeyWindow())
+            })
         })
     }
 
     fn depart(opening: u64) -> Option<Location> {
-        SERVING.get().filter(|s| s.opening == opening && s.key)?;
+        SERVING
+            .get()
+            .filter(|s| s.opening == opening && s.held.is_some())?;
         let mtm = MainThreadMarker::new()?;
         let Some(window) = binding::panel(mtm).filter(|window| window.isVisible()) else {
             return Some(Location::Elsewhere(0));
@@ -268,8 +171,12 @@ impl crate::platform::Panels for super::Mac {
         Some(keyboard.location())
     }
 
+    // shortcut: the keyboard goes back to the app in front, which a non-activating panel never
+    // took it from, only as the panel orders out after its fade; until then keys reach the
+    // blurred panel. Order the panel out on a restore hide if first light shows keys lost during
+    // the fade.
     fn hide(ask: &TypingAsk) -> Option<bool> {
-        stop(ask)
+        SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}))
     }
 
     fn panel_shown() -> Option<bool> {
@@ -305,59 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn an_opening_takes_the_keyboard_once_and_a_refusal_stays() {
-        assert!(serve(1));
-        assert_eq!(claim(1, || true), Some(TypingEvent::Activated(1)));
-        assert_eq!(claim(1, || true), Some(TypingEvent::Shown(1)));
-        assert_eq!(claim(2, || true), Some(TypingEvent::Shown(2)));
-        assert!(
-            !serve(2),
-            "the opening holding the keyboard is served until hidden"
+    fn every_typing_ask_waits_while_the_dock_is_busy() {
+        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
+        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1)), None);
+        assert_eq!(
+            dock::while_placing(|| <Mac as Panels>::hide(&hide(1))),
+            None
         );
-        assert_eq!(stop(&hide(1)), Some(true));
-        assert!(serve(2));
-        assert_eq!(claim(2, || false), Some(TypingEvent::Refused(2)));
-        assert_eq!(claim(2, || true), Some(TypingEvent::Shown(2)));
-        assert!(
-            !confirm(2, || true),
-            "a refused opening never confirms its field"
-        );
-    }
-
-    #[test]
-    fn a_busy_dock_or_a_claim_in_progress_asks_again() {
-        assert!(!dock::while_placing(|| serve(1)));
-        assert!(serve(1));
-        assert_eq!(dock::while_placing(|| claim(1, || true)), None);
-        let during = claim(1, || {
-            assert!(
-                !serve(2),
-                "no new opening while the keyboard is being taken"
-            );
-            assert_eq!(stop(&hide(1)), None);
-            true
-        });
-        assert_eq!(during, Some(TypingEvent::Activated(1)));
-        assert_eq!(dock::while_placing(|| stop(&hide(1))), None);
-        assert_eq!(stop(&hide(2)), Some(false));
-        let open = TypingAsk::Open {
-            opening: 1,
-            position: Position::TopCenter,
-        };
-        assert_eq!(stop(&open), Some(false));
-        assert_eq!(stop(&hide(1)), Some(true));
-        assert_eq!(stop(&hide(1)), Some(false));
-    }
-
-    #[test]
-    fn the_field_confirms_once_while_the_panel_still_holds_the_keyboard() {
-        assert!(serve(3));
-        assert!(!confirm(3, || true), "not before the claim");
-        claim(3, || true);
-        assert!(!confirm(4, || true));
-        assert!(!confirm(3, || false));
-        assert!(confirm(3, || true));
-        assert!(!confirm(3, || true));
     }
 
     #[test]
@@ -411,7 +272,7 @@ mod tests {
     #[test]
     fn a_shape_past_its_deadline_or_for_another_opening_is_gone_even_while_the_dock_is_busy() {
         let later = Instant::now() + Duration::from_secs(60);
-        assert!(serve(1));
+        assert!(SERVING.with(|slot| serving::serve(slot, 1, || false, ())));
         let shape =
             |opening, due| dock::while_placing(|| <Mac as Panels>::ensure_shape(opening, due));
         assert!(shape(1, later).is_none());

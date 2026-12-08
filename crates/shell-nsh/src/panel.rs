@@ -35,6 +35,8 @@ use crate::ui::motion::Reveal;
 mod fit;
 #[path = "panel/header.rs"]
 mod header;
+#[path = "panel/serving.rs"]
+pub(crate) mod serving;
 
 use fit::{Fit, Fitted};
 
