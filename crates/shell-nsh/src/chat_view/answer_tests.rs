@@ -62,6 +62,8 @@ struct Mounted {
     text: HashMap<NodeId, Arc<AttributedText>>,
     layouts: HashMap<NodeId, TextLayout>,
     props: HashMap<NodeId, Box<ViewProps>>,
+    opacity: HashMap<NodeId, f32>,
+    parents: HashMap<NodeId, NodeId>,
     /// Every image, video or web view created, image size read, file request or URL opened.
     reached: Vec<String>,
     woken: Arc<AtomicBool>,
@@ -101,6 +103,8 @@ impl Mounted {
             text: HashMap::new(),
             layouts: HashMap::new(),
             props: HashMap::new(),
+            opacity: HashMap::new(),
+            parents: HashMap::new(),
             reached: Vec::new(),
             woken,
         };
@@ -141,6 +145,12 @@ impl Mounted {
                     }
                     MountItem::ViewProps { id, props } => {
                         self.props.insert(id, props);
+                    }
+                    MountItem::ViewStyle { id, style } => {
+                        self.opacity.insert(id, style.opacity);
+                    }
+                    MountItem::Insert { parent, child, .. } => {
+                        self.parents.insert(child, parent);
                     }
                     MountItem::AccessibilityLabel { id, label } => {
                         if let Some(props) = self.props.get_mut(&id) {
@@ -448,6 +458,39 @@ fn copy_code_reports_what_the_clipboard_did() {
     assert_eq!(m.clipboard.text().as_deref(), Some("keep this"));
     assert!(m.says("Couldn't copy"));
     assert!(!m.says("Copied"));
+}
+
+#[test]
+fn copy_code_shows_quietly_at_rest_and_in_full_under_the_pointer_or_with_the_focus() {
+    let mut m = Mounted::new("```\nlet x = 1;\n```");
+    let copy = m.button("Copy code");
+    let header = m.parents[&copy];
+    let block = m.parents[&header];
+    assert_eq!(m.opacity[&header], super::answer::COPY_AT_REST);
+    m.core.set_states(block, state::HOVERED);
+    m.settle();
+    assert_eq!(m.opacity[&header], 1.0, "under the pointer");
+    m.core.set_states(block, 0);
+    m.settle();
+    assert_eq!(m.opacity[&header], super::answer::COPY_AT_REST);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    assert_eq!(m.opacity[&header], 1.0, "with the focus");
+}
+
+#[test]
+fn copy_code_shows_its_short_word_and_keeps_its_full_name() {
+    let m = Mounted::new("```\nlet x = 1;\n```");
+    let copy = m.button("Copy code");
+    let inside: Vec<&str> = m
+        .text
+        .iter()
+        .filter(|(id, _)| {
+            std::iter::successors(Some(**id), |n| m.parents.get(n).copied()).any(|n| n == copy)
+        })
+        .map(|(_, t)| t.text.as_str())
+        .collect();
+    assert_eq!(inside, ["Copy"]);
 }
 
 #[test]
