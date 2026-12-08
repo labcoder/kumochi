@@ -309,3 +309,53 @@ fn a_link_is_its_label_alone_and_never_sinks() {
     assert_eq!(disabled.face.edge, Rgba::CLEAR);
     assert_eq!(disabled.face.label, DAY.disabled);
 }
+
+struct Spoken {
+    names: Rc<Cell<[Option<String>; 3]>>,
+}
+
+impl Render for Spoken {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        let names = Rc::clone(&self.names);
+        gpui::canvas(
+            move |_, window, cx| {
+                let mut name = |button: Button| {
+                    let mut node = gpui_kit::accesskit::Node::new(gpui_kit::Role::Button);
+                    let element =
+                        RenderOnce::render(RenderOnce::render(button, window, cx), window, cx)
+                            .into_element();
+                    gpui::Element::write_a11y_info(&element, &mut node);
+                    node.label().map(str::to_owned)
+                };
+                names.set([
+                    name(Button::new("ready", "Settings", Kind::Secondary)),
+                    name(
+                        Button::new("named", "Retry", Kind::Quiet)
+                            .accessibility_label("Retry voice"),
+                    ),
+                    name(Button::new("busy", "Save", Kind::Primary).loading()),
+                ]);
+            },
+            |_, _, _, _| {},
+        )
+        .size_full()
+    }
+}
+
+#[gpui::test]
+fn every_button_names_itself_to_accessibility(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let names = Rc::new(Cell::new([None, None, None]));
+    let (_, cx) = cx.add_window_view(|_, _| Spoken {
+        names: Rc::clone(&names),
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        names.take(),
+        [
+            Some("Settings".to_owned()),
+            Some("Retry voice".to_owned()),
+            Some("Save".to_owned()),
+        ]
+    );
+}

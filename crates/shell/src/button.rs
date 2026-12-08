@@ -155,7 +155,11 @@ impl ParentElement for Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    #[expect(
+        refining_impl_trait,
+        reason = "the concrete base button lets a test read what accessibility gets"
+    )]
+    fn render(self, window: &mut Window, cx: &mut App) -> gpui_kit::base::Button {
         let palette = if cx.theme().mode.is_dark() {
             &DUSK
         } else {
