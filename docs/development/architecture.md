@@ -85,9 +85,9 @@ local one. A refusal ends startup with the fixed data-root error.
 
 The chain check itself (`hold_chain`, the checked create and the checks they're built from)
 lives in `kumochi-storage`'s Windows module, shared by the shell and the brain, beside the
-markers, private trees and deletion built on it; the brain's model storage builds on both. The brain's session lock uses the
-same local data root. It is the profile's one
-writer lock: the brain takes it before it opens the store and holds it for its whole run.
+markers, private trees and deletion built on it; the brain's model storage builds on both. The
+brain's session lock uses the same local data root. It is the profile's one writer lock: the
+brain takes it before it opens the store and holds it for its whole run.
 
 The ordinary shell asks its instance-lock owner to acquire the lock. Windows holds one lock
 per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing data folder.

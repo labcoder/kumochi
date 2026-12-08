@@ -49,7 +49,7 @@ windows-sys = { version = "0.61", features = [
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Win32_System_WindowsProgramming"] }
 
 [features]
-# Exposes the DACL helpers the brain's tests set up and read back.
+# Exposes the DACL helpers and the deletion walk's pause hooks that the brain's and xtask's tests use.
 test-support = []
 
 [lints]
