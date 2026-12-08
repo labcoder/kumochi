@@ -1,8 +1,8 @@
 # The slice 2 gate
 
 `slice2-gate` checks slice 2's promises against the real brain, with no shell window and no mouse
-or keyboard input. It runs on Rez, at normal priority, on a quiet machine, as the gate identity
-(see [the gate identity](gate-identity.md)):
+or keyboard input. It runs on the reference machine, at normal priority, on a quiet machine, as the
+gate identity (see [the gate identity](gate-identity.md)):
 
 ```bash
 cargo run --release --package xtask --features kumochi-protocol/gate-identity -- slice2-gate [<words>]

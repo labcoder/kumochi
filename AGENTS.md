@@ -26,7 +26,7 @@ no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and ev
 - gpui-kit is pinned to a git revision in `[patch.crates-io]`; upgrading it is its own change.
 - A module's `docs/development/` page changes in the same pull request as the module.
 - A hot-path change (rendering, the pipe, stream parsing, audio) carries a before-and-after
-  measurement from Rez.
+  measurement from the reference machine.
 - Wire: keep the control bootstrap readable for mismatch diagnosis and tags append-only by default;
   review a change to a recorded payload, its fields or nested tags, for old readers. More: `CONTRIBUTING.md`.
 

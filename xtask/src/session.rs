@@ -823,5 +823,5 @@ fn listening(session: &mut Session, counts: &mut Counts, diagnostics: &Diagnosti
 }
 
 /// The pause after a hold leaves Listening, so its silent audio is transcribed and dropped
-/// before the next hold asks to be admitted [guess: unmeasured on Rez].
+/// before the next hold asks to be admitted [guess: unmeasured on the reference machine].
 const SETTLE: Duration = Duration::from_millis(1500);

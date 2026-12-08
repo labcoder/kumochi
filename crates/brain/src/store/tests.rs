@@ -1399,7 +1399,7 @@ fn index_remnants(conn: &Connection, deleted: &[usize]) -> Vec<String> {
         .collect()
 }
 
-/// CAPS-22's remnants scan: a store big enough to split pages and build multi-leaf FTS
+/// A remnants scan: a store big enough to split pages and build multi-leaf FTS
 /// segments, written one event per transaction as the runtime writes it, with threads deleted
 /// through the store, then the raw files and the index keys searched for anything of theirs.
 #[test]

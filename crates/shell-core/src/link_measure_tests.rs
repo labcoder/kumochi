@@ -1,5 +1,5 @@
-//! Manual quiet-Rez before-and-after timing of the data pipe's scene hot path: the reader thread
-//! decoding and delivering frames from a real local pipe, then the UI's batch collection and
+//! Manual quiet-machine before-and-after timing of the data pipe's scene hot path: the reader
+//! thread decoding and delivering frames from a real local pipe, then the UI's batch collection and
 //! per-event disposal. Each method runs alone in its own test process, so the global dropper is
 //! unstarted for main's baseline and started for the current path.
 
@@ -193,7 +193,7 @@ fn stats(mut samples: Vec<u128>) -> String {
     )
 }
 
-#[expect(clippy::print_stdout, reason = "manual Rez measurement output")]
+#[expect(clippy::print_stdout, reason = "manual reference-machine measurement output")]
 fn run(method: Method, label: &str) {
     for (workload, message) in workloads() {
         let frame = frame::encode(&message, Pipe::Data).expect("a bounded frame");
@@ -276,7 +276,7 @@ fn run(method: Method, label: &str) {
 }
 
 #[test]
-#[ignore = "quiet-Rez baseline; run with --exact --ignored alone in its own process"]
+#[ignore = "quiet-machine baseline; run with --exact --ignored alone in its own process"]
 fn measure_link_hot_path_main() {
     assert!(
         !deferred::running(),
@@ -286,7 +286,7 @@ fn measure_link_hot_path_main() {
 }
 
 #[test]
-#[ignore = "quiet-Rez timing; run with --exact --ignored alone in its own process"]
+#[ignore = "quiet-machine timing; run with --exact --ignored alone in its own process"]
 fn measure_link_hot_path_current() {
     deferred::start().expect("the dropper starts before intake");
     run(Method::Current, "current");

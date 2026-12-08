@@ -2,7 +2,7 @@
 //!
 //! shortcut: xn, xn-gemm and tokenizers read the nonsecret numeric tuning variables
 //! `XN_SPIN_BUDGET`, `XN_Q8_REPACK`, `GEMM_PACKED_LHS_CACHE`, `GEMM_PACKED_LHS_CACHE_MB` and
-//! `TOKENIZERS_PARALLELISM` from the process environment (an exception the Captain granted).
+//! `TOKENIZERS_PARALLELISM` from the process environment (an exception the owner granted).
 //! Kumochi never sets or unsets them. Upgrade when upstream takes explicit configuration for each.
 
 use std::cell::Cell;

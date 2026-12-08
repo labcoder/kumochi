@@ -1,4 +1,4 @@
-//! Builds each model request from the store (architecture v1 §6.5; plans/slice-3.md PR 12).
+//! Builds each model request from the store (architecture v1 §6.5).
 //!
 //! A request is built from one read transaction: the run's thread, its newest summary and raw
 //! runs, and every source its history results name, re-read through references so a deleted
@@ -28,7 +28,7 @@ use crate::store::StoreError;
 
 /// The request's hard size bound [guess]. With images, it bounds everything but their bytes.
 pub(crate) const BOUND: usize = 512 * 1024;
-/// The whole body's ceiling, images included [guess] (plans/slice-6.md C1, Captain call 4).
+/// The whole body's ceiling, images included [guess].
 pub(crate) const BODY_CEILING: usize = 4 * 1024 * 1024;
 /// How an image's bytes start in the body, before their base64.
 const JPEG_DATA_URL: &str = "data:image/jpeg;base64,";

@@ -908,8 +908,8 @@ alone shows it and a line's end hides it when no drawing is up. The show opens t
 window and a successful hide closes it, so after a successful hide no overlay window exists
 until the next show. As before, a refused show keeps its window until a hide or the next show
 retires it, and a refused hide keeps its window until the next show replaces it. A line's
-first show waits for that open, about 20 ms on Rez and about 230 ms in a build with debug
-assertions, where the window backend compiles its shaders at run time; until the overlay
+first show waits for that open, about 20 ms on the reference machine and about 230 ms in a build
+with debug assertions, where the window backend compiles its shaders at run time; until the overlay
 shows, the line's frames are the dock's. If an open fails, the next show tries again.
 
 The overlay's window was once opened hidden at launch and again after every hide, to save that
@@ -919,9 +919,9 @@ overlay ahead of a show again without an idle measurement (`cargo xtask bench id
 the idle CPU stays near zero.
 
 Both strokes are rebuilt on
-every overlay paint, about 1.2 ms at the 2,048-point cap on Rez. That isn't what costs a long
-line frames: a frame is shown only if its time to Present and its GPU work fit the compositor's
-pickup point together ([The present budget](frame-rate.md#the-present-budget)), so the
+every overlay paint, about 1.2 ms at the 2,048-point cap on the reference machine. That isn't what
+costs a long line frames: a frame is shown only if its time to Present and its GPU work fit the
+compositor's pickup point together ([The present budget](frame-rate.md#the-present-budget)), so the
 `shortcut:` at the build, keeping the triangles between paints, wouldn't be enough alone.
 
 **At release** (`Owner::released`, applied by the shell's `cover`), the line stops. If the release still owns its input,
@@ -949,7 +949,8 @@ The line and the screen marks take the primary display's scale from the overlay'
 one is open, and from the dock's otherwise (`line_display`). The line's recorder keeps the scale
 it took at recognition for the line's geometry; the marks take theirs again at release. With no
 overlay window open, either can be the dock's, which is wrong when the dock sits on a display
-whose scale differs from the primary's. Rez has one display, so that case is untested.
+whose scale differs from the primary's. The reference machine has one display, so that case is
+untested.
 
 `measure_the_hold_line`, an ignored test beside the code, times building both paths for lines
 of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every frame.

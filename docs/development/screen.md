@@ -184,7 +184,7 @@ If a hold tries to take a lease while that debt remains, it goes on as voice and
 screen wasn't included. The conversation's capability note is not a promise for that hold.
 Source regressions do not establish
 compositor timing or pixel privacy; the dock, bubble and proxy cases are checked in a capture
-session on Rez.
+session on the reference machine.
 
 ## Capture under a ticket
 
@@ -418,12 +418,12 @@ capture the desktop or run native OCR. An ignored, manually named Windows smoke 
 that the real recognizer accepts a blank synthetic BGRA bitmap and returns zero words.
 It never runs in CI. Real-region recognition and timing need a separately scheduled check.
 
-## Deadline evidence on Rez
+## Deadline evidence on the reference machine
 
 CI uses the injected-clock deadline fixture, not a scheduler-speed assertion. Build the integration
 binary first with `CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only
-nice -n 10 cargo test -p kumochi-brain --test screen --no-run`. Then acquire `runs/measuring.lock`,
-wait for no cargo or rustc processes for 30 s (restart on any), and run at normal priority:
+nice -n 10 cargo test -p kumochi-brain --test screen --no-run`. Then, with no other heavy work
+running, wait for no cargo or rustc processes for 30 s (restart on any), and run at normal priority:
 
 ```bash
 binary=$(ls -t target/debug/deps/screen-*.exe | head -n 1)
@@ -431,7 +431,7 @@ binary=$(ls -t target/debug/deps/screen-*.exe | head -n 1)
 ```
 
 Remove the lock afterward. The strict fixture asserts 1,500–1,600 ms and prints the measured time;
-record Rez's scale with that result.
+record the reference machine's scale with that result.
 
 ## The worker's loop
 
@@ -469,9 +469,9 @@ Only the shell's exclusion lease keeps Kumochi's windows out of a display frame,
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter
 stamp the shell reads once every exclusion setter has succeeded, and accepts only a frame drawn
 at least two compositor redraws later, rounded up. A frame's draw time is when it's presented:
-on Rez a frame arrives 0.4 to 3 ms before its stamped draw time [measured], so a frame stamped a
-single redraw later can come from a composition that began at about the exclusion stamp. The
-second redraw costs 7 ms at 144 Hz. A redraw is the compositor's refresh period
+on the reference machine a frame arrives 0.4 to 3 ms before its stamped draw time [measured], so a
+frame stamped a single redraw later can come from a composition that began at about the exclusion
+stamp. The second redraw costs 7 ms at 144 Hz. A redraw is the compositor's refresh period
 (`DwmGetCompositionTimingInfo`), or 100 ms [guess] when that can't be read. The session doesn't
 start before the counter passes that time. A frame drawn earlier (its `SystemRelativeTime`, in
 100 ns on the counter's clock) is released and the next one taken, until the deadline refuses
@@ -628,7 +628,7 @@ the gate reads `On` on a system that can't capture. The brain doesn't ask itself
 start-up runs on the process's main thread (a current-thread runtime under `block_on`): a WinRT
 call there joins that thread to the process's implicit MTA, and nothing in the brain process
 picks a COM apartment today. UI Automation and OCR run in the screen worker. A cold ask also
-costs about 27 ms in a dry run (debug build, not under the measuring lock), which only a screen
+costs about 27 ms in a dry run (debug build, not on a quiet machine), which only a screen
 hold pays this way.
 
 - **`context(owner, point, until)`** mints a fresh capture id and a ticket whose number is above

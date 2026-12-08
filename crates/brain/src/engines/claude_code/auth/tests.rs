@@ -42,7 +42,7 @@ fn signed_in_by(logged_in: &str, method: &str, provider: &str, dir: &str) -> Vec
 fn a_signed_out_status_is_read_with_or_without_its_method_and_provider() {
     let dir = config().to_str().expect("text").to_owned();
     let dir = serde_json::to_string(&dir).expect("a string");
-    // Exactly the keys 2.1.306 printed signed out (handoffs/CAPS-158/signin-followups.md).
+    // Exactly the keys 2.1.306 printed signed out.
     let printed = format!(
         r#"{{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","analyticsDisabled":true,"projectsDirectory":"C:\\Users\\someone\\projects","configDirectory":{dir}}}"#
     );
@@ -63,7 +63,7 @@ fn a_signed_out_status_is_read_with_or_without_its_method_and_provider() {
 #[test]
 fn any_sign_in_chosen_in_claude_codes_window_counts() {
     let dir = config().to_str().expect("text").to_owned();
-    // 2.1.306's answers on Rez (handoffs/CAPS-158/signin-followups.md), and two crossings.
+    // 2.1.306's answers on the reference machine, and two crossings.
     for (method, provider) in [
         ("api_key", "firstParty"),
         ("oauth_token", "firstParty"),

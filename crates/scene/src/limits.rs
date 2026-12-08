@@ -115,5 +115,5 @@ pub const MAX_CURVED_SEGMENTS: usize = 48;
 /// Points in one extrude outline; admission checks outlines quadratically and synchronously.
 pub const MAX_EXTRUDE_POINTS: usize = 64;
 /// Extrude outline points in one step: 36 full outlines, below the 42 whose admission reached
-/// 1 ms p99 on Rez.
+/// 1 ms p99 on the reference machine.
 pub const MAX_STEP_OUTLINE_POINTS: usize = 36 * MAX_EXTRUDE_POINTS;

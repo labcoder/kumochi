@@ -417,7 +417,7 @@ fn reverse_anchor_chain_prepares_all_locally_owned_texts() {
 }
 
 #[test]
-#[ignore = "standalone release executable on quiet Rez under measuring.lock"]
+#[ignore = "standalone release executable on a quiet reference machine"]
 fn prepare_many_clusters() {
     use std::{hint::black_box, time::Instant};
 

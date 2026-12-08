@@ -378,8 +378,8 @@ commits answers `NotHidden` and leaves the thread live. A failure after it answe
 the next start finishes the deletion. A thread that's already gone answers `Removed`. Only the
 error's kind is logged.
 
-In a historical release build on Rez, deleting a thread with stand-in captures took the times below
-(20 samples per store, then 5 after a reader let go):
+In a historical release build on the reference machine, deleting a thread with stand-in captures
+took the times below (20 samples per store, then 5 after a reader let go):
 
 | Store | p50 / p95 / worst | After a reader held the WAL | WAL held |
 |---|---|---|---|
@@ -405,8 +405,8 @@ holds off writes, so a write never waits for a checkpoint the helper is running.
 stopped the copy and is waiting for it, queues a turn behind it, and then releases the copy. It
 times both from the release, so it counts the copy's own stop and close but not the hold. The copy
 is held just before its drain's checkpoint, which can't be stopped, or inside `VACUUM INTO` once
-some of the snapshot is on disk. Every held attempt ended stale. Release build on Rez, 5 samples
-in each phase; typical, then worst:
+some of the snapshot is on disk. Every held attempt ended stale. Release build on the reference
+machine, 5 samples in each phase; typical, then worst:
 
 | Store | Delete, drain | Delete, inside the snapshot | Turn behind it, worst | Delete with nothing running, worst |
 |---|---|---|---|---|
@@ -419,8 +419,8 @@ Each store's first drain sample was a slow one: 8.2, 18.7, 8.5 and 8.1 ms. The o
 sample was the fifth at 984 MiB, 20.1 ms, with its turn at 31.4 ms. The rest stay within a few
 milliseconds of an ordinary delete.
 
-A write queued behind a page read no longer waits for it. Historical release build on Rez, 30
-rounds; medians, worst in brackets:
+A write queued behind a page read no longer waits for it. Historical release build on the reference
+machine, 30 rounds; medians, worst in brackets:
 
 | Store | Common-word search | BeginTurn behind it, store thread reading | On the page reader |
 |---|---|---|---|
@@ -457,7 +457,7 @@ sequenceDiagram
 The foreign keys have no cascade, so the second transaction names every table (`events`, `tool_calls`,
 `runs`, the thread's own `summaries`, `threads`) and fails if it misses one, rather than leaving rows
 behind. Deleting the rows isn't enough on its own, as the
-CAPS-22 review found, because two kinds of copy survive secure-delete:
+a review found, because two kinds of copy survive secure-delete:
 
 - **Page gaps.** When SQLite rebuilds a b-tree page it repacks the cells but never zeroes the gap
   between the cell pointers and the content, so an old copy of a moved cell can stay there after
@@ -479,7 +479,8 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
 2. **Clean.** On the snapshot it clears the `purge_pending` row, runs FTS `rebuild`, which
    rewrites the index from the remaining events and so drops the deleted terms' separator keys,
    then `optimize`, which merges the rebuilt index into one segment. Without `optimize`, FTS5's
-   first merges after a rebuild stalled single store ops for up to about 180 ms at 232 MiB on Rez.
+   first merges after a rebuild stalled single store ops for up to about 180 ms at 232 MiB on the
+   reference machine.
 3. **Compact.** `VACUUM INTO` writes the snapshot into fresh pages in
    `kumochi.db.purge-clean`, so no gap or free page the rebuild left keeps an old key. The
    snapshot is removed and the result synced.
@@ -491,28 +492,28 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, which returns only once
    the move is on disk, and reopens. `kumochi.db` names a whole store at every instant. The
    link keeps the old file's data alive, so the move only drops a name: without it the move
-   itself freed the old file, about 0.12 ms per MiB on Rez (115 ms at 984 MiB). If the move
-   fails, the extra name is removed at once, which is cheap while `kumochi.db` still holds the
-   data.
+   itself freed the old file, about 0.12 ms per MiB on the reference machine (115 ms at 984 MiB). If
+   the move fails, the extra name is removed at once, which is cheap while `kumochi.db` still holds
+   the data.
 5. **Remove**, on a helper. `purge-old` still holds the deleted rows' bytes, so the purge isn't
    done until it's deleted, along with any copy an attempt didn't use. Deleting the old store
-   takes as long as freeing its space (about 60 ms at 515 MiB, 110 ms at 984 MiB on Rez), and
-   ops keep running meanwhile. `purge-old` is never opened through SQLite, and it's kept while
-   `kumochi.db` is missing, since it may then be the only copy. The removal counts as done only
-   once a fresh check finds none of the files: a file another process holds with delete sharing
-   can keep its name after its deletion succeeds, until that process closes it. Rez's NTFS
-   removes the name at once.
+   takes as long as freeing its space (about 60 ms at 515 MiB, 110 ms at 984 MiB on the reference
+   machine), and ops keep running meanwhile. `purge-old` is never opened through SQLite, and it's
+   kept while `kumochi.db` is missing, since it may then be the only copy. The removal counts as
+   done only once a fresh check finds none of the files: a file another process holds with delete
+   sharing can keep its name after its deletion succeeds, until that process closes it. The
+   reference machine's NTFS removes the name at once.
 
 **What store work waits for.** Only the swap stops the store thread: 7–21 ms from 46 MiB to
-984 MiB in a historical release build on Rez, 5 purges each. During a copy ops share the disk
-with it. The worst op during a copy was 6 ms at 46 MiB, 19 ms at 515 MiB and 25 ms at 984 MiB,
-plus one op of 60 ms at 232 MiB whose other four purges stayed under 7 ms. With no purge running
-the worst was 1–6 ms. A deletion a reader kept in the WAL is copied into the file by the helper
-or the drain, not by the swap on the store thread: with a tenth of the store deleted behind a
+984 MiB in a historical release build on the reference machine, 5 purges each. During a copy ops
+share the disk with it. The worst op during a copy was 6 ms at 46 MiB, 19 ms at 515 MiB and 25 ms at
+984 MiB, plus one op of 60 ms at 232 MiB whose other four purges stayed under 7 ms. With no purge
+running the worst was 1–6 ms. A deletion a reader kept in the WAL is copied into the file by the
+helper or the drain, not by the swap on the store thread: with a tenth of the store deleted behind a
 reader, 19–124 MiB of WAL, the swap took 8–20 ms, because its TRUNCATE still frees a large WAL
 file. Draining it apart first took 10–182 ms, and ops meanwhile took at most 6 ms. Commits never
-copy that WAL. These are measurements on Rez's NVMe drive, not a bound for slower disks.
-On a volume without hard links (FAT, some network shares) the move falls back to
+copy that WAL. These are measurements on the reference machine's NVMe drive, not a bound for slower
+disks. On a volume without hard links (FAT, some network shares) the move falls back to
 freeing the old file itself, so the swap grows with the store again.
 
 The purge is cleanup that can be retried:
@@ -551,7 +552,7 @@ The purge is cleanup that can be retried:
 - **It costs disk, not memory.** `VACUUM INTO` writes straight to its file, with no in-memory
   temporary database.
 
-A test ports CAPS-22's remnants scan: it writes 100 threads one event per transaction and
+A test ports a review's remnants scan: it writes 100 threads one event per transaction and
 deletes 30 of them, first checking that their FTS keys survive until a rebuild and that, on a
 copy of the file, a deleted cell survives a rebuild in a page gap. Then it purges and scans the
 bytes of every file in the store's folder: after the swap it finds them only in `purge-old`, and

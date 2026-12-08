@@ -4,7 +4,7 @@ use kumochi_protocol::geometry::PhysicalRect;
 
 use super::*;
 
-/// Rez's display.
+/// The reference machine's display.
 const REZ: [u32; 2] = [2560, 1440];
 
 fn recorder(size: [u32; 2]) -> PathRecorder {

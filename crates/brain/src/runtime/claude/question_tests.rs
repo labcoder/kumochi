@@ -845,8 +845,9 @@ async fn any_change_to_the_snapshot_replaces_the_warm_launch() {
     rig.close().await;
 }
 
-/// The probe on Rez (2026-11-15): 2.1.306 answers `mcp_status` with `pending` until Kumochi's
-/// server has connected, so the wait asks again and the question goes on once it reads connected.
+/// The probe on the reference machine (2026-11-15): 2.1.306 answers `mcp_status` with `pending`
+/// until Kumochi's server has connected, so the wait asks again and the question goes on once it
+/// reads connected.
 #[tokio::test]
 async fn a_server_still_connecting_is_asked_again_and_the_question_is_answered() {
     let script = synthetic_signed_in();

@@ -15,7 +15,8 @@ use crate::platform::gate_capture::{file_sha256, sha256_through};
 
 const USAGE: &str = "usage: cargo xtask voice-assets link <models-dir> <natives-dir>";
 
-/// Where each model file sits in S5's `models` folder on Rez, by part and manifest name.
+/// Where each model file sits in S5's `models` folder on the reference machine, by part and
+/// manifest name.
 const S5_LAYOUT: &[(VoicePart, &str, &str)] = &[
     (
         VoicePart::SpeechInput,
