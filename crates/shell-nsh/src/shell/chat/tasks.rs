@@ -4,7 +4,9 @@
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_protocol::message::{ControlToBrain, Deleted, Phase, TaskCounts, ThreadId, ThreadRow};
+use kumochi_protocol::message::{
+    ControlToBrain, Deleted, Phase, TaskCounts, ThreadId, ThreadOp, ThreadRow,
+};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
@@ -36,6 +38,9 @@ pub(crate) struct Cards {
     pub(crate) shown_ms: i64,
     /// The overview, a new task, or the task the tab shows.
     pub(crate) open: Opened,
+    /// The pump moved `open` between New and its task, named or refused back, so the box keeps
+    /// its words.
+    pub(crate) named: bool,
 }
 
 impl Default for Cards {
@@ -50,6 +55,7 @@ impl Default for Cards {
             hidden: 0,
             shown_ms: 0,
             open: Opened::Overview,
+            named: false,
         }
     }
 }
@@ -67,6 +73,7 @@ impl fmt::Debug for Cards {
             .field("hidden", &self.hidden)
             .field("shown_ms", &self.shown_ms)
             .field("open", &self.open)
+            .field("named", &self.named)
             .finish()
     }
 }
@@ -97,6 +104,7 @@ pub(crate) enum Opened {
     New,
     Task {
         id: ThreadId,
+        /// Empty until Browse lists it, as for a task just named.
         title: String,
         /// The group its card shows under, while the overview shows it.
         group: Option<Group>,
@@ -160,6 +168,10 @@ pub(super) struct Pump {
     pub(super) open: Open,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
+    /// The last completion acknowledged: each completed run is acknowledged once.
+    acknowledged: Option<ThreadOp>,
+    /// The pump moved the open between New and its task, until the intent is applied again.
+    pub(super) named: bool,
 }
 
 impl Pump {
@@ -202,6 +214,12 @@ impl Shell {
             if m.tasks.is_some() && m.overview.answering.is_none() {
                 let before = (m.overview.open, m.browse.open);
                 m.overview.open = tasks::reconcile(&m.runs, &mut m.browse);
+                if matches!(
+                    (before.0, m.overview.open),
+                    (Open::New, Open::Task(_)) | (Open::Task(_), Open::New)
+                ) {
+                    m.overview.named = true;
+                }
                 if (m.overview.open, m.browse.open) != before {
                     m.overview.dirty = true;
                     m.refresh();
@@ -254,6 +272,7 @@ impl Shell {
                         .map(|(group, _)| *group),
                 },
             },
+            named: m.overview.named,
             ..project(&overview)
         };
         // A later time alone posts nothing: the times are read again only with a change or visit.
@@ -272,7 +291,8 @@ impl Shell {
 
 impl Shell {
     /// What a link event changes in the Tasks tab: a completion of the task it shows is
-    /// acknowledged (M5), and a task deleted while the tab is away won't open on return.
+    /// acknowledged (M5), and a task deleted while the tab is away won't open on return. The
+    /// delete branch can't fire until OSC-877 PR 5 sends deletes from this shell.
     pub(in crate::platform::shell) fn tasks_heard(&mut self, event: &LinkEvent) {
         let done = {
             let mut m = self.chat.0.borrow_mut();
@@ -305,13 +325,21 @@ impl Shell {
         let Some(session) = self.open_session() else {
             return;
         };
-        if let Some(op) =
+        let Some(op) =
             self.attention
                 .acknowledge_open(session.generation(), row, SystemTime::now())
-            && !self
-                .link
-                .send_control(&session, ControlToBrain::ThreadOp(op))
+        else {
+            return;
+        };
+        if self.chat.0.borrow().overview.acknowledged.as_ref() == Some(&op) {
+            return;
+        }
+        if self
+            .link
+            .send_control(&session, ControlToBrain::ThreadOp(op.clone()))
         {
+            self.chat.0.borrow_mut().overview.acknowledged = Some(op);
+        } else {
             tracing::warn!("couldn't acknowledge an open task's completion");
         }
     }

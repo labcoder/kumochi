@@ -168,8 +168,9 @@ message-send-offline = Send, unavailable while the background process isn't conn
 message-stop = Stop
 message-offline = Not connected to the background process. Your message stays here.
 message-hint = Message Kumo
-# The message box's name and placeholder while a task is open.
+# The message box's name and placeholder while a task is open, and while a new one is.
 message-hint-task = Message { $task }
+message-hint-new = Start a task
 # Kumo's state word while a task is open: "Listening · Clouds deck".
 kumo-state-task = { $state } · { $task }
 task-replace-ask = { $task } is working. Sending this stops it.
@@ -307,7 +308,7 @@ tasks-card = { $task }, { $state }
 tasks-card-line = { $task }, { $state }, { $line }
 # A task open: back to the overview, and on to the next task that needs you.
 tasks-all = All tasks
-tasks-next = Next: { $task }
+tasks-next = Next: { $task } ›
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # A card's time: how long ago its task last moved.

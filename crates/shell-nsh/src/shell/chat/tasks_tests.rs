@@ -415,6 +415,11 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             }],
         )],
         searched: Some(MARK.into()),
+        open: Opened::Task {
+            id: ThreadId(2),
+            title: MARK.into(),
+            group: Some(Group::NeedsYou),
+        },
         ..Cards::default()
     };
     let answered = Told::Answered {
@@ -852,18 +857,30 @@ fn events_read(sent: &Receiver<DataToBrain>, thread: u64) -> usize {
         .count()
 }
 
-fn acknowledged(heard: &Receiver<kumochi_protocol::message::ControlToBrain>) -> Vec<u64> {
+/// Each Done acknowledged, as its task and run.
+fn acknowledged(heard: &Receiver<kumochi_protocol::message::ControlToBrain>) -> Vec<(u64, u64)> {
     std::iter::from_fn(|| heard.try_recv().ok())
         .filter_map(|control| match control {
             kumochi_protocol::message::ControlToBrain::ThreadOp(
                 kumochi_protocol::message::ThreadOp::AcknowledgeDone { thread, run },
-            ) => {
-                assert_eq!(run, RunId(thread.0), "the row's latest run");
-                Some(thread.0)
-            }
+            ) => Some((thread.0, run.0)),
             _ => None,
         })
         .collect()
+}
+
+/// Task 4's run `run` completing.
+fn completed(run: u64) -> LinkEvent {
+    let mut row = task(4, TaskState::Done, wall_ms());
+    row.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(run),
+        outcome: TaskRunOutcome::Done,
+    });
+    LinkEvent::TaskAttention {
+        generation: 1,
+        task: None,
+        completed: Some(Box::new(row)),
+    }
 }
 
 #[test]
@@ -884,7 +901,38 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
     assert_eq!(revision(&shell), before + 1);
-    assert_eq!(events_read(&sent, 4), 1, "Browse reads the task's history");
+    let request = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page:
+                    PageOf::Events {
+                        thread: ThreadId(4),
+                        ..
+                    },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("Browse reads the task's history");
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::Page {
+            request,
+            thread: ThreadId(4),
+            events: vec![kumochi_protocol::message::PageEvent {
+                id: kumochi_protocol::message::EventId(1),
+                created_ms: 0,
+                run: None,
+                kind: kumochi_protocol::message::PageEventKind::User,
+                text: "Make the deck".into(),
+                cut: false,
+            }],
+            next: None,
+        },
+        bytes: 10,
+    });
+    shell.chat_settle(Instant::now());
 
     let _ = shell.native(
         NativeEvent::Tasks(visit.clone(), TasksInput::Leave),
@@ -907,6 +955,11 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
     );
     assert_eq!(revision(&shell), before + 3);
     assert_eq!(events_read(&sent, 4), 0, "Browse kept the task's history");
+    assert_eq!(
+        shell.chat.read(|threads, _, _| threads.open),
+        Some(ThreadId(4)),
+        "the conversation reads the task again"
+    );
 }
 
 #[test]
@@ -936,34 +989,47 @@ fn a_done_task_open_on_the_tab_is_acknowledged_as_it_opens_and_as_it_completes()
         &visit,
         TasksInput::Open(Open::Task(ThreadId(4))),
     );
-    assert_eq!(acknowledged(&heard), [4]);
-    let completed = || LinkEvent::TaskAttention {
-        generation: 1,
-        task: None,
-        completed: Some(Box::new(task(4, TaskState::Done, wall_ms()))),
-    };
-    let _ = shell.apply(completed());
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = shell.apply(completed(4));
     shell.chat_settle(Instant::now());
-    assert_eq!(acknowledged(&heard), [4], "a completion while it shows");
+    assert_eq!(acknowledged(&heard), [], "each completed run once");
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        acknowledged(&heard),
+        [(4, 40)],
+        "a completion while it shows"
+    );
 
     let _ = intend(
         &mut shell,
         &visit,
         TasksInput::Open(Open::Task(ThreadId(3))),
     );
-    assert_eq!(
-        acknowledged(&heard),
-        Vec::<u64>::new(),
-        "a task that needs you isn't done"
-    );
+    assert_eq!(acknowledged(&heard), [], "a task that needs you isn't done");
     let _ = intend(&mut shell, &visit, TasksInput::Open(Open::Overview));
-    let _ = shell.apply(completed());
+    let _ = shell.apply(completed(41));
     shell.chat_settle(Instant::now());
     assert_eq!(
         acknowledged(&heard),
-        Vec::<u64>::new(),
+        [],
         "the overview acknowledges nothing"
     );
+}
+
+#[test]
+fn a_completion_while_the_tab_is_hidden_is_not_acknowledged() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    assert_eq!(acknowledged(&heard), [], "the tab is hidden");
 }
 
 #[test]

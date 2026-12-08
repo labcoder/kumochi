@@ -525,6 +525,104 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     );
 }
 
+thread_local! {
+    static OPENED: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Task 4's head over the overview with task 2's reply open, each telling `OPENED` what it opens.
+struct Opening;
+
+impl Component for Opening {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let send = |input| {
+            if let TasksInput::Open(open) = input {
+                OPENED.with_borrow_mut(|all| all.push(open));
+            }
+        };
+        let (head, overview) = (TasksState::new(), TasksState::new());
+        head.cards.set(Cards {
+            open: Opened::Task {
+                id: ThreadId(4),
+                title: "Clouds deck".into(),
+                group: Some(Group::Done),
+            },
+            ..shown()
+        });
+        overview.cards.set(shown());
+        overview.toggle(ThreadId(2));
+        view()
+            .size_full()
+            .child(task_header(head, send))
+            .child(content(overview, send))
+    }
+}
+
+/// The button named `label`, or holding a text that reads it.
+fn pressable(core: &Core<TextEngine>, items: &[MountItem], label: &str) -> nsh_core::NodeId {
+    let button = |id: &nsh_core::NodeId| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id: of, props } if of == id
+                && props.accessibility.role == nsh_core::AccessibilityRole::Button)
+        })
+    };
+    let named = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some(label) && button(id) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
+    named
+        .or_else(|| {
+            let text = items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })?;
+            let mut path = Vec::new();
+            core.key_path(text, &mut path);
+            path.into_iter().find(|id| button(id))
+        })
+        .unwrap_or_else(|| panic!("no button reads {label:?}"))
+}
+
+#[test]
+fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1600.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Opening>(|| ()));
+    let items = core.commit().expect("the head and overview mounted").items;
+    let press = |core: &mut Core<TextEngine>, label: &str| {
+        let node = pressable(core, &items, label);
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        OPENED.take()
+    };
+    assert_eq!(
+        press(&mut core, "Next: Trip to Lisbon \u{203a}"),
+        [Open::Task(ThreadId(2))]
+    );
+    assert_eq!(press(&mut core, "Open the task"), [Open::Task(ThreadId(2))]);
+    assert_eq!(
+        press(&mut core, "Clouds deck, Done, Here are your slides"),
+        [Open::Task(ThreadId(4))]
+    );
+    assert_eq!(
+        press(&mut core, "Trip to Lisbon, Needs you, Which dates work?"),
+        [],
+        "a Needs you card opens its reply in place"
+    );
+}
+
 #[test]
 fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
     let needs_you = |open| Cards {

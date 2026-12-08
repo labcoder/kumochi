@@ -191,6 +191,7 @@ impl Model {
         self.overview.open =
             task_intent::apply(tab, self.overview.open, &mut self.runs, &mut self.browse);
         self.overview.acknowledge = tab == Tab::Tasks;
+        self.overview.named = false;
         self.overview.dirty = true;
         self.refresh();
     }
@@ -249,7 +250,8 @@ impl Model {
 
     fn leave_tasks(&mut self) {
         self.tasks = None;
-        self.browse.hide();
+        // The intent outlives the visit, so an open task's history waits for the return.
+        self.browse.pause();
         self.intend(Tab::Chat);
     }
 }

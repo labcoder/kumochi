@@ -242,7 +242,7 @@ pub(crate) fn task_header(
                 )),
         )
         .child(when(
-            move || open().is_some(),
+            move || open().is_some_and(|(title, _)| !title.is_empty()),
             move || {
                 let group = move || open().and_then(|(_, group)| group);
                 let strings = Rc::clone(&strings);

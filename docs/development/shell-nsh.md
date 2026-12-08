@@ -1463,17 +1463,23 @@ stateDiagram-v2
 
 - **One conversation.** The Chat tab's conversation and message box are the ones a task open
   shows. `Model::member` picks Browse, with its own `ChatRows`, while the target is New or the task
-  Browse has open, and Kumo's member otherwise, so Kumo's reading position survives. Browse's
-  history replies, `EventsChanged` and the run handoff reach it as they reach Kumo's.
+  Browse has open, and Kumo's member otherwise, so a task open leaves Kumo's history loaded. Browse's
+  history replies, `EventsChanged` and the run handoff reach it as they reach Kumo's. Leaving the
+  tab pauses Browse (`Threads::pause`): its list reads stop, and the open task's history stays for
+  the return, which reads nothing again. The view shows the conversation once the pump's page reads
+  what the box addresses (`caught_up`), so a tab switch never shows the other thread's rows.
 - **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
   task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
-  the box reads "Message <task>".
+  the box reads "Message <task>". A task just named has no title until Browse lists it, so its head
+  shows no name and the box reads "Start a task" until then.
 - **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
-  typed to Kumo never reach a task. New and its named task share words.
+  typed to Kumo never reach a task. New and its task share words only when the pump moved between
+  them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
-  `TaskAttention.completed` names it.
+  `TaskAttention.completed` names it, once per completed run (`Pump.acknowledged`). A completion
+  while the tab is hidden isn't acknowledged.
 - **Away.** A task deleted while the tab is away won't open on return.
 
 shortcut: Rename and Delete in the header come with OSC-877 PR 5, and New task, which opens New,

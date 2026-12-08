@@ -226,6 +226,7 @@ texts! {
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
     MessageHintTask => "message-hint-task",
+    MessageHintNew => "message-hint-new",
     TasksAgoNow => "tasks-ago-now",
     TasksAgoMinutes => "tasks-ago-minutes",
     TasksAgoHours => "tasks-ago-hours",

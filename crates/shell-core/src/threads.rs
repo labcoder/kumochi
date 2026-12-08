@@ -661,11 +661,17 @@ impl Threads {
         }
     }
 
-    /// The panel closed: nothing more is read until it opens.
-    pub fn hide(&mut self) {
+    /// The view left but keeps its open thread: nothing more is read until it shows again, and
+    /// the open thread's history and reading window stay for its return.
+    pub fn pause(&mut self) {
         self.shown = false;
         self.reread.clear();
         self.unconfirmed.clear();
+    }
+
+    /// The panel closed: nothing more is read until it opens.
+    pub fn hide(&mut self) {
+        self.pause();
         self.select(None);
     }
 
