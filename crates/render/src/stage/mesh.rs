@@ -294,7 +294,7 @@ impl Mesh {
                             let inset = (width + HALO).min(w.min(h) / 2.0);
                             let grown = Rounded {
                                 rect: [x - HALO, y - HALO, w + HALO * 2.0, h + HALO * 2.0],
-                                radius: radius + HALO,
+                                radius: if segments == 0 { radius } else { radius + HALO },
                                 segments,
                             };
                             let inner = Rounded {
