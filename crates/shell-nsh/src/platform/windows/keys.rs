@@ -237,7 +237,7 @@ impl Hold {
             self.send(NativeEvent::Hold { stamp: at, key });
         };
         let qpc = || u64::try_from(performance_counter()).unwrap_or_default();
-        self.fence_input(event, &delivery.intents, &hold, qpc());
+        self.fence_input(event, &delivery.intents, hold, qpc());
         for intent in delivery.intents.into_iter().flatten() {
             let effect = match intent {
                 Intent::Warm(gesture) => {
