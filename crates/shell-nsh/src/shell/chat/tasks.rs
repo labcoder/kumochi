@@ -1,15 +1,17 @@
 //! The Tasks tab's half of the pump. The overview reads `Attention`, which the Shell owns, beside
 //! Browse and `Runs`, so the pump projects it once per change and posts an owned copy.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, TaskCounts, ThreadId, ThreadOp, ThreadRow,
+    ControlToBrain, Deleted, Phase, RunId, TaskCounts, ThreadId, ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::presence::typing::{self, Admission, Decision, Submission};
 use kumochi_shell_core::presence::wanted::Tab;
+use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Group, Line, List, Open, Overview, Sleeping};
 
@@ -168,8 +170,9 @@ pub(super) struct Pump {
     pub(super) open: Open,
     /// The intent was applied on the Tasks tab, so an open Done task is acknowledged.
     pub(super) acknowledge: bool,
-    /// The last completion acknowledged: each completed run is acknowledged once.
-    acknowledged: Option<ThreadOp>,
+    /// Each task's latest run acknowledged. Run ids only grow, so an older row is stale and each
+    /// completed run is acknowledged once.
+    acknowledged: HashMap<ThreadId, RunId>,
     /// The pump moved the open between New and its task, until the intent is applied again.
     pub(super) named: bool,
 }
@@ -226,7 +229,9 @@ impl Shell {
                 }
             }
             match m.overview.open {
-                Open::Task(thread) if std::mem::take(&mut m.overview.acknowledge) => {
+                // Kept while the task shows, so a list read after a return can still acknowledge a
+                // completion the cached row predates; `acknowledged` sends each run once.
+                Open::Task(thread) if m.overview.acknowledge && m.overview.dirty => {
                     m.browse.row(thread).cloned()
                 }
                 _ => None,
@@ -331,14 +336,30 @@ impl Shell {
         else {
             return;
         };
-        if self.chat.0.borrow().overview.acknowledged.as_ref() == Some(&op) {
+        let ThreadOp::AcknowledgeDone { thread, run } = op else {
+            return;
+        };
+        let acknowledged = self
+            .chat
+            .0
+            .borrow()
+            .overview
+            .acknowledged
+            .get(&thread)
+            .copied();
+        if acknowledged.is_some_and(|last| last >= run) {
             return;
         }
         if self
             .link
-            .send_control(&session, ControlToBrain::ThreadOp(op.clone()))
+            .send_control(&session, ControlToBrain::ThreadOp(op))
         {
-            self.chat.0.borrow_mut().overview.acknowledged = Some(op);
+            self.chat
+                .0
+                .borrow_mut()
+                .overview
+                .acknowledged
+                .insert(thread, run);
         } else {
             tracing::warn!("couldn't acknowledge an open task's completion");
         }
@@ -383,6 +404,7 @@ impl Shell {
             Told::Answered {
                 sent: words,
                 submission,
+                to: Target::Task(thread),
             },
         )));
     }

@@ -425,6 +425,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
     let answered = Told::Answered {
         sent: MARK.into(),
         submission: Submission::Sent,
+        to: Target::Task(ThreadId(2)),
     };
     let answer = TasksInput::Answer {
         thread: ThreadId(2),
@@ -869,17 +870,22 @@ fn acknowledged(heard: &Receiver<kumochi_protocol::message::ControlToBrain>) -> 
         .collect()
 }
 
-/// Task 4's run `run` completing.
-fn completed(run: u64) -> LinkEvent {
+/// Task 4, Done with run `run`.
+fn done_with(run: u64) -> ThreadRow {
     let mut row = task(4, TaskState::Done, wall_ms());
     row.task.as_mut().expect("a task").latest_run = Some(TaskRun {
         id: RunId(run),
         outcome: TaskRunOutcome::Done,
     });
+    row
+}
+
+/// Task 4's run `run` completing.
+fn completed(run: u64) -> LinkEvent {
     LinkEvent::TaskAttention {
         generation: 1,
         task: None,
-        completed: Some(Box::new(row)),
+        completed: Some(Box::new(done_with(run))),
     }
 }
 
@@ -1015,6 +1021,44 @@ fn a_done_task_open_on_the_tab_is_acknowledged_as_it_opens_and_as_it_completes()
         [],
         "the overview acknowledges nothing"
     );
+}
+
+#[test]
+fn a_completion_while_the_tab_is_away_is_acknowledged_once_its_list_returns() {
+    let (mut shell, visit, sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert_eq!(acknowledged(&heard), [(4, 4)]);
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(completed(40));
+    shell.chat_settle(Instant::now());
+    let back = Visit::new(Host::Panel(1));
+    let _ = intend(&mut shell, &back, TasksInput::Enter(String::new()));
+    assert_eq!(acknowledged(&heard), [], "the cached row predates it");
+    let request = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Threads { .. },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("the return reads the list");
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        request,
+        vec![task(3, TaskState::NeedsYou, now - 20), done_with(40)],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [(4, 40)]);
+    shell.chat.tasks_changed();
+    drop(cards_posted(&mut shell, Instant::now()));
+    assert_eq!(acknowledged(&heard), [], "each run once");
 }
 
 #[test]

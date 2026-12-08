@@ -1496,10 +1496,14 @@ stateDiagram-v2
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its task share words only when the pump moved between
   them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
+  A send's answer names its target (`Told::Answered.to`), so one that lands after a switch settles
+  that target's parked words, not the box now shown.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
-  `TaskAttention.completed` names it, once per completed run (`Pump.acknowledged`). A completion
-  while the tab is hidden isn't acknowledged.
+  `TaskAttention.completed` names it. The check repeats with each overview change while the task
+  shows, so a completion missed while the tab was hidden is acknowledged once Browse lists it on
+  return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
+  run is acknowledged once and a stale row sends nothing.
 - **Away.** A task deleted while the tab is away won't open on return.
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
