@@ -18,7 +18,7 @@ use nsh_core::{LiveRegion, SubmitBehavior};
 use crate::platform::shell::chat::TasksInput;
 use crate::platform::shell::chat::compose::Told;
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards};
-use crate::ui::button::{Kind, action, action_button};
+use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, muted};
 use crate::ui::theme::{Size, Tone, length, text_input};
@@ -405,10 +405,9 @@ fn reply(
                         .line_height(|| px(length(Size::LeadingBody, 20.0))),
                 )
                 .child(
-                    action_button(strings.get(Text::MessageSend), Kind::Primary, move || {
+                    compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .py(px(4.0))
                     .on_press(move || {
                         if sendable() {
                             send(answer(reply.get_untracked()));
