@@ -104,6 +104,8 @@ pub(crate) use macos::Mac as Os;
 pub(crate) use unsupported::Unsupported as Os;
 #[cfg(windows)]
 pub(crate) use windows::Windows as Os;
+#[cfg(all(test, windows))]
+pub(crate) use windows::fine_held;
 
 use std::process::ExitCode;
 use std::time::Instant;

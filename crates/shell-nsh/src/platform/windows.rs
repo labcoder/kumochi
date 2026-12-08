@@ -43,6 +43,8 @@ mod scheme;
 mod shortcut;
 #[expect(unsafe_code, reason = "asks winmm for millisecond timers")]
 mod timers;
+#[cfg(test)]
+pub(crate) use timers::held as fine_held;
 #[expect(
     unsafe_code,
     reason = "loads the icon and defers its menu on the owned proxy"

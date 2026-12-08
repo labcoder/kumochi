@@ -10,6 +10,7 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Visibility};
 use kumochi_shell_core::presence::kumo::{Facts, Mood, Run};
 use kumochi_shell_core::strings::{Strings, Text};
+use nsh_core::desktop::{Display, DisplayId};
 use nsh_core::element::{
     Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
     timer, view,
@@ -21,8 +22,8 @@ use nsh_core::{
 
 use super::Preset;
 use super::view::{displayed_facts, on_peek};
-use crate::platform::counting;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::platform::{counting, fine_held};
 use crate::ui::motion::Reveal;
 use crate::ui::theme::Backdrop;
 use crate::ui::{card, theme};
@@ -34,6 +35,7 @@ thread_local! {
     static RATES: Cell<Vec<(u64, KumoRate)>> = const { Cell::new(Vec::new()) };
     static PRESET: Cell<Option<Preset>> = const { Cell::new(None) };
     static BAR_FACTS: Cell<Told> = const { Cell::new(Told::UNLINKED) };
+    static REFRESH_HZ: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 /// A later change to what the ground is asked for.
@@ -205,6 +207,13 @@ fn mount_after_launch(
     clock.advance_to(clock.now() + startup);
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
+    if let Some(hz) = REFRESH_HZ.take() {
+        let mut primary = Display::default();
+        primary.id = DisplayId::from_name(b"primary");
+        primary.primary = true;
+        primary.refresh_rate = Some(hz);
+        core.set_displays(vec![primary].into());
+    }
     core.mount_root(&Root::new::<Peek>(|| ()));
     let items = core.commit().map_or_default(|batch| batch.items);
     let at = clock.now();
@@ -222,6 +231,27 @@ impl Mounted {
     /// fire, and what that committed comes back.
     fn step(&mut self) -> Vec<MountItem> {
         self.step_by(FRAME)
+    }
+
+    /// One refresh of a display at `refresh`, as time passes: timers due before it fire first,
+    /// then its frame comes if the view asked for one. Whether it had asked, the fine timers held
+    /// at the refresh, and what committed.
+    fn refresh(&mut self, refresh: Duration) -> (bool, usize, Vec<MountItem>) {
+        let vsync = self.at + refresh;
+        while let Some(due) = self.core.next_task_timer().filter(|&due| due < vsync) {
+            self.clock.advance_to(due.max(self.at));
+            self.core.run_component_tasks();
+        }
+        self.at = vsync;
+        self.clock.advance_to(vsync);
+        let asked = self.core.wants_frame();
+        let held = fine_held();
+        if asked {
+            self.core.run_frame(vsync);
+        }
+        self.core.run_component_tasks();
+        let items = self.core.commit().map_or_default(|batch| batch.items);
+        (asked, held, items)
     }
 
     fn step_by(&mut self, gap: Duration) -> Vec<MountItem> {
@@ -267,6 +297,40 @@ fn a_mounted_kumo_uses_live_rate_changes_without_animating_quiet() {
             assert!(layers(&items).is_empty(), "quiet refresh {frame}");
         }
     }
+}
+
+#[test]
+fn a_capped_kumo_asks_only_for_the_refreshes_it_draws_and_holds_fine_timers_only_between_them() {
+    let refresh = Duration::from_nanos(6_944_444);
+    REFRESH_HZ.set(Some(144.0));
+    let (mut working, _) = mount("working", &[]);
+    let (mut asked, mut drawn) = (0, 0);
+    for frame in 1..=443 {
+        let (asking, held, items) = working.refresh(refresh);
+        if frame >= 300 {
+            assert_eq!(held, usize::from(!asking), "refresh {frame}");
+            asked += usize::from(asking);
+            drawn += usize::from(
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Shader { layer: Some(_), .. })),
+            );
+        }
+    }
+    // Balanced in focus draws 48 a second at 144 Hz, asks for no other refresh, and holds fine
+    // timers on exactly the refreshes it waits through.
+    assert_eq!((asked, drawn), (48, 48));
+    drop(working);
+
+    REFRESH_HZ.set(Some(144.0));
+    let (mut ready, _) = mount("ready", &[]);
+    for _ in 0..300 {
+        ready.refresh(refresh);
+    }
+    // Between blinks a Ready Kumo waits on its deadline alone, holding no fine timers.
+    assert!(!ready.core.wants_frame());
+    assert!(ready.core.next_task_timer().is_some());
+    assert_eq!(fine_held(), 0);
 }
 
 /// The uniform buffers the renderer was sent, one per shader item.
