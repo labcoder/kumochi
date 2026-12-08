@@ -150,6 +150,16 @@ fn disarming_gives_esc_back_and_only_a_drag_arms_it_again() {
     );
     let drag = lease.drag(3).expect("a drag arms on its own target");
     assert_eq!((system.tries(), system.held.get()), (vec![1, 3], 1));
+    lease.disarm();
+    assert_eq!(system.held.get(), 0, "the target goes under the drag too");
+    drop(drag);
+    assert_eq!(
+        system.held.get(),
+        0,
+        "and the drag's end gives nothing back twice"
+    );
+    let drag = lease.drag(3).expect("a drag arms on its own target");
+    assert_eq!(system.held.get(), 1);
     drop(drag);
     assert_eq!(
         system.held.get(),
@@ -161,7 +171,7 @@ fn disarming_gives_esc_back_and_only_a_drag_arms_it_again() {
     lease.arm(5);
     assert_eq!(
         (system.tries(), system.held.get()),
-        (vec![1, 3, 5], 1),
+        (vec![1, 3, 3, 5], 1),
         "re-arming with a holder in registers at once"
     );
 }
