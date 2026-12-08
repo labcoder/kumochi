@@ -305,8 +305,8 @@ impl Hold {
     }
 
     /// Fences queued PCM here, not when the pump gets to it: a cancelled end revokes its own
-    /// hold's input, and a reset the microphone generation's, which a released hold's tail may
-    /// hold after a newer chord warmed; the pump hears that hold ended cancelled.
+    /// hold's input, and a reset whichever is tracked, which may be a released hold's tail while
+    /// a newer hold isn't tracked yet; the pump hears that hold ended cancelled.
     fn fence_input(
         &self,
         event: Event,
@@ -324,7 +324,7 @@ impl Hold {
             let _revoked = cancelled && self.link.revoke_input_of(gesture);
         }
         if matches!(event, Event::Reset | Event::Escape)
-            && let Some(gesture) = self.link.revoke_current_input()
+            && let Some(gesture) = self.link.revoke_tracked_input()
             && !ends().any(|(ended, _)| ended == gesture)
         {
             hold(HoldKey::End {
@@ -346,7 +346,8 @@ impl Hold {
     /// Gives the talk Esc back; the hold delivers nothing more, and no later dock gets keys.
     fn lose(&self) {
         self.lost.set(true);
-        self.link.revoke_current_input();
+        self.link.revoke_tracked_input();
+        self.link.microphone_gate().cancel_current();
         self.release_talk();
         self.draw(EscapeAsk::Release);
     }
@@ -717,11 +718,11 @@ pub(super) mod tests {
         );
     }
 
-    /// A reset after hold 1's release and chord 2's warm revokes hold 1's tail, the microphone's
-    /// current generation, and tells the pump hold 1 ended cancelled. Mutation: a reset revokes
-    /// only its own end's input.
+    /// A reset after hold 1's release and hold 2's recognition, which armed hold 2's generation
+    /// before the pump tracked it, revokes hold 1's tracked tail and tells the pump hold 1 ended
+    /// cancelled. Mutations: revoke only the reset's own end's input; revoke by generation.
     #[test]
-    fn a_reset_revokes_a_released_hold_s_tail_and_tells_the_pump() {
+    fn a_reset_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
         let link = ready();
         let told = wired(link.clone());
         let keys = KeysUi::new().expect("wired");
@@ -729,9 +730,8 @@ pub(super) mod tests {
         link.track_input(GestureId(1));
         release(&keys, due);
         heard(&told);
-        let later = due + LATER;
-        keys.deliver(key(Key::LeftControl, Edge::Down), later);
-        keys.deliver(key(Key::LeftAlt, Edge::Down), later);
+        let later = hold(&keys, due + LATER);
+        assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
         keys.deliver(Event::Reset, later);
         assert!(!link.input_is(GestureId(1)), "its tail was revoked");
         let ended = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
