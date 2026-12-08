@@ -288,6 +288,8 @@ tasks-thinking = Thinking
 tasks-answering = Answering
 tasks-show-sleeping = Show sleeping · { $count }
 tasks-hide-sleeping = Hide
+# A Needs you card's reply field, named for its task.
+tasks-reply = Reply to { $task }
 # A card's time: how long ago its task last moved.
 tasks-ago-now = Now
 tasks-ago-minutes = { $count } min

@@ -6,9 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{Phase, TaskCounts, ThreadId};
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::presence::typing::{self, Decision, Submission};
+use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Group, Line, List, Overview, Sleeping};
 
 use super::super::{Next, Owed, Shell};
+use super::Visit;
+use super::compose::Told;
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -53,6 +58,15 @@ impl fmt::Debug for Cards {
     }
 }
 
+impl Cards {
+    /// Whether `thread` shows under Needs you, the one group whose cards answer in place.
+    fn needs_you(&self, thread: ThreadId) -> bool {
+        self.groups.iter().any(|(group, cards)| {
+            *group == Group::NeedsYou && cards.iter().any(|card| card.id == thread)
+        })
+    }
+}
+
 /// One task's card. User content, so it has no Debug.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Card {
@@ -80,6 +94,8 @@ pub(super) struct Pump {
     told: Cards,
     /// When a typed search is read, and the revision it waits on.
     pub(super) search_at: Option<(Instant, u64)>,
+    /// The Needs you card whose reply keeps its task the target until the brain answers it.
+    pub(super) answering: Option<ThreadId>,
 }
 
 impl Shell {
@@ -87,6 +103,14 @@ impl Shell {
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
         let mut m = self.chat.0.borrow_mut();
+        // Named, refused, unsent or dropped with the pair: input returns to Kumo, unless
+        // something else moved it meanwhile.
+        if let Some(thread) = m.overview.answering.filter(|_| !m.runs.turn_owed()) {
+            m.overview.answering = None;
+            if m.runs.target() == Target::Task(thread) {
+                m.runs.back_to_kumo();
+            }
+        }
         if let Some((_, revision)) = m.overview.search_at.filter(|(at, _)| now >= *at) {
             m.overview.search_at = None;
             m.browse.finish_search(revision);
@@ -114,6 +138,45 @@ impl Shell {
             m.overview.told = cards.clone();
             self.owed.push(Owed::Next(Next::Tasks(cards)));
         }
+    }
+}
+
+impl Shell {
+    /// Sends a Needs you card's reply to its task without opening it. The task stays the target
+    /// until the brain names the turn's run or refuses it, so the turn keeps its thread and a hold
+    /// meanwhile goes to the task; [`Shell::tasks_settle`] then returns input to Kumo.
+    pub(super) fn answer_in_place(&mut self, visit: &Visit, thread: ThreadId, words: String) {
+        let session = self.open_session();
+        let admission = typing::admit(&self.link, session.as_ref());
+        let submission = {
+            let mut m = self.chat.0.borrow_mut();
+            if m.tasks.as_ref() != Some(visit) || !m.overview.told.needs_you(thread) {
+                return;
+            }
+            if m.overview.answering.is_some() || !m.runs.select_thread(Some(thread)) {
+                Submission::Refused(Text::TurnBusy)
+            } else {
+                m.overview.answering = Some(thread);
+                match typing::decide(&m.runs, admission, &words) {
+                    Decision::Now => {
+                        typing::submit(&mut m.runs, &self.link, session.as_ref(), &words)
+                    }
+                    Decision::Refused(text) => Submission::Refused(text),
+                    // shortcut: a reply while another task works says so rather than asking to
+                    // stop it; cards get the one-task question with OSC-945.
+                    Decision::Ask(_) => Submission::Refused(Text::TasksOneAtATime),
+                    Decision::Wait => Submission::Refused(Text::TurnBusy),
+                    Decision::Ignore => Submission::Blank,
+                }
+            }
+        };
+        self.owed.push(Owed::Next(Next::Answered(
+            thread,
+            Told::Answered {
+                sent: words,
+                submission,
+            },
+        )));
     }
 }
 

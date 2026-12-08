@@ -215,6 +215,7 @@ texts! {
     TasksAnswering => "tasks-answering",
     TasksShowSleeping => "tasks-show-sleeping",
     TasksHideSleeping => "tasks-hide-sleeping",
+    TasksReply => "tasks-reply",
     TasksAgoNow => "tasks-ago-now",
     TasksAgoMinutes => "tasks-ago-minutes",
     TasksAgoHours => "tasks-ago-hours",

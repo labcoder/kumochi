@@ -12,6 +12,7 @@ use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::runs::TaskReplacement;
+use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
@@ -151,7 +152,13 @@ impl Shell {
         let session = self.open_session();
         let admission = typing::admit(&self.link, session.as_ref());
         let mut m = self.chat.0.borrow_mut();
-        let submission = match typing::decide(&m.runs, admission, &words) {
+        // A card's reply holds the target on its task until the brain answers it.
+        let decision = if m.overview.answering.is_some() {
+            Decision::Refused(Text::TurnBusy)
+        } else {
+            typing::decide(&m.runs, admission, &words)
+        };
+        let submission = match decision {
             Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
             Decision::Refused(text) => Submission::Refused(text),
             Decision::Ask(offer) => {

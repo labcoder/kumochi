@@ -1,6 +1,9 @@
+use std::cell::RefCell;
+
 use kumochi_protocol::message::{TaskCounts, ThreadId};
-use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::{Core, MountItem, Points, Size as Extent};
+use kumochi_shell_core::presence::typing::Submission;
+use nsh_core::element::{Component, NoEvent, Root, Runtime, Scope};
+use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size as Extent};
 
 use super::*;
 use crate::platform::TextEngine;
@@ -177,4 +180,85 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
             "Show sleeping · 2",
         ]
     );
+}
+
+#[test]
+fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    let told = |submission| Told::Answered {
+        sent: "21 to 25".into(),
+        submission,
+    };
+    state.answered(ThreadId(2), told(Submission::Refused(Text::TurnBusy)));
+    assert_eq!(state.reply.get_untracked(), "21 to 25");
+    assert_eq!(state.notice.get_untracked(), Some(Text::TurnBusy));
+    assert_eq!(state.answering.get_untracked(), Some(ThreadId(2)));
+    state.answered(ThreadId(3), told(Submission::Sent));
+    assert_eq!(
+        state.reply.get_untracked(),
+        "21 to 25",
+        "another card's answer leaves this field"
+    );
+    state.answered(ThreadId(2), told(Submission::Sent));
+    assert_eq!(state.reply.get_untracked(), "");
+    assert_eq!(state.notice.get_untracked(), None);
+    assert_eq!(state.answering.get_untracked(), None);
+}
+
+thread_local! {
+    static REPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Replying;
+
+impl Component for Replying {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::new();
+        state.cards.set(shown());
+        state.toggle(ThreadId(2));
+        content(state, |input| {
+            if let TasksInput::Answer { thread, words } = input {
+                REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
+            }
+        })
+    }
+}
+
+#[test]
+fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Replying>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let editors: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let [_search, field] = editors[..] else {
+        panic!("{} editors", editors.len());
+    };
+    let label = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == field => props.accessibility.label.clone(),
+        _ => None,
+    });
+    assert_eq!(label.as_deref(), Some("Reply to Trip to Lisbon"));
+    let submit = EventPayload::Text {
+        text: "21 to 25".into(),
+        count: 1,
+    };
+    core.component_event(field, EventKind::SubmitEditing, &submit);
+    assert_eq!(REPLIED.with_borrow(Clone::clone), ["2: 21 to 25"]);
 }

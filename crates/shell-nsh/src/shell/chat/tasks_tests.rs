@@ -5,9 +5,15 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::tasks::{Group, List, Sleeping};
 
+use kumochi_protocol::message::{RunOrigin, ScreenChoice};
+use kumochi_shell_core::presence::typing::Submission;
+use kumochi_shell_core::runs::Target;
+use kumochi_shell_core::strings::Text;
+
 use super::*;
+use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, SEARCH_DELAY};
-use crate::platform::shell::chat::{Host, TasksInput, Visit};
+use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
 fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
     std::iter::from_fn(|| sent.try_recv().ok()).collect()
@@ -385,9 +391,22 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
         )],
         ..Cards::default()
     };
+    let answered = Told::Answered {
+        sent: MARK.into(),
+        submission: Submission::Sent,
+    };
+    let answer = TasksInput::Answer {
+        thread: ThreadId(2),
+        words: MARK.into(),
+    };
     let shown = [
         format!("{:?}", Next::Tasks(cards)),
         format!("{:?}", TasksInput::Search(MARK.into())),
+        format!("{:?}", Next::Answered(ThreadId(2), answered)),
+        format!(
+            "{:?}",
+            NativeEvent::Tasks(Visit::new(Host::Panel(1)), answer)
+        ),
     ];
     for shown in shown {
         assert!(!shown.contains(MARK), "{shown}");
@@ -399,4 +418,157 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
         );
         assert!(!shown.contains(&format!("{:?}", MARK.as_bytes())[1..20]));
     }
+}
+
+/// The Tasks tab shows task 3 under Needs you and task 4 under Done.
+fn answerable() -> (Shell, Visit, Receiver<DataToBrain>) {
+    let (mut shell, visit, sent) = tasks_shown();
+    let now = wall_ms();
+    listed(
+        &mut shell,
+        1,
+        vec![
+            task(3, TaskState::NeedsYou, now - 20),
+            task(4, TaskState::Done, now - 30),
+        ],
+    );
+    drop(cards_posted(&mut shell, Instant::now()));
+    (shell, visit, sent)
+}
+
+/// A card's reply of `words` to `thread`, and what the pump answered the card.
+fn answer(
+    shell: &mut Shell,
+    visit: &Visit,
+    thread: u64,
+    words: &str,
+) -> Vec<(ThreadId, Submission)> {
+    let input = TasksInput::Answer {
+        thread: ThreadId(thread),
+        words: words.into(),
+    };
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+    shell.chat_settle(Instant::now());
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Answered(thread, Told::Answered { submission, .. })) => {
+                Some((thread, submission))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn typed(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
+    reads(sent)
+        .into_iter()
+        .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+        .collect()
+}
+
+fn target(shell: &Shell) -> Target {
+    shell.chat.runs_mut().target()
+}
+
+#[test]
+fn a_reply_in_place_goes_to_its_task_which_keeps_input_until_its_run_is_named() {
+    let (mut shell, visit, sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(3)),
+            text: "21 to 25".into(),
+        }]
+    );
+    assert_eq!(
+        target(&shell),
+        Target::Task(ThreadId(3)),
+        "a hold before the brain answers goes to the task"
+    );
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(7),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+#[test]
+fn a_refused_or_blank_reply_returns_input_to_kumo() {
+    let (mut shell, visit, _sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Kumo);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "  "),
+        [(ThreadId(3), Submission::Blank)]
+    );
+    assert_eq!(target(&shell), Target::Kumo, "nothing sent holds nothing");
+}
+
+#[test]
+fn only_a_needs_you_card_on_the_shown_tab_answers_in_place() {
+    let (mut shell, visit, sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 4, "more"),
+        [],
+        "a Done card has no reply field"
+    );
+    let stale = Visit::new(Host::Panel(1));
+    assert_eq!(answer(&mut shell, &stale, 3, "more"), []);
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+#[test]
+fn kumos_box_and_other_replies_wait_while_a_reply_holds_input() {
+    let (mut shell, visit, sent) = answerable();
+    let kumo = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Chat(kumo.clone(), chat::Input::Enter),
+        Instant::now(),
+    );
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert_eq!(typed(&sent).len(), 1);
+    let busy = Submission::Refused(Text::TurnBusy);
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "and a seat"),
+        [(ThreadId(3), busy)]
+    );
+    let hello = compose::Input::Send("hello".into());
+    let _ = shell.native(NativeEvent::Compose(kumo, hello), Instant::now());
+    shell.chat_settle(Instant::now());
+    let told: Vec<_> = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Compose(Told::Answered { submission, .. })) => Some(submission),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, [busy]);
+    assert_eq!(typed(&sent), [], "nothing more goes to the task");
 }
