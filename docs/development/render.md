@@ -684,11 +684,15 @@ nothing settles.
 
 ## The text measure
 
-`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. The
-NativeShell shell's preparation threads each make one on themselves, and its text profile makes
-one on its probe's thread ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM object
-crosses a thread. Its shaping is `Shaper` in
-`stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
+`Measure` (`measure.rs`) is a `TextMeasure` on the system's shaper for the preparation worker:
+DirectWrite on Windows, Core Text on the Mac. The NativeShell shell's preparation threads each
+make one on themselves, and its text profile makes one on its probe's thread
+([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
+crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
+`stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
+refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit and
+breaks below hold on both systems; the formats, `shaped`, the ellipsis and the text source are
+DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does instead.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so.
@@ -745,6 +749,39 @@ crosses a thread. Its shaping is `Shaper` in
   samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
+
+### The Mac's measure
+
+The Mac's `Shaper` keeps the same rule with Core Text, where DirectWrite's calls have no
+counterpart:
+
+- **The family.** `new` looks the family up by its family name through a font descriptor, and
+  Core Text substitutes one it lacks, so `new` checks the found font's family name, case aside,
+  and refuses any other. A family with no bold face is bold in its regular one, as DirectWrite
+  takes the nearest weight. One font per weight is kept at the last size asked.
+- **The line.** Core Text's ascent and descent at a size aren't exact (Helvetica Neue's ascent at
+  12 px reads 11.42395, not 11.424), and a face's metrics are whole design units, so each is
+  rounded back to its units before it is kept in ems: Helvetica Neue's line at 15 px is
+  (952 + 213) / 1,000 em, 17.475 px, as its `hhea` table holds it.
+- **Breaks.** `CTTypesetterSuggestLineBreak` breaks between words, and inside a word only when it
+  can't fit a line, at a cluster, so a combining mark or an emoji sequence stays whole. A line's
+  trailing spaces hang past the wrap, as DirectWrite's do. Each `\n` paragraph counts at least
+  one line, so an empty one counts as DirectWrite counts it.
+- **Coverage.** Core Text draws a character no font has in its `LastResort` face without saying
+  so, so `covers` is false when any run of the label's line is in that face.
+- **Label text.** Each call copies the label into a `CFString`; it, the attributed string, the
+  typesetter and the lines made from it, which may hold copies of their own, are let go before
+  the call answers. Like DirectWrite's layouts they are freed, not zeroed.
+- **Not yet.** There is no `shaped` and no label raster on the Mac until D3, so a Mac stage would
+  still answer `Label` for the first label of a geometry.
+- **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
+  and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
+  regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
+  four glyphs that are wider in the Mac's fonts than in the Windows fonts the charge was measured
+  on: U+FDFD, the cuneiform U+1242B, the three-em dash U+2E3B and the Tamil U+0BF8. A scene
+  holding one of them is refused by the shell's guard after the call. The corpus was measured on
+  macOS 26, so a failure after a system upgrade is first a sign the fonts changed. A Mac drawing
+  build will take the UI font from `CTFontCreateUIFontForLanguage` rather than by its name.
 
 ## The painter
 

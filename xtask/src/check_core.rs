@@ -56,14 +56,17 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
-/// Direct2D draws text at.
-const RENDER_DEPENDENCIES: [&str; 11] = [
+/// Direct2D draws text at; `objc2-core-foundation` and `objc2-core-text` are the Mac's, for Core
+/// Text's measure.
+const RENDER_DEPENDENCIES: [&str; 13] = [
     "kumochi-protocol",
     "kumochi-render",
     "kumochi-scene",
     "kumochi-shell-core",
     "lyon",
     "lyon_tessellation",
+    "objc2-core-foundation",
+    "objc2-core-text",
     "thiserror",
     "wgpu",
     "windows",

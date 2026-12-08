@@ -51,6 +51,8 @@ jobs:
         run: cargo test --locked --offline --no-fail-fast -p kumochi-shell-nsh
       - name: Storage and session tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-storage -p kumochi-session
+      - name: Renderer tests
+        run: cargo test --locked --offline --no-fail-fast -p kumochi-render
       - name: macOS platform tests (no TCP)
         run: >-
           cargo test --locked --offline --no-fail-fast
