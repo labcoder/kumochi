@@ -684,8 +684,9 @@ Each row also carries its notes and, when Failed, a notice. The Anthropic key ro
 plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a
 paste replaces a saved key. Its `saved` line is `KeyPaste::saved_line`: "Key saved" while a
 stored key's check is Checking or Unconfirmed and no removal runs, so both shells say the key
-was stored before its check settles. Its notice is `KeyPaste::notice`, naming the clipboard, format, rejection, offline, save
-or removal failure, or else `KeyPaste::status_text`. Other rows have neither yet.
+was stored before its check settles. Its notice is `KeyPaste::notice`, naming the clipboard,
+format, rejection, offline, save or removal failure, or else `KeyPaste::status_text`. Other
+rows have none of these yet.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as

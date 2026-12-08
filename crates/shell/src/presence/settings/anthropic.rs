@@ -8,7 +8,7 @@ use gpui_kit::{ClipboardEntry, ClipboardItem};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div,
 };
-use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell, KeyView};
+use kumochi_protocol::message::{ConnectionOp, ControlToBrain, ControlToShell};
 use kumochi_shell_core::button::Kind;
 use kumochi_shell_core::key_paste::{ClipboardAttempt, KeyPaste, Removal};
 use kumochi_shell_core::platform::clipboard::ClipboardRefusal;
