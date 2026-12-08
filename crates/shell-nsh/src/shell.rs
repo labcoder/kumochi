@@ -285,6 +285,8 @@ pub(crate) enum KeyEffect {
     CheckedHold(ShortcutLease, GestureId),
     /// A hold ended, released or cancelled.
     Ended(GestureId),
+    /// Plain Esc, held for a drawing, was pressed; `front` when the typing panel was in front.
+    Escape { front: bool },
 }
 
 /// The dock's keys as the pump follows them.
@@ -296,6 +298,8 @@ struct KeysRole {
     current: Option<GestureId>,
     /// Not wired, or couldn't be armed: final.
     failed: bool,
+    /// Plain Esc was last asked for, while a drawing is shown.
+    escape: bool,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -468,6 +472,8 @@ pub(crate) enum Next {
     WriteKey(connections::WriteKey),
     Microphone(voice_settings::Work),
     Shortcut(ShortcutSection),
+    /// Hold plain Esc for a shown drawing, or give it back.
+    Escape(bool),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -1194,6 +1200,7 @@ impl Shell {
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
+                escape: self.keys.escape,
                 ..KeysRole::default()
             };
         }
@@ -1214,6 +1221,7 @@ impl Shell {
                 self.request_capture(CaptureFor::Gesture(gesture), refused, now)
                     .ok();
             }
+            KeyEffect::Escape { front } => self.key_escape(front, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {
@@ -2058,6 +2066,7 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     shell.tell_lapse(lapse);
     shell.connections_settle(now);
     shell.chat_settle(now);
+    shell.escape_settle();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),

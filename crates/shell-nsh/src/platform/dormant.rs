@@ -148,6 +148,9 @@ impl<T: Dormant> Keys for T {
     /// No lease becomes current here, so shortcut opens are refused.
     fn route(_to: Route) {}
 
+    /// Nothing listens, so no Esc is held.
+    fn escape(_want: bool) {}
+
     /// Dropped, as Windows drops a press before its key listener is wired: none is wired here.
     fn press(
         _opening: u64,

@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::input::{Button, Input, input};
-use kumochi_shell_core::platform::keys::dispatch::{DESKTOP_SWITCHED, EscapeHotkey, Keys};
+use kumochi_shell_core::platform::keys::dispatch::{DESKTOP_SWITCHED, Keys};
 use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, signed_words};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONUP,
 };
 
+use super::super::keys::{DragEscape, EscapeLease};
 use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
@@ -33,7 +34,7 @@ const MK_LBUTTON: usize = 1;
 
 struct Hold {
     hwnd: HWND,
-    escape: EscapeHotkey,
+    escape: DragEscape,
     timer: usize,
     deferred_up: bool,
 }
@@ -66,17 +67,21 @@ pub(super) struct Pointer {
     // doesn't hold the peek open.
     rules: PeekPointer,
     keys: Rc<Keys>,
+    /// The keys' one plain Esc, which a drag holds while it lasts.
+    escape: Rc<EscapeLease>,
     lease: RefCell<Option<Hold>>,
 }
 
 impl Pointer {
     pub(super) fn new(surface: SurfaceId, keys: Option<&KeysUi>) -> Self {
+        let escape = keys.map_or_else(
+            || EscapeLease::new(Rc::new(Keys::new(|| false, None))),
+            |ui| Rc::clone(&ui.escape),
+        );
         Self {
             surface,
-            keys: keys.map_or_else(
-                || Rc::new(Keys::new(|| false, None)),
-                |ui| Rc::clone(&ui.keys),
-            ),
+            keys: Rc::clone(escape.keys()),
+            escape,
             geometry: Cell::default(),
             tracked: HoverBoundary::default(),
             rules: PeekPointer::default(),
@@ -153,7 +158,7 @@ impl Pointer {
         disarmed && released
     }
 
-    fn disarm(&self, hwnd: HWND, timer: Option<usize>, escape: EscapeHotkey) -> bool {
+    fn disarm(&self, hwnd: HWND, timer: Option<usize>, escape: DragEscape) -> bool {
         let stopped = timer.is_none_or(|timer| native::stop_timer(hwnd, timer));
         drop(escape);
         stopped && native::escape_trusted(&self.keys)
@@ -212,7 +217,7 @@ impl Pointer {
         if !self.rules.press_bar(point, g.area, g.scale, stamp) {
             return;
         }
-        let Some(escape) = native::escape(hwnd, &self.keys) else {
+        let Some(escape) = native::escape(hwnd, &self.escape) else {
             self.rules.cancel_drag();
             return;
         };
@@ -450,7 +455,7 @@ impl Pointer {
     reason = "capture, message provenance and drag-scoped desktop and physical primary-button checks"
 )]
 mod native {
-    use super::{DESKTOP_SWITCHED, EscapeHotkey, HWND, Keys, binding, peek};
+    use super::{DESKTOP_SWITCHED, DragEscape, EscapeLease, HWND, Keys, Rc, binding, peek};
     use kumochi_shell_core::platform::presence::{cursor_position, struct_size};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::StationsAndDesktops::{
@@ -560,15 +565,15 @@ mod native {
     pub(super) fn escape_trusted(keys: &Keys) -> bool {
         keys.escape_trusted()
     }
-    pub(super) fn escape(hwnd: HWND, keys: &Keys) -> Option<EscapeHotkey> {
-        EscapeHotkey::register(hwnd, keys).ok()
+    pub(super) fn escape(hwnd: HWND, escape: &Rc<EscapeLease>) -> Option<DragEscape> {
+        escape.drag(hwnd)
     }
 }
 
 // Hidden-window tests dispatch their own messages; never divert the desktop's pointer or Esc.
 #[cfg(test)]
 pub(super) mod native {
-    use super::{Cell, EscapeHotkey, HWND, Keys};
+    use super::{Cell, DragEscape, EscapeLease, HWND, Keys, Rc};
     thread_local! {
         pub(in crate::platform::windows::dock) static OWNER: Cell<HWND> = Cell::default();
     }
@@ -614,8 +619,8 @@ pub(super) mod native {
     pub(super) fn escape_trusted(keys: &Keys) -> bool {
         keys.escape_trusted() && !REFUSE_ESCAPE_RELEASE.replace(false)
     }
-    pub(super) fn escape(_: HWND, keys: &Keys) -> Option<EscapeHotkey> {
-        EscapeHotkey::register(HWND::default(), keys).ok()
+    pub(super) fn escape(_: HWND, escape: &Rc<EscapeLease>) -> Option<DragEscape> {
+        escape.drag(HWND::default())
     }
 }
 
@@ -625,8 +630,10 @@ mod tests {
     use kumochi_shell_core::presence::geometry::peek::{Click, Hit};
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
     use kumochi_shell_core::presence::wanted::PeekEvent;
+    use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
 
     use super::*;
+    use crate::platform::windows::keys::tests::plain_id;
 
     #[test]
     fn an_unreadable_or_up_sample_only_cancels_and_stale_timers_never_sample() {
@@ -709,7 +716,7 @@ mod tests {
         )
         .expect("fits");
         pointer.set(Some(g));
-        let _taken = native::escape(HWND::default(), &pointer.keys).expect("test takes Esc first");
+        let _taken = native::escape(HWND::default(), &pointer.escape).expect("test takes Esc first");
         for (press, y, click) in [
             (
                 Press {
@@ -757,6 +764,38 @@ mod tests {
             pointer.button(WM_LBUTTONUP, Some(corridor)).is_none(),
             "the card is not the corridor"
         );
+    }
+
+    #[test]
+    fn a_drag_shares_a_drawing_s_escape_and_its_press_cancels_the_drag_first() {
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        let g = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("fits");
+        pointer.set(Some(g));
+        pointer.escape.arm(HWND::default());
+        pointer.escape.draw(true);
+        let id = plain_id(&pointer.keys).expect("the drawing holds Esc");
+        let bar = Press {
+            hit: Hit::Bar,
+            touch_or_pen: false,
+        };
+        pointer.begin(HWND::default(), [400, 4], g, bar);
+        assert!(
+            pointer.rules.held_stamp().is_some(),
+            "the drag starts under the drawing's Esc"
+        );
+        assert_eq!(
+            pointer.message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0)),
+            Some(LRESULT(0)),
+            "the drag takes the press first"
+        );
+        assert_eq!(pointer.rules.held_stamp(), None, "and is cancelled");
+        assert_eq!(plain_id(&pointer.keys), Some(id), "the drawing keeps its Esc");
     }
 
     #[test]

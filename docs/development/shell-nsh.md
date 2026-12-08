@@ -1297,6 +1297,13 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
+  the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
+  registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
+  other, and a held drag takes the press first. Any other press reaches the same order as the
+  pop-out's, or the panel's own when the panel is in front; a hold whose keys are down takes its
+  own Esc. A refused hold is logged and tried again on the next change.
+  shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

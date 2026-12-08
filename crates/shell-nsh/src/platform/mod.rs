@@ -168,6 +168,10 @@ pub(crate) trait Keys {
     /// advances the shared lease ratchet, which every backend must do: a lease is current only then.
     fn route(to: Route);
 
+    /// Holds plain Esc on the dock's keys while `want`, for a shown drawing, on the UI thread; its
+    /// press comes back as a key effect.
+    fn escape(want: bool);
+
     /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
     /// the UI thread. `live` is cleared when a newer action in that section supersedes it.
     fn press(
