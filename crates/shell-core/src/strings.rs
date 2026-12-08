@@ -44,6 +44,9 @@ texts! {
     Failed => "status-failed",
     OutputUnavailable => "status-output-unavailable",
     StoreFull => "status-store-full",
+    CredentialStoreWindows => "credential-store-windows",
+    CredentialStoreMacos => "credential-store-macos",
+    CredentialStoreOther => "credential-store-other",
     Retry => "action-retry",
     Stop => "action-stop",
     Quit => "action-quit",
@@ -159,6 +162,7 @@ texts! {
     WorkDone => "work-done",
     WorkError => "work-error",
     WorkCallStopped => "work-call-stopped",
+    ChatCopy => "chat-copy",
     ChatCopyCode => "chat-copy-code",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
@@ -749,6 +753,8 @@ impl Text {
 /// The loaded catalog, kept as a GPUI global on the UI thread.
 pub struct Strings {
     bundle: FluentBundle<FluentResource>,
+    /// The platform's name for its credential store, every message's `$store`.
+    store: String,
 }
 
 impl std::fmt::Debug for Strings {
@@ -851,7 +857,12 @@ impl Strings {
         bundle
             .add_resource(resource)
             .expect("the bundled catalog has no duplicate ids; strings::tests checks it");
-        Self { bundle }
+        let mut strings = Self {
+            bundle,
+            store: String::new(),
+        };
+        strings.store = strings.get(crate::platform::credential::STORE_NAME);
+        strings
     }
 
     /// The text for `text`. A missing entry shows its id, which the unit test rules out.
@@ -1027,10 +1038,15 @@ impl Strings {
             tracing::error!(id, "missing string");
             return id.to_owned();
         };
+        let mut all = FluentArgs::new();
+        all.set("store", self.store.as_str());
+        for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
+            all.set(name, value.clone());
+        }
         let mut errors = Vec::new();
         let value = self
             .bundle
-            .format_pattern(pattern, args, &mut errors)
+            .format_pattern(pattern, Some(&all), &mut errors)
             .into_owned();
         if !errors.is_empty() {
             tracing::error!(id, ?errors, "string failed to format");
@@ -1205,16 +1221,17 @@ mod tests {
     fn a_complete_erase_counts_the_other_profiles_sign_ins_it_left() {
         let app = kumochi_protocol::constants::DISPLAY_NAME;
         let strings = Strings::english();
+        let store = strings.get(crate::platform::credential::STORE_NAME);
         assert_eq!(
             strings.erase_others_left(1),
             format!(
-                "1 other {app} sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of {app} or an earlier install."
+                "1 other {app} sign-in entry was left in {store}. This profile didn't create it, so it wasn't touched. It may belong to another copy of {app} or an earlier install."
             )
         );
         assert_eq!(
             strings.erase_others_left(7),
             format!(
-                "7 other {app} sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of {app} or an earlier install."
+                "7 other {app} sign-in entries were left in {store}. This profile didn't create them, so they weren't touched. They may belong to another copy of {app} or an earlier install."
             )
         );
     }
@@ -1254,9 +1271,22 @@ mod tests {
 
     #[test]
     fn a_full_store_says_where_to_make_room_and_to_choose_retry() {
-        let text = Strings::english().get(Text::StoreFull);
-        assert!(text.starts_with("Credential Manager is full."), "{text}");
-        assert!(text.ends_with("then choose Retry."), "{text}");
+        let strings = Strings::english();
+        let store = strings.get(crate::platform::credential::STORE_NAME);
+        assert_eq!(
+            strings.get(Text::StoreFull),
+            format!("No room in {store}. Clear entries, then choose Retry.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekStoreFull),
+            format!("No room in {store}.")
+        );
+        assert_eq!(
+            strings.get(Text::AccountCleanupRefusedHelp),
+            format!(
+                "The app stopped using this account, but {store} refused part of the sign-out. Retry tries again now; the app also retries at each start."
+            )
+        );
     }
 
     #[test]
@@ -1321,7 +1351,10 @@ mod tests {
         let mut bundle = FluentBundle::new(vec!["en".parse().expect("valid")]);
         bundle.set_use_isolating(false);
         bundle.add_resource(resource).expect("one message");
-        let strings = Strings { bundle };
+        let strings = Strings {
+            bundle,
+            store: String::new(),
+        };
         let error = UserError::new(
             ErrorKey::SettingsRefused,
             vec![ErrorArg::Count(3), ErrorArg::Seconds(30)],

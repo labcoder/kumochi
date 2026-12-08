@@ -886,3 +886,26 @@ fn native_output_returns_unsupported_on_a_test_host() {
         OutputError::Unsupported
     );
 }
+
+#[test]
+fn the_callback_stores_the_level_of_its_whole_buffer_and_a_stop_clears_it() {
+    let (mut submit, mut playback) = pair(SOURCE_RATE, 2);
+    let spoken = submit.control.spoken.clone();
+    // 3277 is 0.1 of full scale. Half the buffer at 0.1 and half silence is an RMS of 0.1/√2,
+    // -23.01 dBFS: 0.6747 of the way from -50 to -10 dBFS.
+    submit.packet(&[3_277; 120], PacketKind::End).unwrap();
+    let mut out = [99.0; 480];
+    playback.fill(&mut out);
+    assert!((spoken.read() - 0.6747).abs() < 1e-4, "{}", spoken.read());
+
+    // A whole buffer at 0.1 is -20 dBFS: three quarters.
+    submit.packet(&[3_277; 480], PacketKind::More).unwrap();
+    let mut out = [99.0; 240];
+    playback.fill(&mut out);
+    assert!((spoken.read() - 0.75).abs() < 1e-4, "{}", spoken.read());
+
+    submit.control.stop();
+    playback.fill(&mut out);
+    assert!(out[0] > 0.0, "the stop fades what was playing");
+    assert_eq!(spoken.read().to_bits(), 0);
+}

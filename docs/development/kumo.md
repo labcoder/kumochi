@@ -349,9 +349,12 @@ In GPUI, Kumo is still unless something engages it. `engage` (hover, listening o
 starts one blink, and `disengage` cuts a blink under way. Listening and speaking move
 continuously while they last: the body breathes and squashes with the voice level, the light
 orbits, and blinks recur on a seeded schedule. The level is `presence::kumo::voice_level` of the
-mood `set_mood` last gave: the pending hold's `VoiceLevel` while listening, Kumo's own voice while
-speaking (0 until the speaker writes one), and 0 otherwise. Each shaded frame reads it once, so it
-asks for no frame of its own. Idle and thinking hold their pose. There's no
+mood `set_mood` last gave: the pending hold's `VoiceLevel` while listening, the speaker's
+(`OutputOwner::spoken_level`) while speaking, and 0 otherwise. Presence picks the mood from
+`Facts` whenever the hold's status or its speech lease changes: Speaking while the output
+presents a reply, and Listening over it when a hold collects during one. Each shaded frame
+reads the level once, so the level asks for no frame of its own. Idle and thinking hold their
+pose. There's no
 idle timer: the owner asks GPUI for a frame only while `is_animating` is true, and draws every
 frame it asks for. A change that the next frame must show (a cut blink, a reduced-motion switch,
 a mood change) keeps it true for exactly that frame, and an ease snaps to its target pose on its
@@ -490,8 +493,8 @@ below.
 Known limits:
 
 - No voice level reaches this shell yet, so Listening and Speaking breathe and blink without
-  following the voice. The GPUI peek follows the hold's level, and this shell gets it with its
-  hold owner.
+  following the voice. The GPUI peek follows the hold's level and the speaker's; this shell gets
+  them with its hold owner and its output.
 - A hold, Kumo's own voice and voice-off have no source in this shell yet. Live, Kumo shows
   Offline, Ready, Working, a completion's Done and the standing notices; the other states are
   seen only through a preset.

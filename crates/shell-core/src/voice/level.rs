@@ -31,10 +31,6 @@ impl VoiceLevel {
     }
 
     /// Stores the level of one output buffer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the speaker writes its level in a later change")
-    )]
     pub(crate) fn play(&self, out: &[f32]) {
         self.store(level(rms_f32(out)));
     }
@@ -43,6 +39,12 @@ impl VoiceLevel {
     #[cfg(any(test, feature = "test-support"))]
     pub fn hear_for_tests(&self, samples: &[i16]) {
         self.hear(samples);
+    }
+
+    /// [`Self::play`] for tests and the benchmark, which stand in for the speaker's callback.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn play_for_tests(&self, out: &[f32]) {
+        self.play(out);
     }
 
     /// Nothing is heard or played any more.

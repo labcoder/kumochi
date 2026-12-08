@@ -59,7 +59,7 @@ If messages can't load, **Try again** reads them again; it never resends a messa
 
 Once an answer is complete it shows its formatting: headings, lists, links, `inline code`, code
 blocks and tables, which scroll sideways when they're wider than the chat. While it's still
-being written you see its plain text. **Copy code** at a code block's top right copies the code
+being written you see its plain text. **Copy** at a code block's top right copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it

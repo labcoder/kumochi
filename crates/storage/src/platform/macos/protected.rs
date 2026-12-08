@@ -95,13 +95,16 @@ pub(super) enum ObjectKind {
     Regular,
     /// A regular file like [`Self::Regular`] but at exactly this mode, as a sealed model is.
     Exact(libc::mode_t),
+    /// A regular file this user owns with one name that only this user may change: no group or
+    /// other write and no special bits, whatever it lets others read.
+    Plain,
 }
 
 impl ObjectKind {
     fn attribute_type(self) -> u32 {
         match self {
             Self::Directory => 2,
-            Self::Regular | Self::Exact(_) => 1,
+            Self::Regular | Self::Exact(_) | Self::Plain => 1,
         }
     }
 
@@ -134,6 +137,7 @@ pub(super) fn inspect_private(
         }
         ObjectKind::Regular => safe_regular(&before, user)?,
         ObjectKind::Exact(mode) => exact_regular(&before, user, mode)?,
+        ObjectKind::Plain => plain_regular(&before, user)?,
     }
     Filesec::new()?.inspect_with(file.as_raw_fd(), &before, Acl::Absent)?;
     let after = stat(file.as_raw_fd())?;
@@ -154,6 +158,19 @@ fn exact_regular(
     if metadata.st_mode & libc::S_IFMT != libc::S_IFREG
         || metadata.st_uid != user
         || metadata.st_mode & 0o7777 != mode
+        || metadata.st_nlink != 1
+    {
+        return Err(Untrusted::Unsafe);
+    }
+    Ok(())
+}
+
+/// A regular file this user owns with one link that no one else may write: no group or other write
+/// bit, and no setuid, setgid or sticky bit.
+fn plain_regular(metadata: &libc::stat, user: libc::uid_t) -> Result<(), Untrusted> {
+    if metadata.st_mode & libc::S_IFMT != libc::S_IFREG
+        || metadata.st_uid != user
+        || metadata.st_mode & (libc::S_IWGRP | libc::S_IWOTH | 0o7000) != 0
         || metadata.st_nlink != 1
     {
         return Err(Untrusted::Unsafe);
@@ -186,6 +203,7 @@ pub(super) fn inspect_object(
         ObjectKind::Directory => safe_directory(&before, user)?,
         ObjectKind::Regular => safe_regular(&before, user)?,
         ObjectKind::Exact(mode) => exact_regular(&before, user, mode)?,
+        ObjectKind::Plain => plain_regular(&before, user)?,
     }
     let security = Filesec::new()?;
     security.inspect(file.as_raw_fd(), &before)?;

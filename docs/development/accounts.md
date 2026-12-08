@@ -388,10 +388,25 @@ The Mac trust service may fetch status or missing chain certificates only while 
 already-authorized HTTPS connection, including account setup and explicit model downloads.
 Ordinary certificates can pass when no revocation answer is available, but a verified revoked
 answer or an unsatisfied status requirement from the OS refuses the connection. Must-Staple is
-also fail-closed: SecTrust does not attest the provenance of a positive status, so Kumochi
-refuses these certificates until it can authenticate the staple itself. Neither a cache hit nor
-an unverified staple substitutes. No trust overrides or exceptions are installed. An OS trust
-evaluation admitted before refusal or cancellation can still make certificate lookups.
+also fail-closed. SecTrust does not attest the provenance of a positive status, so after native
+success Kumochi authenticates the staple itself (`tls_boundary/staple.rs`, RFC 6960). It
+accepts only a `good` answer for this leaf's serial under the issuer from the chain SecTrust
+built, signed by that issuer or by a delegated end entity it issued whose only purpose is OCSP
+signing, with both algorithm identifiers in rustls's table. The answer must be current: thisUpdate and producedAt
+at most five minutes ahead, before nextUpdate, and within a ten-day window, so private CAs with
+longer lifetimes are refused. An authenticated `revoked` refuses as revoked; a missing,
+malformed, ambiguous, `unknown` or unauthenticated staple refuses, and so do forms DER permits but
+Kumochi doesn't read: fractional seconds, an explicit noncritical flag, and a response for another
+certificate whose CertID hash isn't SHA-1 or SHA-256. Neither a cache hit nor an
+unverified staple substitutes. Must-Staple leaves now reach SecTrust, which may look up their
+status as for any other certificate. A leaf trusted directly as an anchor has no issuer in its
+chain, so its staple can't vouch for it and it refuses. Two limits remain, as in other stapling
+clients: a delegated responder's own revocation isn't checked (its `id-pkix-ocsp-nocheck` is
+ignored), so a stolen responder key can vouch for the issuer's leaves until the responder
+expires; and a `good` staple captured before revocation is accepted until its nextUpdate, at
+most ten days, unless SecTrust's own sources report the revocation. No trust overrides or
+exceptions are installed. An OS trust evaluation admitted before refusal or cancellation can
+still make certificate lookups.
 
 The Mac boundary prestarts four bounded handshake workers and a separate I/O reactor. The
 brain and reactor do not poll SecTrust. The caller and workers enforce cancellation and the
@@ -1022,7 +1037,10 @@ shell started can't publish its instance capability because Credential Manager i
 exits with `BRAIN_EXIT_STORE_FULL` (77). The shell keeps the child that `launch_detached`
 returns only to read that exit after a failed handshake, and drops it once connected. The
 attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: a short message
-that Credential Manager is full, with Retry. The user guide says how to make room. Any other exit keeps retrying until the deadline. A
+that the credential store is full, with Retry. The user guide says how to make room. Shell messages
+name the store through `$store`, which `Strings` fills in for every message from the platform
+adapter's `platform::credential::STORE_NAME`: Credential Manager on Windows, your keychain
+on macOS. Any other exit keeps retrying until the deadline. A
 brain of another build replaces the child to poll, since the shell starts ours again after it. Dev diagnostics run as their own processes and still take
 their own lock, so they're Busy while a brain runs.
 
@@ -1376,7 +1394,7 @@ judging names it can no longer classify). An empty `.proved`, left by a stop bet
 name and setting its length, proves nothing: the authority is still there, and the erase verifies
 again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
 for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
-in Credential Manager, weren't created by this profile and weren't touched
+in the platform's credential store, weren't created by this profile and weren't touched
 (`erase-others-left`, `Strings::erase_others_left`).
 
 What this costs: names only a path stamp tied to the profile are no longer erased, and a profile
