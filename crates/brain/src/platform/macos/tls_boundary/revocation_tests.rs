@@ -368,3 +368,48 @@ async fn a_sent_issuer_lookalike_cannot_vouch_for_the_leaf() {
         ))
     );
 }
+
+#[tokio::test]
+async fn only_the_leafs_own_issuer_in_the_built_chain_vouches_for_it() {
+    use super::super::staple::tests::Pki;
+
+    let (root, intermediate) = Pki::chained();
+    let run = |staple: Vec<u8>| {
+        verify_sent(
+            root.issuer.clone(),
+            intermediate.leaf.clone(),
+            vec![intermediate.issuer.clone()],
+            staple,
+            None,
+        )
+    };
+    assert_eq!(run(intermediate.good().build()).await, Ok(()));
+    assert_eq!(
+        run(root.good().build()).await,
+        Err(Error::InvalidCertificate(
+            CertificateError::UnknownRevocationStatus
+        ))
+    );
+}
+
+#[tokio::test]
+async fn a_leaf_trusted_as_its_own_anchor_has_no_issuer_to_vouch_for_it() {
+    use super::super::staple::{Status, tests::Pki};
+
+    let pki = Pki::new();
+    let own = pki.self_vouching();
+    assert_eq!(own.check(&own.good()), Ok(Status::Good));
+    assert_eq!(
+        verify_sent(
+            pki.leaf.clone(),
+            pki.leaf.clone(),
+            Vec::new(),
+            own.good().build(),
+            None
+        )
+        .await,
+        Err(Error::InvalidCertificate(
+            CertificateError::UnknownRevocationStatus
+        ))
+    );
+}

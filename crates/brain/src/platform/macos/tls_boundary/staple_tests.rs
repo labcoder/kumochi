@@ -26,6 +26,7 @@ pub(in super::super) struct Pki {
     pub(in super::super) leaf: Vec<u8>,
     issuer_params: CertificateParams,
     issuer_key: KeyPair,
+    leaf_key: Vec<u8>,
     now: OffsetDateTime,
 }
 
@@ -43,6 +44,24 @@ impl Pki {
         issuer_params.distinguished_name = name("Kumochi Test CA");
         issuer_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let issuer = issuer_params.self_signed(&issuer_key).expect("issuer");
+        Self::under(
+            issuer.der().to_vec(),
+            issuer_params,
+            issuer_key,
+            serial,
+            now,
+        )
+    }
+
+    /// A Must-Staple leaf that `issuer` signed.
+    fn under(
+        issuer: Vec<u8>,
+        issuer_params: CertificateParams,
+        issuer_key: KeyPair,
+        serial: &[u8],
+        now: OffsetDateTime,
+    ) -> Self {
+        let leaf_key = KeyPair::generate().expect("leaf key");
         let mut leaf = CertificateParams::new(vec!["localhost".into()]).expect("leaf params");
         leaf.distinguished_name = name("localhost");
         leaf.not_before = now - time::Duration::days(1);
@@ -55,17 +74,52 @@ impl Pki {
                 vec![0x30, 0x03, 0x02, 0x01, 0x05],
             ));
         let leaf = leaf
-            .signed_by(
-                &KeyPair::generate().expect("leaf key"),
-                &Issuer::from_params(&issuer_params, &issuer_key),
-            )
+            .signed_by(&leaf_key, &Issuer::from_params(&issuer_params, &issuer_key))
             .expect("issued leaf");
         Self {
-            issuer: issuer.der().to_vec(),
+            issuer,
             leaf: leaf.der().to_vec(),
             issuer_params,
             issuer_key,
+            leaf_key: leaf_key.serialize_der(),
             now,
+        }
+    }
+
+    /// A leaf under an intermediate the root anchor signed, seen from each CA in turn:
+    /// `(root, intermediate)`, both holding the same leaf.
+    pub(in super::super) fn chained() -> (Self, Self) {
+        let root = Self::new();
+        let key = KeyPair::generate().expect("intermediate key");
+        let mut params = CertificateParams::new(Vec::new()).expect("intermediate params");
+        params.distinguished_name = name("Kumochi Test Intermediate");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let intermediate = params
+            .signed_by(
+                &key,
+                &Issuer::from_params(&root.issuer_params, &root.issuer_key),
+            )
+            .expect("intermediate");
+        let below = Self::under(intermediate.der().to_vec(), params, key, &[42], root.now);
+        let root = Self {
+            leaf: below.leaf.clone(),
+            leaf_key: below.leaf_key.clone(),
+            ..root
+        };
+        (root, below)
+    }
+
+    /// The leaf posing as its own issuer, so its staple vouches for it only if the leaf is
+    /// taken for its issuer.
+    pub(in super::super) fn self_vouching(&self) -> Self {
+        let params = CertificateParams::new(Vec::new()).expect("leaf params");
+        Self {
+            issuer: self.leaf.clone(),
+            leaf: self.leaf.clone(),
+            issuer_params: params,
+            issuer_key: KeyPair::try_from(self.leaf_key.as_slice()).expect("leaf key"),
+            leaf_key: self.leaf_key.clone(),
+            now: self.now,
         }
     }
 
@@ -171,7 +225,7 @@ impl Pki {
         ))
     }
 
-    fn check(&self, spec: &Spec) -> Result<Status, Refused> {
+    pub(in super::super) fn check(&self, spec: &Spec) -> Result<Status, Refused> {
         self.check_bytes(&spec.build())
     }
 
