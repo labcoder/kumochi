@@ -162,7 +162,9 @@ does, or `Dock::settle` for its own stamp when no Place was needed. A release th
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
 panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
-through the shared lease, as a Carbon hot key (`MacEscape`), which needs no permission. A press
+through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+`platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
+so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
 drag gives Esc back. When the system refuses Esc (another app holds it), the drag goes on without
 it, unlike on Windows, whose drag is a capture that needs the hot key. While another app has
