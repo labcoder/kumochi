@@ -17,7 +17,7 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, RunId, SceneDescriptorV1,
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -227,8 +227,8 @@ pub(crate) struct Drawings {
     mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
-    /// The runs whose stop the brain took, for the pump to stop at the speaker next.
-    told: Vec<(Session, RunId)>,
+    /// What each stop sent the brain came to, for the pump's speaker.
+    told: Vec<(Session, Sent)>,
     /// The capture lease the host is opened and counted under, as the capture owner last set it.
     lease: Option<Lease>,
     /// The capture asks whose exclude and restore are out, keyed by the renderer's request.
@@ -351,8 +351,8 @@ impl Drawings {
         self.acts.drain(..)
     }
 
-    /// The runs whose stop the brain took since the last take, in order.
-    pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, RunId)> {
+    /// What the stops sent since the last take came to, in order.
+    pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, Sent)> {
         self.told.drain(..)
     }
 
@@ -819,7 +819,7 @@ impl Port for Driver<'_> {
     }
 
     /// A control the brain must read; one refused on an open session seals it here and ends it
-    /// once, off the engine thread. A run's stop the brain took stops its speaker next.
+    /// once, off the engine thread. The pump's speaker follows what the stop came to.
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
         let Some(session) = self.session.clone() else {
             return false;
@@ -829,14 +829,11 @@ impl Port for Driver<'_> {
             |message| self.link.send_control(&session, message),
             || session.open(),
         );
-        match sent {
-            Sent::Seal(_) => {
-                session.close();
-                self.end(session);
-            }
-            Sent::StopSpeaker(run) => self.drawings.told.push((session, run)),
-            Sent::Told | Sent::Refused => {}
+        if let Sent::Seal(_) = sent {
+            session.close();
+            self.end(session.clone());
         }
+        self.drawings.told.push((session, sent));
         sent.told()
     }
 

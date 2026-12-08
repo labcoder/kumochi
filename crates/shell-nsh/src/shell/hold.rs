@@ -123,6 +123,17 @@ impl fmt::Debug for HoldOwner {
 }
 
 impl HoldOwner {
+    /// What follows a stop sent the brain on `session`: one it took stops that run's speaker
+    /// next; one refused on an open pair stops that run's queued playback now, before the pair
+    /// ends.
+    pub(super) fn sent(&mut self, session: Session, sent: Sent) {
+        match sent {
+            Sent::StopSpeaker(run) => self.stops.push(session, run, Told::Brain),
+            Sent::Seal(Some(run)) => session.stop_playback(run),
+            Sent::Seal(None) | Sent::Told | Sent::Refused => {}
+        }
+    }
+
     /// Wakes the gates' dispatcher after this event.
     pub(super) fn poke(&self) {
         self.gates.poke();
@@ -553,17 +564,22 @@ impl Shell {
                 .is_none_or(|message| self.drive(|driver| driver.send_stop(message)) == Some(true))
     }
 
-    /// Tells the brain a run's stop on `session` with no drawing owner; a stop it took stops that
-    /// run's speaker next. False when it wasn't told.
+    /// Tells the brain a run's stop on `session` with no drawing owner, and the speaker follows.
+    /// One refused on the open pair seals it. False when it wasn't told.
     pub(super) fn tell_stop(&mut self, session: Session, message: ControlToBrain) -> bool {
         let link = &self.link;
         let sent = Sent::send(
             message,
             |message| link.send_control(&session, message),
-            || false,
+            || session.open(),
         );
-        if let Sent::StopSpeaker(run) = sent {
-            self.hold.stops.push(session, run, Told::Brain);
+        let current = self.session.as_ref();
+        let current = current.is_some_and(|current| current.generation() == session.generation());
+        self.hold.sent(session, sent);
+        if let (Sent::Seal(_), true) = (sent, current)
+            && let Some(act) = self.end_session()
+        {
+            self.owed.push(Owed::Act(act));
         }
         sent.told()
     }

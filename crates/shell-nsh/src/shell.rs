@@ -22,7 +22,7 @@ use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
 use kumochi_shell_core::link::{
-    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, policy, scene_naming,
+    DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
 use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
@@ -734,8 +734,8 @@ impl Shell {
             }
             self.owed.push(Owed::Act(act));
         }
-        for (session, run) in drawings.take_told() {
-            self.hold.stops.push(session, run, policy::Told::Brain);
+        for (session, sent) in drawings.take_told() {
+            self.hold.sent(session, sent);
         }
         Some(out)
     }

@@ -137,7 +137,10 @@ fn a_spoken_reply_waits_for_speech_then_opens_at_its_deadline_or_end() {
 fn a_stop_that_reveals_a_paced_reply_publishes_it_at_the_next_settle() {
     use kumochi_protocol::message::SegmentId;
 
-    let mut shell = Shell::new(LinkHandle::detached());
+    // The brain takes the stop: one refused on the open pair would seal it.
+    let mut link = LinkHandle::detached();
+    let _stops = link.record_controls();
+    let mut shell = Shell::new(link);
     let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
     let _ = shell.apply(settings_at(1, DockPosition::Center));
     let data = |message| LinkEvent::Data {

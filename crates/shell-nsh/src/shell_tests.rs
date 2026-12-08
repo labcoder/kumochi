@@ -2000,6 +2000,35 @@ fn escape_stops_a_speaking_run_at_the_speaker_once_the_brain_took_its_stop() {
     assert_eq!(commands.try_recv(), Ok(Command::Stop(RunId(5))));
 }
 
+/// Esc's stop of a speaking run that the brain's queue refuses stops that run's playback, then
+/// seals and ends the pair. Mutation: leave the playback when a refused stop seals the pair.
+#[cfg(all(windows, debug_assertions))]
+#[test]
+fn a_refused_stop_stops_the_run_s_playback_before_the_pair_ends() {
+    let (link, stops) = recording();
+    let (mut shell, _) = placed(link, Instant::now());
+    let pair = session(1);
+    pair.playing_for_tests(RunId(5));
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(settings_at(1, DockPosition::Center));
+    open(&mut shell);
+    active(&mut shell, 1);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(1),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    assert_eq!(pair.playback_stop_requested(RunId(5)), Some(false));
+    drop(stops);
+    let owed = typed(&mut shell, [TypingEvent::Escape(1)]);
+    assert_eq!(pair.playback_stop_requested(RunId(5)), Some(true));
+    assert!(!pair.open(), "the refused stop sealed the pair");
+    assert_eq!(owed, ["end"], "and ends it");
+}
+
 #[test]
 fn a_deactivation_before_the_activation_keeps_the_panel() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());

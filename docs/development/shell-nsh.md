@@ -634,9 +634,8 @@ flowchart LR
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
   a control the mailbox refuses on an open session seals it (`Session::close`) and asks the root
   for one `Act::End`, and the owner then forgets the session. `tell`, a stop whose local effect
-  already happened, goes through `send_stop` too, as the GPUI shell's does. A run's stop the brain
-  took (`Sent::StopSpeaker`) is kept for the pump, which stops that run at the speaker next (The
-  hold owner, below). Credit is granted only when it's more than zero.
+  already happened, goes through `send_stop` too, as the GPUI shell's does. What each stop came
+  to goes to the pump's speaker stops (The hold owner, below). Credit is granted only when it's more than zero.
 - **Cuts.** The owner cuts once for a batch that cleared or stopped a scene or failed a scene or a
   step, and again when it forgets a connection. A `ConsumptionReady` re-enters the batch, so one
   dispatch can cut twice. `cut` sets a flag and `take_cut` takes it, so any number of cuts before
@@ -1666,8 +1665,10 @@ applies each call's steps at once.
   OSC-1495.
 - **Speaker stops.** A run's stop the brain took, from Esc, Stop or the fence, queues that run's
   speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
-  `STOP_RETRY` while the output owner is busy; one never taken ends its pair. The dispatcher's
-  resume waits for them, so a hold's inhibit never resumes speech a fence stopped.
+  `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
+  brain's queue refused on an open pair stops that run's queued playback at once, then seals and
+  ends the pair, with or without a drawing owner. The dispatcher's resume waits for them, so a
+  hold's inhibit never resumes speech a fence stopped.
 - **Microphone.** An admitted hold's reserved start opens `MicOwner` on the pump. The root
   (`hold_source.rs`, on the engine thread) watches it: the running receipt, the warning 5 s
   before the limit, and a 20 ms mode poll whose end, after the drain, ends the hold unavailable.

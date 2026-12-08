@@ -2024,6 +2024,12 @@ impl Session {
     pub fn granted(&self) -> u32 {
         self.io.bytes.load(Ordering::SeqCst)
     }
+
+    /// Its queued worker plays `run`, so that run's playback stop reaches it.
+    pub fn playing_for_tests(&self, run: RunId) {
+        let stop = crate::speaker::queued::StopSignal::for_tests();
+        self.io.playback_stop.store(Some(Arc::new((run, stop))));
+    }
 }
 
 /// Where to find the brain.
