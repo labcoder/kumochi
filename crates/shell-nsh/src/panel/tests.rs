@@ -213,9 +213,15 @@ impl Component for PanelWindow {
 }
 
 /// The shared Settings content in a bare host whose appearance saves stay pending or fail.
-struct BareSettings<const OFFLINE: bool = false>;
+struct BareSettings<
+    const OFFLINE: bool = false,
+    const GENERAL: bool = false,
+    const SAVING: bool = false,
+>;
 
-impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
+impl<const OFFLINE: bool, const GENERAL: bool, const SAVING: bool> Component
+    for BareSettings<OFFLINE, GENERAL, SAVING>
+{
     type Props = ();
     type Event = NoEvent;
 
@@ -229,6 +235,10 @@ impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
             opening: Some(1),
             window: 1,
             appearance_generation: (!OFFLINE).then_some(1),
+            appearance_saving: kumochi_shell_core::settings::AppearanceSaving {
+                kumo_rate: SAVING,
+                ..Default::default()
+            },
             ..Screen::default()
         });
         let settings = Settings {
@@ -241,7 +251,11 @@ impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
                 .saved
                 .update(|s| s.kumo_rate = KumoRate::Uncapped);
         }
-        let section = signal(Section::Appearance);
+        let section = signal(if GENERAL {
+            Section::General
+        } else {
+            Section::Appearance
+        });
         let refs = settings_view::section_refs();
         settings_view::content(
             settings,
@@ -417,67 +431,71 @@ fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
         .expect("radio control")
 }
 
-fn rate_radios(items: &[MountItem]) -> (NodeId, NodeId) {
-    (
-        appearance_radio(items, "Balanced (up to 60 FPS)"),
-        appearance_radio(items, "Uncapped"),
-    )
+/// The frame-rate dropdown's trigger, and what it is disabled and heard as, as last committed.
+fn rate_dropdown(items: &[MountItem]) -> (NodeId, bool, Option<String>) {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Kumo’s frame rate") =>
+            {
+                let value = props.accessibility.value.as_ref();
+                Some((
+                    *id,
+                    props.accessibility.state.disabled,
+                    value.and_then(|v| v.text.as_deref()).map(str::to_owned),
+                ))
+            }
+            _ => None,
+        })
+        .expect("the frame-rate dropdown")
 }
 
 #[test]
-fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
-    let (mut core, mut items) = mount::<BareSettings>();
-    let (balanced, uncapped) = rate_radios(&items);
-    let look = appearance_radio(&items, "Dusk");
-    activate_tab(&mut core, uncapped);
-    items.extend(core.commit().expect("render the pending rate save").items);
-    for (node, selected, disabled) in [
-        (balanced, true, true),
-        (uncapped, false, true),
-        (look, false, false),
-    ] {
-        let props = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ViewProps { id, props } if *id == node => {
-                    Some(&props.accessibility.state)
-                }
-                _ => None,
-            })
-            .expect("mounted radio properties");
-        assert_eq!((props.selected, props.disabled), (selected, disabled));
-    }
+fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply() {
+    let (_, items) = mount::<BareSettings<false, true>>();
+    let (_, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (false, Some("Balanced")));
+    // shortcut: the list opens in its own popup, which a headless core doesn't mount, so the
+    // pending save is seeded instead of picked; a popup-driving fixture would pick it.
+    let (_, items) = mount::<BareSettings<false, true, true>>();
+    let (_, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (true, Some("Balanced")));
     assert!(items.iter().any(|item| matches!(
         item, MountItem::Text { text, .. } if text.text == "Saving…"
     )));
 }
 
 #[test]
-fn an_offline_rate_row_still_draws_its_saved_selection() {
-    /// Day's `primary`, the dot of the chosen radio in the look a fresh core draws.
-    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
-    let (_, items) = mount::<BareSettings<true>>();
-    let (balanced, uncapped) = rate_radios(&items);
-    let fills = |node| {
-        items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewStyle { id, style }
-                    if path_from_root(&items, *id).contains(&node) =>
-                {
-                    Some(style.background_color)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let dot = |node| fills(node).iter().any(|fill| fill.0 == DAY_PRIMARY);
+fn the_sidebar_lists_the_sections_in_paper_s_order() {
+    let (_, items) = mount::<BareSettings>();
+    let tabs: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. } => Some(&*text.text),
+            _ => None,
+        })
+        .take(6)
+        .collect();
     assert_eq!(
-        (dot(balanced), dot(uncapped)),
-        (false, true),
-        "Uncapped remains visible"
+        tabs,
+        [
+            "General",
+            "Appearance",
+            "Connections",
+            "Voice",
+            "Shortcut",
+            "Privacy"
+        ]
     );
+}
+
+#[test]
+fn an_offline_rate_row_still_shows_its_saved_choice() {
+    let (_, items) = mount::<BareSettings<true, true>>();
+    let (_, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (true, Some("Uncapped")));
 }
 
 #[test]

@@ -15,19 +15,20 @@ editing. **Accounts** manages your [model accounts](accounts.md) and
 
 In NativeShell, open **Settings…** from the tray or press Ctrl+, in the active panel. Use Up
 and Down in the sidebar to choose a section, then Tab into its controls. Under **Appearance**,
-choose **Match system**, **Dusk**, or **Day**. You can also choose **Blurred** or **Solid**
-where the system supports blur. If blur isn't available, the dock uses Solid without changing
-your preference. **Kumo frame rate** offers **Balanced** (up to 60 FPS when Kumo is the focus,
-30 when it is ambient) or **Uncapped** (the display's refresh rate while Kumo is animating).
-Each choice is a round button. Use the arrow keys to change a focused choice. Each group shows **Saving…** and keeps its
-previous selection until the save settles. Confirmed changes take effect without restarting.
+**Theme** offers **Match system**, **Dusk**, or **Day**. You can also choose a **Backdrop** of
+**Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
+Solid without changing your preference. Each choice is a round button; use the arrow keys to
+change a focused choice. Under **General**, **Kumo’s frame rate** offers **Balanced** (60 FPS
+when Kumo has your attention, 30 otherwise) or **Uncapped** (the display's refresh rate while
+Kumo is animating). Each setting shows **Saving…** and keeps its previous choice until the save
+settles. Confirmed changes take effect without restarting.
 
 In the GPUI shell's Settings, Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the previous
 one, wrapping at either end. Focus returns to the Settings frame; use Tab or Shift+Tab to
 reach its controls and Space to choose a focused radio.
 
 **Voice** shows speech input's reported installation/load status and its idle preference:
-**Keep warm**, **After 15 minutes**, or **After an hour**. A choice says **Saving…** while it
+**Keep loaded**, **After 15 minutes**, or **After an hour**. A choice says **Saving…** while it
 waits for the background process to save it. If saving is refused, the saved choice returns
 and the error stays beside the control until a successful retry. Offline controls are disabled;
 reconnecting reads the saved preference instead of assuming an interrupted save succeeded.

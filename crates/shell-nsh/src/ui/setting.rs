@@ -4,7 +4,8 @@
 use nsh_base::theme;
 use nsh_core::element::{IntoElement, ParentElement, Styled, View, px, view};
 
-use super::text::body;
+use super::text::{body, heading};
+use super::theme::Size;
 
 /// A row named `label`, with `notes` (its description, status and errors) under the label.
 pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElement) -> View {
@@ -31,4 +32,9 @@ pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElem
                 .gap(px(8.0))
                 .child(control),
         )
+}
+
+/// A Settings section's heading, as Paper sizes it.
+pub(crate) fn title(content: String) -> impl IntoElement {
+    heading(content, Size::TextHeading, Size::LeadingHeading)
 }

@@ -565,7 +565,7 @@ no shell is connected, and Quit and close write what's left before they end.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
-Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
+Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
 policy. All three retain the ordered Settings answer, pending and refusal behavior.
 
 Hearing you and Talking back read their exact installed model-file sizes from the shared
@@ -595,7 +595,7 @@ the UI thread.
 
 ## NativeShell appearance
 
-NativeShell saves Look, Backdrop and Kumo frame rate independently and renders only confirmed
+NativeShell saves Theme, Backdrop and Kumo's frame rate independently and renders only confirmed
 saves. A pending group shows Saving and keeps the confirmed selection visible while its
 controls are disabled. An existing file without `[appearance]` uses Match system, Blurred and Balanced;
 saving one choice leaves the rest of the file intact. The drawable backdrop can fall back to

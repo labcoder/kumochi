@@ -17,10 +17,9 @@ use super::super::shell::voice_settings::{
 use super::Mode;
 use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
-use crate::ui::setting::row;
+use crate::ui::setting::{row, title};
 use crate::ui::switch::switch;
-use crate::ui::text::{heading, muted};
-use crate::ui::theme::Size;
+use crate::ui::text::muted;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -130,19 +129,13 @@ pub(super) fn content(
     let sample = press.clone();
     view()
         .gap(px(4.0))
-        .children((mode == Mode::Settings).then(|| {
-            heading(
-                strings.get(Text::Voice),
-                Size::TextTitle,
-                Size::LeadingTitle,
-            )
-        }))
+        .children((mode == Mode::Settings).then(|| title(strings.get(Text::Voice))))
         .child(line(move || {
             screen.with(|s| s.voice.as_ref().and_then(|v| v.link_notice).map(local))
         }))
         .child(toggle(
             Text::VoiceUse,
-            view(),
+            muted(local(Text::VoiceUseHelp)),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -163,14 +156,16 @@ pub(super) fn content(
         .child(microphone(screen, mic))
         .child(toggle(
             Text::SpeakAnswersAloud,
-            line(move || {
-                screen.with(|s| {
-                    s.voice
-                        .as_ref()
-                        .is_some_and(|v| v.speak_restart_needed)
-                        .then(|| local(Text::SpokenRepliesRestartToHear))
-                })
-            }),
+            view()
+                .child(muted(local(Text::SpeakAnswersHelp)))
+                .child(line(move || {
+                    screen.with(|s| {
+                        s.voice
+                            .as_ref()
+                            .is_some_and(|v| v.speak_restart_needed)
+                            .then(|| local(Text::SpokenRepliesRestartToHear))
+                    })
+                })),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -190,6 +185,11 @@ pub(super) fn content(
         ))
         .child(preview(screen, sample))
         .child(idle(screen, press))
+        .children((mode == Mode::Settings).then(|| {
+            view()
+                .pt(px(16.0))
+                .child(muted(local(Text::VoiceLocalNote)))
+        }))
 }
 
 fn preview(
@@ -461,7 +461,9 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
     let label = local(Text::VoiceFreeMemory);
     row(
         label.clone(),
-        line(move || feedback(&read())),
+        view()
+            .child(muted(local(Text::VoiceFreeMemoryHelp)))
+            .child(line(move || feedback(&read()))),
         dropdown(
             label,
             STT_UNLOAD_OPTIONS
