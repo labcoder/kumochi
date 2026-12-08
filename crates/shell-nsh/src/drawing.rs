@@ -17,7 +17,7 @@ use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, Look, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -236,6 +236,19 @@ pub(crate) struct Drawings {
     /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
     /// stopped.
     warmed: bool,
+    /// What picks the palette of drawings begun next.
+    look: PaletteLook,
+    /// The palette of the look as shown, which Match system takes.
+    shown: Arc<Theme>,
+}
+
+/// What picks the palette of drawings begun next.
+#[derive(Clone, Copy)]
+enum PaletteLook {
+    /// The saved look, as soon as settings bring it.
+    Saved(Look),
+    /// The look as shown, which a Gate preset holds for the launch.
+    Shown,
 }
 
 impl Drawings {
@@ -268,6 +281,8 @@ impl Drawings {
             covers: Covers::default(),
             bound: Vec::new(),
             warmed: false,
+            look: PaletteLook::Saved(Look::MatchSystem),
+            shown: Arc::new(Theme::default()),
         }
     }
 
@@ -314,6 +329,37 @@ impl Drawings {
             Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
         let painter = Painter::new(Box::new(sink), prepare::FAMILY);
         Ok((Self::new(presenter, painter, spawn), events))
+    }
+
+    /// The palette of the look as shown changed.
+    pub(crate) fn palette(&mut self, shown: Arc<Theme>) {
+        self.shown = shown;
+        self.retheme();
+    }
+
+    /// Settings saved `look`: Day and Dusk pick their palette now, before the window shows them.
+    pub(crate) fn saved_look(&mut self, look: Look) {
+        if let PaletteLook::Saved(saved) = &mut self.look {
+            *saved = look;
+            self.retheme();
+        }
+    }
+
+    /// A Gate preset holds the look as shown for the launch, whatever is saved.
+    pub(crate) fn hold_shown_look(&mut self) {
+        self.look = PaletteLook::Shown;
+        self.retheme();
+    }
+
+    /// Drawings begun from now on take the palette; a shown one keeps its own.
+    fn retheme(&mut self) {
+        let theme = match self.look {
+            PaletteLook::Saved(Look::Day) => Arc::new(Theme::light()),
+            PaletteLook::Saved(Look::Dusk) => Arc::new(Theme::default()),
+            // shortcut: until the root's first report at launch, and right after a change to Match system, the shown palette is a stale one (dark, or the old look's); resolve the system scheme here (OSC-1498).
+            PaletteLook::Saved(Look::MatchSystem) | PaletteLook::Shown => Arc::clone(&self.shown),
+        };
+        self.presenter.set_theme(theme);
     }
 
     /// What is drawn and moving, for Esc's decision.

@@ -391,6 +391,12 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking. Gate capture presets can override display,
 but never write the choices to disk.
+Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
+a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
+applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
+Match system, and for a Gate preset's look, the owner takes the palette of the look as shown,
+which the root sends at start and on each change. A drawing already shown keeps its palette, and
+the next one takes the new palette.
 The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
@@ -1328,8 +1334,11 @@ sequenceDiagram
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
-  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
-  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
+  is logged and tried again on the next change. The lease itself (its two holders, a drag that
+  arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
+  conformance tests that run on every system; each system supplies only the registration. As in
+  D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
+  sees it only once the drawing is gone.
   shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.

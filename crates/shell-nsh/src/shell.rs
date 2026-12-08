@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,7 +17,9 @@ use kumochi_protocol::message::{
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
+use kumochi_scene::theme::Theme;
 use kumochi_shell_core::chat_notice::Source;
+pub(crate) use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
@@ -231,6 +234,8 @@ pub(crate) enum NativeEvent {
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
     Drawable(Backdrop),
+    /// The scene palette of the look as shown, Match system resolved.
+    Palette(Arc<Theme>),
     /// A drawing's preparation finished off the engine thread.
     Prepared(Box<Completion>),
 }
@@ -280,6 +285,7 @@ impl fmt::Debug for NativeEvent {
             Self::ScreenWoke => "ScreenWoke",
             Self::Tick => "Tick",
             Self::Drawable(_) => "Drawable",
+            Self::Palette(_) => "Palette",
             Self::Prepared(_) => "Prepared",
         })
     }
@@ -323,16 +329,6 @@ pub(crate) enum HoldKey {
     },
     /// No gesture is engaged any more.
     Disengaged,
-}
-
-/// What the pump asks of the dock's plain Esc.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum EscapeAsk {
-    /// A drawing is shown: hold it.
-    Hold,
-    /// Give it back.
-    #[default]
-    Release,
 }
 
 /// The dock's keys as the pump follows them.
@@ -1078,6 +1074,12 @@ impl Shell {
                 }
                 None
             }
+            NativeEvent::Palette(theme) => {
+                if let Scenes::Drawn(drawings) = &mut self.scenes {
+                    drawings.palette(theme);
+                }
+                None
+            }
             NativeEvent::Exclusion(mut answer) => {
                 // Refusing a show or hiding a pop-out does not prove the native window is gone.
                 if answer.reply == Reply::Read(None)
@@ -1385,6 +1387,9 @@ impl Shell {
             .receive_and_replay_dock(pair, generation, view, update)
         {
             self.owed.push(Owed::Next(Next::Appearance(appearance)));
+            if let Scenes::Drawn(drawings) = &mut self.scenes {
+                drawings.saved_look(appearance.look);
+            }
             self.want_saved(self.prefs.dock_position_choice());
             self.profile_opened(generation);
             if let (Some(view), Some(pair)) = (self.prefs.view(), self.session.as_ref()) {

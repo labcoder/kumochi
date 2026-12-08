@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
+use kumochi_scene::theme::Theme;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
@@ -33,8 +34,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, effect, element_ref, global, native, px, run_on_main_thread, signal,
-    spawn, timer, timer_until,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, px,
+    run_on_main_thread, signal, spawn, timer, timer_until,
 };
 
 use crate::drawing::{Drawings, text_profiles};
@@ -233,7 +234,10 @@ impl Component for EmptyApp {
                 })
                 .ok()
         });
-        let drawing = started.map(|(drawings, events)| {
+        let drawing = started.map(|(mut drawings, events)| {
+            if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
+                drawings.hold_shown_look();
+            }
             let stage = shell::Stage {
                 events,
                 timer: timer_until,
@@ -265,6 +269,7 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
+        shown_palette(natives.clone());
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
         let shared_view = surface_view::ViewState::with_chat(conversation);
@@ -658,6 +663,20 @@ fn bar_status(
         Os::tooltip(strings.dock_tooltip(mood.get().word()), &route);
     });
     mood
+}
+
+/// Tells the pump the scene palette of the look as shown, Match system resolved, now and whenever
+/// it changes.
+fn shown_palette(route: Sender<NativeEvent>) {
+    let shown_dark = computed(dark);
+    effect(move || {
+        let theme = if shown_dark.get() {
+            Theme::default()
+        } else {
+            Theme::light()
+        };
+        route.try_send(NativeEvent::Palette(Arc::new(theme))).ok();
+    });
 }
 
 /// Whether a Gate launch's preset holds the peek open: any preset that doesn't name the bar.
