@@ -43,7 +43,7 @@ pub struct Deadlines {
 }
 
 /// Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s [guess]. A 30 s clip
-/// decoded in 1.9 s on Rez (CAPS-157, run 2).
+/// decoded in 1.9 s on the reference machine.
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(30),
     decode: Duration::from_secs(2),

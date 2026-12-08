@@ -490,7 +490,7 @@ async fn closing_after_the_credential_thread_panicked_fails_its_release() {
     drop(held);
 }
 
-/// CAPS-116: a browser launch that blocks runs off the core loop, which keeps running.
+/// A browser launch that blocks runs off the core loop, which keeps running.
 #[tokio::test]
 async fn a_blocking_browser_launch_never_stalls_the_core_loop() {
     struct Stuck {
@@ -554,7 +554,7 @@ async fn a_blocking_browser_launch_never_stalls_the_core_loop() {
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
-/// CAPS-116: the startup load runs on the credentials thread, and has ended once `spawn` returns.
+/// The startup load runs on the credentials thread, and has ended once `spawn` returns.
 #[tokio::test]
 async fn the_startup_load_runs_on_the_credentials_thread() {
     let scratch = Scratch::new("account-startup-thread");
@@ -622,7 +622,7 @@ impl Clock for Ticking {
     }
 }
 
-/// CAPS-117 R2: a token set is stamped when it arrives, so the identity check's time is never
+/// A token set is stamped when it arrives, so the identity check's time is never
 /// added to its lifetime.
 #[tokio::test]
 async fn a_token_set_is_stamped_when_it_arrives_not_after_its_identity_check() {
@@ -996,7 +996,7 @@ fn failed(key: ErrorKey, action: Action) -> Result<String, Denied> {
     Err(Denied::Failed(error))
 }
 
-/// #98 M2, CAPS-151 M2: a refresh task that panics after its token was marked as sent still ends
+/// #98 M2: a refresh task that panics after its token was marked as sent still ends
 /// its flight. The token may have gone out, so the session ends, saying the renewal wasn't
 /// confirmed (OSC-223 gap 8), and it stays marked; a later caller is answered at once instead of
 /// joining a dead flight.
@@ -1039,7 +1039,7 @@ async fn a_check_task_that_panics_leaves_the_set_pending() {
     );
 }
 
-/// CAPS-151 H3: a refresh out at shutdown runs to its end, and its rotated set is saved before
+/// A refresh out at shutdown runs to its end, and its rotated set is saved before
 /// the session lock is released, so no other instance can take the token meanwhile.
 #[tokio::test]
 async fn closing_saves_a_refresh_that_answers_in_time() {
@@ -1100,7 +1100,7 @@ async fn closing_with_a_refused_rotated_save_fails() {
     );
 }
 
-/// CAPS-151 H3: past its deadline, closing releases the lock with the refresh still out; its
+/// Past its deadline, closing releases the lock with the refresh still out; its
 /// token stays marked as sent, so the next start never sends it again.
 #[tokio::test]
 async fn closing_past_the_refresh_deadline_leaves_the_token_marked() {

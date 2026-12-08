@@ -492,8 +492,8 @@ impl Pages<'_> {
             return Ok(Vec::new());
         }
         // shortcut: every page scores every matching event before taking its rows, ahead of the
-        // next write: about 65 ms at 20k matching events and 335 ms at 100k on Rez; OSC-152 moves
-        // page reads to their own read-only connection.
+        // next write: about 65 ms at 20k matching events and 335 ms at 100k on the reference
+        // machine; OSC-152 moves page reads to their own read-only connection.
         let phrase = format!("\"{}\"", words.replace('"', "\"\""));
         let mut query = self
             .0

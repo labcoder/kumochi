@@ -709,7 +709,7 @@ fn local_and_world_builds_agree_at_the_composed_rest() {
 
 #[test]
 fn adversarial_extrusions_keep_their_authored_points_locally() {
-    // CAPS-191's three-point and CAPS-194's seven-point outlines: a first-vertex f32 origin made
+    // Three-point and seven-point outlines from review: a first-vertex f32 origin made
     // both caps or B, C and D collinear. Local f64 points are the authored ones, exactly.
     let identity = Transform::local([0.0; 3], [0.0; 3], 1.0);
     let cases: [(&[[f32; 2]], u32); 2] = [

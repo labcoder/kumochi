@@ -8,7 +8,7 @@
 //!   played progress gives credit back.
 //! - **Every queued segment ends once:** with one `SpeechPcm` whose `last` carries the samples
 //!   sent, empty when the audio already went or there was none.
-//! - **Finality** (CAPS-165 H4): the producer closed, nothing is being spoken, and every surviving
+//! - **Finality**: the producer closed, nothing is being spoken, and every surviving
 //!   segment has played; after a revoke, the shell's `SpeechStopped` instead.
 
 #[cfg(test)]
@@ -697,7 +697,7 @@ impl Reply {
         Ok(())
     }
 
-    /// Whether the run's speech is final (CAPS-165 H4).
+    /// Whether the run's speech is final.
     pub(crate) fn is_final(&self) -> bool {
         match self.synthesis {
             Synthesis::Revoked => self.quiet,

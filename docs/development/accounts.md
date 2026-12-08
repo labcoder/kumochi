@@ -940,9 +940,9 @@ nothing.
 
 ## Credential storage
 
-Store access must be serialized: Rez's clean-store reproduction with two and four concurrent
-workers still missed cross-thread reads after successful writes to disjoint names, even with
-a barrier before reads and no deletes until all reads finished. A successful parallel delete
+Store access must be serialized: the reference machine's clean-store reproduction with two and four
+concurrent workers still missed cross-thread reads after successful writes to disjoint names, even
+with a barrier before reads and no deletes until all reads finished. A successful parallel delete
 also left an entry, so tests verify cleanup by exact name. Production reads and writes all run on the
 account system's one credentials thread, through the vault's one store handle. The
 [credential authority](#credential-authority) decides what is current, so the store's answers
@@ -1190,11 +1190,11 @@ bearer for an unproved sign-in, and an answer after shutdown begins starts no ca
 Ready needs an Ordinary answer, along with everything else Ready already needs, such as loaded
 models.
 
-`connections::authority` (OSC-233) decides which credential bytes count. On Rez, with two
-processes writing, Credential Manager hid a fresh write for 120 ms and brought back a confirmed
-delete 11.5 ms later, so the store alone can't say what is current. The authority is a SQLite
-file, `credentials.db` in the data folder, apart from the history store so no purge touches it.
-It holds no secret bytes. Those stay in Credential Manager under write-once names
+`connections::authority` (OSC-233) decides which credential bytes count. On the reference machine,
+with two processes writing, Credential Manager hid a fresh write for 120 ms and brought back a
+confirmed delete 11.5 ms later, so the store alone can't say what is current. The authority is a
+SQLite file, `credentials.db` in the data folder, apart from the history store so no purge touches
+it. It holds no secret bytes. Those stay in Credential Manager under write-once names
 `<CREDENTIAL_SERVICE>/gen/<kind>/<generation>/<index>`, where the generation is a random
 128-bit id in hex. No legacy name starts with that prefix; a test checks all 262 of them.
 

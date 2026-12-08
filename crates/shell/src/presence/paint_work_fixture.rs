@@ -571,7 +571,7 @@ fn measure_preparation_work() {
 }
 
 #[test]
-#[ignore = "manual quiet-Rez metadata and small-primitive budget control"]
+#[ignore = "manual quiet-machine metadata and small-primitive budget control"]
 fn measure_primary_paint_work_followup() {
     measure_preparation_work();
     let mut cases = Vec::new();
@@ -583,7 +583,7 @@ fn measure_primary_paint_work_followup() {
 }
 
 #[test]
-#[ignore = "manual quiet-Rez placement-1 and placement-2 small-rect fallback at a 144 cap"]
+#[ignore = "manual quiet-machine placement-1 and placement-2 small-rect fallback at a 144 cap"]
 fn measure_primary_paint_work_small_rects_at_full_rate() {
     run(
         vec![small_primitives(512, 1.0), small_primitives(512, 2.0)],
@@ -593,7 +593,7 @@ fn measure_primary_paint_work_small_rects_at_full_rate() {
 }
 
 #[test]
-#[ignore = "manual quiet-Rez diagnostic-only fixed-duration native painter budget calibration"]
+#[ignore = "manual quiet-machine diagnostic-only fixed-duration native painter budget calibration"]
 fn measure_primary_paint_work_candidates() {
     let mut cases = Vec::new();
     for count in [512, 4096, 1024, 8192, 2048, 16384, 32768] {

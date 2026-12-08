@@ -302,9 +302,9 @@ fn a_profile_reopens_and_its_delete_removes_its_folder() {
     Container::delete(&profile.name).expect("deleted twice");
 }
 
-/// Run by hand under the measuring lock: it touches the network.
+/// Run by hand on a quiet machine: it touches the network.
 #[test]
-#[ignore = "touches the network; run by hand under the measuring lock"]
+#[ignore = "touches the network; run by hand on a quiet machine"]
 fn a_contained_child_cant_connect_out() {
     let profile = Profile::new();
     profile
@@ -321,9 +321,9 @@ fn a_contained_child_cant_connect_out() {
     );
 }
 
-/// Run by hand under the measuring lock: it touches the network.
+/// Run by hand on a quiet machine: it touches the network.
 #[test]
-#[ignore = "touches the network; run by hand under the measuring lock"]
+#[ignore = "touches the network; run by hand on a quiet machine"]
 fn a_contained_child_cant_resolve_names() {
     let profile = Profile::new();
     profile
