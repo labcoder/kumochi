@@ -275,9 +275,7 @@ impl Hold {
                 }
                 Intent::End { gesture, cancelled } => {
                     // A cancel fences its queued PCM here, not when the pump gets to it.
-                    if cancelled {
-                        self.link.revoke_input_of(gesture);
-                    }
+                    let _revoked = cancelled && self.link.revoke_input_of(gesture);
                     self.release_talk();
                     hold(HoldKey::End {
                         gesture,
