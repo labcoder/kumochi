@@ -398,8 +398,9 @@ states from `ui::control::Pressable`, set once there:
   ease-out, a press in 100 ms (at once with Reduce motion), and enabled ↔ disabled in 160 ms.
   Styles resolve when a state changes, never per frame. A disabled control keeps its resting fill.
 
-Text views can't take that trait, so their classes carry the same states. A link tints under the
-pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
+Text views can't take that trait, so their classes carry the same states. A link and its underline
+read in `info`, apart from the controls' `primary`. It tints under the pointer, deepens while pressed
+and fills with `info` when Tab reaches it. A code block's
 Copy code always shows, as two sheets and the word Copy while its button keeps the name Copy code:
 at 60% at rest, and in full under the pointer or with the focus. A press
 says Copied or Copy failed in the answer's note. On the pinned text view the button itself can't
