@@ -1762,7 +1762,8 @@ applies each call's steps at once.
   the engine (`Act::End`).
 - **Edge fence.** The keys revoke a hold's input before the pump hears its end, so the link's
   writer drops its queued PCM: a cancelled end its own hold's, and a reset or a lost route
-  whichever input is tracked, while the reducer cancels the current generation's capture. That
+  whichever input is tracked, while the reducer (on reset) or `lose()` (on loss) cancels the
+  current generation's capture. That
   can be a released hold's tail while a newer hold isn't tracked yet; the pump then hears that
   hold ended cancelled too. A release keeps its tail.
 - **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold

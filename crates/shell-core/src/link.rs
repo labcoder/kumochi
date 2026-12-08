@@ -1405,8 +1405,8 @@ impl LinkHandle {
             .revoke_input_if(|input| input == u64::from(gesture.0))
             .is_some()
     }
-    /// Revokes whichever input is tracked, a released hold's tail too, as a reset or a loss
-    /// does whatever hold the keys last armed.
+    /// Revokes the tracked hold's input, as a reset or a loss must: that hold may be older than
+    /// the one the keys last armed, as a released hold's tail is.
     pub fn revoke_tracked_input(&self) -> Option<GestureId> {
         self.shared.revoke_input()
     }

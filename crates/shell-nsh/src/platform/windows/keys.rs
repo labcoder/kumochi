@@ -651,11 +651,10 @@ pub(super) mod tests {
         );
     }
 
-    /// A reset after hold 1's release and hold 2's recognition, which armed hold 2's generation
+    /// `event` after hold 1's release and hold 2's recognition, which armed hold 2's generation
     /// before the pump tracked it, revokes hold 1's tracked tail and tells the pump hold 1 ended
-    /// cancelled. Mutations: revoke only the reset's own end's input; revoke by generation.
-    #[test]
-    fn a_reset_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
+    /// cancelled.
+    fn cancel_revokes_a_released_hold_s_tracked_tail(event: Event) {
         let link = ready();
         let told = wired(link.clone());
         let keys = KeysUi::new().expect("wired");
@@ -665,7 +664,7 @@ pub(super) mod tests {
         heard(&told);
         let later = hold(&keys, due + LATER);
         assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
-        keys.deliver(Event::Reset, later);
+        keys.deliver(event, later);
         assert!(!link.input_is(GestureId(1)), "its tail was revoked");
         let ended = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
             NativeEvent::Hold {
@@ -680,6 +679,43 @@ pub(super) mod tests {
             _ => None,
         });
         assert_eq!(ended.collect::<Vec<_>>(), [GestureId(1), GestureId(2)]);
+    }
+
+    /// Mutations: revoke only the reset's own end's input; revoke by generation.
+    #[test]
+    fn a_reset_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
+        cancel_revokes_a_released_hold_s_tracked_tail(Event::Reset);
+    }
+
+    /// Mutation: fence only a reset, not an Esc.
+    #[test]
+    fn an_escape_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
+        cancel_revokes_a_released_hold_s_tracked_tail(Event::Escape);
+    }
+
+    /// The route lost as hold 2's recognition is sent, after hold 1's release: hold 1's tracked
+    /// tail is revoked and hold 2's armed generation retires, so a later hold arms. Mutations:
+    /// revoke by generation on loss; drop the loss's `cancel_current`.
+    #[test]
+    fn a_route_lost_at_a_newer_recognition_revokes_the_tracked_tail_and_retires_its_generation() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        heard(&told);
+        let later = due + LATER;
+        keys.deliver(key(Key::LeftControl, Edge::Down), later);
+        let due = keys.deliver(key(Key::LeftAlt, Edge::Down), later);
+        assert!(told.close());
+        keys.deliver(Event::Deadline, due.expect("hold 2's deadline"));
+        assert_eq!(link.microphone_gate().latest(), 2, "hold 2 armed");
+        assert!(!link.input_is(GestureId(1)), "its tail was revoked");
+        assert!(
+            link.microphone_gate().arm(GestureId(3)).is_ok(),
+            "hold 2's generation retired"
+        );
     }
 
     /// The route lost after hold 1's release revokes its tail, though its keys are up. Mutation:
