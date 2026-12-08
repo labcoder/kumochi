@@ -61,7 +61,7 @@ pub fn private_tree(path: &Path) -> Result<(), Untrusted> {
     private_at(&parent, &name, user, LIMITS)
 }
 
-fn held_parent(path: &Path) -> Result<(File, CString, libc::uid_t), Untrusted> {
+pub(super) fn held_parent(path: &Path) -> Result<(File, CString, libc::uid_t), Untrusted> {
     if !path.is_absolute() {
         return Err(Untrusted::Unsafe);
     }
@@ -233,6 +233,39 @@ pub(super) fn list(
             return Err(Untrusted::Io);
         }
         names.push(name);
+    }
+}
+
+pub(super) fn kind(seen: &libc::stat, expected: libc::mode_t) -> Result<(), Untrusted> {
+    match seen.st_mode & libc::S_IFMT {
+        found if found == expected => Ok(()),
+        libc::S_IFLNK => Err(Untrusted::Reparse),
+        _ => Err(Untrusted::Unsafe),
+    }
+}
+
+pub(super) fn unlink(folder: &File, name: &CStr, flags: libc::c_int) -> Result<(), Untrusted> {
+    // SAFETY: folder is held and name a validated component just compared; it isn't followed.
+    if unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) } != 0 {
+        return Err(Untrusted::Io);
+    }
+    Ok(())
+}
+
+/// `fsync` of a held folder, which records its entries.
+pub(super) fn sync(folder: &File) -> Result<(), Untrusted> {
+    // SAFETY: folder is a held descriptor this call doesn't consume.
+    if unsafe { libc::fsync(folder.as_raw_fd()) } != 0 {
+        return Err(Untrusted::Io);
+    }
+    Ok(())
+}
+
+/// Something the look found that's gone by the open.
+pub(super) fn vanished(error: Untrusted) -> Untrusted {
+    match error {
+        Untrusted::Missing => Untrusted::Io,
+        error => error,
     }
 }
 
