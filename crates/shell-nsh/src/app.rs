@@ -339,6 +339,7 @@ impl Component for EmptyApp {
             acts,
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
+                Next::Tasks(cards) => shared_view.show_tasks(cards),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(composer),
                 Next::DockPlaced(placed) => {

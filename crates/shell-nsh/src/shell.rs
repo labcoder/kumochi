@@ -443,6 +443,8 @@ pub(crate) struct Post {
 #[derive(Debug)]
 pub(crate) enum Next {
     ChatChanged,
+    /// What the Tasks tab shows changed.
+    Tasks(chat::tasks::Cards),
     /// The message box's answer to one of its sends, or words to give back.
     Compose(chat::compose::Told),
     /// What the message box shows from the pump changed.
@@ -799,7 +801,7 @@ impl Shell {
                 None
             }
             NativeEvent::Tasks(visit, input) => {
-                self.tasks_input(visit, input);
+                self.tasks_input(visit, input, now);
                 None
             }
             NativeEvent::Compose(visit, input) => {
@@ -1606,6 +1608,10 @@ impl Shell {
         self.ask_fixture();
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
+        // Streamed text and drawing never move a task, so they don't project the overview again.
+        if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
+            self.chat.tasks_changed();
+        }
         let stopped_link = matches!(
             event,
             LinkEvent::State(LinkState::Failed | LinkState::StoreFull)

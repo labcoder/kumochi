@@ -84,6 +84,8 @@ pub(crate) mod shell;
 pub(crate) mod shortcut;
 #[path = "../surface_view.rs"]
 pub(crate) mod surface_view;
+#[path = "../tasks_view.rs"]
+pub(crate) mod tasks_view;
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "../tray_menu.rs"]
 pub(crate) mod tray_menu;

@@ -168,6 +168,34 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
 }
 
 #[test]
+fn a_box_entered_before_the_pair_opens_goes_online_as_it_connects_with_no_input() {
+    let (mut link, _sent) = LinkHandle::recording();
+    let _controls = link.record_controls();
+    let (mut shell, _) = placed(link, Instant::now());
+    open(&mut shell);
+    active(&mut shell, 1);
+    let _ = shell.native(
+        NativeEvent::Chat(Visit::new(Host::Panel(1)), chat::Input::Enter),
+        Instant::now(),
+    );
+    shell.chat_settle(Instant::now());
+    let composers = |shell: &mut Shell| -> Vec<bool> {
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Composer(shown)) => Some(shown.online),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(composers(&mut shell), [false]);
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    shell.chat_settle(Instant::now());
+    assert_eq!(composers(&mut shell), [true], "the offline line clears");
+}
+
+#[test]
 fn an_accepted_send_goes_once_and_tells_the_box_which_words_went() {
     let mut chat = chat_open();
     chat.ask(Input::Send("hello, café ✓".into()));

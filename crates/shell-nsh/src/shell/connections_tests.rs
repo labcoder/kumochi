@@ -107,7 +107,7 @@ impl Component for App {
                 signal(true),
                 std::array::from_fn(|_| element_ref()),
                 || None,
-                move || settings.connections.with(|p| p.needs_you),
+                (move || settings.connections.with(|p| p.needs_you), || 0),
                 |_, _| {},
                 (view(), view()),
             ))
