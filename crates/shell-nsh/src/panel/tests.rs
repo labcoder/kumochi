@@ -1364,7 +1364,7 @@ impl<const ERASING: bool> Component for MaintenanceWindow<ERASING> {
             }),
             ..Settings::new(crate::platform::shortcut_section)
         };
-        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, || {}, |_| {})
+        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {})
     }
 }
 

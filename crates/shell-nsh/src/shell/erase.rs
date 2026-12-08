@@ -195,26 +195,23 @@ impl Shell {
                     self.dismiss_welcome();
                 }
             }
-            Press::Close { window } if window == self.window => match self.page {
-                Page::Refused => self.page = Page::Hidden,
-                Page::Welcome(_) => self.dismiss_welcome(),
-                Page::Hidden | Page::Maintenance => {}
-            },
             Press::TryAgain { offer } => {
                 let _refused = chat.runs_mut().try_again(offer, send);
             }
-            // Nothing shows the page, so nothing could ever answer it: the shell ends on the
-            // bounded quit, and the erase stays owed for the next shell.
-            Press::Unshown { window } if window == self.window => match self.page {
-                Page::Maintenance => {
-                    if let Some(act) = self.ask_quit() {
-                        self.owed.push(Owed::Act(act));
+            // Closing the maintenance page, or a page nothing shows, ends the shell on the bounded
+            // quit, and the erase stays owed for the next shell.
+            Press::Close { window } | Press::Unshown { window } if window == self.window => {
+                match self.page {
+                    Page::Maintenance => {
+                        if let Some(act) = self.ask_quit() {
+                            self.owed.push(Owed::Act(act));
+                        }
                     }
+                    Page::Refused => self.page = Page::Hidden,
+                    Page::Welcome(_) => self.dismiss_welcome(),
+                    Page::Hidden => {}
                 }
-                Page::Refused => self.page = Page::Hidden,
-                Page::Welcome(_) => self.dismiss_welcome(),
-                Page::Hidden => {}
-            },
+            }
             // About an app window the page has since left.
             Press::Close { .. } | Press::Unshown { .. } => {}
         }
