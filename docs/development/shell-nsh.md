@@ -1095,11 +1095,24 @@ The panel (`panel.rs`, with `panel/header.rs` and `panel/fit.rs`) is shared code
 system only through `platform::Panels`, on the UI thread: the dock's confirmed geometry and
 whether the dock is mid-turn, the opening's frame, its input shape, whether its field lays out
 inside it, the one foreground claim, the field check, where the foreground went, the hide and
-whether the panel is shown. The Windows half
-(`platform/windows/typing.rs`) keeps the opening it serves, the region, the foreground's owner
-and the tray menu's continuity. The Mac half (`platform/macos/typing.rs`,
-[The Mac](#the-mac-first-light)) keeps the opening it serves and whether its panel took the keyboard. Where no backend runs, the frame answers that no dock is
-placed, so every opening ends `TypingEvent::Refused`.
+whether the panel is shown.
+
+Both halves serve each opening through one machine, `panel/serving.rs`, with its own conformance
+tests. It owns which opening is served and its one claim (ready, claiming, tried, confirmed):
+- a new opening waits while the last one claims or still holds what it took;
+- the claim runs once, and a refusal stays;
+- the field confirms once while the hold still holds;
+- a hide waits while the dock is busy or a claim or give-back is in progress, and gives back what
+  the claim took only when it restores.
+
+Each half keeps its own UI-thread slot and does its OS work in the machine's closures:
+- The Windows half (`platform/windows/typing.rs`) supplies the activation and read-back, the
+  foreground to give back, the region, the foreground's owner and the tray menu's continuity.
+- The Mac half (`platform/macos/typing.rs`, [The Mac](#the-mac-first-light)) supplies making the
+  panel key and reading it back.
+
+Where no backend runs, the frame answers that no dock is placed, so every opening ends
+`TypingEvent::Refused`.
 
 ### Open as window
 
