@@ -152,7 +152,8 @@ pub fn hold_or_create_plain(path: &Path) -> Result<File, Untrusted> {
 /// unlinked as itself, and a folder is opened only once its descriptor shows it's what the look
 /// saw. Who may change an entry doesn't matter, since every step works inside the tree. It stops
 /// at the first refusal or failure, leaving the rest for a retry, and flushes the folder `path`
-/// was in to stable storage once it's gone.
+/// was in to stable storage once it's gone, on every call: a retry after a failed flush flushes
+/// again before it reports the tree gone.
 ///
 /// # Errors
 /// `Reparse` when a folder changes between its look and its open; `Unsafe` for a folder on another
@@ -163,7 +164,7 @@ pub fn remove_tree(path: &Path) -> Result<(), Untrusted> {
         return Ok(());
     };
     let seen = match entry_stat(&parent, &name) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return full_sync(&parent),
         seen => seen.map_err(|_| Untrusted::Io)?,
     };
     let device = stat(parent.as_raw_fd())?.st_dev;
@@ -225,11 +226,18 @@ fn gone(dir: &File, name: &CStr, flags: libc::c_int) -> Result<(), Untrusted> {
 
 /// `F_FULLFSYNC` of a held folder: its entries reach stable storage, not just the drive's cache.
 fn full_sync(folder: &File) -> Result<(), Untrusted> {
-    // SAFETY: folder is a held descriptor this call doesn't consume; F_FULLFSYNC takes no argument.
-    if unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
-        return Err(Untrusted::Io);
+    #[cfg(test)]
+    tests::flushed();
+    loop {
+        // SAFETY: folder is a held descriptor this call doesn't consume; F_FULLFSYNC takes no
+        // argument.
+        if unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_FULLFSYNC) } != -1 {
+            return Ok(());
+        }
+        if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return Err(Untrusted::Io);
+        }
     }
-    Ok(())
 }
 
 /// Makes `name` in `parent` at mode 0600 with `flags`, or takes the plain file already there.

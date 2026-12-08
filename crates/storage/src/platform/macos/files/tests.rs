@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::fs::{self, DirBuilder};
 use std::io::Read as _;
@@ -11,6 +11,16 @@ type Hook = Box<dyn FnMut(&CStr)>;
 
 thread_local! {
     static STEP: RefCell<Option<Hook>> = RefCell::new(None);
+    static FLUSHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts parent flushes on this test's thread.
+pub(super) fn flushed() {
+    FLUSHES.with(|count| count.set(count.get() + 1));
+}
+
+fn flushes() -> usize {
+    FLUSHES.with(Cell::get)
 }
 
 /// Lets a test change the namespace after a look and before its open.
@@ -24,8 +34,28 @@ pub(super) fn step(name: &CStr) {
     }
 }
 
-fn on_step(hook: impl FnMut(&CStr) + 'static) {
+/// Clears the hook when the test ends, so a later test on this thread never runs it.
+struct Hooked;
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        STEP.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+#[must_use]
+fn on_step(hook: impl FnMut(&CStr) + 'static) -> Hooked {
     STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    Hooked
+}
+
+/// Makes a folder writable again when the test ends, so the scratch folder can be removed.
+struct Writable(PathBuf);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).expect("writable again");
+    }
 }
 
 /// A fresh folder under this user's own temporary folder, never `$TMPDIR` or `/tmp`, removed on drop.
@@ -132,7 +162,7 @@ fn a_link_put_in_after_the_look_is_never_opened() {
     file(&path, b"", 0o600);
     file(&outside, b"target", 0o600);
     let (swapped, target) = (path.clone(), outside.clone());
-    on_step(move |_| {
+    let _hook = on_step(move |_| {
         fs::remove_file(&swapped).expect("the looked-at file");
         symlink(&target, &swapped).expect("a link in its place");
     });
@@ -146,7 +176,7 @@ fn a_second_name_made_after_the_look_is_refused() {
     let path = scratch.join("plain");
     file(&path, b"text", 0o600);
     let (original, second) = (path.clone(), scratch.join("second"));
-    on_step(move |_| fs::hard_link(&original, &second).expect("a second name"));
+    let _hook = on_step(move |_| fs::hard_link(&original, &second).expect("a second name"));
     assert_eq!(hold_plain(&path).err(), Some(Untrusted::Unsafe));
 }
 
@@ -228,7 +258,7 @@ fn remove_tree_stops_at_a_folder_swapped_after_its_look() {
     fs::create_dir_all(tree.join("sub")).expect("a folder");
     let sub = tree.join("sub");
     let moved = scratch.join("moved");
-    on_step(move |name| {
+    let _hook = on_step(move |name| {
         if name == c"sub" {
             fs::rename(&sub, &moved).expect("moved away");
             fs::create_dir(&sub).expect("another folder");
@@ -270,7 +300,19 @@ fn remove_tree_stops_at_a_folder_it_cannot_empty() {
     fs::create_dir_all(&locked).expect("a folder");
     file(&locked.join("inside"), b"", 0o600);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("read-only");
+    let writable = Writable(locked);
     assert_eq!(remove_tree(&tree), Err(Untrusted::Io));
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("writable again");
+    drop(writable);
     assert_eq!(remove_tree(&tree), Ok(()));
+}
+
+#[test]
+fn removing_a_tree_already_gone_still_flushes_its_folder() {
+    let scratch = Scratch::new();
+    let tree = scratch.join("tree");
+    fs::create_dir(&tree).expect("a folder");
+    fs::remove_dir(&tree).expect("deleted by an earlier call whose flush failed");
+    let before = flushes();
+    assert_eq!(remove_tree(&tree), Ok(()));
+    assert_eq!(flushes(), before + 1);
 }
