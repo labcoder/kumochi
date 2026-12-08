@@ -31,8 +31,18 @@ impl VoiceLevel {
     }
 
     /// Stores the level of one output buffer.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the speaker writes its level in a later change")
+    )]
     pub(crate) fn play(&self, out: &[f32]) {
         self.store(level(rms_f32(out)));
+    }
+
+    /// [`Self::hear`] for another crate's tests, which stand in for the forwarder.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hear_for_tests(&self, samples: &[i16]) {
+        self.hear(samples);
     }
 
     /// Nothing is heard or played any more.

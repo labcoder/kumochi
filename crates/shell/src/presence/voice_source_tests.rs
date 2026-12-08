@@ -3317,3 +3317,51 @@ fn a_gate_run_names_why_a_hold_ended_before_listening(cx: &mut TestAppContext) {
         ]
     );
 }
+
+#[gpui::test]
+fn kumo_follows_the_listening_holds_level_until_release(cx: &mut TestAppContext) {
+    let (owner, _data, _controls) = ready(cx);
+    let (open, finish, started, samples) = source(&owner, cx, None);
+    let (_token, stamp) = hold(&owner, 1, cx);
+    status(&owner, 1, 1, HoldStatus::Admitted, cx);
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    open.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| o.voice.state.status == Some(Text::HoldListening))
+    });
+    samples.recv_timeout(Duration::from_secs(3)).unwrap();
+    let heard = |cx: &mut TestAppContext| {
+        owner.read_with(cx, |owner, cx| owner.kumo.read(cx).voice_level().to_bits())
+    };
+    assert_eq!(heard(cx), 0.0f32.to_bits(), "nothing heard yet");
+    owner.update(cx, |owner, _| {
+        let hold = owner.voice.state.pending.as_ref().unwrap();
+        hold.level().hear_for_tests(&[i16::MIN; 960]);
+    });
+    assert_eq!(heard(cx), 1.0f32.to_bits(), "the hold's full-scale chunk");
+    owner.update(cx, |owner, cx| {
+        owner.link.microphone_gate().release(GestureId(1));
+        owner.voice_intent(
+            Intent::End {
+                gesture: GestureId(1),
+                cancelled: false,
+            },
+            stamp,
+            443,
+            None,
+            TalkHeld::default(),
+            cx,
+        );
+    });
+    assert_eq!(heard(cx), 0.0f32.to_bits(), "released");
+    finish.send(()).unwrap();
+    until(cx, |cx| {
+        owner.read_with(cx, |o, _| {
+            o.voice
+                .state
+                .pending
+                .as_ref()
+                .is_some_and(|h| matches!(h.source(), Source::Sent))
+        })
+    });
+}
