@@ -1266,8 +1266,12 @@ anything reads the focus.
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
-growing to six, then scrolling inside), then a 28-point row with Send, or Stop while this chat's own
-turn works (another task's run leaves Send, which asks first). The draft is the root's, shared by
+growing to six, then scrolling inside), then a 28-point row that ends in the talk keys while the
+box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
+run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
+`LIGHT_MS`, the faded ones taking no press and hidden from screen readers. The keycaps come from
+shell-core's `Strings::keycaps` for `input::shortcut::HEARD`, the chord the peek names too, and a
+screen reader hears "Hold Ctrl + Alt to speak". The draft is the root's, shared by
 both hosts, so closing the panel, switching tabs, popping out and going offline keep it. The box
 never clears itself. While the field edits, the focus ring goes around the whole box, Send and Stop
 included, at the card's corners.
@@ -1337,10 +1341,9 @@ sequenceDiagram
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
-shortcut: no keycaps hint, model chip or + menu yet. The chip waits for the model picker (N-5),
-which needs the chat's committed choice; + has nothing to offer before "Include my screen"
-(N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
-have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
+shortcut: no model chip or + menu yet. The chip waits for the model picker (N-5), which needs
+the chat's committed choice; + has nothing to offer before "Include my screen" (N-8.4) and
+"Screen settings…" (N-6.6).
 
 ### Tasks
 
