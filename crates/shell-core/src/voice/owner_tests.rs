@@ -1,14 +1,59 @@
 use std::time::Instant;
 
-use kumochi_protocol::message::{GestureId, Incarnation, Phase, RunId, ThreadId};
+use kumochi_protocol::message::{
+    GestureId, HoldFailure, HoldStatus, Incarnation, Phase, RunId, ThreadId,
+};
 
 use super::{Ctx, Facts, Owner, Step, Steps};
 use crate::link::{LinkHandle, Session};
 use crate::platform::microphone::CollectionGate;
+use crate::presence::wanted::Ending;
 use crate::runs::{Applied, HoldState, Runs};
 use crate::strings::Text;
 use crate::voice::gates::Gates;
 use crate::voice::{Source, Stamp, State};
+
+/// The brain hears nothing, or the speech input isn't ready: the hold ends with that sentence,
+/// which reads as a failure. Mutation: give one of the four texts the Dropped ending.
+#[test]
+fn the_brain_s_empty_and_not_loaded_holds_end_failed() {
+    const G1: GestureId = GestureId(1);
+    let not_loaded = HoldStatus::Failed(HoldFailure::NotLoaded);
+    for (status, speech, text) in [
+        (HoldStatus::Empty, Text::VoiceReady, Text::HoldEmpty),
+        (not_loaded, Text::VoiceNotInstalled, Text::VoiceNotInstalled),
+        (not_loaded, Text::VoiceUnloaded, Text::VoiceUnloaded),
+        (
+            not_loaded,
+            Text::VoiceStatusUnknown,
+            Text::VoiceStatusUnknown,
+        ),
+    ] {
+        let (link, _data) = LinkHandle::recording();
+        let session = Session::detached(1, Incarnation(1));
+        let stamp = Stamp {
+            target: (None, 0),
+            session: 1,
+            choice: link.choice_revision(),
+        };
+        let mut state = State::default();
+        let token = CollectionGate::default().arm(G1).expect("armed");
+        state.begin(token, stamp, session.clone(), false, None, false);
+        let (gates, mut runs) = (Gates::default(), Runs::default());
+        let mut owner = Owner {
+            state: &mut state,
+            gates: &gates,
+        };
+        let cx = Ctx {
+            link: &link,
+            session: Some(&session),
+            runs: &mut runs,
+        };
+        let _steps = owner.status(cx, 1, G1, status, || speech, Instant::now());
+        assert_eq!((state.pending.is_none(), state.status), (true, Some(text)));
+        assert_eq!(super::ending(text), Some(Ending::Failed), "{text:?}");
+    }
+}
 
 /// The longest call: a recognition that ends the pending hold it replaces, then waits on the
 /// panels; its ticket then begins. Mutation: `STEPS = 3` overflows it.

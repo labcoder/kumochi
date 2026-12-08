@@ -405,7 +405,11 @@ mod tests {
         ));
         assert_eq!(
             generation.mode(&AtomicBool::new(true), Instant::now()),
-            Ok(Mode::Release)
+            Err(MicError::Cancelled)
+        );
+        assert!(
+            generation.retired(),
+            "an unclaimed release has nothing to join"
         );
         generation.discard_unstarted().unwrap();
     }
@@ -427,6 +431,8 @@ mod tests {
                 &Cell::new(false),
             );
             let generation = recognized(&delivery);
+            // A claimed generation, so an end it took as a release would show as one.
+            let claim = generation.reserve().unwrap();
             let terminal = fence.reduce(
                 &mut state,
                 event,
@@ -444,25 +450,34 @@ mod tests {
                 generation.mode(&AtomicBool::new(true), Instant::now()),
                 Err(MicError::Cancelled)
             );
-            generation.discard_unstarted().unwrap();
+            drop(claim);
         }
     }
 
     #[test]
     fn reset_after_release_still_cancels_unsubmitted_speech() {
         let (mut fence, mut state, at) = begin();
-        let release = key(
+        let delivery = fence.reduce(
+            &mut state,
+            Event::Deadline,
+            at + Duration::from_millis(300),
+            &Cell::new(false),
+        );
+        let generation = recognized(&delivery);
+        let claim = generation.reserve().unwrap();
+        key(
             &mut fence,
             &mut state,
             Key::LeftAlt,
             Edge::Up,
-            at + Duration::from_millis(300),
+            at + Duration::from_millis(301),
         );
-        let generation = recognized(&release);
+        let live = AtomicBool::new(true);
+        assert_eq!(generation.mode(&live, Instant::now()), Ok(Mode::Release));
         let reset = fence.reduce(
             &mut state,
             Event::Reset,
-            at + Duration::from_millis(301),
+            at + Duration::from_millis(302),
             &Cell::new(false),
         );
         assert!(matches!(
@@ -473,9 +488,10 @@ mod tests {
             })
         ));
         assert_eq!(
-            generation.mode(&AtomicBool::new(true), Instant::now()),
+            generation.mode(&live, Instant::now()),
             Err(MicError::Cancelled)
         );
+        drop(claim);
     }
 
     #[test]
