@@ -125,7 +125,7 @@ pub(crate) fn assert_lost_shader_allocations() {
         usage: wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let mut watch = super::Watch::new(&device).expect("a live device");
+    let mut watch = super::Watch::new(&device, &queue).expect("a live device");
     let gate = watch.hold(&device);
     queue.write_buffer(&buffer, 0, &[9, 5, 2, 7]);
     queue.submit([]);

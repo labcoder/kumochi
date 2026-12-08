@@ -58,15 +58,19 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
 /// Direct2D draws text at; `objc2-core-foundation` and `objc2-core-text` are the Mac's, for Core
 /// Text's measure.
-const RENDER_DEPENDENCIES: [&str; 13] = [
+const RENDER_DEPENDENCIES: [&str; 17] = [
+    "block2",
+    "dispatch2",
     "kumochi-protocol",
     "kumochi-render",
     "kumochi-scene",
     "kumochi-shell-core",
     "lyon",
     "lyon_tessellation",
+    "objc2",
     "objc2-core-foundation",
     "objc2-core-text",
+    "objc2-metal",
     "thiserror",
     "wgpu",
     "windows",
