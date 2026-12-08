@@ -112,6 +112,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
+use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -174,6 +175,10 @@ pub(crate) trait Keys {
     /// Holds or gives back plain Esc on the dock's keys, for a shown drawing, on the UI thread; its
     /// press comes back as a key effect.
     fn escape(ask: EscapeAsk);
+
+    /// Gives the talk Esc back if `gesture`'s keys still hold it, on the UI thread: the pump's
+    /// hold owner refused that hold.
+    fn release_talk(gesture: GestureId);
 
     /// Hands a shortcut editor's `action` from the section `opening` to the armed key listener, on
     /// the UI thread. `live` is cleared when a newer action in that section supersedes it.

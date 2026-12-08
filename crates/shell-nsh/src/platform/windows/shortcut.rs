@@ -88,6 +88,10 @@ impl crate::platform::Keys for super::Windows {
         super::keys::escape(ask);
     }
 
+    fn release_talk(gesture: kumochi_protocol::message::GestureId) {
+        super::keys::release_talk(gesture);
+    }
+
     fn press(
         opening: u64,
         node: Option<NodeId>,

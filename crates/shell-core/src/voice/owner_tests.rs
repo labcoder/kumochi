@@ -60,7 +60,10 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
         [
             Step::StopLine,
             Step::MarksDropped(GestureId(1)),
-            Step::Notice { release: true },
+            Step::Notice {
+                release: true,
+                text: Text::HoldCancelled,
+            },
             Step::TurnEnded,
             Step::Dismiss(ticket),
         ],
@@ -88,9 +91,36 @@ fn a_recognition_that_replaces_a_pending_hold_fits_its_steps_in_order() {
         [
             Step::MarksChanged,
             Step::TurnBegan,
-            Step::Notice { release: false },
+            Step::Notice {
+                release: false,
+                text: Text::HoldPreparing,
+            },
         ]
     ));
+}
+
+/// A stamp is current only under the choice it saw. Mutation: compare the stamp's own choice in
+/// `Ctx::current`.
+#[test]
+fn a_stamp_from_another_choice_is_not_current() {
+    let (link, _data) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let mut runs = Runs::default();
+    let cx = Ctx {
+        link: &link,
+        session: Some(&session),
+        runs: &mut runs,
+    };
+    let seen = Stamp {
+        target: (None, 0),
+        session: 1,
+        choice: link.choice_revision(),
+    };
+    assert!(cx.current(seen));
+    assert!(!cx.current(Stamp {
+        choice: seen.choice + 1,
+        ..seen
+    }));
 }
 
 type Path = fn(&mut Owner<'_>, &mut Ctx<'_>) -> Vec<Step>;

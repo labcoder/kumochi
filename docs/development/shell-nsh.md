@@ -1584,8 +1584,8 @@ notifying the pump. Reading these bits never clears them: a queued wake or late 
 can't hide a change. Revocation stops the sources and restores the covered windows. A ready
 watch alone neither authorizes a hold nor sends a release.
 
-The worker creates its message window asynchronously. Until the hold owner exists, no
-production path even prepares it. When wiring screen admission, prepare it at recognition:
+The worker creates its message window asynchronously. The hold owner admits voice only, so no
+production path even prepares it yet. When wiring screen admission, prepare it at recognition:
 if the window isn't ready by release, the synchronous start refuses instead of waiting.
 
 ## The dock's keys
@@ -1609,17 +1609,21 @@ thread:
   after the link's voice was ready.
 - A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
-  the event and unregisters it right after. This shell has no microphone yet, so the hold's
-  collection generation is retired at once, taken or refused, and nothing reaches the wire: no
-  `track_input_on`, no cancel and no microphone. Only a taken hold is told `Recognized`.
+  the event and unregisters it right after. A refused hold's collection generation is retired at
+  once and nothing is told. A taken hold's generation goes to the pump's hold owner (below),
+  with its key-down and its end, and the keys' role is told `Recognized`. A hold recognized
+  before the pump retires the last one's generation arms none and takes no Esc: the owner hears it
+  unarmed and shows the unarmed notice, as in the GPUI shell.
   `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
   its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
   release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
   key as a reset, so it refuses later holds and double taps until a rebuilt dock brings new keys.
-- No plain Esc is registered, since nothing here owns one (no drawing, speech or run). `owns_escape`
-  answers only whether the typing panel is in front, and a bare Esc reaches the app in front.
+- Plain Esc is one registration shared by a shown drawing and the dock's drag (Held Esc, above).
+  `owns_escape` answers only whether the typing panel is in front.
 - Each effect goes to the pump as `NativeEvent::Keys { stamp, effect }` (`KeyEffect::OpenInput`,
-  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), over a send
+  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), and each
+  hold step as `NativeEvent::Hold { stamp, key }` (`HoldKey::Warm`, `Recognized` with its
+  generation, `End` or `Disengaged`, stamped with the link and choice the keys saw), over a send
   of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
@@ -1635,12 +1639,39 @@ sequenceDiagram
     W->>U: WM_INPUT: left Ctrl, left Alt held
     U->>U: Fence recognizes the hold, the gate arms
     U->>W: RegisterHotKey Ctrl+Alt+Esc
-    U->>U: the generation retires
-    U->>P: Keys(stamp, Recognized(g))
+    U->>P: Hold(Recognized(g, generation)), Keys(stamp, Recognized(g))
+    P->>P: the hold owner admits the hold, or refuses it
+    P-->>U: TalkEscape(g), on a refusal
     W->>U: WM_INPUT: a key up
-    U->>P: Keys(stamp, Ended(g))
+    U->>P: Hold(End(g)), Keys(stamp, Ended(g))
     U->>W: UnregisterHotKey (core, right after delivery)
 ```
+
+## The hold owner
+
+The pump owns the hold (`shell/hold.rs`): shell-core's `voice::owner::Owner`, the GPUI shell's,
+over the pump's link and connection and the chat's runs. It hears the keys' `Hold` steps, the
+brain's `VoiceHold` status, run states, a lost link, Esc and quit in the pump's order, and
+applies each call's steps at once.
+
+- **Talk Esc.** The keys took it at recognition, before the pump heard of the hold. Once the
+  owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
+  once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
+  while that gesture's keys still hold it, so a newer hold keeps its own.
+- **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
+  gates' deadline through the pump's `Wake`; every `Tick` pokes it.
+- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
+  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+  Speech plays through the ordinary queued speaker: key-down's inhibit pauses it rather than
+  cutting it, and the spoken run's fence isn't wired, so a hold recognized over speech fails until
+  the fence lands with the microphone. Each is a `shortcut:` in the host.
+- **No microphone yet.** An admitted hold's start is refused: its reservation retires and the
+  hold ends `HoldMicrophoneUnavailable` (`shortcut:` until the microphone source).
+- **Peek.** A notice whose turn ends `Failed` (`owner::ending`) opens the peek for the failure's
+  linger (`PeekEvent::Failed`). Until it passes, Kumo's run is failed and line one is the
+  notice's sentence in the destructive colour. A cancel, or a hold refused because hold-to-talk
+  is off, shows nothing more. The peek's turn still follows the keys' role, from `Recognized` to
+  `Ended`, until the microphone moves its start to Listening.
 
 ## Quit
 

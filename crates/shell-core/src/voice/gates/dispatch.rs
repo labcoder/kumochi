@@ -145,11 +145,8 @@ fn wait(
     }) else {
         return Ok(());
     };
-    let target = (cx.runs.thread(), cx.runs.revision());
     if !gates.on()
-        || !hold
-            .stamp()
-            .current(target, cx.link.choice_revision(), cx.session)
+        || !cx.current(hold.stamp())
         || !cx.link.input_is(gate.gesture)
         || hold.token().mode(&hold.session().alive(), now) != Ok(Mode::Preparing)
     {
