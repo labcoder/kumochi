@@ -1,8 +1,11 @@
 //! The Mac's side of the stage's system: so far Core Text's shaping for the owner side's measure,
-//! and the alpha mode and configure step a surface will use once render opens a device here.
+//! the label raster, and the alpha mode and configure step a surface will use once render opens a
+//! device here.
 
+mod raster;
 mod text;
 
+pub(crate) use self::raster::Raster;
 pub(crate) use self::text::Shaper;
 
 /// Metal advertises only `Opaque` and `PostMultiplied`, and its `PostMultiplied` only makes the

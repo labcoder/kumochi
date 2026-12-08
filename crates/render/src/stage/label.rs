@@ -68,7 +68,7 @@ const WIPED: Placed = Placed {
 /// Miscellaneous Symbols and Dingbats blocks, that block, and the emoji presentation selector.
 /// Symbols in those blocks that a font draws in one colour are flagged too, so an override
 /// misses them.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn colour_glyphs(text: &str) -> bool {
     text.chars().any(|character| {
         matches!(

@@ -690,9 +690,10 @@ make one on themselves, and its text profile makes one on its probe's thread
 ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
 crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
 `stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
-refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit and
-breaks below hold on both systems; the formats, `shaped`, the ellipsis and the text source are
-DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does instead.
+refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit,
+breaks and `shaped` below hold on both systems; the formats, DirectWrite's ellipsis and the text
+source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does
+instead.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so.
@@ -703,9 +704,10 @@ DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Ma
   than the brain's charge is a stop, read in the text engine measurement.
 - **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
   `MAX_COORD` is refused, and so is a line past it.
-- **Fit.** Text wider than `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at
-  it, and text taller than `LABEL_HEIGHT` keeps the whole lines that fit, the last ending in
-  DirectWrite's ellipsis. The measure is that cut size, so each label fits the page on its own.
+- **Fit.** One policy, `Fit` in `stage/platform/mod.rs`, which both shapers call, so the
+  systems can't drift: a line past `LABEL_LINE` is refused, text wider than
+  `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
+  `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
@@ -772,8 +774,13 @@ counterpart:
 - **Label text.** Each call copies the label into a `CFString`; it, the attributed string, the
   typesetter and the lines made from it, which may hold copies of their own, are let go before
   the call answers. Like DirectWrite's layouts they are freed, not zeroed.
-- **Not yet.** There is no `shaped` and no label raster on the Mac until D3, so a Mac stage would
-  still answer `Label` for the first label of a geometry.
+- **Shaped.** `shaped` breaks the label into rows as above, keeps what `Fit` keeps and makes a
+  `CTLine` for each kept row that isn't empty, with its pen's place in the box: aligned by the
+  line's width without its trailing spaces, and its baseline the face's ascent plus a line per
+  row, so a taller fallback font never moves the next line. The measure is its size, as on
+  Windows. A cut label's last kept line runs on to its paragraph's end, is cut by
+  `CTLineCreateTruncatedLine` with no token to leave room for an ellipsis line drawn after it, so
+  it ends in the ellipsis whether the cut falls inside a paragraph or at its end.
 - **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
   and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
   regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
@@ -1179,8 +1186,8 @@ same way.
 premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
 stage thread makes it at the first label it meets, or at the warm, in the family `Renderer::new`
 was given, the measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
-then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
-Windows there is no raster, so every label fails the same way.
+then on every label fails its picture with `Failed(Label)` and no raster is tried again. The Mac
+has its own, below; on any other system there is no raster, so every label fails the same way.
 
 - **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
   window should, and gives its count back when it goes. A thread already in the multithreaded
@@ -1208,6 +1215,26 @@ Windows there is no raster, so every label fails the same way.
   until the next one begins. The upload reads the page in place, under a WIC read lock held for
   that one call, before the wipe that follows it.
   Dropping the raster clears the page once more.
+
+The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
+Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have. It
+is dormant: no Mac build draws yet.
+
+- **The page.** A `CGBitmapContext` that allocates and holds the page's bytes: device RGB,
+  premultiplied first and 32-bit little-endian, so B, G, R, A in memory, `limits::PAGE` at one
+  pixel per logical pixel, as Windows' 96 dpi target. Font smoothing is off, so text is grey
+  coverage on the transparent page. The upload reads its bytes in place, at the context's stride.
+- **A cell.** As on Windows: `shaped`'s size through `label_cell`, the same baseline row and
+  anchor, clipped to the cell. Core Graphics counts up from the page's bottom, so each line's
+  pen is the sheet's row turned over the page's height; tests pin the lowest ink on the stored
+  baseline row and the leftmost one pixel in.
+- **Colour.** The label's attributes take the context's fill colour, set to the label's at full
+  alpha; Apple Color Emoji draws in its own. An emoji reaches the face's full ascent, which the
+  baseline row rounds, so it may shade the cell's top margin row by under a pixel; it stays in
+  the cell. Segoe UI's ascent rounds the same way on Windows.
+- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows; the
+  string, typesetter and lines made from it are let go when the label is drawn. Wipe and drop
+  clear the page with `CGContextClearRect`.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
 

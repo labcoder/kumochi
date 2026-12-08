@@ -459,6 +459,11 @@ pub struct Environment {
     pub pixel_ratio: f32,
     /// A screen reader runs (VoiceOver, TalkBack).
     pub screen_reader: bool,
+    /// The user asked for the keyboard focus to show at all times
+    /// (Windows' "Underline access keys", `SPI_GETKEYBOARDCUES`): a focus
+    /// placed before any input shows (`focus-visible:`). Modified for
+    /// Kumochi.
+    pub focus_cues: bool,
     /// The platform's screen readers follow the active descendant a
     /// focused view names (`accessibilityActiveDescendant`): they read the
     /// element named as it changes while the focus stays. `nsh-base`'s
@@ -664,6 +669,7 @@ impl Default for Environment {
             reduce_motion: false,
             pixel_ratio: 1.0,
             screen_reader: false,
+            focus_cues: false,
             reads_active_descendants: false,
             os: Os::default(),
             platform: None,

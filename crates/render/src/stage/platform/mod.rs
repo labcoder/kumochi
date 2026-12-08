@@ -16,13 +16,16 @@
 mod windows;
 
 #[cfg(target_os = "macos")]
-#[expect(unsafe_code, reason = "Core Text's layout for the measure")]
+#[expect(
+    unsafe_code,
+    reason = "Core Text's layout for the measure, and Core Graphics' bitmap for the label raster"
+)]
 mod macos;
 
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(target_os = "macos")]
-pub(crate) use self::macos::{ALPHA, Shaper, configure};
+pub(crate) use self::macos::{ALPHA, Raster, Shaper, configure};
 #[cfg(windows)]
 pub(crate) use self::windows::{ALPHA, BACKEND, configure};
 #[cfg(all(test, windows))]
@@ -31,6 +34,9 @@ pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, sw
 pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface, system_runtime};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
+
+#[cfg(any(windows, target_os = "macos"))]
+use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +91,78 @@ pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
     configure();
 }
 
+/// How one label fits the page: the one policy both systems' shapers follow, so the measure and
+/// the label raster agree on every system. A line past [`LABEL_LINE`] is refused, text wider than
+/// [`LABEL_WIDTH`] wraps at it, and text taller than [`LABEL_HEIGHT`] keeps the whole lines that
+/// fit, at least one.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub(crate) struct Fit {
+    /// One line's height.
+    line: f32,
+    /// The widest line unwrapped, trailing spaces included.
+    width: f32,
+    /// Where the label wraps: as asked, or at [`LABEL_WIDTH`] when it is wider unwrapped.
+    pub(crate) wrap: Option<f32>,
+}
+
+/// What a label keeps of its laid lines, and the size the measure answers.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Kept {
+    /// The whole lines kept.
+    pub(crate) lines: f32,
+    /// Whether lines past them are cut, so the last kept one ends in an ellipsis.
+    pub(crate) cut: bool,
+    /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
+    pub(crate) size: [f32; 2],
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Fit {
+    /// Whether a label of `line`-tall lines may be laid out at all.
+    pub(crate) fn admits(line: f32) -> bool {
+        line.is_finite() && line > 0.0 && line <= LABEL_LINE
+    }
+
+    /// A label of `line`-tall lines, `width` wide unwrapped, asked to wrap at `wrap`.
+    pub(crate) fn new(line: f32, width: f32, wrap: Option<f32>) -> Self {
+        let wrap = if width > LABEL_WIDTH {
+            Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
+        } else {
+            wrap
+        };
+        Self { line, width, wrap }
+    }
+
+    /// What a label laid out in `lines` lines at the wrap keeps; none past `u16::MAX` lines.
+    pub(crate) fn kept(&self, lines: u32) -> Option<Kept> {
+        let lines = f32::from(u16::try_from(lines).ok()?);
+        let kept = lines.min((LABEL_HEIGHT / self.line).floor()).max(1.0);
+        Some(Kept {
+            lines: kept,
+            cut: kept < lines,
+            size: [
+                self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
+                (self.line * kept).min(LABEL_HEIGHT),
+            ],
+        })
+    }
+}
+
+/// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
+#[cfg(any(windows, target_os = "macos"))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole value, checked to be in range first"
+)]
+fn whole(value: f32) -> Option<u16> {
+    (0.0..=f32::from(u16::MAX))
+        .contains(&value)
+        .then_some(value as u16)
+}
+
 /// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so
 /// every measure is refused.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -119,12 +197,12 @@ impl Shaper {
     }
 }
 
-/// Without Direct2D there is no label raster: no value of this type is ever made, so the first
-/// label of every geometry answers `Label`.
-#[cfg(not(windows))]
+/// Without Direct2D or Core Graphics there is no label raster: no value of this type is ever made,
+/// so the first label of every geometry answers `Label`.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Raster {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Raster {
     /// None: this system has no raster.
     pub(crate) fn new(_: &str) -> Option<Self> {
