@@ -28,7 +28,10 @@ fn fake() -> (Worker, Input, Port, Receiver<Request>, SyncSender<Reply>) {
             retired_route: None,
             virtual_route: false,
             drawing: None,
-            speech: Speech::new(async_channel::bounded(1).0, crate::voice::level::VoiceLevel::default()),
+            speech: Speech::new(
+                async_channel::bounded(1).0,
+                crate::voice::level::VoiceLevel::default(),
+            ),
         },
         Input {
             worker: thread::current(),
@@ -331,7 +334,10 @@ fn intermediate_nonzero_pcm_keeps_esc_during_one_long_callback() {
         (12_000, ns(499_999_999), ms(500), ms(1000)),
     ]) {
         let mut route = long_callback(&[0, 11_760, frame], 0, occupied);
-        let speech = Speech::new(async_channel::bounded(1).0, crate::voice::level::VoiceLevel::default());
+        let speech = Speech::new(
+            async_channel::bounded(1).0,
+            crate::voice::level::VoiceLevel::default(),
+        );
         let origin = Instant::now().checked_sub(ms(720)).unwrap();
 
         route.observe_sound(&speech, origin, checkpoint);
@@ -354,7 +360,10 @@ fn intermediate_nonzero_pcm_keeps_esc_during_one_long_callback() {
 fn a_real_long_silent_gap_releases_esc_until_the_next_nonzero_frame() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
     let mut route = long_callback(&[0, 16_801], 0, &OCCUPIED);
-    let speech = Speech::new(async_channel::bounded(1).0, crate::voice::level::VoiceLevel::default());
+    let speech = Speech::new(
+        async_channel::bounded(1).0,
+        crate::voice::level::VoiceLevel::default(),
+    );
     let ms = Duration::from_millis;
     let origin = Instant::now().checked_sub(ms(720)).unwrap();
     let onset = Duration::from_nanos(700_041_666);
@@ -377,7 +386,10 @@ fn a_real_long_silent_gap_releases_esc_until_the_next_nonzero_frame() {
 fn a_full_optional_ring_can_drop_long_callback_evidence_without_extending_esc() {
     static OCCUPIED: AtomicBool = AtomicBool::new(false);
     let mut route = long_callback(&[0, 11_760, 16_800], PRESENTATION_SLOTS - 1, &OCCUPIED);
-    let speech = Speech::new(async_channel::bounded(1).0, crate::voice::level::VoiceLevel::default());
+    let speech = Speech::new(
+        async_channel::bounded(1).0,
+        crate::voice::level::VoiceLevel::default(),
+    );
     let ms = Duration::from_millis;
     let origin = Instant::now().checked_sub(ms(720)).unwrap();
 

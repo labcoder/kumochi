@@ -399,8 +399,9 @@ impl Presence {
             .map_or_default(|hold| hold.level().clone());
         let spoken = self.link.output().spoken_level();
         let motion = kumo_view::motion(cx);
-        self.kumo
-            .update(cx, |kumo, cx| kumo.set_mood(mood, motion, heard, spoken, cx));
+        self.kumo.update(cx, |kumo, cx| {
+            kumo.set_mood(mood, motion, heard, spoken, cx)
+        });
     }
 
     /// Follows confirmed microphone collection and the settings notice in the status panel.

@@ -367,7 +367,6 @@ fn a_held_chord_stops_the_live_reply_and_listens_only_once_it_is_quiet(cx: &mut 
     reply.end(cx);
 }
 
-
 #[gpui::test]
 fn kumo_speaks_while_the_reply_plays_and_stops_once_it_falls_silent(cx: &mut TestAppContext) {
     use kumochi_shell_core::presence::kumo::Mood;
@@ -399,7 +398,11 @@ fn kumo_speaks_while_the_reply_plays_and_stops_once_it_falls_silent(cx: &mut Tes
     }
     assert_eq!(kumo(&reply, cx), (Mood::Ready, 0));
     reply.owner.read_with(cx, |owner, _| {
-        assert_eq!(owner.runs.stoppable(), Some(reply.run), "the reply still answers");
+        assert_eq!(
+            owner.runs.stoppable(),
+            Some(reply.run),
+            "the reply still answers"
+        );
     });
     reply.end(cx);
 }
