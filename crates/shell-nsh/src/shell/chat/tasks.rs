@@ -25,7 +25,8 @@ pub(crate) struct Cards {
     /// The brain's counts: the tab's number and "Show sleeping"; none before they arrive.
     pub(crate) counts: Option<TaskCounts>,
     pub(crate) list: List,
-    pub(crate) searching: bool,
+    /// The words the list was searched for, trimmed: what a no-match quotes while the field changes.
+    pub(crate) searched: Option<String>,
     /// The search can't be sent, so no list comes.
     pub(crate) too_long: bool,
     pub(crate) sleeping: Sleeping,
@@ -41,7 +42,7 @@ impl Default for Cards {
             groups: Vec::new(),
             counts: None,
             list: List::Offline,
-            searching: false,
+            searched: None,
             too_long: false,
             sleeping: Sleeping::Hidden,
             hidden: 0,
@@ -57,7 +58,7 @@ impl fmt::Debug for Cards {
             .field("groups", &groups)
             .field("counts", &self.counts)
             .field("list", &self.list)
-            .field("searching", &self.searching)
+            .field("searched_len", &self.searched.as_ref().map(String::len))
             .field("too_long", &self.too_long)
             .field("sleeping", &self.sleeping)
             .field("hidden", &self.hidden)
@@ -153,6 +154,7 @@ impl Shell {
             m.overview.sleeping,
         );
         let cards = Cards {
+            searched: m.browse.query().map(str::to_owned),
             too_long: m.browse.search_error.is_some(),
             sleeping: m.overview.sleeping,
             shown_ms: super::now_ms(),
@@ -232,7 +234,6 @@ fn project(overview: &Overview<'_>) -> Cards {
             .collect(),
         counts: overview.counts,
         list: overview.list,
-        searching: overview.searching,
         hidden: overview.hidden,
         ..Cards::default()
     }

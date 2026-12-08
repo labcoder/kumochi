@@ -35,8 +35,8 @@ fn ready(groups: Vec<(Group, Vec<Card>)>, sleeping: u32) -> Cards {
     }
 }
 
-fn said(cards: &Cards, words: &str) -> (String, String) {
-    status(cards, words, &Strings::english())
+fn said(cards: &Cards) -> (String, String) {
+    status(cards, &Strings::english())
 }
 
 #[test]
@@ -46,41 +46,41 @@ fn the_list_says_its_state_and_the_empty_line_only_once_a_page_shows_nothing() {
         list: List::Loading,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&loading, ""), ("Loading tasks…".into(), String::new()));
+    assert_eq!(said(&loading), ("Loading tasks…".into(), String::new()));
     let offline = Cards {
         list: List::Offline,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&offline, "").0, "Reconnect to load tasks.");
+    assert_eq!(said(&offline).0, "Reconnect to load tasks.");
     assert_eq!(
-        said(&ready(Vec::new(), 0), ""),
+        said(&ready(Vec::new(), 0)),
         (
             "No tasks yet".into(),
             "Start one for anything you'd like kept apart from our chat.".into()
         )
     );
     assert_eq!(
-        said(&ready(Vec::new(), 2), ""),
+        said(&ready(Vec::new(), 2)),
         none(),
         "only sleeping tasks: Show sleeping speaks for them"
     );
     let searched = Cards {
-        searching: true,
+        searched: Some("zebra".into()),
         hidden: 0,
         ..ready(Vec::new(), 2)
     };
     assert_eq!(
-        said(&searched, " zebra "),
+        said(&searched),
         ("Nothing matches “zebra”.".into(), String::new())
     );
     let listed = ready(vec![(Group::Done, vec![card(2, "Clouds deck", None)])], 0);
-    assert_eq!(said(&listed, ""), none());
+    assert_eq!(said(&listed), none());
     let too_long = Cards {
         too_long: true,
         list: List::Loading,
         ..ready(Vec::new(), 0)
     };
-    assert_eq!(said(&too_long, "").0, "That search is too long to send.");
+    assert_eq!(said(&too_long).0, "That search is too long to send.");
 }
 
 struct Overview;
@@ -259,7 +259,7 @@ fn sleeping(choice: Sleeping, groups: Vec<(Group, Vec<Card>)>) -> Cards {
 
 fn searched(cards: Cards) -> Cards {
     Cards {
-        searching: true,
+        searched: Some("clouds".into()),
         ..cards
     }
 }

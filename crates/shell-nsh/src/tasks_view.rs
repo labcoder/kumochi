@@ -102,12 +102,12 @@ pub(crate) fn content(
     let unhidable = move || {
         cards.with(|c| {
             c.sleeping == Sleeping::Shown
-                && !c.searching
+                && c.searched.is_none()
                 && !c.groups.iter().any(|(group, _)| *group == Group::Sleeping)
         })
     };
     let (named, footed) = (Rc::clone(&strings), Rc::clone(&strings));
-    let (first, second) = status_lines(cards, search, Rc::clone(&strings));
+    let (first, second) = status_lines(cards, Rc::clone(&strings));
     view()
         .size_full()
         .flex_col()
@@ -172,10 +172,9 @@ pub(crate) fn content(
 /// The status line and the one under it, each mounted only while it has words.
 fn status_lines(
     cards: Signal<Cards>,
-    search: Signal<String>,
     strings: Rc<Strings>,
 ) -> (impl IntoElement, impl IntoElement) {
-    let lines = Rc::new(move || cards.with(|c| search.with(|words| status(c, words, &strings))));
+    let lines = Rc::new(move || cards.with(|c| status(c, &strings)));
     let line = move |second: bool| {
         let lines = Rc::clone(&lines);
         move || {
@@ -195,7 +194,7 @@ fn status_lines(
 }
 
 /// What the list says before or instead of its cards: the state's line and the one under it.
-fn status(cards: &Cards, words: &str, strings: &Strings) -> (String, String) {
+fn status(cards: &Cards, strings: &Strings) -> (String, String) {
     let one = |text| (strings.get(text), String::new());
     match cards.list {
         List::Offline => one(Text::ThreadsOffline),
@@ -203,14 +202,13 @@ fn status(cards: &Cards, words: &str, strings: &Strings) -> (String, String) {
         _ if cards.too_long => one(Text::ThreadSearchTooLong),
         List::Loading => one(Text::TasksLoading),
         List::Ready if !cards.groups.is_empty() || cards.hidden > 0 => Default::default(),
-        List::Ready if cards.searching => {
-            let quoted = strings.with_words(Text::TasksNoMatch, words.trim());
-            (quoted, String::new())
-        }
-        List::Ready => (
-            strings.get(Text::TasksNone),
-            strings.get(Text::TasksNoneLine),
-        ),
+        List::Ready => match &cards.searched {
+            Some(words) => (strings.with_words(Text::TasksNoMatch, words), String::new()),
+            None => (
+                strings.get(Text::TasksNone),
+                strings.get(Text::TasksNoneLine),
+            ),
+        },
     }
 }
 
@@ -227,7 +225,7 @@ fn group_view<S: Fn(TasksInput) + Clone + 'static>(
         group == Group::Sleeping
             && state
                 .cards
-                .with(|c| c.sleeping == Sleeping::Shown && !c.searching)
+                .with(|c| c.sleeping == Sleeping::Shown && c.searched.is_none())
     };
     let name = strings.get(match group {
         Group::NeedsYou => Text::TasksNeedsYou,

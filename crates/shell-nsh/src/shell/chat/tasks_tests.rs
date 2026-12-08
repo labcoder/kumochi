@@ -377,7 +377,11 @@ fn a_search_is_read_once_typing_rests_and_its_results_say_they_are_a_search() {
     }
     assert_eq!(reads(&sent), [], "nothing is read while typing rests");
     let posted = cards_posted(&mut shell, at + SEARCH_DELAY);
-    assert!(posted.last().is_some_and(|cards| cards.searching));
+    assert_eq!(
+        posted.last().and_then(|cards| cards.searched.as_deref()),
+        Some("lisbon"),
+        "the cards carry the words searched, trimmed"
+    );
     assert_eq!(
         reads(&sent),
         [DataToBrain::PageRequest {
@@ -403,6 +407,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
                 moved_ms: 0,
             }],
         )],
+        searched: Some(MARK.into()),
         ..Cards::default()
     };
     let answered = Told::Answered {
@@ -414,6 +419,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
         words: MARK.into(),
     };
     let shown = [
+        format!("{answer:?}"),
         format!("{:?}", Next::Tasks(cards)),
         format!("{:?}", TasksInput::Search(MARK.into())),
         format!("{:?}", TasksInput::Enter(MARK.into())),
