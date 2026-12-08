@@ -340,6 +340,7 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::ChatChanged => conversation.changed(),
                 Next::Tasks(cards) => shared_view.show_tasks(cards),
+                Next::Answered(thread, told) => shared_view.answered(thread, told),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(composer),
                 Next::DockPlaced(placed) => {

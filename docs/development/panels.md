@@ -225,7 +225,9 @@ an answer delta alone does not redraw the tasks panel.
 Search uses the store's literal FTS phrase matching, not query syntax, and settles for 150 ms
 [guess]. Results are ranked by the best matching event, with descending thread id breaking
 ties. Clearing the search restores updated-time ordering. Overlong searches are refused before
-they can leave an unanswered, unencodable request.
+they can leave an unanswered, unencodable request. The Tasks tab's no-match line quotes the
+words the list was searched for, carried on `Cards`, so words still being typed don't show beside
+an older result.
 A search continuation compares with the last thread's rank as the store scores it now, so it
 continues after a write moves every rank. Ranks are live, not a snapshot: any change to indexed
 text, a match or not, can move them, so reopen to refresh the ranked list. The cursor also

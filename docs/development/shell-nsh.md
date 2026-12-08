@@ -150,7 +150,7 @@ included where it lies outside them.
 
 **The bar's drag on the Mac.** A press on the band or corridor also presses shell-core's
 `BarDrag`, as on Windows. `AppKit` sends the pressing panel the drag and its release wherever the
-pointer goes, so the Mac needs no capture, lease or timer. Moving or leaving between panels during
+pointer goes, so the Mac needs no capture. Moving or leaving between panels during
 the drag moves nothing. Past six logical pixels the drag drops the tap and previews: `dock::moved`
 moves the dock's own window to the preview's envelope and confirms it with the saved `position`
 and the `preview`, so the peek rests and the panels follow, with no pump Place. That move lays the
@@ -161,8 +161,20 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. There's no Esc during the drag, since the panels never take the
-keyboard.
+panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
+through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+`platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
+so a press queued before Esc went back, or for an earlier hold, is dropped. A press
+ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
+drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
+one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
+second check in a row that finds the left one up for the same drag, with no release waiting in the
+event queue (peeked, not taken), ends it. A release still on its way, or waiting while the main
+thread is busy, arrives and drops as usual. When the system refuses Esc (another app holds it), the drag goes on without
+it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
+while another process holds Esc, and registering again after a release are measured in a
+command-line process on macOS 26.5; the same in the app, and a press reaching it, wait for first
+light.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
@@ -1402,7 +1414,49 @@ Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat mod
 read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
 tray also read.
 
-shortcut: a card isn't pressed yet. Answering a Needs you card in place is the next change, and
+#### Answering in place
+
+Pressing a Needs you card opens a reply field on it; one card's field is open at a time. Enter or
+Send posts `TasksInput::Answer`, and `Shell::answer_in_place` sends it through the message box's
+own decision (`typing::decide`), so a reply is refused or goes for the same reasons. It doesn't
+wait or ask: `Wait` becomes a `TurnBusy` refusal, and `Ask` becomes "One task works at a time."
+Blank words and a pair that doesn't admit a turn are answered before the task is selected, so
+they move nothing.
+`Runs` keeps one target, so the reply selects the card's task, and the task stays the target until
+the brain answers that turn: one `select_thread` there and one `back_to_kumo` back, since each
+forgets held texts.
+
+```mermaid
+sequenceDiagram
+    participant V as Card
+    participant P as Pump
+    participant R as Runs
+    participant B as Brain
+    V->>P: Answer { thread, words }
+    P->>R: select_thread(task), submit
+    R->>B: TextSubmit for the task
+    P->>V: Next::Answered (Sent: the field closes)
+    B->>P: RunState naming the run, or TurnRefused
+    P->>R: turn_owed() is false, so back_to_kumo()
+```
+
+Release rules, in `tasks_settle`:
+
+- Once `Runs::turn_owed` is false (the run was named, the turn refused, nothing was sent, or the
+  pair dropped), the target returns to Kumo, unless something else, such as a confirmed delete,
+  already moved it.
+- Until then a hold goes to the task, not Kumo; Kumo's box and a second reply are refused as busy
+  rather than sent to the task.
+- Only a card the pump last posted under Needs you, on the Tasks visit that shows it, answers.
+
+The view keeps the reply's words as the message box keeps its own (`typing::settle`): a refusal
+keeps them with its notice under the field, and a reply sent as it still reads closes the field.
+Closing and reopening the same card keeps a refused reply's words; opening another card clears them.
+A reply's words are lost if the brain refuses its run after naming it, since the target is Kumo's
+by then (a shortcut in `tasks_settle`).
+
+shortcut: a reply while another task works says "One task works at a time." instead of asking to
+stop it, until cards get the one-task question (OSC-945). The reply field's "Open the task",
 opening a task and New task come with a task open (OSC-877 PR 4); deleting shows on cards with
 OSC-877 PR 5. The overview shows Browse's first page; card times refresh with each change or
 visit, not on a timer.
@@ -1907,7 +1961,8 @@ machine stretches them.
   activation, their clear pixels taking the pointer, their tracking while another app is active,
   a move from the corridor's panel into the card's without a leave, and the rows' edges at 1x and
   2x are native rows. So are the bar's drag reaching its panel off the panel and over other apps,
-  the dock's window following the preview, and the drag's points while its panel moves under it. The tests drive the pointer's rules and the
+  the dock's window following the preview, the drag's points while its panel moves under it, and
+plain Esc reaching the drag. The tests drive the pointer's rules and the
   preview's placements over confirmed geometry without a window.
 - The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
   hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release

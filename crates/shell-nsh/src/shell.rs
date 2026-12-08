@@ -477,6 +477,8 @@ pub(crate) enum Next {
     ChatChanged,
     /// What the Tasks tab shows changed.
     Tasks(chat::tasks::Cards),
+    /// The pump's answer to a Needs you card's reply.
+    Answered(kumochi_protocol::message::ThreadId, chat::compose::Told),
     /// The message box's answer to one of its sends, or words to give back.
     Compose(chat::compose::Told),
     /// What the message box shows from the pump changed.
