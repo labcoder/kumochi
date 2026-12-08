@@ -30,7 +30,7 @@ use std::process::ExitCode;
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{AudioSession, Narration};
 use kumochi_shell::presence_platform::{Frontend, select_frontend};
-use kumochi_shell::{assets, strings, theme};
+use kumochi_shell::{assets, button, strings, theme};
 use kumochi_shell_core::{
     accounts, chat_notice, claude_accounts, drawing, escape, input, link, onboarding, runs,
     settings, sign_in_mark, startup, threads,

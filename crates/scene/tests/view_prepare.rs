@@ -836,8 +836,8 @@ fn prepared_rest_vertices_narrow_to_the_world_build_bit_for_bit() {
 
 #[test]
 fn each_prepared_mesh_matches_its_world_build_at_the_f32_boundary() {
-    // CAPS-194's chain: the extrusion's caps are collinear in unrounded f64 but not once narrowed,
-    // as the world build checks them, so an f64 veto failed the whole view.
+    // A chain from review: the extrusion's caps are collinear in unrounded f64 but not once
+    // narrowed, as the world build checks them, so an f64 veto failed the whole view.
     let solid = |id: &str, fields: Value| {
         let mut solid = json!({"in":"v","id":id});
         solid

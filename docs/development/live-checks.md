@@ -2,8 +2,8 @@
 
 `cargo xtask live <check>` runs the real dev brain on the developer's own dev account and drives it
 over its real pipes with the slice 2 gate's client (see [the slice 2 gate](slice2-gate.md)). Live
-checks run on Rez, never in CI, and only with the owner present or in a session the Captain
-approved. The checks are `account`, `signin`, `claude-signin`, `claude-question`,
+checks run on the reference machine, never in CI, and only with the owner present or in a session
+the owner approved. The checks are `account`, `signin`, `claude-signin`, `claude-question`,
 `catalog-provenance`, `image`, `marks`, `draw`, `voice-fetch`, `chatgpt-text first-text` and
 `anthropic-key`.
 Catalog provenance, image, marks, draw and voice-fetch run the brain alone, with no client, and `anthropic-key` runs the real gate shell (see
@@ -139,7 +139,7 @@ path.
 **The owner session it serves.** After the flip (OSC-122) merges, with the owner at the desk:
 
 1. Close every `kumochi.exe` and `kumochid.exe`.
-2. Run `cargo xtask live claude-signin` from a debug xtask on Rez.
+2. Run `cargo xtask live claude-signin` from a debug xtask on the reference machine.
 3. Answer Claude Code's sign-in in the console it opens. The run ends at `claude code: ready`.
 4. To undo it, run `cargo xtask live claude-signin --disconnect`, which ends at
    `claude code: signed out`.
@@ -147,7 +147,7 @@ path.
 ## `claude-question`
 
 `cargo xtask live claude-question` asks Kumochi's own Claude Code three questions. It runs only when
-the Captain starts it, after its pull request is reviewed. It uses only the sign-in
+the owner starts it, after its pull request is reviewed. It uses only the sign-in
 `claude-signin` made under `%LOCALAPPDATA%\Kumochi Dev\claude-code`, never another app's, and it
 refuses to start while any `kumochi.exe` or `kumochid.exe` runs, as the other checks do.
 
@@ -156,7 +156,7 @@ refuses a plan over 3 (`CAP` in `xtask/src/live/claude_question.rs`). The copied
 brain with `KUMOCHI_CLAUDE_QUESTIONS` set to exactly what the plan asks, 3, and
 `KUMOCHI_LIVE_BUDGET=0` with both Anthropic key budgets at 0, so no `ChatGPT` or Anthropic key request can go out and a fourth
 Claude Code question would be refused as `ClaudeCodeBudget`. The first step that fails stops the
-rest. The owner's cap counts across runs; the Captain keeps that count.
+rest. The owner's cap counts across runs, and the owner keeps that count.
 
 **The steps, in order:**
 
@@ -344,8 +344,8 @@ charge. An incomplete receipt has unknown auxiliary counts and no usable latency
 `cargo xtask live catalog-provenance` records which fields the account's model list carries,
 without keeping what they say. Starting the dev brain can't do that within a request budget: it
 reads the catalog on every connection, refreshes a due bearer first (three or four auth requests),
-and revokes listed entries as it loads the account. Run it only in a live turn the Captain
-assigned, from the reviewed head.
+and revokes listed entries as it loads the account. Run it only in a live turn the owner
+approved, from the reviewed head.
 
 - xtask copies only `kumochid.exe` into `target\live\<time>\bin` and runs
   `kumochid.exe --catalog-provenance` itself, in its kill-on-close job, with stdin, stdout and
@@ -379,7 +379,7 @@ The last line is any run xtask couldn't see end: the 180 s bound or a failed wai
 printed no line, because xtask itself was killed, counts as one catalog request; a brain that never
 started counts none. The live turn's ledger is one line per run, and its total stays at two
 requests or fewer. After a run that spent its request and failed, stop: a second run needs the
-Captain's word, and xtask never reruns.
+owner's word, and xtask never reruns.
 
 | Exit | Meaning | Requests (auth, catalog) |
 |---|---|---|
@@ -451,7 +451,7 @@ lists of the approved keys, words and placeholder forms rather than importing th
 
 `cargo xtask live image` checks that the account's model accepts an image the way the product sends
 it, and reads it. `cargo xtask live image --diagnostic` sends two other images instead, to tell
-why one wasn't read (below). Run either only in a live turn the Captain assigned, from the
+why one wasn't read (below). Run either only in a live turn the owner approved, from the
 reviewed head.
 
 - xtask copies only `kumochid.exe` into `target\live\<time>\bin` and runs
@@ -483,8 +483,8 @@ reviewed head.
 
 **Requests.** The mode's `Budget` is fixed at five, so within one run a sixth send can't happen,
 retries and renewals included; it never retries or renews, so a check sends at most three and a
-diagnostic at most two. Nothing counts across runs: a run happens only in a live turn the Captain
-assigned, and that assignment states how many image requests earlier runs have sent. The brain
+diagnostic at most two. Nothing counts across runs: a run happens only in a live turn the owner
+approved, and that approval states how many image requests earlier runs have sent. The brain
 prints one line per request, from counts and fixed words only: the image's kind, width and height,
 JPEG and body bytes, the status (`2xx` on success), the provider's error code and the request part
 it names when it gave known ones, the result, the completed response's input token count
@@ -515,7 +515,7 @@ request came to 115 input tokens and the flat 1024×1024 one to 1,267.
 
 `cargo xtask live marks` measures how closely the model marks things in a picture of a screen
 through the screen surface, before `draw` offers it. `KUMOCHI_LIVE_BUDGET=0 cargo xtask live marks`
-is its dry run. Run the real one only in a live turn the Captain assigned, from the reviewed head.
+is its dry run. Run the real one only in a live turn the owner approved, from the reviewed head.
 
 - xtask runs `kumochid.exe --marks-check` the way it runs the image check: only the copied brain,
   in its kill-on-close job, stdout piped, for at most 30 minutes. A thread reads stdout while it
@@ -572,13 +572,13 @@ the provider refused the account, each with the rest unspent.
 It builds the Dev brain offline and builds all 14 first-round bodies without opening the vault,
 initializing TLS, or sending a request. Set `CARGO_NET_OFFLINE=true` for the outer Cargo invocation
 too if it must not fetch dependencies; both builds need their dependencies cached in that mode.
-After the owner and Captain approve a live allowance, run
-`cargo xtask live screen-focus --budget 30` from the reviewed head on Rez. A smaller nonnegative
-allowance is accepted; anything over 30 is refused. This is one shared cap for both arms and all
-continuations. The harness plans 14 first rounds and at most two continuations, with no retry,
-catalog fetch or session renewal. A reservation is charged before connecting; a request that may
-not have reached the provider still consumes it. Rows past the cap, including a case whose
-continuation did not fit, are marked `not-run`.
+After the owner approves a live allowance, run
+`cargo xtask live screen-focus --budget 30` from the reviewed head on the reference machine. A
+smaller nonnegative allowance is accepted; anything over 30 is refused. This is one shared cap for
+both arms and all continuations. The harness plans 14 first rounds and at most two continuations,
+with no retry, catalog fetch or session renewal. A reservation is charged before connecting; a
+request that may not have reached the provider still consumes it. Rows past the cap, including a
+case whose continuation did not fit, are marked `not-run`.
 
 The copied Dev brain uses the same process, location and account preflight as `marks` and sends
 only to its own ChatGPT connection, on the default model at low effort. It generates a 1280×720
@@ -608,7 +608,7 @@ on an account refusal; 22 means a missing or unsuccessful measurement. The copie
 `cargo xtask live draw` checks that the model's drawings pass the brain's checks. Both live drawing
 failures of 11 November (a begin without `v`, and nodes without a container) were found only when
 a person typed a prompt. `KUMOCHI_LIVE_BUDGET=0 cargo xtask live draw` is its dry run. Run the
-real one only in a live turn the Captain assigned, from the reviewed head.
+real one only in a live turn the owner approved, from the reviewed head.
 
 - xtask runs `kumochid.exe --draw-check` with the marks check's runner: only the copied brain, in
   its kill-on-close job, stdout piped, keeping only `request=` and `summary` lines. The mode is
@@ -655,7 +655,7 @@ account.
 `cargo xtask live voice-fetch` fetches the GPU voice's natives archive once, for real, through the
 brain's production downloader: its redirect, TLS and deflate, the archive's pinned size and
 SHA-256, then each native's. It makes no account request and needs no sign-in, but it downloads
-about 39 MB, so run it only in a live turn the Captain assigned.
+about 39 MB, so run it only in a live turn the owner approved.
 
 - xtask refuses while another Kumochi process runs, then starts the copied
   `kumochid.exe --voice-fetch-check` alone in its kill-on-close job, with no stdio, for at most

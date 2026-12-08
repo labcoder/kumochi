@@ -393,7 +393,7 @@ impl CredentialStore for HeldStore {
     }
 }
 
-/// CAPS-179: a removal sent while a native read is blocked wins. It runs after the read on the
+/// A removal sent while a native read is blocked wins. It runs after the read on the
 /// same worker, and the late read's key is dropped by its stale generation.
 #[tokio::test]
 async fn a_remove_sent_while_a_native_read_is_blocked_wins() {
@@ -496,7 +496,7 @@ async fn expect_removal_receipt(
     );
 }
 
-/// CAPS-176 233-2-H1, design §5: a Remove whose commit fails stays pending. A Check queued
+/// Design §5: a Remove whose commit fails stays pending. A Check queued
 /// behind it or sent after its failure publishes no key and requests nothing; each retries the
 /// removal instead, and the first one that commits ends Missing.
 #[tokio::test]

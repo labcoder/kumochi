@@ -610,10 +610,7 @@ fn shortcut_editor_dims_the_disabled_save_action() {
         }
         _ => None,
     });
-    assert_eq!(
-        (text.spans[0].style.color.0, fill),
-        (0xB4B1_C9FF, Some(0xF5F3_FF0F))
-    );
+    assert_eq!((text.spans[0].style.color.0, fill), (0x7A77_8FFF, None));
 }
 
 #[test]
@@ -1367,7 +1364,7 @@ impl<const ERASING: bool> Component for MaintenanceWindow<ERASING> {
             }),
             ..Settings::new(crate::platform::shortcut_section)
         };
-        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, || {}, |_| {})
+        crate::platform::erase::content(1, settings, |_| {}, |_, _, _, _| {}, |_| {})
     }
 }
 

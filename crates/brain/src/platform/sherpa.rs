@@ -35,7 +35,8 @@ pub(crate) use super::speech_wire::NativeError;
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
 const VERSION: &[u8] = b"2.0.1";
-/// The v2.0.1 release's short commit, as its `SherpaOnnxGetGitSha1` reports it (read on Rez).
+/// The v2.0.1 release's short commit, as its `SherpaOnnxGetGitSha1` reports it (read on the
+/// reference machine).
 const GIT_SHA1: &[u8] = b"af2d8d81";
 const SHERPA: &str = "sherpa-onnx-c-api.dll";
 /// Where the pins are staged, under the trusted root.

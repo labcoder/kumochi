@@ -273,6 +273,41 @@ issue-status-discarded =
 threads-offline = Reconnect to load tasks.
 threads-search-too-long = That search is too long to send.
 threads-failed = Couldn't load tasks. Close this panel and open it again to retry.
+tasks-loading = Loading tasks…
+tasks-none = No tasks yet
+tasks-none-line = Start one for anything you'd like kept apart from our chat.
+tasks-no-match = Nothing matches “{ $words }”.
+# The Tasks tab's name while tasks need you, as a screen reader says it.
+tasks-need-you = { $count ->
+    [one] Tasks, 1 needs you
+   *[other] Tasks, { $count } need you
+}
+tasks-group-needs-you = Needs you
+tasks-group-working = Working
+tasks-group-done = Done
+tasks-group-earlier = Earlier
+tasks-group-sleeping = Sleeping
+tasks-one-at-a-time = One task works at a time.
+tasks-thinking = Thinking
+tasks-answering = Answering
+tasks-show-sleeping = Show sleeping · { $count }
+tasks-hide-sleeping = Hide
+# At the list's foot while Sleeping is shown and this page holds none.
+tasks-hide-sleeping-all = Hide sleeping
+# The Tasks search field's placeholder; its accessible name is threads-search.
+tasks-search = Search
+# A card's time: how long ago its task last moved.
+tasks-ago-now = Now
+tasks-ago-minutes = { $count } min
+tasks-ago-hours = { $count } h
+tasks-ago-days = { $count ->
+    [one] Yesterday
+   *[other] { $count } days
+}
+tasks-ago-weeks = { $count ->
+    [one] 1 week
+   *[other] { $count } weeks
+}
 thread-delete = Delete
 thread-delete-title = Delete this task?
 thread-delete-body = This removes the task and its drawings from this PC. It can't remove issues you already filed on GitHub, or what your model provider keeps under its own terms.
@@ -298,7 +333,6 @@ task-focus = You're in: { $task }
 
 panel-chat = Chat
 panel-sections = Sections
-panel-tasks-later = Tasks come to this panel in a later version.
 open-as-window = Open as window
 back-to-dock = Back to the dock
 
@@ -543,7 +577,7 @@ erase-too-old = This profile was made by an older version of { $app } and can't 
 erase-old-help = Starting fresh leaves the old profile and its saved sign-ins in place. Deleting the new profile can stop on those sign-ins too.
 erase-old-guide = How to start a fresh profile (opens in browser)
 erase-erasing = Deleting…
-erase-owed = You can’t use this profile until deletion finishes. If you quit, { $app } will try again when you open it.
+erase-owed = You can’t use this profile until deletion finishes. Closing this window quits { $app }, and deletion continues the next time you open it.
 erase-incomplete = Couldn’t finish deleting this profile.
 erase-remaining = Still to clear or verify:
 erase-rem-history = Chats, tasks and drawings

@@ -100,6 +100,7 @@ impl PeekCopy {
                 LinkState::Connected,
                 KeysRole::default(),
                 Offer::None,
+                None,
             )
             .render()
         })
@@ -188,6 +189,10 @@ impl<'a> Key<'a> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each fact the peek's copy is projected from, read once by the pump"
+    )]
     pub(super) fn project(
         mood: Mood,
         notice: Option<&'a str>,
@@ -196,6 +201,7 @@ impl<'a> Key<'a> {
         link: LinkState,
         keys: KeysRole,
         offer: Offer,
+        hold: Option<Text>,
     ) -> Self {
         let mut key = Self::mood(mood);
         if mood == Mood::Failed {
@@ -215,6 +221,11 @@ impl<'a> Key<'a> {
                     _ => Text::PeekReplyFailed,
                 },
             };
+            if let Some(text) =
+                hold.filter(|_| !matches!(link, LinkState::Failed | LinkState::StoreFull))
+            {
+                key.first = text;
+            }
             if matches!(
                 key.first,
                 Text::PeekChatGptSignedOut

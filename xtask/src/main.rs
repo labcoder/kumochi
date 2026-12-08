@@ -87,7 +87,7 @@ tasks:
                     one persistent fixture, at most one hour, no input retries
   hover-gate <path-session.txt>
                     the hover phase alone, same redirect rule; injection opens only
-                    after ten minutes with no input on Rez, then the quiet second
+                    after ten minutes with no input on the machine, then the quiet second
   measure-gate <path-session.txt>
                     gate-session's measured phases with hover-gate's opener;
                     no Ready and no feel verdicts
@@ -105,7 +105,7 @@ tasks:
                     class, motion and marker only; no keys/text or injected input
   bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha256> <brain-sha256>]
              [--panel | --onboarding] [--paint-check]
-                    release idle CPU/private bytes on Rez (default 60s)
+                    release idle CPU/private bytes on the reference machine (default 60s)
                     refuses existing product processes; normal-priority launch,
                     30s settle, GetProcessTimes + private bytes, bounded autoquit;
                     --paint-check runs a separate instrumented dock check, current shell only;
@@ -139,13 +139,13 @@ tasks:
                     three Claude Code questions on the dev brain's own Claude Code sign-in,
                     capped in code; no ChatGPT or Anthropic key model request; prints
                     counts, lengths and yes or no only; refuses while any product
-                    process runs; run only when the Captain starts it
+                    process runs; run only when the owner starts it
   live anthropic-key
                     the Anthropic API key end to end on the owner's two keys, as the gate
                     identity: the owner pastes both keys and types the printed prompts; at most
                     three model-list GETs and three Messages POSTs in fixed per-launch slices
                     that are never refunded; stops at the first unexpected state; run only on
-                    the Captain's go with the owner present (cargo run --release --package xtask
+                    the owner's go, given in person (cargo run --release --package xtask
                     --features kumochi-protocol/gate-identity -- live anthropic-key)
   live anthropic-key quiet
                     only that check's last launch: the gate shell and brain with no key and
@@ -238,7 +238,7 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Some("input-quiet") => platform::input_session::quiet(quiet_seconds(args)?),
         #[cfg(not(windows))]
-        Some("bench") => bail!("idle benchmarking requires Windows on Rez"),
+        Some("bench") => bail!("idle benchmarking requires Windows"),
         Some(other) => bail!("unknown task {other:?}\n\n{}", usage()),
     }
 }

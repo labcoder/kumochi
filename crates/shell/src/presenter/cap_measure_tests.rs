@@ -119,7 +119,7 @@ impl<M: TextMeasure> TextMeasure for Timed<M> {
 }
 
 #[test]
-#[ignore = "exact isolated optimized quiet-Rez full preparation and native text shaping"]
+#[ignore = "exact isolated optimized quiet-machine full preparation and native text shaping"]
 fn measure_native_full_preparation_at_paint_caps() {
     let _timeout = std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(180));
@@ -314,7 +314,7 @@ fn window_residency(measure: &mut dyn TextMeasure) -> usize {
 }
 
 #[test]
-#[ignore = "exact isolated quiet-Rez native eight-window charge at paint/object caps, no input"]
+#[ignore = "exact isolated quiet-machine native eight-window charge at paint/object caps, no input"]
 fn measure_native_eight_window_residency_at_paint_caps() {
     let _timeout = std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(180));
@@ -390,7 +390,7 @@ fn the_disposal_fixture_really_retains_1500_objects_across_four_scenes() {
 }
 
 #[test]
-#[ignore = "exact isolated optimized quiet-Rez clear/cut/eviction timing, no window or input"]
+#[ignore = "exact isolated optimized quiet-machine clear/cut/eviction timing, no window or input"]
 fn measure_clear_cut_and_eviction_at_the_global_object_cap() {
     use kumochi_protocol::message::{ControlToBrain, DataToShell, SceneId};
 
@@ -503,7 +503,7 @@ fn comb_step(count: usize) -> String {
 }
 
 #[test]
-#[ignore = "manual quiet-Rez headless worst-case fill crossing cost of one preparation"]
+#[ignore = "manual quiet-machine headless worst-case fill crossing cost of one preparation"]
 fn measure_worst_case_fill_crossings() {
     use kumochi_protocol::message::SceneFailure;
     use kumochi_scene::{

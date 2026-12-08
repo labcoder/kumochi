@@ -375,7 +375,7 @@ fn trailers_may_be_exactly_the_cap_and_no_longer() {
 }
 
 #[test]
-#[ignore = "a measurement for a quiet Rez: cargo test -p kumochi-brain --release measure_ -- --ignored --nocapture"]
+#[ignore = "a measurement for a quiet reference machine: cargo test -p kumochi-brain --release measure_ -- --ignored --nocapture"]
 fn measure_chunked_framing() {
     use std::time::Instant;
     let payload = vec![b'x'; 1024 * 1024];

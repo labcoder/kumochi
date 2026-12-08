@@ -1599,18 +1599,18 @@ fn a_write_after_the_copy_let_go_of_the_live_store_never_waits() {
     }
 }
 
-/// Rez measurement for the pull request, not a check: a delete that arrives while the real
-/// purge's copy holds the live store, and the turn queued right behind it. Each sample holds the
-/// copy, sends the delete, waits until it has stopped the copy and waits for it to let go, queues
-/// the turn, and only then releases the copy, so both are timed from the release: the copy's own
-/// stop and close, not the hold. In its drain the copy is held just before its checkpoint, which
-/// can't be stopped, so the delete waits for all of it. In its snapshot it's held inside
-/// `VACUUM INTO`, from the progress handler, once some of the snapshot is on disk. The delete that
-/// armed the purge, with nothing running, is the baseline. Five samples in each. Run it with
-/// `cargo test --release -p kumochi-brain -- --ignored --nocapture measure_delete_during_a_purge`;
-/// `MEASURE_ONLY` names another store than the largest.
+/// A reference-machine measurement for the pull request, not a check: a delete that arrives while
+/// the real purge's copy holds the live store, and the turn queued right behind it. Each sample
+/// holds the copy, sends the delete, waits until it has stopped the copy and waits for it to let
+/// go, queues the turn, and only then releases the copy, so both are timed from the release: the
+/// copy's own stop and close, not the hold. In its drain the copy is held just before its
+/// checkpoint, which can't be stopped, so the delete waits for all of it. In its snapshot it's held
+/// inside `VACUUM INTO`, from the progress handler, once some of the snapshot is on disk. The
+/// delete that armed the purge, with nothing running, is the baseline. Five samples in each. Run it
+/// with `cargo test --release -p kumochi-brain -- --ignored --nocapture
+/// measure_delete_during_a_purge`; `MEASURE_ONLY` names another store than the largest.
 #[test]
-#[ignore = "a measurement, run by hand on Rez"]
+#[ignore = "a measurement, run by hand on the reference machine"]
 #[expect(
     clippy::too_many_lines,
     reason = "one sample reads best as one sequence"

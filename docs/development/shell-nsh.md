@@ -350,7 +350,8 @@ Code names a token and never writes a raw colour, length or timing:
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
-Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`),
+Views build their controls from the same layer: `ui::button` (`Kind`, `action`, `action_button`,
+`compact`; see [buttons.md](buttons.md)),
 `ui::text` (`body`, `muted`, `heading`), `ui::keycap` (a key drawn inline in body text) and
 `ui::theme::length`, which reads a size token.
 Settings is drawn as Paper lays it out, from five more:
@@ -363,21 +364,23 @@ Settings is drawn as Paper lays it out, from five more:
 - `ui::radio::choice` for one of a few side by side (Look, Backdrop, Kumo frame rate): a ring that
   fills with a `primary` dot. `ui::tab::section_tab` is the section list's row.
 
-Every pressable control takes its states from `ui::control::Pressable`, set once there:
+Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
+states from `ui::control::Pressable`, set once there:
 - `pressable(fill, ink)` rests the control on `fill`, or on nothing (`clear`). `ink` is its label's
-  colour, so a primary button tints toward its own text in both looks.
-- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%, with the
-  control scaled to 98%. Reduced motion keeps the tint and drops the scale. A clear ink leaves the
-  control at rest, as the selected header tab does over its pill.
-- Keyboard focus draws `focus_ring`: two points of `ring`, two points out. A window keeps its
-  focus hidden until the keyboard is used in it, as Windows does with focus rectangles by default:
-  focus a window places as it opens (Cancel in a confirm, Continue in Welcome, a Settings section)
-  is there for Enter and Esc but shows no ring until a key is typed, even when a hotkey opened the
-  window. A text field still shows its focus, since it takes typing. Windows' setting that shows
-  focus cues at all times isn't read yet. That's the vendored core's one change to
-  `focus-visible:` (`keyboard_moves_focus`).
-- Each change animates natively over 120 ms with an ease-out. Styles resolve when a state
-  changes, never per frame. A disabled control keeps its resting fill.
+  colour.
+- Under the pointer the ink is laid over that fill at 6%, and while pressed at 12%. Only buttons
+  sink on a press. A clear ink leaves the control at rest, as the selected header tab does over
+  its pill.
+- Keyboard focus draws `focus_ring`: Buttons v2's ring, two points wide and two points out, at
+  once. A window keeps its focus hidden until the keyboard is used in it, as Windows does with
+  focus rectangles by default: focus a window places as it opens (Cancel in a confirm, Continue in
+  Welcome, a Settings section) is there for Enter and Esc but shows no ring until a key is typed,
+  even when a hotkey opened the window. A text field still shows its focus, since it takes typing.
+  Windows' setting that shows focus cues at all times isn't read yet. That's the vendored core's
+  one change to `focus-visible:` (`keyboard_moves_focus`).
+- Each change animates natively on Buttons v2's timing: in over 120 ms and out over 200 ms on its
+  ease-out, a press in 100 ms (at once with Reduce motion), and enabled ↔ disabled in 160 ms.
+  Styles resolve when a state changes, never per frame. A disabled control keeps its resting fill.
 
 Text views can't take that trait, so their classes carry the same states. A link tints under the
 pointer, deepens while pressed and fills with `primary` when Tab reaches it. A code block's
@@ -478,8 +481,8 @@ transition or a rounded clip around it would lose the blur or let it show past t
 There's no `BoxShadow` on it: a shadow would be re-baked for every size the reveal passes
 through.
 
-Measured on Rez (Gate release builds of main before the ground and of this change, 2,560 by
-1,440 at 144 Hz and 100%, transparency effects on, under the measuring lock, 2026-12-05; base,
+Measured on the reference machine (Gate release builds of main before the ground and of this change,
+2,560 by 1,440 at 144 Hz and 100%, transparency effects on, on a quiet machine, 2026-12-05; base,
 Solid and Blurred interleaved, two 38-second launches a case, the last 30 seconds counted;
 other processes used 2.3 to 5.5% of the machine, a pair at most 2.8 points apart):
 
@@ -704,9 +707,9 @@ flowchart LR
   the stage thread makes its device and label raster after launch and holds them for the
   session: no first ink waits the 260 to 300 ms a device takes, and NativeShell's first frame
   matches D1's. The hold costs the shell about 80 MiB of private bytes at rest (138 to 217 MiB)
-  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on Rez with the release
-  shell before and after, four interleaved 60-second samples on 7 December 2026; the brain and
-  its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
+  and 0.02 points of one core (0.09% to 0.11%), from `bench idle` on the reference machine with the
+  release shell before and after, four interleaved 60-second samples on 7 December 2026; the brain
+  and its workers are unchanged. That is about twice the 41 MiB render.md's fixture rows suggest;
   the fixture draws no labels, so it makes no label raster or Direct2D device, and the gap
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
@@ -1089,8 +1092,8 @@ the header, Settings controls or the field goes through the shell-core Escape de
 composition and an open overlay take their own Escape first. Only `Dismiss` reaches presence
 to close the panel and apply the opening's foreground-restore policy.
 Only the selected body is laid out, so Tab, hit testing and a screen reader find one body;
-the hidden field keeps its text. Tasks shows a neutral line until the task list comes to the
-panel. There is no task count yet. The Settings tab marks connection attention, including when
+the hidden field keeps its text. The Tasks tab carries a count of the tasks that need you
+([Tasks](#tasks)). The Settings tab marks connection attention, including when
 another tab or Settings section is selected; its accessible name carries the same information.
 
 The panel and pop-out render the same section views.
@@ -1351,6 +1354,55 @@ which needs the chat's committed choice; + has nothing to offer before "Include 
 (N-8.4) and "Screen settings…" (N-6.6). The keycaps hint needs a keycap view this shell doesn't
 have yet. The Send/Stop swap has no cross-fade, a polish follow-up.
 
+### Tasks
+
+The Tasks tab opens on the overview: a search field, then one group per state in the order
+`shell-core::tasks::overview` sets (Needs you, Working, Done, Earlier, then Sleeping). Each group has its
+header with its mark and card count; each card has its mark, title, its line and a time
+(`tasks::ago`). Working holds one card at most, with "One task works at a time." under it.
+Sleeping is hidden until "Show sleeping · n", where n counts the sleeping tasks this page holds
+(`Overview::hidden`), not the brain's count across every page. Hide beside Sleeping's header puts
+it away, or "Hide sleeping" at the foot while the page holds none; a sleeping search hit shows
+while Sleeping is hidden, with no Hide. The choice lives in the pump for the session, so the panel
+and the window share it. Before or
+instead of cards the list says it is offline, failed, loading, has no tasks yet, or that nothing
+matches the search.
+
+The overview reads `Attention` (the working run, its phase and the brain's `TaskCounts`), which the
+Shell owns, beside Browse's rows and `Runs`, which the Chat model owns. So unlike chat rows, which
+the view reads from the model, the pump projects the overview and posts an owned `Cards`:
+
+```mermaid
+flowchart LR
+    E[Link event, except streamed data] --> D{dirty}
+    L[Browse's list reply] --> D
+    I[Enter, Search, Show or Hide] --> D
+    D --> S[tasks_settle: overview, then Cards]
+    S -->|changed| N[Next::Tasks]
+    N --> V[TasksState.cards signal in both hosts]
+    V --> H[the overview and the tab's count]
+```
+
+The projection runs once per pump turn and only after a change, never per streamed chunk, and is
+posted only when it differs from the last. It runs whether or not the tab shows, since the tab's
+count does. The count is the brain's `needs_you`, so sleeping tasks never count; none shows no chip,
+and the tab's accessible name says "Tasks, n need you". A typed search is read once typing rests
+for 150 ms (a pump wake); until then the list and its rows stay as they were, and only then does
+`Threads::search` clear them for the new read.
+
+A card's time is read against `Cards::shown_ms`, the projection's clock. A later clock alone
+doesn't post the overview, but entering the tab forgets what was told, so each visit posts it again
+and its times are read then.
+
+Known limit: a fresh design would keep `Attention` beside `Runs` in the Chat model, so the view could
+read the overview as it reads chat rows; it stays on the Shell, which the bar, the peek and the
+tray also read.
+
+shortcut: a card isn't pressed yet. Answering a Needs you card in place is the next change, and
+opening a task and New task come with a task open (OSC-877 PR 4); deleting shows on cards with
+OSC-877 PR 5. The overview shows Browse's first page; card times refresh with each change or
+visit, not on a timer.
+
 ### Connections
 
 Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub) from the
@@ -1541,8 +1593,8 @@ notifying the pump. Reading these bits never clears them: a queued wake or late 
 can't hide a change. Revocation stops the sources and restores the covered windows. A ready
 watch alone neither authorizes a hold nor sends a release.
 
-The worker creates its message window asynchronously. Until the hold owner exists, no
-production path even prepares it. When wiring screen admission, prepare it at recognition:
+The worker creates its message window asynchronously. The hold owner admits voice only, so no
+production path even prepares it yet. When wiring screen admission, prepare it at recognition:
 if the window isn't ready by release, the synchronous start refuses instead of waiting.
 
 ## The dock's keys
@@ -1566,17 +1618,21 @@ thread:
   after the link's voice was ready.
 - A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
-  the event and unregisters it right after. This shell has no microphone yet, so the hold's
-  collection generation is retired at once, taken or refused, and nothing reaches the wire: no
-  `track_input_on`, no cancel and no microphone. Only a taken hold is told `Recognized`.
+  the event and unregisters it right after. A refused hold's collection generation is retired at
+  once and nothing is told. A taken hold's generation goes to the pump's hold owner (below),
+  with its key-down and its end, and the keys' role is told `Recognized`. A hold recognized
+  before the pump retires the last one's generation arms none and takes no Esc: the owner hears it
+  unarmed and shows the unarmed notice, as in the GPUI shell.
   `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
   its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
   release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
   key as a reset, so it refuses later holds and double taps until a rebuilt dock brings new keys.
-- No plain Esc is registered, since nothing here owns one (no drawing, speech or run). `owns_escape`
-  answers only whether the typing panel is in front, and a bare Esc reaches the app in front.
+- Plain Esc is one registration shared by a shown drawing and the dock's drag (Held Esc, above).
+  `owns_escape` answers only whether the typing panel is in front.
 - Each effect goes to the pump as `NativeEvent::Keys { stamp, effect }` (`KeyEffect::OpenInput`,
-  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), over a send
+  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), and each
+  hold step as `NativeEvent::Hold { stamp, key }` (`HoldKey::Warm`, `Recognized` with its
+  generation, `End` or `Disengaged`, stamped with the link and choice the keys saw), over a send
   of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
@@ -1592,12 +1648,39 @@ sequenceDiagram
     W->>U: WM_INPUT: left Ctrl, left Alt held
     U->>U: Fence recognizes the hold, the gate arms
     U->>W: RegisterHotKey Ctrl+Alt+Esc
-    U->>U: the generation retires
-    U->>P: Keys(stamp, Recognized(g))
+    U->>P: Hold(Recognized(g, generation)), Keys(stamp, Recognized(g))
+    P->>P: the hold owner admits the hold, or refuses it
+    P-->>U: TalkEscape(g), on a refusal
     W->>U: WM_INPUT: a key up
-    U->>P: Keys(stamp, Ended(g))
+    U->>P: Hold(End(g)), Keys(stamp, Ended(g))
     U->>W: UnregisterHotKey (core, right after delivery)
 ```
+
+## The hold owner
+
+The pump owns the hold (`shell/hold.rs`): shell-core's `voice::owner::Owner`, the GPUI shell's,
+over the pump's link and connection and the chat's runs. It hears the keys' `Hold` steps, the
+brain's `VoiceHold` status, run states, a lost link, Esc and quit in the pump's order, and
+applies each call's steps at once.
+
+- **Talk Esc.** The keys took it at recognition, before the pump heard of the hold. Once the
+  owner holds no hold for that gesture (a refusal, a failure or an end), the pump gives it back
+  once: `Next::TalkEscape(g)`, then `Keys::release_talk` on the UI thread, which lets it go only
+  while that gesture's keys still hold it, so a newer hold keeps its own.
+- **Gates.** Key-down warms a gate. The dispatcher runs after the event that poked it, or at the
+  gates' deadline through the pump's `Wake`; every `Tick` pokes it.
+- **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
+  never shows the screen or draws its line. The panels stay through a hold, as before the owner.
+  Speech plays through the ordinary queued speaker: key-down's inhibit pauses it rather than
+  cutting it, and the spoken run's fence isn't wired, so a hold recognized over speech fails until
+  the fence lands with the microphone. Each is a `shortcut:` in the host.
+- **No microphone yet.** An admitted hold's start is refused: its reservation retires and the
+  hold ends `HoldMicrophoneUnavailable` (`shortcut:` until the microphone source).
+- **Peek.** A notice whose turn ends `Failed` (`owner::ending`) opens the peek for the failure's
+  linger (`PeekEvent::Failed`). Until it passes, Kumo's run is failed and line one is the
+  notice's sentence in the destructive colour. A cancel, or a hold refused because hold-to-talk
+  is off, shows nothing more. The peek's turn still follows the keys' role, from `Recognized` to
+  `Ended`, until the microphone moves its start to Listening.
 
 ## Quit
 
@@ -1713,14 +1796,15 @@ changes both on purpose. Maintenance's Try again isn't gated: it exists only aft
 recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
-launch that never showed Settings. The close press and Escape do nothing there. The erase itself
+launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,
+quits Kumochi, and an unfinished erase stays owed for the next start. The erase itself
 runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
 the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
 Kumochi window shows between the asking shell's exit and the fresh shell's first frame: the old
 brain settles and the next start runs the first attempt before it publishes. A complete first
 attempt opens on Welcome's first step; anything else opens this window. A failure reads as the
 row's problem line, in the destructive color: `Incomplete` puts Try again in Delete…'s place and
-lists what's left under it, `Busy` offers nothing, and a link failure offers Retry and Quit below.
+lists what's left under it, `Busy` offers nothing, and a link failure offers Retry below.
 While a retry runs the row reads "Deleting…" with Delete… disabled.
 
 ```mermaid
@@ -1737,7 +1821,7 @@ flowchart LR
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
 - **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
-- **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
+- **Closing the window quits.** The close press takes the bounded quit, as an unshown window does, and the page has no Quit button of its own. Try again, like Delete…, is destructive. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
 - **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when maintenance starts is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.

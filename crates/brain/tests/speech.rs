@@ -1,6 +1,6 @@
 //! The real speech worker's failures: each fault fixture costs the worker, never the brain, and
-//! the next worker serves. Its own binary, like `screen_logs.rs`, so the Rez-only throw fixture's
-//! `cl` run can't overlap a worker spawn in another binary's tests.
+//! the next worker serves. Its own binary, like `screen_logs.rs`, so the Windows-only throw
+//! fixture's `cl` run can't overlap a worker spawn in another binary's tests.
 #![cfg(all(windows, debug_assertions))]
 
 #[cfg(test)]
@@ -307,7 +307,7 @@ fn throwing_dll(dir: &std::path::Path) -> PathBuf {
 /// A C++ exception thrown through the worker's `C-unwind` boundary ends the worker; the brain gets
 /// a content-free loss, and a fresh worker loads the real natives and Parakeet and decodes.
 #[tokio::test]
-#[ignore = "Rez only: needs cl, the pinned natives (SHERPA_NATIVES) and Parakeet (VOICE_MODELS)"]
+#[ignore = "manual, on Windows: needs cl, the pinned natives (SHERPA_NATIVES) and Parakeet (VOICE_MODELS)"]
 async fn measure_a_native_throw_costs_only_the_worker() {
     let dir = scratch::dir("speech-throw");
     let dll = throwing_dll(dir.path());

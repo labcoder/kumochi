@@ -564,7 +564,7 @@ fn assert_key_removal_only_clears_its_names(
     );
 }
 
-/// CAPS-179 M2: begin and every write land, then the head update inside the commit is
+/// Begin and every write land, then the head update inside the commit is
 /// refused. Nothing changes, even after the removal's generations retired in the same
 /// transaction, and a retry commits a fresh generation.
 #[test]

@@ -95,7 +95,7 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 - **The client checks**, on one process handle opened from the pid the pipe reports, before any
   byte is written: the process hasn't exited, it runs the brain's executable, and it's inside this
   launch's own run job. Any failure ends the session with no `Hello`, and C5a fails the launch.
-- **What the checks prove** (Captain's ruling, 2026-11-05). The DACL admits only the owner's
+- **What the checks prove** (owner's ruling, 2026-11-05). The DACL admits only the owner's
   account, and code running as that account can already read its Credential Manager entries and
   open Kumochi's processes. So the checks turn away stray and unrelated connections (another app,
   an earlier launch's bridge, another executable, a process outside the launch's job); they aren't
@@ -531,7 +531,7 @@ the next sweep, as `engine\` leftovers are.
 - shortcut: a locked leftover is retried only before each lane call and at brain start, not on a
   timer, so it can stay for an idle session; add a timer if that turns out to matter.
 
-What the sweep leaves, and why it stays small (seen on Rez by name and size only):
+What the sweep leaves, and why it stays small (seen on the reference machine by name and size only):
 
 - `local\Kumochi Dev\logs\kumochi-bridge.<date>.log`: the bridge's own log, which rotates daily
   and keeps seven files (`logging::init`), each seen empty;

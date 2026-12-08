@@ -17,7 +17,7 @@ use nsh_core::keymap::Modifiers;
 use super::erase::{Press, Screen};
 use super::settings_view::Settings;
 use crate::platform::shell::connections::Host;
-use crate::ui::button::{Kind, action};
+use crate::ui::button::{Kind, action, compact};
 use crate::ui::control::focus_ring;
 use crate::ui::dropdown::dropdown;
 use crate::ui::text::{body, heading, muted};
@@ -235,7 +235,7 @@ fn navigation(
         .children(step.previous().map(|_| {
             action(
                 strings.get(Text::OnboardingBack),
-                Kind::Plain,
+                Kind::Link,
                 blocked,
                 move || {
                     send(WelcomeInput::Back);
@@ -243,13 +243,9 @@ fn navigation(
             )
         }))
         .child(
-            action(
-                strings.get(Text::OnboardingClose),
-                Kind::Plain,
-                finishing,
-                finish_later,
-            )
-            .element_ref(&defer),
+            compact(strings.get(Text::OnboardingClose), Kind::Link, finishing)
+                .on_press(finish_later)
+                .element_ref(&defer),
         )
         .child(
             action(strings.get(label), Kind::Primary, blocked, move || {

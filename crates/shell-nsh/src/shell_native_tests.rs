@@ -93,6 +93,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Screen(_) => "screen",
         Next::Connections(_) => "connections",
         Next::ChatChanged => "chat changed",
+        Next::Tasks(_) => "tasks",
         Next::Compose(_) => "compose",
         Next::Composer(_) => "composer",
         Next::CopyConnectionCode(_) => "copy connection code",
@@ -100,6 +101,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::WriteKey(_) => "write key",
         Next::Shortcut(_) => "shortcut",
         Next::Escape(_) => "escape",
+        Next::TalkEscape(_) => "talk escape",
         Next::Appearance(_) => "appearance",
         Next::Microphone(_) => "microphone settings",
     }
@@ -168,9 +170,18 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
     );
     assert_eq!(
         posts,
-        ["bind", "kumo", "peek copy", "kumo", "peek copy", "retire"],
-        "the bind at start, still out, Kumo's facts as the link opens and fails, and the retire \
-         as the pump ends"
+        [
+            "bind",
+            "kumo",
+            "peek copy",
+            "tasks",
+            "kumo",
+            "peek copy",
+            "tasks",
+            "retire"
+        ],
+        "the bind at start, still out, Kumo's facts and the Tasks overview as the link opens and \
+         fails, and the retire as the pump ends"
     );
 }
 
