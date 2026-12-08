@@ -25,6 +25,9 @@ use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
+/// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
+pub(super) const UNTRUSTED: &str = "plain Esc couldn't be given back; the dock is rebuilt";
+
 thread_local! {
     pub(super) static ACTION: RefCell<std::sync::Weak<Action>> = const { RefCell::new(std::sync::Weak::new()) };
 }
@@ -165,7 +168,24 @@ impl Pointer {
     fn disarm(&self, hwnd: HWND, timer: Option<usize>, escape: DragEscape) -> bool {
         let stopped = timer.is_none_or(|timer| native::stop_timer(hwnd, timer));
         drop(escape);
-        stopped && native::escape_trusted(&self.keys)
+        stopped && self.escape_trusted()
+    }
+
+    /// Whether the keys gave plain Esc back. Keys that kept it are noted, and their proxy is lost by
+    /// the caller, so a rebuilt dock's fresh keys hold Esc again.
+    fn escape_trusted(&self) -> bool {
+        let trusted = native::escape_trusted(&self.keys);
+        if !trusted {
+            binding::tell(NativeEvent::Noted(UNTRUSTED));
+        }
+        trusted
+    }
+
+    /// A drawing's plain Esc was given back on `proxy`: keys that kept it lose the proxy.
+    pub(super) fn escape_given_back(&self, proxy: HWND) {
+        if !self.escape_trusted() {
+            self.refuse_live_proxy(proxy);
+        }
     }
 
     fn refuse_live_proxy(&self, hwnd: HWND) {
