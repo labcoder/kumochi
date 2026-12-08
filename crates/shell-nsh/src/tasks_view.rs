@@ -32,6 +32,8 @@ pub(crate) struct TasksState {
     /// The Needs you card whose reply field is open.
     pub(crate) answering: Signal<Option<ThreadId>>,
     pub(crate) reply: Signal<String>,
+    /// The card `reply`'s words were typed for: reopening it keeps them.
+    replying: Signal<Option<ThreadId>>,
     /// Why the last reply wasn't sent.
     pub(crate) notice: Signal<Option<Text>>,
 }
@@ -43,6 +45,7 @@ impl TasksState {
             search: signal(String::new()),
             answering: signal(None),
             reply: signal(String::new()),
+            replying: signal(None),
             notice: signal(None),
         }
     }
@@ -54,8 +57,11 @@ impl TasksState {
             return;
         }
         self.answering.set(Some(thread));
-        self.reply.set(String::new());
-        self.notice.set(None);
+        if self.replying.get_untracked() != Some(thread) {
+            self.replying.set(Some(thread));
+            self.reply.set(String::new());
+            self.notice.set(None);
+        }
     }
 
     /// The pump's answer to the open field's reply, kept as the message box keeps its words
@@ -281,7 +287,7 @@ fn card_view(
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
-    let replied = Rc::clone(&strings);
+    let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
     let aside = move || {
         let shown_ms = state.cards.with(|c| c.shown_ms);
         card.with(|card| {
@@ -325,7 +331,14 @@ fn card_view(
         ));
     let head = if group == Group::NeedsYou {
         button()
-            .accessibility_label(move || Some(card.with(|card| card.title.clone()).into()))
+            .accessibility_label(move || {
+                let title = card.with(|card| card.title.clone());
+                Some(
+                    named
+                        .task_card(&title, Text::TasksNeedsYou, &question())
+                        .into(),
+                )
+            })
             .expanded(move || Some(open()))
             .rounded(px(8.0))
             .pressable(clear, || theme().foreground)
@@ -397,7 +410,11 @@ fn reply(
                             reply.set(words.to_owned());
                             notice.set(None);
                         })
-                        .on_submit(move |words: &str| submitted(answer(words.to_owned())))
+                        .on_submit(move |words: &str| {
+                            if sendable() {
+                                submitted(answer(words.to_owned()));
+                            }
+                        })
                         .flex_1()
                         .h(px(40.0))
                         .px(px(12.0))

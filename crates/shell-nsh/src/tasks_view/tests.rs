@@ -408,6 +408,31 @@ fn a_reply_keeps_its_words_until_sent_as_they_read_and_then_its_field_closes() {
     assert_eq!(state.answering.get_untracked(), None);
 }
 
+#[test]
+fn a_refused_reply_keeps_its_words_when_its_card_closes_and_opens_again() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let state = TasksState::new();
+    state.toggle(ThreadId(2));
+    state.reply.set("21 to 25".into());
+    state.answered(
+        ThreadId(2),
+        Told::Answered {
+            sent: "21 to 25".into(),
+            submission: Submission::Refused(Text::TurnBusy),
+        },
+    );
+    state.toggle(ThreadId(2));
+    assert_eq!(state.answering.get_untracked(), None);
+    state.toggle(ThreadId(2));
+    assert_eq!(
+        (state.reply.get_untracked(), state.notice.get_untracked()),
+        ("21 to 25".to_owned(), Some(Text::TurnBusy))
+    );
+    state.toggle(ThreadId(3));
+    assert_eq!(state.reply.get_untracked(), "", "another card starts empty");
+}
+
 thread_local! {
     static REPLIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -454,10 +479,25 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         _ => None,
     });
     assert_eq!(label.as_deref(), Some("Reply to Trip to Lisbon"));
-    let submit = EventPayload::Text {
-        text: "21 to 25".into(),
-        count: 1,
-    };
-    core.component_event(field, EventKind::SubmitEditing, &submit);
-    assert_eq!(REPLIED.with_borrow(Clone::clone), ["2: 21 to 25"]);
+    let card = "Trip to Lisbon, Needs you, Which dates work?";
+    assert!(
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some(card))),
+        "the card is named for its task, its state and its line"
+    );
+    for words in ["  ", "21 to 25"] {
+        let typed = EventPayload::Text {
+            text: words.into(),
+            count: 1,
+        };
+        core.component_event(field, EventKind::ChangeText, &typed);
+        core.component_event(field, EventKind::SubmitEditing, &typed);
+    }
+    assert_eq!(
+        REPLIED.with_borrow(Clone::clone),
+        ["2: 21 to 25"],
+        "Enter on blank words sends nothing, as Send can't"
+    );
 }

@@ -989,6 +989,22 @@ impl Strings {
         self.format(Text::BackToKumo.id(), Some(&args))
     }
 
+    /// A task card's accessible name: its title, its state and the line it shows, if any.
+    pub fn task_card(&self, title: &str, state: Text, line: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("task", title);
+        args.set("state", self.get(state));
+        args.set("line", line);
+        self.format(
+            if line.is_empty() {
+                "tasks-card"
+            } else {
+                "tasks-card-line"
+            },
+            Some(&args),
+        )
+    }
+
     /// A line that names a task by its title.
     pub fn with_task(&self, text: Text, task: &str) -> String {
         let mut args = FluentArgs::new();
