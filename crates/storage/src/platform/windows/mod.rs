@@ -1,19 +1,25 @@
 //! Windows: the application data roots, holding a folder chain, the checks it's built from, and
-//! the marker, plain-hold and deletion operations on a held chain.
+//! the marker, plain-hold, deletion and model operations on a held chain.
 
 mod admit;
 mod files;
 mod folders;
+mod models;
 mod protected;
 
 pub use admit::{SQLITE_FILES, admit_leaf};
 pub use files::{
     check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len, marker,
-    names, private_dir, remove_tree, unlink_on_close, unmark,
+    private_dir, remove_tree, unmark,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use files::{pause_after_check, paused};
 pub use folders::{AppDataError, Today, local_app_data, roaming_app_data};
+pub use models::{
+    check_model_final, create_model_dir, create_model_write, discard_model, hold_model_creation,
+    keep_model_final, model_file, model_final, open_model_write, publish_model, remove_model_tree,
+    resume_model_write, validate_model_path,
+};
 
 pub use protected::{
     Aces, Kind, Security, Trusted, attributes, check, check_leaf, final_path_matches, hold_chain,
