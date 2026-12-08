@@ -67,10 +67,20 @@ fn a_busy_dock_asks_again_and_changes_nothing() {
     assert!(!serve(&slot, 1, || true, 0));
     assert_eq!(slot.get(), None);
     assert!(serve(&slot, 1, || false, 0));
-    assert_eq!(claim(&slot, 1, || true, || Some(7)), None);
-    assert_eq!(served(&slot, 1).map(|s| s.claim), Some(Claim::Ready));
-    assert_eq!(stop(&slot, &restore(1), || true, |_| {}), None);
-    assert!(served(&slot, 1).is_some());
+    let before = slot.get();
+    let tries = Cell::new(0);
+    let counted = || {
+        tries.set(tries.get() + 1);
+        Some(7)
+    };
+    assert_eq!(claim(&slot, 1, || true, counted), None);
+    assert_eq!(tries.get(), 0);
+    assert_eq!(slot.get(), before);
+    claimed(&slot, 1, Some(7));
+    let before = slot.get();
+    assert_eq!(stop(&slot, &restore(1), || true, |_| tries.set(9)), None);
+    assert_eq!(tries.get(), 0);
+    assert_eq!(slot.get(), before);
 }
 
 #[test]
