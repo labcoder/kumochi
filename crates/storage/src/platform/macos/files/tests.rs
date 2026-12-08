@@ -316,3 +316,14 @@ fn removing_a_tree_already_gone_still_flushes_its_folder() {
     assert_eq!(remove_tree(&tree), Ok(()));
     assert_eq!(flushes(), before + 1);
 }
+
+#[test]
+fn an_absent_marker_flushes_its_folder() {
+    let scratch = Scratch::new();
+    let path = scratch.join("marker");
+    mark(&path).expect("a marker");
+    fs::remove_file(&path).expect("deleted by an unmark whose flush failed");
+    let before = flushes();
+    assert!(matches!(marker(&path), Ok(None)));
+    assert_eq!(flushes(), before + 1);
+}

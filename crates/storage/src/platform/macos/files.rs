@@ -90,7 +90,8 @@ pub fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
 }
 
 /// The marker at `path` held for deleting, or `None` when nothing is there, its folder included.
-/// Anything there that [`mark`] wouldn't take is refused, so no deletion follows it.
+/// Anything there that [`mark`] wouldn't take is refused, so no deletion follows it. An absent
+/// marker's folder is flushed first, so `None` after an [`unmark`] whose flush failed is durable.
 ///
 /// # Errors
 /// As [`mark_len`], for what's at `path`.
@@ -99,7 +100,7 @@ pub fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
         return Ok(None);
     };
     let Some((file, seen)) = present(existing(&parent, &name, FILE_FLAGS, user))? else {
-        return Ok(None);
+        return full_sync(&parent).map(|()| None);
     };
     Ok(Some(Marker {
         parent,
