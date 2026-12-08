@@ -391,6 +391,12 @@ The application root passes the saved Look to NativeShell's live color-scheme ac
 updates the window surface, including any open Settings window and typing panel. Returning to
 Match system restores live system theme tracking. Gate capture presets can override display,
 but never write the choices to disk.
+Drawings follow the look: `Theme::light()` for Day and the dark default for Dusk. The pump hands
+a saved Day or Dusk to the drawing owner as soon as settings arrive, before the window has
+applied it, so a drawing recovered at connect never takes the system's palette by mistake. For
+Match system, and for a Gate preset's look, the owner takes the palette of the look as shown,
+which the root sends at start and on each change. A drawing already shown keeps its palette, and
+the next one takes the new palette.
 The same confirmed snapshot controls Kumo frame rate. The mounted stage updates its pacing
 without remounting, restarting the animation, or waking a settled pose.
 
