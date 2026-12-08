@@ -2,6 +2,8 @@
 //! and asks the pump to send; the owner keeps the draft across window lifetimes, and only an
 //! accepted send of exactly its words clears it.
 
+use std::rc::Rc;
+
 use crate::platform::shell::chat::compose::{self, Asking, Composer};
 use crate::ui::{
     button::{Kind, action_button, compact},
@@ -17,8 +19,8 @@ use nsh_base::{tab, tabs, theme};
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
     Accessible, ComponentBuilder, Element, ElementRef, FontWeight, Interactive, IntoElement,
-    IntoElements, ParentElement, Signal, Styled, color, computed, effect, element_ref, px,
-    request_animation_frame, stored, text, view, when,
+    IntoElements, ParentElement, SharedString, Signal, Styled, color, computed, effect,
+    element_ref, px, request_animation_frame, stored, text, view, when,
 };
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
 
@@ -78,11 +80,14 @@ pub(crate) fn header(
     admitted: Signal<bool>,
     refs: [ElementRef; 3],
     word: impl Fn() -> Option<Text> + 'static,
-    needs_you: impl Fn() -> bool + Copy + 'static,
+    (needs_you, tasks_count): (
+        impl Fn() -> bool + Copy + 'static,
+        impl Fn() -> u32 + Copy + 'static,
+    ),
     choose: impl Fn(Tab, Intent) + Clone + 'static,
     (leading, trailing): (impl IntoElement, impl IntoElement),
 ) -> impl IntoElement {
-    let strings = Strings::english();
+    let strings = Rc::new(Strings::english());
     let switch = TABS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(nsh_core::geometry::Axis::Horizontal))
@@ -98,8 +103,13 @@ pub(crate) fn header(
             let pointed = choose.clone();
             let selected = move || navigation.get().tab() == shown;
             let marked = move || shown == Tab::Settings && needs_you();
-            let ordinary = name.clone();
-            let attention = strings.get(Text::ConnectionNeedsYou);
+            let counted = move || {
+                if shown == Tab::Tasks {
+                    tasks_count()
+                } else {
+                    0
+                }
+            };
             list.child(
                 tab()
                     .element_ref(&control)
@@ -114,9 +124,7 @@ pub(crate) fn header(
                         }
                     })
                     .disabled(move || !admitted.get())
-                    .accessibility_label(move || {
-                        Some(if marked() { &attention } else { &ordinary }.clone().into())
-                    })
+                    .accessibility_label(tab_name(name.clone(), &strings, (marked, counted)))
                     // A key or a reader: moving onto another tab roves, the selected one activates.
                     // shortcut: a reader's invoke of an unselected tab counts as a rove, until the
                     // pin tells a reader's activation from an arrow's.
@@ -131,6 +139,8 @@ pub(crate) fn header(
                     .child(
                         view()
                             .relative()
+                            .flex_row()
+                            .gap(px(6.0))
                             .h(px(30.0))
                             .px(px(12.0))
                             .items_center()
@@ -156,7 +166,8 @@ pub(crate) fn header(
                                         }
                                     }),
                             )
-                            .child(when(marked, attention_dot)),
+                            .child(when(marked, attention_dot))
+                            .child(when(move || counted() > 0, move || count_chip(counted))),
                     ),
             )
         },
@@ -178,6 +189,53 @@ pub(crate) fn header(
                 .text_color(|| theme().muted_foreground),
         )
         .child(trailing)
+}
+
+/// A tab's accessible name: its label, or what its mark says with it.
+fn tab_name(
+    label: String,
+    strings: &Rc<Strings>,
+    (marked, counted): (impl Fn() -> bool + 'static, impl Fn() -> u32 + 'static),
+) -> impl Fn() -> Option<SharedString> + 'static {
+    let (attention, strings) = (strings.get(Text::ConnectionNeedsYou), Rc::clone(strings));
+    move || {
+        Some(
+            match counted() {
+                _ if marked() => attention.clone(),
+                0 => label.clone(),
+                count => strings.counted(Text::TasksNeedYou, count),
+            }
+            .into(),
+        )
+    }
+}
+
+/// The Tasks tab's count of tasks that need you; none shows no chip.
+fn count_chip(count: impl Fn() -> u32 + 'static) -> impl IntoElement {
+    view()
+        .h(px(18.0))
+        .min_w(px(18.0))
+        .px(px(5.0))
+        .rounded(px(9.0))
+        .items_center()
+        .justify_center()
+        .bg(|| {
+            theme()
+                .color(Tone::Attention.token())
+                .unwrap_or(theme().destructive)
+        })
+        .accessibility_elements_hidden(true)
+        .child(
+            text(move || count().to_string())
+                .text_size(px(12.0))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| {
+                    theme()
+                        .color(Tone::AttentionForeground.token())
+                        .unwrap_or(theme().background)
+                }),
+        )
 }
 
 fn attention_dot() -> impl IntoElement {
@@ -208,17 +266,6 @@ pub(crate) fn focus_tab(refs: [ElementRef; 3], tab: Tab) {
     if let Some((_, control)) = TABS.into_iter().zip(refs).find(|((t, _), _)| *t == tab) {
         control.focus();
     }
-}
-
-/// The Tasks body until the task list comes to the panel: neutral copy that claims nothing about
-/// the list.
-pub(crate) fn tasks() -> impl IntoElement {
-    view().size_full().items_center().justify_center().child(
-        text(Strings::english().get(Text::PanelTasksLater))
-            .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-            .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            .text_color(|| theme().muted_foreground),
-    )
 }
 
 /// The message box's state: the draft both hosts share, the pump's projection and the one
@@ -592,7 +639,7 @@ mod tests {
                 signal(true),
                 std::array::from_fn(|_| element_ref()),
                 || None,
-                || false,
+                (|| false, || 0),
                 |_, _| {},
                 (view().w(px(40.0)), view()),
             )
@@ -643,6 +690,72 @@ mod tests {
             })
             .count();
         assert_eq!(accent, 1, "one pill, under the selected tab");
+    }
+
+    struct Counted<const N: u32>;
+
+    impl<const N: u32> Component for Counted<N> {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            header(
+                signal(Navigation::default()),
+                signal(true),
+                std::array::from_fn(|_| element_ref()),
+                || None,
+                (|| false, || N),
+                |_, _| {},
+                (view().w(px(40.0)), view()),
+            )
+        }
+    }
+
+    /// The header's texts, sorted, and the Tasks tab's accessible name, with this many tasks
+    /// needing you.
+    fn tasks_tab<const N: u32>() -> (Vec<String>, Option<String>) {
+        let mut core = Core::new(
+            TextEngine::default(),
+            Extent::new(Points(520.0), Points(60.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Counted<N>>(|| ()));
+        let items = core.commit().expect("the header").items;
+        let mut texts: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Text { text, .. } if !text.text.is_empty() => Some(text.text.clone()),
+                _ => None,
+            })
+            .collect();
+        texts.sort();
+        let name = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { props, .. } => props.accessibility.label.as_deref(),
+                _ => None,
+            })
+            .find(|label| label.starts_with("Tasks"))
+            .map(str::to_owned);
+        (texts, name)
+    }
+
+    #[test]
+    fn the_tasks_tab_counts_tasks_that_need_you_and_shows_no_chip_at_none() {
+        assert_eq!(
+            tasks_tab::<2>(),
+            (
+                vec!["2".into(), "Chat".into(), "Settings".into(), "Tasks".into()],
+                Some("Tasks, 2 need you".into())
+            )
+        );
+        assert_eq!(
+            tasks_tab::<0>(),
+            (
+                vec!["Chat".into(), "Settings".into(), "Tasks".into()],
+                Some("Tasks".into())
+            )
+        );
     }
 
     struct Withdrawing;

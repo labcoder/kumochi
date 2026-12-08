@@ -565,6 +565,11 @@ impl Threads {
         self.search.is_some()
     }
 
+    /// The words the list was last searched for, trimmed; none while it lists everything.
+    pub fn query(&self) -> Option<&str> {
+        self.search.as_deref()
+    }
+
     pub fn listing(&self) -> bool {
         self.list_pending.is_some() || self.list_needed.is_some() || !self.reread.is_empty()
     }
@@ -707,7 +712,7 @@ impl Threads {
         self.list_needed = self.search_error.is_none().then_some(Read::First);
     }
 
-    pub(crate) fn search(&mut self, words: &str) {
+    pub fn search(&mut self, words: &str) {
         let search = (!words.trim().is_empty()).then(|| words.trim().to_owned());
         if self.search == search {
             return;
