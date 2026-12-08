@@ -32,6 +32,7 @@ pub(super) fn row(list: List, key: RowKey, work: WorkRow) -> View {
     if !work.tally.lists() {
         return view()
             .self_start()
+            .max_w(relative(0.85))
             .px(px(6.0))
             .py(px(2.0))
             .child(caption(line));
