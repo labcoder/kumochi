@@ -4,10 +4,10 @@
 
 use std::time::Instant;
 
-use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel};
+use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
-use super::{Scenes, Shell};
+use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
@@ -26,6 +26,37 @@ impl Shell {
             Escape::CancelPull | Escape::CancelEdit | Escape::Ignore => {}
         }
         false
+    }
+
+    /// The held plain Esc's press: the typing panel's own Esc when it was in front, else the
+    /// pop-out's, which never dismisses.
+    pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
+        match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
+            Some(panel) => self.typed(TypingEvent::Escape(panel.opening.id()), now),
+            None => {
+                self.escape(Panel::Closed);
+            }
+        }
+    }
+
+    /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
+    /// the runs' drawing while the typing panel is open.
+    pub(super) fn escape_settle(&mut self) {
+        let Scenes::Drawn(drawings) = &self.scenes else {
+            return;
+        };
+        let shown = !self.keys.failed
+            && (drawings.presenter().drawn()
+                || (self.chat.runs().drawing() && self.panel().is_some()));
+        let ask = if shown {
+            EscapeAsk::Hold
+        } else {
+            EscapeAsk::Release
+        };
+        if ask != self.keys.escape {
+            self.keys.escape = ask;
+            self.owed.push(Owed::Next(Next::Escape(ask)));
+        }
     }
 
     pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {

@@ -84,6 +84,10 @@ impl crate::platform::Keys for super::Windows {
         request(to);
     }
 
+    fn escape(ask: crate::platform::shell::EscapeAsk) {
+        super::keys::escape(ask);
+    }
+
     fn press(
         opening: u64,
         node: Option<NodeId>,

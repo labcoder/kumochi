@@ -15,12 +15,14 @@ use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
-use super::tests::{active, controls, open, place, recording, typed};
+use super::tests::{active, controls, open, owed, place, recording, typed};
 use super::*;
 use crate::drawing::tests::{Jobs, queued, staged};
 use crate::drawing::{Sink, route};
 
 const A: SceneId = SceneId(1);
+const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
+const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
 /// Counts its wakes.
 #[derive(Default)]
@@ -805,6 +807,105 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
         "with nothing left, Esc leaves the pop-out alone"
     );
     assert!(shell.window_admitted(generation), "the pop-out stays open");
+}
+
+/// A drawing shell whose scene A is prepared, opened and presented.
+fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let (mut shell, heard, stage) = escapable(jobs);
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    prepare(&mut shell, jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    drop(controls(&heard));
+    (shell, heard, stage)
+}
+
+/// The plain Esc asks the next settle owes.
+fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
+    shell.escape_settle();
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Escape(want)) => Some(want),
+            _ => None,
+        })
+        .collect()
+}
+
+fn key_escape(shell: &mut Shell, owner: SpeechEscapeOwner) -> Vec<String> {
+    let effect = KeyEffect::Escape(owner);
+    let next = shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+    assert!(next.is_none(), "a key asks no request of the binding");
+    owed(shell)
+}
+
+#[test]
+fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismisses() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(
+        escape_asks(&mut shell),
+        [EscapeAsk::Hold],
+        "a shown drawing holds Esc"
+    );
+    assert_eq!(escape_asks(&mut shell), [], "asked once");
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(
+        controls(&heard),
+        [stopped(A, 1)],
+        "the first press stops it"
+    );
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+    shell.drawn();
+    assert_eq!(
+        escape_asks(&mut shell),
+        [EscapeAsk::Release],
+        "nothing shown, Esc goes back"
+    );
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+#[test]
+fn plain_escape_from_the_typing_panel_in_front_is_the_panel_s_own() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    drop(controls(&heard));
+    assert_eq!(key_escape(&mut shell, PANEL), Vec::<String>::new());
+    assert_eq!(controls(&heard), [stopped(A, 1)]);
+    assert_eq!(key_escape(&mut shell, PANEL), Vec::<String>::new());
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
+    );
+    shell.drawn();
+    assert_eq!(
+        key_escape(&mut shell, OUTSIDE),
+        Vec::<String>::new(),
+        "from outside the panel, nothing left to stop or clear: ignored"
+    );
+    assert_eq!(
+        key_escape(&mut shell, PANEL),
+        ["Hide { opening: 1, restore: true }"],
+        "the panel in front dismisses last"
+    );
 }
 
 #[test]
