@@ -4,6 +4,7 @@ use kumochi_protocol::message::{
     MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
     TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
+use markdown::mdast::{Code, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::drawing::MAX_BODY_BYTES;
@@ -700,13 +701,20 @@ fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     })
 }
 
-/// The first line with text, trimmed and cut to [`MAX_LAST_LINE_BYTES`] at a character boundary.
+/// The first line with text once markdown is read as plain text, trimmed and cut to
+/// [`MAX_LAST_LINE_BYTES`] at a character boundary.
 fn first_line(text: &[u8]) -> String {
     let valid = match std::str::from_utf8(text) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&text[..error.valid_up_to()]).unwrap_or_default(),
     };
-    let line = valid
+    let mut plain = String::new();
+    // GFM parsing fails only on MDX, which these options leave off.
+    match markdown::to_mdast(valid, &markdown::ParseOptions::gfm()) {
+        Ok(root) => push_plain(&root, &mut plain),
+        Err(_) => plain.push_str(valid),
+    }
+    let line = plain
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -714,6 +722,30 @@ fn first_line(text: &[u8]) -> String {
     line[..line.floor_char_boundary(MAX_LAST_LINE_BYTES)]
         .trim_end()
         .to_owned()
+}
+
+/// A markdown tree's text without its markers, each block on its own line.
+fn push_plain(node: &Node, plain: &mut String) {
+    match node {
+        Node::Text(Text { value, .. }) | Node::InlineCode(InlineCode { value, .. }) => {
+            plain.push_str(value);
+        }
+        Node::Code(Code { value, .. }) => {
+            plain.push_str(value);
+            plain.push('\n');
+        }
+        Node::Break(_) => plain.push('\n'),
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                push_plain(child, plain);
+            }
+            match node {
+                Node::Paragraph(_) | Node::Heading(_) | Node::TableRow(_) => plain.push('\n'),
+                Node::TableCell(_) => plain.push(' '),
+                _ => {}
+            }
+        }
+    }
 }
 
 fn bounded_id(id: u64) -> i64 {
