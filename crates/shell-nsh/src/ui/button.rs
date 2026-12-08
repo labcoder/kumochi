@@ -1,8 +1,9 @@
-//! The app's button, Buttons v2: four kinds in two sizes, drawn from `kumochi_shell_core::button`,
+//! The app's button, Buttons v2: five kinds in two sizes, drawn from `kumochi_shell_core::button`,
 //! the tokens the GPUI shell's button reads too.
 //!
 //! The button is a group: its face, a layer under the label, takes the group's hover and press,
-//! and the button itself sinks on a press and springs back on release. The platform runs each
+//! and the button itself sinks on a press and springs back on release; a link, text alone, takes
+//! them on its label and doesn't sink. The platform runs each
 //! change natively; nothing runs at rest, and Enter or Space press without any motion.
 
 pub(crate) use kumochi_shell_core::button::Kind;
@@ -60,13 +61,13 @@ fn sized(
     metrics: Metrics,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let (face_off, label_off, weight_off) = (disabled.clone(), disabled.clone(), disabled.clone());
+    let (face_off, label_off) = (disabled.clone(), disabled.clone());
     let [x1, y1, x2, y2] = motion::EASE_OUT;
     button()
         .disabled(disabled)
         .group()
         .h(px(metrics.height))
-        .px(px(metrics.padding_x))
+        .px(px(kind.padding_x(metrics)))
         .rounded(px(metrics.radius))
         .items_center()
         .justify_center()
@@ -77,8 +78,8 @@ fn sized(
             ..Spring::default()
         })
         .active(|s| {
-            s.scale(|| {
-                if reduce_motion() {
+            s.scale(move || {
+                if reduce_motion() || !kind.sinks() {
                     1.0
                 } else {
                     motion::PRESS_SCALE
@@ -99,7 +100,7 @@ fn sized(
                 .ease_bezier(x1, y1, x2, y2)
                 .style_with(move |s| {
                     if face_off() {
-                        disabled_face(s)
+                        disabled_face(s, kind)
                     } else {
                         face(s, kind)
                     }
@@ -108,25 +109,13 @@ fn sized(
         .child(
             text(label)
                 .text_size(px(tokens::LABEL_SIZE))
-                .text_color(move || {
-                    let palette = |p: &tokens::Palette| {
-                        if label_off() {
-                            p.disabled
-                        } else {
-                            p.faces(kind).rest.label
-                        }
-                    };
-                    AdaptiveColor {
-                        light: hsla(palette(&DAY)),
-                        dark: hsla(palette(&DUSK)),
-                    }
-                })
                 .style_with(move |s| {
-                    s.font_weight(FontWeight(if weight_off() {
-                        tokens::DISABLED_WEIGHT
+                    if label_off() {
+                        s.text_color(solid(palette().disabled))
+                            .font_weight(FontWeight(tokens::DISABLED_WEIGHT))
                     } else {
-                        tokens::LABEL_WEIGHT
-                    }))
+                        label_style(s, kind)
+                    }
                 }),
         )
 }
@@ -135,10 +124,16 @@ fn palette() -> &'static tokens::Palette {
     if dark() { &DUSK } else { &DAY }
 }
 
-/// The disabled face in the look now: no fill, no depth, a dashed edge; it ignores the pointer.
-fn disabled_face(s: StyleRefinement) -> StyleRefinement {
+/// The disabled face in the look now: no fill, no depth, a dashed edge (none on a link); it
+/// ignores the pointer.
+fn disabled_face(s: StyleRefinement, kind: Kind) -> StyleRefinement {
+    let edge = if kind == Kind::Link {
+        Rgba::CLEAR
+    } else {
+        palette().disabled
+    };
     s.border_dashed()
-        .border_color(solid(palette().disabled))
+        .border_color(solid(edge))
         .bg(solid(Rgba::CLEAR))
         .bg_gradient_none()
         .shadow([])
@@ -161,6 +156,25 @@ fn face(s: StyleRefinement, kind: Kind) -> StyleRefinement {
         .duration(motion::HOVER_OUT_MS)
         .group_hover(|s| painted(s, hover).duration(motion::HOVER_IN_MS))
         .group_active(|s| painted(s, pressed).duration(press_ms))
+}
+
+/// The label's styles in the look now. A link's deepens under the pointer and again pressed, and
+/// the pointer underlines it.
+fn label_style(s: StyleRefinement, kind: Kind) -> StyleRefinement {
+    let Faces {
+        rest,
+        hover,
+        pressed,
+    } = palette().faces(kind);
+    let s = s
+        .font_weight(FontWeight(tokens::LABEL_WEIGHT))
+        .text_color(solid(rest.label));
+    if kind == Kind::Link {
+        s.group_hover(|s| s.text_color(solid(hover.label)).underline())
+            .group_active(|s| s.text_color(solid(pressed.label)).underline())
+    } else {
+        s
+    }
 }
 
 fn painted(s: StyleRefinement, face: Face) -> StyleRefinement {

@@ -319,7 +319,7 @@ impl OnboardingView {
         } else {
             Text::OnboardingContinue
         });
-        let kind = if skip { Kind::Secondary } else { Kind::Primary };
+        let kind = if skip { Kind::Link } else { Kind::Primary };
         let button = Button::new("onboarding-continue", label, kind)
             .debug_selector(|| "onboarding-continue".into())
             .tab_index(1)
@@ -450,7 +450,7 @@ impl Render for OnboardingView {
                         Button::new(
                             "onboarding-close",
                             strings.get(Text::OnboardingClose),
-                            Kind::Quiet,
+                            Kind::Link,
                         )
                         .compact()
                         .debug_selector(|| "onboarding-close".into())

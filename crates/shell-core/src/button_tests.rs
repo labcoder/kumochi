@@ -69,11 +69,11 @@ fn every_active_label_reads_at_four_and_a_half_to_one_on_both_surfaces() {
 }
 
 #[test]
-fn every_kind_at_rest_is_found_by_a_fill_or_an_edge_of_three_to_one() {
+fn every_boxed_kind_at_rest_is_found_by_a_fill_or_an_edge_of_three_to_one() {
     for (look, palette, surfaces) in SURFACES {
         for surface in surfaces {
             let ground = over(surface, surface);
-            for kind in Kind::ALL {
+            for kind in Kind::ALL.into_iter().filter(|&kind| kind != Kind::Link) {
                 let rest = palette.faces(kind).rest;
                 let fill = contrast(over(rest.fill, surface), ground);
                 let edge = contrast(over(rest.edge, surface), ground);
@@ -105,7 +105,7 @@ fn the_disabled_face_and_the_ring_stay_at_three_to_one() {
 #[test]
 fn only_a_press_presses_in_and_the_rest_is_raised() {
     for (look, palette, _) in SURFACES {
-        for kind in Kind::ALL {
+        for kind in Kind::ALL.into_iter().filter(|kind| kind.sinks()) {
             let faces = palette.faces(kind);
             assert_eq!(faces.pressed.shadow, Shadow::NONE, "{look} {kind:?}");
             assert_eq!(faces.pressed.light, Rgba::CLEAR, "{look} {kind:?}");
@@ -115,4 +115,37 @@ fn only_a_press_presses_in_and_the_rest_is_raised() {
             );
         }
     }
+}
+
+#[test]
+fn a_link_is_its_label_alone_at_the_contrast_the_board_states() {
+    // Rest, hover and pressed on the window and the panel, from the reference board.
+    let board = [
+        (DAY, [[6.46, 4.97], [9.86, 7.58], [11.64, 8.96]]),
+        (DUSK, [[9.43, 8.33], [14.18, 12.52], [7.26, 6.41]]),
+    ];
+    for ((look, _, surfaces), (palette, ratios)) in SURFACES.into_iter().zip(board) {
+        let faces = palette.faces(Kind::Link);
+        for (face, ratios) in [faces.rest, faces.hover, faces.pressed]
+            .into_iter()
+            .zip(ratios)
+        {
+            let bare = Face {
+                label: face.label,
+                ..text_face(0)
+            };
+            assert_eq!(face, bare, "{look}");
+            for (surface, ratio) in surfaces.into_iter().zip(ratios) {
+                let ground = over(surface, surface);
+                let measured = contrast(over(face.label, surface), ground);
+                assert!(
+                    (measured - ratio).abs() < 0.01,
+                    "{look}: {measured} for {ratio}"
+                );
+            }
+        }
+    }
+    assert!(!Kind::Link.sinks() && Kind::Secondary.sinks());
+    assert_eq!(Kind::Link.padding_x(Size::Default.metrics()), 4.0);
+    assert_eq!(Kind::Primary.padding_x(Size::Compact.metrics()), 12.0);
 }

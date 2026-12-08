@@ -211,7 +211,7 @@ pub(in crate::presence::messages) fn controls(
             Button::new(
                 ("issue-dismiss", draft.0),
                 labels.dismiss.clone(),
-                Kind::Secondary,
+                Kind::Link,
             )
             .debug_selector(move || format!("issue-dismiss-{}", draft.0))
             .disabled(pending)

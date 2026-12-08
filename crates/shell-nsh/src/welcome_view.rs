@@ -235,7 +235,7 @@ fn navigation(
         .children(step.previous().map(|_| {
             action(
                 strings.get(Text::OnboardingBack),
-                Kind::Secondary,
+                Kind::Link,
                 blocked,
                 move || {
                     send(WelcomeInput::Back);
@@ -243,7 +243,7 @@ fn navigation(
             )
         }))
         .child(
-            compact(strings.get(Text::OnboardingClose), Kind::Quiet, finishing)
+            compact(strings.get(Text::OnboardingClose), Kind::Link, finishing)
                 .on_press(finish_later)
                 .element_ref(&defer),
         )

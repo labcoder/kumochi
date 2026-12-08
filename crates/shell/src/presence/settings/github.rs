@@ -257,7 +257,7 @@ impl SettingsView {
                             Button::new(
                                 "github-copy-code",
                                 strings.get(Text::GitHubCopyCode),
-                                Kind::Quiet,
+                                Kind::Link,
                             )
                             .debug_selector(|| "github-copy-code".into())
                             .on_click(move |_, _, cx| {

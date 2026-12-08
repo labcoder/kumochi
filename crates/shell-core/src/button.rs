@@ -1,6 +1,6 @@
 //! The button's look and motion, defined once for both shells (Buttons v2).
 //!
-//! Each shell's button reads these and draws them with its own framework: four kinds, each with
+//! Each shell's button reads these and draws them with its own framework: five kinds, each with
 //! a face at rest, under the pointer and pressed, in Day and in Dusk, and one disabled face and
 //! focus ring per look. Motion is the timing of the changes between faces; nothing runs at rest.
 
@@ -42,17 +42,37 @@ pub enum Kind {
     Quiet,
     /// Anything that deletes or can't be undone.
     Destructive,
+    /// Text only, for a low-commitment action inside content or beside a status: Not now, Open,
+    /// Try again in a chat row. No fill, no edge and no sink; the pointer underlines it. Never
+    /// destructive, never the only way forward, never in a dialog.
+    Link,
 }
 
 impl Kind {
     /// Every kind.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Primary,
         Self::Secondary,
         Self::Quiet,
         Self::Destructive,
+        Self::Link,
     ];
+
+    /// Whether a press sinks it: every kind but a link.
+    #[must_use]
+    pub const fn sinks(self) -> bool {
+        !matches!(self, Self::Link)
+    }
+
+    /// The room beside its label in a button of `metrics`, in points: a link keeps only a little.
+    #[must_use]
+    pub const fn padding_x(self, metrics: Metrics) -> f32 {
+        match self {
+            Self::Link => 4.0,
+            _ => metrics.padding_x,
+        }
+    }
 }
 
 /// A shadow straight below the button (`y` down, `blur` across), or pressed into it.
@@ -105,6 +125,7 @@ pub struct Palette {
     pub secondary: Faces,
     pub quiet: Faces,
     pub destructive: Faces,
+    pub link: Faces,
     /// A disabled button of any kind: no fill and no depth, a dashed edge and a lighter label.
     pub disabled: Rgba,
     /// The keyboard focus ring.
@@ -120,6 +141,7 @@ impl Palette {
             Kind::Secondary => self.secondary,
             Kind::Quiet => self.quiet,
             Kind::Destructive => self.destructive,
+            Kind::Link => self.link,
         }
     }
 }
@@ -212,6 +234,11 @@ const fn shadow(color: u32, y: f32, blur: f32) -> Shadow {
 /// The one-point top highlight in `color`.
 const fn highlight(color: u32) -> Shadow {
     shadow(color, 1.0, 0.0)
+}
+
+/// A link's face: its label alone.
+const fn text_face(label: u32) -> Face {
+    face(0, 0, label, 0, Shadow::NONE, Shadow::NONE)
 }
 
 const fn face(fill: u32, edge: u32, label: u32, light: u32, inset: Shadow, shadow: Shadow) -> Face {
@@ -324,6 +351,11 @@ pub const DAY: Palette = Palette {
             Shadow::NONE,
         ),
     },
+    link: Faces {
+        rest: text_face(0x4F48_C9FF),
+        hover: text_face(0x342C_A3FF),
+        pressed: text_face(0x2116_A5FF),
+    },
     disabled: rgba(0x716E_86FF),
     ring: rgba(0x4F48_C9FF),
 };
@@ -426,6 +458,11 @@ pub const DUSK: Palette = Palette {
             shadow(0x0000_006B, 2.0, 4.0),
             Shadow::NONE,
         ),
+    },
+    link: Faces {
+        rest: text_face(0xB8B2_F7FF),
+        hover: text_face(0xE1DF_FCFF),
+        pressed: text_face(0xA19B_DFFF),
     },
     disabled: rgba(0x7A77_8FFF),
     ring: rgba(0xB8B2_F7FF),

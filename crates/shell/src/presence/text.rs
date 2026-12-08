@@ -811,7 +811,7 @@ impl TextView {
                             Button::new(
                                 "chat-history-retry",
                                 cx.global::<Strings>().get(Text::Retry),
-                                Kind::Quiet,
+                                Kind::Link,
                             )
                             .compact()
                             .disabled(!online || reading)
@@ -836,7 +836,7 @@ impl TextView {
                         Button::new(
                             "chat-older-messages",
                             cx.global::<Strings>().get(Text::OlderMessages),
-                            Kind::Quiet,
+                            Kind::Link,
                         )
                         .compact()
                         .disabled(!online || reading)

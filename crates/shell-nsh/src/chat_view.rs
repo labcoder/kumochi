@@ -469,7 +469,7 @@ impl List {
                 self.conversation
                     .strings
                     .with(|s| s.get(Text::OlderMessages)),
-                Kind::Quiet,
+                Kind::Link,
                 move || !self.active.get(),
             )
             .on_press(move || {

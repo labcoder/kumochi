@@ -543,7 +543,7 @@ impl ThreadsView {
                                 })
                         }))
                         .child(
-                            Button::new("rename-task", rename_label, Kind::Quiet)
+                            Button::new("rename-task", rename_label, Kind::Link)
                                 .debug_selector(|| "rename-task".into())
                                 .compact()
                                 .disabled(disabled)
@@ -590,7 +590,7 @@ impl ThreadsView {
             .children(header)
             .children(delete_bar)
             .children(more.then(|| {
-                Button::new("older-messages", older_label, Kind::Quiet)
+                Button::new("older-messages", older_label, Kind::Link)
                     .compact()
                     .disabled(waiting)
                     .on_click(move |_, _, cx| {

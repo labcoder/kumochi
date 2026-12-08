@@ -178,8 +178,7 @@ impl TextView {
                     Action::ManageUsage => Text::AccountManageUsage,
                 };
                 let kind = match action {
-                    Action::Retry => Kind::Quiet,
-                    Action::ManageUsage => Kind::Secondary,
+                    Action::Retry | Action::ManageUsage => Kind::Link,
                     Action::SignIn | Action::OpenSettings | Action::Enable => Kind::Primary,
                 };
                 Some(
@@ -226,7 +225,7 @@ impl TextView {
                             Button::new(
                                 "chat-recovery-dismiss",
                                 strings.get(Text::DismissNotice),
-                                Kind::Quiet,
+                                Kind::Link,
                             )
                             .compact()
                             .debug_selector(|| "chat-recovery-dismiss".into())

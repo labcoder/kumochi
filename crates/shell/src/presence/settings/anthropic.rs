@@ -40,7 +40,7 @@ impl SettingsView {
             } else {
                 Text::AnthropicRetry
             };
-            Button::new("anthropic-check", strings.get(label), Kind::Quiet)
+            Button::new("anthropic-check", strings.get(label), Kind::Link)
                 .compact()
                 .debug_selector(|| "anthropic-check".into())
                 .on_click(cx.listener(|view, _, _, cx| {

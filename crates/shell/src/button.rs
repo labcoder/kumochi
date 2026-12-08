@@ -171,20 +171,22 @@ impl RenderOnce for Button {
         let disabled = self.availability == Availability::Disabled;
         let loading = self.availability == Availability::Loading;
         let ready = self.availability == Availability::Ready;
-        let (pose, moving) = held.update(cx, |Held { motion, .. }, _| {
+        let (pose, moving, state) = held.update(cx, |Held { motion, .. }, _| {
             if !ready {
                 // It hears no pointer meanwhile, so it comes back at rest, not in a stale hover.
                 motion.hovered = false;
                 motion.pressed = false;
             }
             let state = motion.state(self.availability);
-            motion.step(
+            let (pose, moving) = motion.step(
                 state,
                 Pose::of(palette, self.kind, state, pace),
                 pace,
                 Instant::now(),
-            )
+            );
+            (pose, moving, state)
         });
+        let underline = self.kind == Kind::Link && matches!(state, State::Hover | State::Pressed);
         if moving {
             window.request_animation_frame();
         }
@@ -200,7 +202,7 @@ impl RenderOnce for Button {
             .relative()
             .flex_none()
             .h(px(metrics.height))
-            .px(px(metrics.padding_x))
+            .px(px(self.kind.padding_x(metrics)))
             .text_size(px(tokens::LABEL_SIZE))
             .when(ready, |button| follow_pointer(button, &held))
             .child(chrome(face, pose.scale, metrics.radius).when(disabled, Styled::border_dashed))
@@ -220,6 +222,7 @@ impl RenderOnce for Button {
                     } else {
                         LABEL_WEIGHT
                     })))
+                    .when(underline, Styled::underline)
                     .when(loading, |label| label.opacity(0.0))
                     .child(self.label)
                     .children(self.children),
@@ -382,7 +385,7 @@ impl Pose {
             State::Hover => (faces.hover, 1.0),
             State::Pressed => (
                 faces.pressed,
-                if pace == Pace::Reduced {
+                if pace == Pace::Reduced || !kind.sinks() {
                     1.0
                 } else {
                     motion::PRESS_SCALE
@@ -391,7 +394,11 @@ impl Pose {
             State::Disabled => (
                 Face {
                     fill: Rgba::CLEAR,
-                    edge: palette.disabled,
+                    edge: if kind == Kind::Link {
+                        Rgba::CLEAR
+                    } else {
+                        palette.disabled
+                    },
                     label: palette.disabled,
                     light: Rgba::CLEAR,
                     inset: Shadow::NONE,

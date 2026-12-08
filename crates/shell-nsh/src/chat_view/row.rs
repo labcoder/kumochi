@@ -50,7 +50,7 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         )
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(
-            compact(strings.get(Text::ChatTryAgain), Kind::Quiet, move || {
+            compact(strings.get(Text::ChatTryAgain), Kind::Link, move || {
                 !list.active.get()
             })
             .on_press(move || {

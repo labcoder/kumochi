@@ -299,3 +299,13 @@ fn a_button_requests_frames_only_while_a_change_runs(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(frames(cx), 0);
 }
+
+#[test]
+fn a_link_is_its_label_alone_and_never_sinks() {
+    let pressed = Pose::of(&DAY, Kind::Link, State::Pressed, Pace::Full);
+    assert_eq!(pressed.scale, 1.0);
+    assert_eq!(pressed.face, DAY.link.pressed);
+    let disabled = Pose::of(&DAY, Kind::Link, State::Disabled, Pace::Full);
+    assert_eq!(disabled.face.edge, Rgba::CLEAR);
+    assert_eq!(disabled.face.label, DAY.disabled);
+}
