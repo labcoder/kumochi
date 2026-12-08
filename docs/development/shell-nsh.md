@@ -1689,7 +1689,7 @@ recorded.
 
 **Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
 launch that never showed Settings. Escape does nothing there; the close press, Alt+F4 included,
-quits Kumochi, and the erase stays owed for the next start. The erase itself
+quits Kumochi, and an unfinished erase stays owed for the next start. The erase itself
 runs only after a restart (`ipc.md`), so this window is the asking host's row carried across it:
 the same Privacy heading, "Your data" label and Delete everything row (`erase::erase_row`). No
 Kumochi window shows between the asking shell's exit and the fresh shell's first frame: the old
