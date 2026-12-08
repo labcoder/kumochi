@@ -28,7 +28,7 @@ use super::shell::{
 use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 
 /// A backend that serves none of the roles below yet, so each answers as this module does. Its
-/// `REPORT` wires none of them: the pump fails the keys and the screen watch.
+/// `REPORT` wires none of them: the pump fails the keys, plain Esc and the screen watch.
 pub(crate) trait Dormant {}
 
 /// A backend that binds no window yet.

@@ -281,7 +281,7 @@ activation, so ordinary desktop app switching does not invalidate them.
 surfaces, their stack order and capture exclusion), `Pointer` (the pointer and the screen
 watch's sources), `Dock` (work area, placement, hit band and mask, typing focus), `Tray`,
 `Keys` (the hold chord, the double tap and the chord's own Esc), `Escape` (plain Esc, held while
-a drawing shows or the dock is dragged) and `Drawing` (the renderer's drawing stage: its host,
+a drawing shows; a dock drag's own hold belongs to the pointer and isn't gated by it) and `Drawing` (the renderer's drawing stage: its host,
 painter and preparation threads). `Escape` stands apart from `Keys` because a system can give
 plain Esc without the permission the hold chord needs: the Mac's plain Esc is a hot key that
 asks for none, while its hold chord needs Input Monitoring. A shell fixes a `Report` before any window opens,

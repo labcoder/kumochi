@@ -14,8 +14,8 @@ pub enum Role {
     Tray,
     /// The hold chord, the double tap and the chord's own Esc.
     Keys,
-    /// Plain Esc, held while a drawing shows or the dock is dragged. Apart from `Keys`, since a
-    /// system can give it without the permission the hold chord needs.
+    /// Plain Esc, held while a drawing shows (a dock drag's hold is the pointer's, not gated here).
+    /// Apart from `Keys`, since a system can give it without the permission the hold chord needs.
     Escape,
     /// The renderer's drawing stage: its host, painter and preparation threads.
     Drawing,
