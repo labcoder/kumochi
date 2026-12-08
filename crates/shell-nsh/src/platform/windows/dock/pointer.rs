@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WM_XBUTTONUP,
 };
 
-use super::super::keys::{DragEscape, EscapeLease};
+use super::super::keys::{DragEscape, EscapeLease, escape_lease};
 use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
@@ -74,13 +74,17 @@ pub(super) struct Pointer {
 
 impl Pointer {
     pub(super) fn new(surface: SurfaceId, keys: Option<&KeysUi>) -> Self {
-        let escape = keys.map_or_else(
-            || EscapeLease::new(Rc::new(Keys::new(|| false, None))),
-            |ui| Rc::clone(&ui.escape),
+        let (keys, escape) = keys.map_or_else(
+            || {
+                let keys = Rc::new(Keys::new(|| false, None));
+                let escape = escape_lease(&keys);
+                (keys, escape)
+            },
+            |ui| (Rc::clone(&ui.keys), Rc::clone(&ui.escape)),
         );
         Self {
             surface,
-            keys: Rc::clone(escape.keys()),
+            keys,
             escape,
             geometry: Cell::default(),
             tracked: HoverBoundary::default(),
