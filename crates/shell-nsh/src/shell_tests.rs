@@ -410,7 +410,7 @@ fn a_quit_with_no_link_quits_at_once() {
     ));
 }
 
-const WIRED: Report = Report::wired(&[Role::Surfaces, Role::Keys]);
+pub(super) const WIRED: Report = Report::wired(&[Role::Surfaces, Role::Keys, Role::Escape]);
 
 fn answered(post: &Post) -> NativeEvent {
     NativeEvent::Receipt(post.request.answer(Outcome::Done))
@@ -642,8 +642,13 @@ pub(super) fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
 }
 
 /// `shell` bound and its dock placed.
-pub(super) fn place(mut shell: Shell, now: Instant) -> (Shell, SurfaceId) {
-    let bind = shell.start(WIRED, now).expect("wired");
+pub(super) fn place(shell: Shell, now: Instant) -> (Shell, SurfaceId) {
+    place_with(shell, WIRED, now)
+}
+
+/// `shell` bound under `report` and its dock placed.
+pub(super) fn place_with(mut shell: Shell, report: Report, now: Instant) -> (Shell, SurfaceId) {
+    let bind = shell.start(report, now).expect("wired");
     assert!(shell.native(answered(&bind), now).is_none(), "bound");
     let place = shell.settings(Position::Center, now).expect("asked");
     assert!(shell.native(answered(&place), now).is_none(), "placed");

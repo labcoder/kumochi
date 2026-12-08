@@ -313,7 +313,7 @@ Mac, until each of its roles lands, and `Unsupported`, though its `start` refuse
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
-keys and the screen watch, and `Unsupported` asks no bind. Every other
+keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
@@ -763,7 +763,8 @@ flowchart LR
 The backend's `Host::REPORT` fixes the roles' `Report`
 ([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
 the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
-as their backends, and `Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
+as their backends, `Escape` has the dock keys' plain-Esc lease (Held Esc in [the message box](#the-message-box)), and
+`Drawing` has [the drawing owner](#the-drawing-owners-port). `Dock` and `Tray` report `Unavailable(NoBackend)`. Windows' `Host::run` registers the marker
 components on `AppOptions::components` (the dock's, the panel's, the app window's and the quit
 question's). The root mounts the dock's at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
@@ -1369,7 +1370,9 @@ sequenceDiagram
   arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
   conformance tests that run on every system; each system supplies only the registration. As in
   D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
-  sees it only once the drawing is gone.
+  sees it only once the drawing is gone. The pump asks for the hold only while `Role::Escape` is
+  wired and no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives
+  plain Esc without the hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump
@@ -1717,7 +1720,9 @@ thread:
   nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
   its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good.
+  without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
+  a failed role. `KeysLost` fails plain Esc too, and a `Report` without `Escape` fails plain Esc
+  alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid
