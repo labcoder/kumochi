@@ -158,7 +158,7 @@ impl Gpu {
         if RETAINED.load(Ordering::Acquire) > ABANDONED {
             return Err(GpuFailure::NoDevice);
         }
-        if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::DX12) {
+        if !wgpu::Instance::enabled_backend_features().contains(platform::BACKEND) {
             return Err(GpuFailure::NoAdapter);
         }
         let mut budget = Budget::new(budget);
@@ -914,7 +914,7 @@ fn adapter(
     options: &wgpu::RequestAdapterOptions<'_, '_>,
 ) -> Result<(wgpu::Instance, wgpu::Adapter, bool), GpuFailure> {
     let descriptor = || wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+        backends: platform::BACKEND,
         flags: wgpu::InstanceFlags::empty(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     };

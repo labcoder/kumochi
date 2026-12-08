@@ -22,7 +22,9 @@ mod macos;
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(target_os = "macos")]
-pub(crate) use self::macos::Shaper;
+pub(crate) use self::macos::{ALPHA, Shaper, configure};
+#[cfg(windows)]
+pub(crate) use self::windows::{ALPHA, BACKEND, configure};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
@@ -65,6 +67,22 @@ pub(crate) struct Seen {
 pub(crate) enum Weight {
     Regular,
     Bold,
+}
+
+/// Direct3D 12, which no build off Windows enables, so the open answers `NoAdapter`.
+/// shortcut: the Mac names Metal once render's device code is there; `NativeShell`'s shaders
+/// already turn on wgpu's `metal` in shell-nsh's build, so naming it sooner opens a device.
+#[cfg(not(windows))]
+pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
+
+/// Premultiplied, as on Windows; never reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const ALPHA: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMultiplied;
+
+/// Runs `configure`; never reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
+    configure();
 }
 
 /// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so

@@ -16,7 +16,7 @@ pub(crate) fn shader_device() -> (wgpu::Device, wgpu::Queue) {
 
 fn shader_device_on(options: &wgpu::RequestAdapterOptions<'_, '_>) -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::DX12,
+        backends: super::platform::BACKEND,
         flags: wgpu::InstanceFlags::empty(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
