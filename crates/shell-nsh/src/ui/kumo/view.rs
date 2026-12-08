@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::frame_rate::Focus;
+use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -91,7 +92,7 @@ pub(crate) fn on_peek(
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     appearance: Signal<AppearanceSettings>,
-    publish: fn(Weak<u64>),
+    publish: fn(Weak<Action>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -183,7 +184,7 @@ fn mounted(
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
-    publish: fn(Weak<u64>),
+    publish: fn(Weak<Action>),
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();

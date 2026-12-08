@@ -12,6 +12,7 @@ use kumochi_render::fixture::{self, Asked};
 use kumochi_render::limits::SINK_EVENTS;
 use kumochi_render::{EventSink, HostId, Outcome, RequestId};
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
@@ -905,6 +906,119 @@ fn plain_escape_from_the_typing_panel_in_front_is_the_panel_s_own() {
         key_escape(&mut shell, PANEL),
         ["Hide { opening: 1, restore: true }"],
         "the panel in front dismisses last"
+    );
+}
+
+/// The peek's second line and its button, as the newest copy the pump owes posts them.
+fn peek_button(shell: &mut Shell) -> Option<(String, Option<Action>)> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.action)),
+            _ => None,
+        })
+        .next_back()
+}
+
+/// Whether Windows refused the drawing's Esc, as the keys tell it, and the peek's button after.
+fn refused(shell: &mut Shell, effect: KeyEffect) -> Option<(String, Option<Action>)> {
+    shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+    peek_button(shell)
+}
+
+#[test]
+fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    let [stop, clear] = [Escape::Stop, Escape::Clear];
+    assert_eq!(
+        refused(&mut shell, KeyEffect::EscapeRefused(true)),
+        Some(("Stop".to_owned(), Some(Action::Escape(stop)))),
+        "Windows refused the drawing's Esc, so the peek offers its stop"
+    );
+    let now = Instant::now();
+    let press = |shell: &mut Shell, shown| {
+        let next = shell.native(NativeEvent::Picked(Pick::Escape(shown)), now);
+        assert!(next.is_none(), "a press asks no request of the binding");
+    };
+    press(&mut shell, stop);
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+    assert_eq!(
+        peek_button(&mut shell),
+        Some(("Clear".to_owned(), Some(Action::Escape(clear))))
+    );
+    press(&mut shell, stop);
+    assert_eq!(
+        controls(&heard),
+        [],
+        "a Stop pressed before it became Clear clears nothing"
+    );
+    press(&mut shell, clear);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second press clears it"
+    );
+    shell.drawn();
+    shell.native(NativeEvent::Tick, now);
+    let gone = peek_button(&mut shell).expect("the peek changes");
+    assert_eq!(gone.1, None, "nothing left to stop or clear");
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    press(&mut shell, clear);
+    assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+#[test]
+fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = presented(&jobs);
+    let button = |shell: &mut Shell, effect| refused(shell, effect).and_then(|(_, action)| action);
+    let shown = Some(Action::Escape(Escape::Stop));
+    assert_eq!(button(&mut shell, KeyEffect::EscapeRefused(true)), shown);
+    assert_eq!(
+        button(&mut shell, KeyEffect::EscapeRefused(false)),
+        None,
+        "held"
+    );
+    assert_eq!(button(&mut shell, KeyEffect::EscapeRefused(true)), shown);
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    let reset = peek_button(&mut shell).expect("the newer keys' copy");
+    assert_eq!(reset.1, None, "newer keys haven't been refused");
+    let refused = KeyEffect::EscapeRefused(true);
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: refused,
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        peek_button(&mut shell).and_then(|(_, action)| action),
+        shown
+    );
+    shell.sample_plays();
+    shell.native(NativeEvent::Tick, Instant::now());
+    let sample = peek_button(&mut shell).expect("the sample's copy");
+    assert_eq!(
+        sample.1, None,
+        "a playing sample would take the press first"
+    );
+    shell.native(
+        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        Instant::now(),
+    );
+    assert!(
+        !shell.sample_view().stopping,
+        "a press not shown stops nothing"
     );
 }
 

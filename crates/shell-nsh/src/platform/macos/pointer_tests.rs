@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use kumochi_protocol::message::{DockEdge, DockPosition};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::Hit;
+use kumochi_shell_core::presence::geometry::peek::{Action, Hit};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::*;
@@ -328,8 +328,8 @@ fn at_2x_a_tap_and_the_retry_link_scale() {
         "12 px is not"
     );
     replayed(&mut open);
-    let offer = Arc::new(4);
-    open.retry = Arc::downgrade(&offer);
+    let offer = Arc::new(Action::Retry(4));
+    open.action = Arc::downgrade(&offer);
     let retried = Some(Told::Retry(4));
     assert_eq!(click(&mut open, [1360, 228], [1519, 275]), retried);
     assert_eq!(click(&mut open, [1360, 228], [1520, 275]), None);
@@ -338,10 +338,10 @@ fn at_2x_a_tap_and_the_retry_link_scale() {
 
 #[test]
 fn only_a_live_offer_replaces_the_one_kept() {
-    let offer = Arc::new(9);
+    let offer = Arc::new(Action::Retry(9));
     POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Open)), None));
-    retry(Arc::downgrade(&offer));
-    retry(Weak::new());
+    action(Arc::downgrade(&offer));
+    action(Weak::new());
     let mut kept = POINTER.take();
     assert_eq!(
         click(&mut kept, [680, 114], [680, 114]),
@@ -353,14 +353,14 @@ fn only_a_live_offer_replaces_the_one_kept() {
 fn a_visible_retry_offer_is_pressed_while_it_lives_and_closing_the_peek_drops_it() {
     let link = [680, 114];
     let mut open = pointer(Visibility::Open);
-    let offer = Arc::new(7);
-    open.retry = Arc::downgrade(&offer);
+    let offer = Arc::new(Action::Retry(7));
+    open.action = Arc::downgrade(&offer);
     let retried = Some(Told::Retry(7));
     assert_eq!(click(&mut open, link, [759, 137]), retried);
     open.to(Some(placed(Visibility::Rest)), None);
     open.to(Some(placed(Visibility::Open)), None);
     assert_eq!(click(&mut open, link, link), CLICKED);
-    open.retry = Arc::downgrade(&offer);
+    open.action = Arc::downgrade(&offer);
     drop(offer);
     assert_eq!(click(&mut open, link, link), CLICKED);
 }

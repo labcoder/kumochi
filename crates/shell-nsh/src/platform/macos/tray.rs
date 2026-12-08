@@ -199,8 +199,8 @@ impl crate::platform::Dock for super::Mac {
 
     fn finish_cleanup() {}
 
-    fn peek_retry(offer: std::sync::Weak<u64>) {
-        super::pointer::retry(offer);
+    fn peek_action(offer: std::sync::Weak<kumochi_shell_core::presence::geometry::peek::Action>) {
+        super::pointer::action(offer);
     }
 }
 

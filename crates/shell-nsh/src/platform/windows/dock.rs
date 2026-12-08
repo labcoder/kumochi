@@ -563,9 +563,11 @@ pub(super) fn proxy_window() -> Option<HWND> {
     })
 }
 
-pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
+pub(super) fn peek_action(
+    offer: std::sync::Weak<kumochi_shell_core::presence::geometry::peek::Action>,
+) {
     if offer.strong_count() != 0 {
-        pointer::RETRY.with_borrow_mut(|slot| *slot = offer);
+        pointer::ACTION.with_borrow_mut(|slot| *slot = offer);
     }
 }
 
@@ -662,8 +664,8 @@ impl crate::platform::Dock for super::Windows {
         finish_cleanup();
     }
 
-    fn peek_retry(offer: std::sync::Weak<u64>) {
-        peek_retry(offer);
+    fn peek_action(offer: std::sync::Weak<kumochi_shell_core::presence::geometry::peek::Action>) {
+        peek_action(offer);
     }
 }
 
@@ -1181,16 +1183,20 @@ pub(super) mod tests {
         empty();
 
         let link = point(202, 124);
-        let first = std::sync::Arc::new(7);
+        let first = std::sync::Arc::new(
+            kumochi_shell_core::presence::geometry::peek::Action::Retry(7),
+        );
         let stale = std::sync::Arc::downgrade(&first);
-        peek_retry(std::sync::Weak::clone(&stale));
+        peek_action(std::sync::Weak::clone(&stale));
         send(WM_MOUSEMOVE, link);
         pointer(HoverEntered);
         send(WM_LBUTTONDOWN, link);
         drop(first);
-        let next = std::sync::Arc::new(8);
-        peek_retry(std::sync::Arc::downgrade(&next));
-        peek_retry(stale);
+        let next = std::sync::Arc::new(
+            kumochi_shell_core::presence::geometry::peek::Action::Retry(8),
+        );
+        peek_action(std::sync::Arc::downgrade(&next));
+        peek_action(stale);
         send(WM_LBUTTONUP, link);
         empty();
         send(WM_LBUTTONDOWN, link);

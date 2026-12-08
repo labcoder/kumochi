@@ -227,6 +227,11 @@ impl Shell {
 
     /// Esc's first claim: an open question closes as Not now does, stopping nothing. False when
     /// none is open.
+    /// An open question, which Esc closes ahead of anything else.
+    pub(crate) fn asking(&self) -> bool {
+        self.chat.0.borrow().compose.asking.is_some()
+    }
+
     pub(crate) fn close_question(&mut self) -> bool {
         self.chat.0.borrow_mut().compose.asking.take().is_some()
     }
