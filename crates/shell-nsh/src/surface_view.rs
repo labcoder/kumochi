@@ -62,6 +62,11 @@ impl ViewState {
         }
     }
 
+    /// The Tasks search field's words, which both hosts share.
+    pub(super) fn search(self) -> Signal<String> {
+        self.tasks.search
+    }
+
     pub(super) fn show_tasks(self, cards: chat::tasks::Cards) {
         self.tasks.cards.set(cards);
     }
@@ -272,6 +277,7 @@ impl Header {
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
+        search: Signal<String>,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
     ) -> ChatMount {
@@ -291,9 +297,10 @@ impl Header {
                 },
             )
         });
-        let tasks = visits(on(Tab::Tasks), natives.clone(), |visit, entered| {
+        let tasks = visits(on(Tab::Tasks), natives.clone(), move |visit, entered| {
             let input = if entered {
-                chat::TasksInput::Enter
+                // A commit made while no visit was current reaches the pump with the visit.
+                chat::TasksInput::Enter(search.get_untracked())
             } else {
                 chat::TasksInput::Leave
             };
@@ -312,7 +319,7 @@ impl Header {
 fn visits(
     host: impl Fn() -> Option<chat::Host> + 'static,
     natives: Sender<NativeEvent>,
-    tell: fn(chat::Visit, bool) -> NativeEvent,
+    tell: impl Fn(chat::Visit, bool) -> NativeEvent + Copy + 'static,
 ) -> Signal<Option<chat::Visit>> {
     let visit = signal(None::<chat::Visit>);
     let host = computed(host);
@@ -584,12 +591,14 @@ mod tests {
         let window_stamp = signal(None::<u64>);
         let a = panel.chat_mount(
             conversation,
+            state.search(),
             move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
             natives.clone(),
         );
         let (root, b) = create_root(|| {
             window.chat_mount(
                 conversation,
+                state.search(),
                 move || {
                     window_stamp
                         .with(|stamp| stamp.is_some_and(|stamp| state.owns(stamp)))
@@ -619,14 +628,17 @@ mod tests {
         assert!(a.visit.with(Option::is_none));
         assert!(b.visit.with(|visit| visit.as_ref() == Some(&current)));
 
+        state.search().set("lisbon".into());
         window.navigate(None, state, |n| n.choose(Tab::Tasks, Intent::Roved));
         assert!(matches!(
             reports.try_recv(),
             Ok(NativeEvent::Chat(visit, chat::Input::Leave)) if visit == current
         ));
-        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter)) = reports.try_recv() else {
+        let Ok(NativeEvent::Tasks(tasks, chat::TasksInput::Enter(words))) = reports.try_recv()
+        else {
             panic!("the window entered Tasks");
         };
+        assert_eq!(words, "lisbon", "the visit carries the field's words");
         assert_eq!(tasks.host(), current.host());
         window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
         let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {

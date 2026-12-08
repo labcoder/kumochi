@@ -91,6 +91,13 @@ pub(super) struct Pump {
 }
 
 impl Pump {
+    /// Reads `words` once typing rests, keeping the list until then; returns when.
+    pub(super) fn search_later(&mut self, words: String, now: Instant) -> Instant {
+        let at = now + SEARCH_DELAY;
+        self.search_at = Some((at, words));
+        at
+    }
+
     /// A visit shows the overview again, so its times are read now even if nothing else changed.
     pub(super) fn entered(&mut self) {
         self.told = Cards::default();

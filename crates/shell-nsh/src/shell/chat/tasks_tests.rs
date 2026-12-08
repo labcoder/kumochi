@@ -43,7 +43,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
     let tasks = |input| NativeEvent::Tasks(visit.clone(), input);
     assert!(
         shell
-            .native(tasks(TasksInput::Enter), Instant::now())
+            .native(tasks(TasksInput::Enter(String::new())), Instant::now())
             .is_none()
     );
     shell.chat_settle(Instant::now());
@@ -116,7 +116,10 @@ fn a_reconnect_reads_the_shown_list_again_and_a_stale_leave_keeps_it_shown() {
     let shown = Visit::new(Host::Panel(1));
     assert!(
         shell
-            .native(tasks(&shown, TasksInput::Enter), Instant::now())
+            .native(
+                tasks(&shown, TasksInput::Enter(String::new())),
+                Instant::now()
+            )
             .is_none()
     );
     shell.chat_settle(Instant::now());
@@ -214,7 +217,7 @@ fn tasks_shown() -> (Shell, Visit, Receiver<DataToBrain>) {
     assert!(
         shell
             .native(
-                NativeEvent::Tasks(visit.clone(), TasksInput::Enter),
+                NativeEvent::Tasks(visit.clone(), TasksInput::Enter(String::new())),
                 Instant::now()
             )
             .is_none()
@@ -399,6 +402,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
     let shown = [
         format!("{:?}", Next::Tasks(cards)),
         format!("{:?}", TasksInput::Search(MARK.into())),
+        format!("{:?}", TasksInput::Enter(MARK.into())),
     ];
     for shown in shown {
         assert!(!shown.contains(MARK), "{shown}");
@@ -425,7 +429,10 @@ fn a_return_to_the_tab_posts_the_overview_again_so_its_times_are_read_then() {
         "leaving shows nothing new"
     );
     let back = Visit::new(Host::Panel(1));
-    let _ = shell.native(NativeEvent::Tasks(back, TasksInput::Enter), Instant::now());
+    let _ = shell.native(
+        NativeEvent::Tasks(back, TasksInput::Enter(String::new())),
+        Instant::now(),
+    );
     let again = cards_posted(&mut shell, Instant::now());
     assert_eq!(
         again.iter().map(ids).collect::<Vec<_>>(),
@@ -459,4 +466,63 @@ fn show_sleeping_counts_the_sleeping_tasks_this_page_holds() {
     let posted = cards_posted(&mut shell, Instant::now());
     let shown = posted.last().expect("the overview was posted");
     assert_eq!((shown.hidden, shown.counts), (1, Some(counts)));
+}
+
+fn search_wakes(shell: &mut Shell) -> usize {
+    shell
+        .owed
+        .drain(..)
+        .filter(|owed| matches!(owed, Owed::Next(Next::Wake(_))))
+        .count()
+}
+
+#[test]
+fn words_committed_while_no_visit_was_current_are_searched_once_the_tab_is_entered() {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), Instant::now());
+    let at = Instant::now();
+    let back = Visit::new(Host::Panel(1));
+    let entered = TasksInput::Enter(" lisbon ".into());
+    let _ = shell.native(NativeEvent::Tasks(back, entered), at);
+    shell.chat_settle(at);
+    assert_eq!(reads(&sent), [list(2)], "the visit reads the list it shows");
+    listed(&mut shell, 2, vec![task(2, TaskState::Done, wall_ms())]);
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::PageRequest {
+            request: 3,
+            page: PageOf::Threads {
+                search: Some("lisbon".into()),
+                after: None,
+            },
+        }]
+    );
+}
+
+#[test]
+fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
+    let (mut shell, visit, _sent) = tasks_shown();
+    let at = Instant::now();
+    let typed = TasksInput::Search("lisbon".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    let _ = shell.native(NativeEvent::Tasks(visit, TasksInput::Leave), at);
+    let back = Visit::new(Host::Panel(1));
+    shell.owed.clear();
+    let entered = TasksInput::Enter(" lisbon ".into());
+    let _ = shell.native(NativeEvent::Tasks(back.clone(), entered), at);
+    assert_eq!(search_wakes(&mut shell), 0, "already searched");
+
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(back.clone(), typed), at);
+    let _ = shell.native(NativeEvent::Tasks(back, TasksInput::Leave), at);
+    shell.owed.clear();
+    let again = Visit::new(Host::Panel(1));
+    let _ = shell.native(
+        NativeEvent::Tasks(again, TasksInput::Enter("porto".into())),
+        at,
+    );
+    assert_eq!(search_wakes(&mut shell), 0, "already pending");
 }
