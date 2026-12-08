@@ -1341,8 +1341,11 @@ sequenceDiagram
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
-  is logged and tried again on the next change. As in D1, the held Esc comes before a focused
-  editor's own: an IME composition or a shortcut capture sees it only once the drawing is gone.
+  is logged and tried again on the next change. The lease itself (its two holders, a drag that
+  arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
+  conformance tests that run on every system; each system supplies only the registration. As in
+  D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
+  sees it only once the drawing is gone.
   shortcut: a refused Esc shows no Stop or Clear outside the panels yet (OSC-1480).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.

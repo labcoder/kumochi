@@ -12,12 +12,12 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::GestureId;
-use kumochi_shell_core::escape::{EscapeHold, TalkEscape};
+use kumochi_shell_core::escape::{self, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::{Effect, Event, Gesture};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
-use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys};
+use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
 use kumochi_shell_core::platform::presence::{focus, performance_counter};
 use kumochi_shell_core::voice::Stamp;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -91,88 +91,16 @@ pub(super) fn release_talk(gesture: GestureId) {
     });
 }
 
-/// The dock keys' one plain Esc, registered on the armed proxy while a drawing is shown or a drag
-/// is held. A refusal is logged, and the next change tries again.
-pub(super) struct EscapeLease {
-    keys: Rc<Keys>,
-    proxy: Cell<Option<HWND>>,
-    held: RefCell<EscapeHold<EscapeHotkey>>,
-    drawing: Cell<bool>,
-    dragging: Cell<bool>,
-}
+/// The dock keys' one plain Esc on the armed proxy, shared by a shown drawing and a held drag.
+pub(super) type EscapeLease = escape::EscapeLease<HWND, EscapeHotkey, KeysError>;
 
 /// A drag's hold on plain Esc, given back as it drops.
-pub(super) struct DragEscape(Rc<EscapeLease>);
+pub(super) type DragEscape = escape::DragEscape<HWND, EscapeHotkey, KeysError>;
 
-impl EscapeLease {
-    pub(super) fn new(keys: Rc<Keys>) -> Rc<Self> {
-        Rc::new(Self {
-            keys,
-            proxy: Cell::new(None),
-            held: RefCell::default(),
-            drawing: Cell::new(false),
-            dragging: Cell::new(false),
-        })
-    }
-
-    pub(super) fn keys(&self) -> &Rc<Keys> {
-        &self.keys
-    }
-
-    /// Registers or gives back Esc to match its holders: true when it is held.
-    fn sync(&self) -> bool {
-        let mut held = self.held.borrow_mut();
-        let wanted = self.drawing.get() || self.dragging.get();
-        if let Some(proxy) = self.proxy.get().filter(|_| wanted) {
-            held.acquire(|| EscapeHotkey::register(proxy, &self.keys));
-            !held.shows_stop()
-        } else {
-            held.release();
-            false
-        }
-    }
-
-    /// Registers on `proxy` from now, for the holders already in.
-    pub(super) fn arm(&self, proxy: HWND) {
-        self.proxy.set(Some(proxy));
-        self.sync();
-    }
-
-    /// Gives Esc back for good: the proxy is going.
-    fn disarm(&self) {
-        self.proxy.set(None);
-        self.sync();
-    }
-
-    pub(super) fn draw(&self, ask: EscapeAsk) {
-        self.drawing.set(ask == EscapeAsk::Hold);
-        self.sync();
-    }
-
-    /// Esc for a drag on `proxy`, until the guard drops; `None` while another drag holds it or
-    /// Windows refuses it.
-    pub(super) fn drag(self: &Rc<Self>, proxy: HWND) -> Option<DragEscape> {
-        if self.dragging.replace(true) {
-            return None;
-        }
-        self.proxy.set(Some(self.proxy.get().unwrap_or(proxy)));
-        if self.sync() {
-            return Some(DragEscape(Rc::clone(self)));
-        }
-        self.dragging.set(false);
-        // A drawing that wants Esc was just refused too: trying again now only spends an id.
-        if !self.drawing.get() {
-            self.sync();
-        }
-        None
-    }
-}
-
-impl Drop for DragEscape {
-    fn drop(&mut self) {
-        self.0.dragging.set(false);
-        self.0.sync();
-    }
+/// The lease that registers plain Esc for `keys`.
+pub(super) fn escape_lease(keys: &Rc<Keys>) -> Rc<EscapeLease> {
+    let keys = Rc::clone(keys);
+    EscapeLease::new(move |proxy| EscapeHotkey::register(proxy, &keys))
 }
 
 impl Hold {
@@ -359,7 +287,7 @@ impl KeysUi {
         let stamp = hold.stamp.get() + 1;
         hold.stamp.set(stamp);
         let keys = Rc::new(Keys::new(panel_owns_escape, None));
-        let escape = EscapeLease::new(Rc::clone(&keys));
+        let escape = escape_lease(&keys);
         escape.draw(hold.drawing.get());
         hold.escape.replace(Rc::downgrade(&escape));
         Some(Self {
@@ -726,8 +654,9 @@ pub(super) mod tests {
 
     #[test]
     fn plain_escape_is_held_while_a_drawing_or_a_drag_holds_it() {
-        let escape = EscapeLease::new(Rc::new(Keys::new(|| false, None)));
-        let held = || plain_id(escape.keys()).is_some();
+        let keys = Rc::new(Keys::new(|| false, None));
+        let escape = escape_lease(&keys);
+        let held = || plain_id(&keys).is_some();
         escape.draw(EscapeAsk::Hold);
         assert!(!held(), "nothing is registered before the proxy is armed");
         escape.arm(HWND::default());
