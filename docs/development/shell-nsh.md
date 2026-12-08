@@ -554,8 +554,8 @@ the exact data end and queued local quiet. It does not poll the speaker to re-en
 Play reflects the queue's nonblocking availability check, including a pending spoken-reply mode
 switch. The output sends a wake if an ordinary reply goes quiet after its other terminal events;
 a contended snapshot does not pin the control disabled. The queue rechecks admission at dispatch.
-The Settings section never opens a capture stream. NativeShell will consume the saved microphone
-selection for capture when OSC-953 gives it a voice owner.
+The Settings section never opens a capture stream. A hold's capture, like the GPUI shell's, opens
+the default communications microphone, not the saved selection.
 
 ## The link and the pump
 
@@ -679,8 +679,8 @@ flowchart LR
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
   a control the mailbox refuses on an open session seals it (`Session::close`) and asks the root
   for one `Act::End`, and the owner then forgets the session. `tell`, a stop whose local effect
-  already happened, goes through `send_stop` too, as the GPUI shell's does. No speaker plays here,
-  so a run's stop counts as told. Credit is granted only when it's more than zero.
+  already happened, goes through `send_stop` too, as the GPUI shell's does. What each stop came
+  to goes to the pump's speaker stops (The hold owner, below). Credit is granted only when it's more than zero.
 - **Cuts.** The owner cuts once for a batch that cleared or stopped a scene or failed a scene or a
   step, and again when it forgets a connection. A `ConsumptionReady` re-enters the batch, so one
   dispatch can cut twice. `cut` sets a flag and `take_cut` takes it, so any number of cuts before
@@ -1768,9 +1768,10 @@ thread:
   release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
   the event and unregisters it right after. A refused hold's collection generation is retired at
   once and nothing is told. A taken hold's generation goes to the pump's hold owner (below),
-  with its key-down and its end, and the keys' role is told `Recognized`. A hold recognized
-  before the pump retires the last one's generation arms none and takes no Esc: the owner hears it
-  unarmed and shows the unarmed notice, as in the GPUI shell.
+  with its key-down and its end, and the keys' role is told `Recognized`. A generation its hold
+  never claimed retires as its keys go up or cancel, so the next hold arms before the pump's turn.
+  A hold recognized while the last one's microphone still joins arms none and takes no Esc: the
+  owner hears it unarmed and shows the unarmed notice, as in the GPUI shell.
   `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
   its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
   release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
@@ -1821,16 +1822,42 @@ applies each call's steps at once.
   gates' deadline through the pump's `Wake`; every `Tick` pokes it.
 - **Voice only.** A recognition carries no pointer and a release offers no screen, so a hold
   never shows the screen or draws its line. The panels stay through a hold, as before the owner.
-  Speech plays through the ordinary queued speaker: key-down's inhibit pauses it rather than
-  cutting it, and the spoken run's fence isn't wired, so a hold recognized over speech fails until
-  the fence lands with the microphone. Each is a `shortcut:` in the host.
-- **No microphone yet.** An admitted hold's start is refused: its reservation retires and the
-  hold ends `HoldMicrophoneUnavailable` (`shortcut:` until the microphone source).
-- **Peek.** A notice whose turn ends `Failed` (`owner::ending`) opens the peek for the failure's
-  linger (`PeekEvent::Failed`). Until it passes, Kumo's run is failed and line one is the
-  notice's sentence in the destructive colour. A cancel, or a hold refused because hold-to-talk
-  is off, shows nothing more. The peek's turn still follows the keys' role, from `Recognized` to
-  `Ended`, until the microphone moves its start to Listening.
+- **No hold over speech.** Speech plays through the queued speaker, which names no spoken run
+  (`OutputOwner::spoken` reads only live output), and takes no capture inhibit while its run
+  still owes its output. So a key-down over queued speech gets no inhibit and its hold is
+  refused at recognition; the owner never asks a fence here (`Step::Fence`, if it came, would
+  refuse the hold too). Cutting the speech for the hold is OSC-1495.
+- **Speaker stops.** A run's stop the brain took, from Esc or Stop, queues that run's
+  speaker `Stop` (`SpeakerStops`), offered on the pump's next turn and again after
+  `STOP_RETRY` while the output owner is busy; one never taken ends its pair. A run's stop the
+  brain's queue refused on an open pair stops that run's queued playback at once, then seals and
+  ends the pair, with or without a drawing owner. `SpeakerStops` belongs beside the link rather
+  than in the hold owner; moving it is a follow-up.
+- **Microphone.** An admitted hold's reserved start opens `MicOwner` on the pump. The root
+  (`hold_source.rs`, whose tasks the engine polls) watches it: the running receipt, the warning 5 s
+  before the limit, and a 20 ms mode poll whose end, after the drain, ends the hold unavailable.
+  Each comes back as `NativeEvent::Mic`. The pump checks the running receipt against the hold's
+  claim, Listening first, then copies open under the same claim, again after `RECHECK` while
+  the claim is busy, and stops the microphone when the claim is refused. Then the root forwards
+  the packets (shell-core's `forward`) on nsh's background runtime and awaits the receipt: the
+  gate hears it first, the brain hears `VoiceHoldStopped` from a blocking task, and the owner
+  gets the receipt. A failed receipt revokes the hold's input and waits out the forwarder
+  first. A refused `VoiceHoldStopped` closes its session there, and the pump ends the pair off
+  the engine (`Act::End`).
+- **Edge fence.** The keys revoke a hold's input before the pump hears its end, so the link's
+  writer drops its queued PCM: a cancelled end its own hold's, and a reset or a lost route
+  whichever input is tracked, while the reducer (on reset) or `lose()` (on loss) cancels the
+  current generation's capture. That can be a released hold's tail while a newer hold isn't
+  tracked yet; the pump then hears that hold ended cancelled too. A release keeps its tail. The
+  pump tracks a hold's input only once it passes the owner's refusals (`Step::Dismiss`), so a
+  newer hold refused at recognition leaves an older hold's tail to cross.
+- **Peek.** The turn begins at Listening (`PeekEvent::TurnBegan`) and ends with the hold
+  (`TurnEnded`, its ending from the last notice). While Listening, Kumo listens and line one says
+  so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
+  the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
+  is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
+  refused because hold-to-talk is off, shows nothing more.
+- **Lost keys.** `KeysLost` cancels a pending hold, so its Esc goes back and its gate retires.
 
 ## Quit
 
