@@ -5,10 +5,10 @@ use kumochi_protocol::message::{DockEdge, DockPosition};
 use super::{Position, along_center, rounded};
 use crate::presence::line::machine::RowSpans;
 
-/// The centered second-line link's target, in logical pixels on the card.
-pub const RETRY_WIDTH: f32 = 80.0;
-pub const RETRY_HEIGHT: f32 = 24.0;
-pub const RETRY_TOP: f32 = 50.0;
+/// The centered second-line button's target, in logical pixels on the card.
+pub const ACTION_WIDTH: f32 = 80.0;
+pub const ACTION_HEIGHT: f32 = 24.0;
+pub const ACTION_TOP: f32 = 50.0;
 
 /// A paint shape in physical pixels. The rectangle is `[x, y, width, height]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,8 +24,17 @@ pub enum Hit {
     Bar,
     /// A click in the open card or its corridor opens the panel.
     Peek,
-    /// The same recovery offer must still be visible at both ends of the press.
+    /// The same visible button must still be shown at both ends of the press.
+    Action(Action),
+}
+
+/// The peek's one button, on its second line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// The link's recovery offer.
     Retry(u64),
+    /// Esc's stop or clear, while Windows refuses plain Esc with a drawing shown.
+    Escape,
 }
 
 /// The hit and input source at one end of a click.
@@ -44,7 +53,7 @@ pub enum Click {
     BarTapped,
     /// A click on the card or corridor requests typing.
     OpenTyping,
-    Retry(u64),
+    Action(Action),
 }
 
 impl Press {
@@ -56,7 +65,7 @@ impl Press {
         match self.hit {
             Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
             Hit::Peek => Some(Click::OpenTyping),
-            Hit::Retry(id) => Some(Click::Retry(id)),
+            Hit::Action(action) => Some(Click::Action(action)),
         }
     }
 }
@@ -276,31 +285,31 @@ impl Shapes {
         }
     }
 
-    /// A link refines an already-owned card hit. It never adds a pixel to the mask.
-    pub fn hit_with_retry(
+    /// A button refines an already-owned card hit. It never adds a pixel to the mask.
+    pub fn hit_with_action(
         &self,
         point: [i32; 2],
         visibility: Visibility,
         scale: f32,
-        retry: Option<u64>,
+        action: Option<Action>,
     ) -> Option<Hit> {
         let mut hit = self.hit(point, visibility)?;
         if hit == Hit::Peek
-            && let Some(id) = retry
+            && let Some(action) = action
         {
             let [x, y, width, _] = self.card.rect;
             let px = |dp| rounded(f64::from(dp) * f64::from(scale));
-            let w = px(RETRY_WIDTH).min(width);
+            let w = px(ACTION_WIDTH).min(width);
             let left = x + (width - w) / 2;
-            let dy = i64::from(point[1]) - i64::from(y) - i64::from(px(RETRY_TOP));
+            let dy = i64::from(point[1]) - i64::from(y) - i64::from(px(ACTION_TOP));
             if (left..left + w).contains(&point[0])
-                && (0..i64::from(px(RETRY_HEIGHT))).contains(&dy)
+                && (0..i64::from(px(ACTION_HEIGHT))).contains(&dy)
                 && self
                     .card
                     .span(point[1])
                     .is_some_and(|[l, r]| (l..r).contains(&point[0]))
             {
-                hit = Hit::Retry(id);
+                hit = Hit::Action(action);
             }
         }
         Some(hit)
@@ -355,7 +364,7 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, RowSpans, Shapes,
+        Action, Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, RowSpans, Shapes,
         Visibility,
     };
 
@@ -392,9 +401,9 @@ mod tests {
         let shapes = Position::TopCenter
             .peek_shapes([0, 0, 1440, 900], 1.0)
             .expect("fits");
-        let hit = |point, retry| {
+        let hit = |point, id: Option<u64>| {
             shapes
-                .hit_with_retry(point, Visibility::Open, 1.0, retry)
+                .hit_with_action(point, Visibility::Open, 1.0, id.map(Action::Retry))
                 .map(|hit| Press {
                     hit,
                     touch_or_pen: false,
@@ -403,7 +412,20 @@ mod tests {
         let down = hit([680, 114], Some(7)).expect("top-left of the link");
         assert_eq!(
             down.released_on(hit([759, 137], Some(7))),
-            Some(Click::Retry(7))
+            Some(Click::Action(Action::Retry(7)))
+        );
+        let escape = |point| {
+            shapes
+                .hit_with_action(point, Visibility::Open, 1.0, Some(Action::Escape))
+                .map(|hit| Press {
+                    hit,
+                    touch_or_pen: false,
+                })
+        };
+        assert_eq!(
+            down.released_on(escape([759, 137])),
+            None,
+            "a press on Retry isn't a click on the Esc button"
         );
         assert_eq!(down.released_on(hit([759, 137], Some(8))), None);
         assert_eq!(down.released_on(hit([759, 137], None)), None);

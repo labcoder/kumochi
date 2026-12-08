@@ -17,7 +17,7 @@ use kumochi_protocol::message::{
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
-use kumochi_shell_core::escape::SpeechEscapeOwner;
+use kumochi_shell_core::escape::{Panel, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::input::shortcut::binding::{Listener, Target as ShortcutTarget};
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
@@ -105,6 +105,8 @@ pub(crate) enum Pick {
     Open,
     Position(DockPosition),
     Retry(u64),
+    /// The peek's Esc control, while Windows refuses plain Esc with a drawing shown.
+    Escape,
     Window(Tab),
     Quit,
 }
@@ -298,6 +300,8 @@ pub(crate) enum KeyEffect {
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
     Escape(SpeechEscapeOwner),
+    /// Windows refused plain Esc for a drawing (`true`), or it is held or given back.
+    EscapeRefused(bool),
 }
 
 /// What the dock's keys tell the pump's hold owner of a held talk chord.
@@ -346,6 +350,8 @@ struct KeysRole {
     failed: bool,
     /// What plain Esc was last asked.
     escape: EscapeAsk,
+    /// Windows refused that ask's hold.
+    refused: bool,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -1175,7 +1181,8 @@ impl Shell {
             self.keys,
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
-        );
+        )
+        .escape(self.escape_control(now));
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session
@@ -1243,6 +1250,10 @@ impl Shell {
                 None
             }
             Pick::Retry(_) => None,
+            Pick::Escape => {
+                self.escape(Panel::Closed);
+                None
+            }
             Pick::Quit => {
                 self.ask_tray_quit();
                 None
@@ -1283,6 +1294,7 @@ impl Shell {
                     .ok();
             }
             KeyEffect::Escape(owner) => self.key_escape(owner, now),
+            KeyEffect::EscapeRefused(refused) => self.keys.refused = refused,
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
         }
         if held != self.keys.current.is_some() {

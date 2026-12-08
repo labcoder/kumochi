@@ -4,7 +4,8 @@
 //! through [`release_talk`] when it refuses the hold. The pump hears each effect stamped with the
 //! dispatcher that made it, over a route of its own; once that route fails, the hold gives its Esc
 //! back and delivers nothing more. Plain Esc is one registration on the proxy, held while a drawing is shown
-//! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc.
+//! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc, and
+//! the drawing's refusal goes to the pump too, which offers Esc's control on the peek instead.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -92,26 +93,31 @@ pub(super) fn release_talk(gesture: GestureId) {
 }
 
 /// The dock keys' one plain Esc, registered on the armed proxy while a drawing is shown or a drag
-/// is held. A refusal is logged, and the next change tries again.
+/// is held. A refusal is logged, and the next change tries again. Whether the drawing's Esc is
+/// refused is told on each change, so the pump can offer Esc's control in its place.
 pub(super) struct EscapeLease {
     keys: Rc<Keys>,
     proxy: Cell<Option<HWND>>,
     held: RefCell<EscapeHold<EscapeHotkey>>,
     drawing: Cell<bool>,
     dragging: Cell<bool>,
+    refused: Cell<bool>,
+    tell: Box<dyn Fn(bool)>,
 }
 
 /// A drag's hold on plain Esc, given back as it drops.
 pub(super) struct DragEscape(Rc<EscapeLease>);
 
 impl EscapeLease {
-    pub(super) fn new(keys: Rc<Keys>) -> Rc<Self> {
+    pub(super) fn new(keys: Rc<Keys>, tell: impl Fn(bool) + 'static) -> Rc<Self> {
         Rc::new(Self {
             keys,
             proxy: Cell::new(None),
             held: RefCell::default(),
             drawing: Cell::new(false),
             dragging: Cell::new(false),
+            refused: Cell::new(false),
+            tell: Box::new(tell),
         })
     }
 
@@ -123,13 +129,19 @@ impl EscapeLease {
     fn sync(&self) -> bool {
         let mut held = self.held.borrow_mut();
         let wanted = self.drawing.get() || self.dragging.get();
-        if let Some(proxy) = self.proxy.get().filter(|_| wanted) {
+        let taken = if let Some(proxy) = self.proxy.get().filter(|_| wanted) {
             held.acquire(|| EscapeHotkey::register(proxy, &self.keys));
             !held.shows_stop()
         } else {
             held.release();
             false
+        };
+        let refused = self.drawing.get() && held.shows_stop();
+        drop(held);
+        if self.refused.replace(refused) != refused {
+            (self.tell)(refused);
         }
+        taken
     }
 
     /// Registers on `proxy` from now, for the holders already in.
@@ -359,7 +371,11 @@ impl KeysUi {
         let stamp = hold.stamp.get() + 1;
         hold.stamp.set(stamp);
         let keys = Rc::new(Keys::new(panel_owns_escape, None));
-        let escape = EscapeLease::new(Rc::clone(&keys));
+        let told = Rc::clone(&hold);
+        let escape = EscapeLease::new(Rc::clone(&keys), move |refused| {
+            let effect = KeyEffect::EscapeRefused(refused);
+            told.send(NativeEvent::Keys { stamp, effect });
+        });
         escape.draw(hold.drawing.get());
         hold.escape.replace(Rc::downgrade(&escape));
         Some(Self {
@@ -435,7 +451,7 @@ pub(super) mod tests {
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::KeyEffect::{Ended, Escape, OpenInput, Recognized};
+    use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -726,7 +742,7 @@ pub(super) mod tests {
 
     #[test]
     fn plain_escape_is_held_while_a_drawing_or_a_drag_holds_it() {
-        let escape = EscapeLease::new(Rc::new(Keys::new(|| false, None)));
+        let escape = EscapeLease::new(Rc::new(Keys::new(|| false, None)), |_| {});
         let held = || plain_id(escape.keys()).is_some();
         escape.draw(EscapeAsk::Hold);
         assert!(!held(), "nothing is registered before the proxy is armed");
@@ -740,6 +756,39 @@ pub(super) mod tests {
         assert!(held(), "with the drawing cleared, the drag still holds Esc");
         drop(drag);
         assert!(!held(), "with neither, Esc is given back");
+    }
+
+    #[test]
+    fn a_refused_drawing_escape_is_told_once_per_change() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        keys.keys.refuse_talk_escape.set(true);
+        keys.escape.arm(HWND::default());
+        assert!(keys.escape.drag(HWND::default()).is_none());
+        assert_eq!(heard(&told), [], "a refused drag alone isn't told");
+        escape(EscapeAsk::Hold);
+        assert_eq!(heard(&told), [(1, EscapeRefused(true))]);
+        escape(EscapeAsk::Hold);
+        assert_eq!(heard(&told), [], "still refused, so nothing new");
+        let drag = keys.escape.drag(HWND::default());
+        assert!(drag.is_none(), "the drag is refused as well");
+        assert_eq!(heard(&told), [], "and its refusal isn't the drawing's");
+        keys.keys.refuse_talk_escape.set(false);
+        escape(EscapeAsk::Release);
+        assert_eq!(heard(&told), [(1, EscapeRefused(false))]);
+        escape(EscapeAsk::Hold);
+        assert!(plain_id(&keys.keys).is_some());
+        assert_eq!(heard(&told), [], "a held Esc was never refused");
+        keys.keys.refuse_talk_escape.set(true);
+        escape(EscapeAsk::Release);
+        escape(EscapeAsk::Hold);
+        assert_eq!(heard(&told), [(1, EscapeRefused(true))]);
+        keys.disarm(HWND::default());
+        assert_eq!(
+            heard(&told),
+            [(1, EscapeRefused(false))],
+            "the proxy going gives the refusal back with its Esc"
+        );
     }
 
     #[test]

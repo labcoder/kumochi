@@ -87,7 +87,7 @@ impl<T: DormantDock> Dock for T {
 
     fn finish_cleanup() {}
 
-    fn peek_retry(_offer: Weak<u64>) {}
+    fn peek_action(_offer: Weak<kumochi_shell_core::presence::geometry::peek::Action>) {}
 }
 
 /// Nothing on the screen is watched.

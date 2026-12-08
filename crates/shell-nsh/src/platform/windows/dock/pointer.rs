@@ -9,7 +9,7 @@ use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, s
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Press, Visibility},
+    peek::{Action, Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -26,7 +26,7 @@ use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
 thread_local! {
-    pub(super) static RETRY: RefCell<std::sync::Weak<u64>> = const { RefCell::new(std::sync::Weak::new()) };
+    pub(super) static ACTION: RefCell<std::sync::Weak<Action>> = const { RefCell::new(std::sync::Weak::new()) };
 }
 
 /// Left button held in a mouse move's `wParam`.
@@ -75,7 +75,7 @@ pub(super) struct Pointer {
 impl Pointer {
     pub(super) fn new(surface: SurfaceId, keys: Option<&KeysUi>) -> Self {
         let escape = keys.map_or_else(
-            || EscapeLease::new(Rc::new(Keys::new(|| false, None))),
+            || EscapeLease::new(Rc::new(Keys::new(|| false, None)), |_| {}),
             |ui| Rc::clone(&ui.escape),
         );
         Self {
@@ -93,7 +93,7 @@ impl Pointer {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         let previous = self.geometry.replace(geometry);
         if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
-            RETRY.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
+            ACTION.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
         }
         if geometry.is_none() {
             self.cancel();
@@ -403,10 +403,10 @@ impl Pointer {
             self.leave();
             return Some(LRESULT(0));
         };
-        let retry = RETRY.with_borrow(|offer| offer.upgrade().as_deref().copied());
+        let action = ACTION.with_borrow(|offer| offer.upgrade().as_deref().copied());
         let target = g
             .shapes
-            .hit_with_retry(point, g.visibility?, g.scale, retry)
+            .hit_with_action(point, g.visibility?, g.scale, action)
             .map(|hit| Press {
                 hit,
                 touch_or_pen: promoted,

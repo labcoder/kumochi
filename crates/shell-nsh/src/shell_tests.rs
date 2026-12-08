@@ -2559,7 +2559,7 @@ fn a_chat_failure_changes_kumos_state_without_opening_a_surface() {
                 ..
             },
             then: None
-        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.retry.is_none()
+        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.action.is_none()
     ));
     shell.owed.clear();
     shell.apply(failed(1));

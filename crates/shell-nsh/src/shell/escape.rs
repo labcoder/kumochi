@@ -7,6 +7,8 @@ use std::time::Instant;
 use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
 
+use kumochi_shell_core::strings::Text;
+
 use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
 
 impl Shell {
@@ -60,6 +62,19 @@ impl Shell {
         if ask != self.keys.escape {
             self.keys.escape = ask;
             self.owed.push(Owed::Next(Next::Escape(ask)));
+        }
+    }
+
+    /// The peek's Esc control while Windows refuses the plain Esc held for a drawing: the word for
+    /// what a press of it does, which [`Self::escape`] decides as it would the key's.
+    pub(super) fn escape_control(&self, now: Instant) -> Option<Text> {
+        if !self.keys.refused || self.keys.escape != EscapeAsk::Hold {
+            return None;
+        }
+        match self.escape_decision(Panel::Closed, now) {
+            Escape::Stop => Some(Text::Stop),
+            Escape::Clear => Some(Text::Clear),
+            Escape::Dismiss | Escape::CancelPull | Escape::CancelEdit | Escape::Ignore => None,
         }
     }
 

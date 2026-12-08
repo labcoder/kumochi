@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::drag::bar::{Action, BarDrag, within_tap};
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::geometry::peek::{Click, Press};
+use kumochi_shell_core::presence::geometry::peek::{self, Click, Press};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
 use super::{DockGeometry, NativeEvent, Pick};
@@ -87,7 +87,8 @@ impl PeekPointer {
     pub(crate) fn release(&self, target: Option<Press>) -> Option<NativeEvent> {
         Some(match self.pressed.take()?.0.released_on(target)? {
             Click::OpenTyping => NativeEvent::PeekClicked,
-            Click::Retry(id) => NativeEvent::Picked(Pick::Retry(id)),
+            Click::Action(peek::Action::Retry(id)) => NativeEvent::Picked(Pick::Retry(id)),
+            Click::Action(peek::Action::Escape) => NativeEvent::Picked(Pick::Escape),
             Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
         })
     }
@@ -180,6 +181,7 @@ mod tests {
         Clicked,
         Tapped,
         Retry(u64),
+        Escape,
     }
 
     fn told(event: Option<NativeEvent>) -> Option<Told> {
@@ -189,6 +191,7 @@ mod tests {
             NativeEvent::Pointer(PeekEvent::BarTapped) => Told::Tapped,
             NativeEvent::PeekClicked => Told::Clicked,
             NativeEvent::Picked(Pick::Retry(id)) => Told::Retry(id),
+            NativeEvent::Picked(Pick::Escape) => Told::Escape,
             _ => panic!("only hover and clicks are told"),
         })
     }
@@ -230,18 +233,26 @@ mod tests {
             Some(Told::Clicked)
         );
         assert_eq!(told(pointer.release(Some(on(Hit::Peek)))), None, "used up");
-        pointer.press(Some(on(Hit::Retry(5))), None);
+        pointer.press(Some(on(Hit::Action(peek::Action::Retry(5)))), None);
         assert_eq!(
-            told(pointer.release(Some(on(Hit::Retry(5))))),
+            told(pointer.release(Some(on(Hit::Action(peek::Action::Retry(5)))))),
             Some(Told::Retry(5))
         );
-        pointer.press(Some(on(Hit::Retry(5))), None);
-        assert_eq!(told(pointer.release(Some(on(Hit::Retry(6))))), None);
+        pointer.press(Some(on(Hit::Action(peek::Action::Retry(5)))), None);
         assert_eq!(
-            told(pointer.release(Some(on(Hit::Retry(5))))),
+            told(pointer.release(Some(on(Hit::Action(peek::Action::Retry(6)))))),
+            None
+        );
+        assert_eq!(
+            told(pointer.release(Some(on(Hit::Action(peek::Action::Retry(5)))))),
             None,
             "a refused release uses the press up"
         );
+        let escape = Hit::Action(peek::Action::Escape);
+        pointer.press(Some(on(escape)), None);
+        assert_eq!(told(pointer.release(Some(on(escape)))), Some(Told::Escape));
+        pointer.press(Some(on(escape)), None);
+        assert_eq!(told(pointer.release(Some(on(Hit::Peek)))), None);
         pointer.press(Some(on(Hit::Peek)), None);
         assert_eq!(told(pointer.release(None)), None);
         assert_eq!(told(pointer.release(Some(on(Hit::Peek)))), None);
