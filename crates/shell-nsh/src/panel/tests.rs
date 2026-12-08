@@ -455,19 +455,29 @@ fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
 
 #[test]
 fn an_offline_rate_row_still_draws_its_saved_selection() {
+    /// Day's `primary`, the dot of the chosen radio in the look a fresh core draws.
+    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
     let (_, items) = mount::<BareSettings<true>>();
     let (balanced, uncapped) = rate_radios(&items);
-    let fill = |node| {
+    let fills = |node| {
         items
             .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ViewStyle { id, style } if *id == node => Some(style.background_color),
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { id, style }
+                    if path_from_root(&items, *id).contains(&node) =>
+                {
+                    Some(style.background_color)
+                }
                 _ => None,
             })
-            .expect("mounted radio fill")
+            .collect::<Vec<_>>()
     };
-    assert_ne!(fill(balanced), fill(uncapped), "Uncapped remains visible");
+    let dot = |node| fills(node).iter().any(|fill| fill.0 == DAY_PRIMARY);
+    assert_eq!(
+        (dot(balanced), dot(uncapped)),
+        (false, true),
+        "Uncapped remains visible"
+    );
 }
 
 #[test]

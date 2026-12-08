@@ -1,0 +1,34 @@
+//! A Settings row as Paper lays them out: the label and what it says under it on the left, the
+//! control on the right, and a divider below.
+
+use nsh_base::theme;
+use nsh_core::element::{IntoElement, ParentElement, Styled, View, px, view};
+
+use super::text::body;
+
+/// A row named `label`, with `notes` (its description, status and errors) under the label.
+pub(crate) fn row(label: String, notes: impl IntoElement, control: impl IntoElement) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(16.0))
+        .py(px(12.0))
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(body(label))
+                .child(notes),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(control),
+        )
+}
