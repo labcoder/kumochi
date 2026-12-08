@@ -1,6 +1,6 @@
 //! Compaction's request: the previous summary and the oldest runs no summary covers, rendered
-//! the way a request renders them, in one read transaction (plans/slice-3.md PR 17;
-//! docs/development/engines.md, "Compaction").
+//! the way a request renders them, in one read transaction (docs/development/engines.md,
+//! "Compaction").
 
 use std::collections::BTreeSet;
 

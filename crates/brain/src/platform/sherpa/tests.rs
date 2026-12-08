@@ -1,5 +1,5 @@
 //! The FFI owner's guards and error paths against a fake C table, the loader's pins and
-//! closure policy, and Rez-only checks against the real DLLs.
+//! closure policy, and Windows-only checks against the real DLLs.
 
 use std::ffi::{CStr, CString, c_char};
 use std::fmt::Write as _;
@@ -1242,7 +1242,7 @@ fn child_preloads_a_foreign_onnxruntime() {
     );
 }
 
-// Rez only, ignored in CI. They read the real DLLs from `SHERPA_NATIVES` (default: beside the
+// Windows only, ignored in CI. They read the real DLLs from `SHERPA_NATIVES` (default: beside the
 // test binary's profile folder, where `cargo xtask voice-assets link` puts them), the header from
 // `SHERPA_INCLUDE`, the models from `VOICE_MODELS` and the clips from `STT_CLIPS`.
 
@@ -1313,14 +1313,14 @@ fn check_layout_against_the_header() {
 }
 
 #[test]
-#[ignore = "Rez only: needs cl and c-api.h"]
+#[ignore = "manual, on Windows: needs cl and c-api.h"]
 fn measure_sherpa_layout() {
     check_layout_against_the_header();
 }
 
 /// The closure list must cover every DLL the two pins import, other than API sets and `KnownDLLs`.
 #[test]
-#[ignore = "Rez only: needs dumpbin and the pinned DLLs"]
+#[ignore = "manual, on Windows: needs dumpbin and the pinned DLLs"]
 fn measure_native_imports() {
     let natives = natives_dir();
     let mut imports = std::collections::BTreeSet::new();
@@ -1366,7 +1366,7 @@ fn measure_native_imports() {
 
 /// A DLL planted beside the pins under one of their imports' names is never loaded.
 #[test]
-#[ignore = "Rez only: loads the pinned DLLs into this process"]
+#[ignore = "manual, on Windows: loads the pinned DLLs into this process"]
 fn measure_planted_neighbor() {
     let root = stage_root("sherpa-neighbor");
     drop(stage(&natives_dir(), &root, kumochi_protocol::voice::NATIVE_FILES).expect("staged"));
@@ -1400,7 +1400,7 @@ fn measure_planted_neighbor() {
 
 /// Waits until every one-second sample of whole-machine CPU use stays under 30% for 10 seconds
 /// running, read with `typeperf`, and returns the highest sample of that window. With no build
-/// running, Rez idles at about 20%: the Capy app and Defender.
+/// running, the reference machine idles at about 20% (background apps and Defender).
 fn wait_for_idle_cpu() -> f64 {
     let started = std::time::Instant::now();
     loop {
@@ -1504,7 +1504,7 @@ fn ms(duration: std::time::Duration) -> f64 {
 /// 253/631/1,894 ms and S5's 169/391/1,355 ms. Build the release `kumochid` first
 /// (`cargo test --release --no-run` does).
 #[test]
-#[ignore = "Rez only: real models, under measuring.lock"]
+#[ignore = "manual, on Windows: real models, on a quiet machine"]
 fn measure_parakeet() {
     check_layout_against_the_header();
     let natives = natives_dir();

@@ -4,7 +4,7 @@
     clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "manual Rez measurement with synthetic geometry"
+    reason = "manual reference-machine measurement with synthetic geometry"
 )]
 use kumochi_scene::three::raster::{BandScratch, Fragment, FrameScratch, Quality, Target, raster};
 use std::sync::atomic::AtomicBool;

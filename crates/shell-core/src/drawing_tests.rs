@@ -472,7 +472,7 @@ fn a_wrong_revision_chunk_spoils_its_snapshot_live_or_held() {
 /// work every placeholder `StepCommit` pays, not typed v1 admission. Run release CPU timing
 /// on a quiet machine with no concurrent builds.
 #[test]
-#[ignore = "a measurement, run by hand on Rez"]
+#[ignore = "a measurement, run by hand on the reference machine"]
 fn measure_live_step_admission() {
     const CALLS: u32 = 1_000_000;
     let mut drawing = received(1, &[]);

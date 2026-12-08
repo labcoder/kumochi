@@ -41,7 +41,8 @@ use crate::platform;
 
 /// The argument the copied harness runs with.
 const INNER: &str = "--inner";
-/// How long building the brain may take [guess: a cold build on Rez takes a few minutes].
+/// How long building the brain may take [guess: a cold build on the reference machine takes a few
+/// minutes].
 const BUILD_LIMIT: Duration = Duration::from_mins(20);
 /// How long the copied harness may run; the final bound on everything it waits for.
 const RUN_LIMIT: Duration = Duration::from_mins(8);

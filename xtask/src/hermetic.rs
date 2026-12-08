@@ -42,7 +42,8 @@ const LOCK_LINE: &str = "kumochi-gate-run ";
 const SETTINGS: &str = "onboarded = true\n\n[claude_code]\nenabled = false\n";
 /// The same settings with onboarding still owed, for a run that measures the onboarding window.
 const OWING_ONBOARDING: &str = "[claude_code]\nenabled = false\n";
-/// How long building the images may take [guess: a cold release shell build on Rez].
+/// How long building the images may take [guess: a cold release shell build on the reference
+/// machine].
 const BUILD_LIMIT: Duration = Duration::from_mins(40);
 /// How long the run's surviving processes get to exit once they're ended.
 const END_LIMIT: Duration = Duration::from_secs(10);

@@ -10,8 +10,11 @@ use windows::Win32::Foundation::HWND;
 use super::super::binding::tests::{Window, panel_under};
 use super::super::dock::tests::inside;
 use super::menu::{Handoff, Menu};
-use super::serving::{Claim, SERVING, Serving, departure, frame, hide, location, show};
+use super::serving::{
+    Active, Continuity, SERVING, Serving, departure, frame, hide, location, show,
+};
 use super::*;
+use crate::platform::panel::serving::Claim;
 
 /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
 /// shows the panel.
@@ -157,11 +160,14 @@ fn tray_menu_uses_the_proxy_after_an_app_switch_even_before_chat_settles() {
     let is_tray = |w| w == taskbar;
     let mut active = Serving {
         claim: Claim::FieldConfirmed,
-        active_window: Some(panel),
+        held: Some(Active {
+            window: panel,
+            previous: None,
+        }),
         ..Default::default()
     };
-    active.observe(panel, 1);
-    active.observe(taskbar, 2);
+    active.extra.observe(panel, 1);
+    active.extra.observe(taskbar, 2);
     assert!(active.owns_menu(panel, panel, is_tray));
     assert!(
         active.owns_menu(panel, taskbar, is_tray),
@@ -194,38 +200,43 @@ fn tray_menu_continuity_is_lost_when_an_app_intervenes_before_explorer() {
     let mut serving = Serving {
         opening: 7,
         claim: Claim::FieldConfirmed,
-        active_window: Some(panel),
-        handoff: Handoff::new(30),
-        ..Default::default()
+        held: Some(Active {
+            window: panel,
+            previous: None,
+        }),
+        extra: Continuity {
+            handoff: Handoff::new(30),
+            ..Continuity::default()
+        },
     };
     assert!(serving.owns_menu(panel, panel, is_tray));
-    serving.observe(panel, 29);
-    serving.observe(explorer, 30);
+    serving.extra.observe(panel, 29);
+    serving.extra.observe(explorer, 30);
     assert!(
         !serving.owns_menu(panel, explorer, is_tray),
         "queued events from an earlier opening are not evidence"
     );
-    serving.observe(panel, 31);
-    serving.observe(app, 32);
+    serving.extra.observe(panel, 31);
+    serving.extra.observe(app, 32);
     assert!(!serving.owns_menu(panel, app, is_tray));
-    serving.observe(explorer, 32);
+    serving.extra.observe(explorer, 32);
     assert!(
         !serving.owns_menu(panel, explorer, is_tray),
         "Chat → app → Explorer is not a direct transfer from Chat, even before the two departure samples"
     );
-    serving.observe(panel, 34);
-    serving.observe(HWND::default(), 35);
-    serving.observe(explorer, 36);
+    serving.extra.observe(panel, 34);
+    serving.extra.observe(HWND::default(), 35);
+    serving.extra.observe(explorer, 36);
     assert!(
         !serving.owns_menu(panel, explorer, is_tray),
         "unknown breaks continuity too"
     );
-    serving.observe(panel, 37);
+    serving.extra.observe(panel, 37);
     assert!(
         !serving.owns_menu(panel, explorer, is_tray),
         "a live taskbar sample alone cannot supply the missing event"
     );
-    serving.observe(explorer, 38);
+    serving.extra.observe(explorer, 38);
     assert!(
         serving.owns_menu(panel, explorer, is_tray),
         "the next witnessed direct handoff qualifies"
@@ -238,10 +249,15 @@ fn tray_menu_ignores_terminal_picks_from_a_retired_opening_or_icon() {
     let panel = HWND(std::ptr::without_provenance_mut(1));
     let opened = Serving {
         opening: 8,
-        active_window: Some(panel),
+        held: Some(Active {
+            window: panel,
+            previous: None,
+        }),
         claim: Claim::FieldConfirmed,
-        menu: Menu::Open,
-        ..Default::default()
+        extra: Continuity {
+            menu: Menu::Open,
+            ..Continuity::default()
+        },
     };
     let finish = |ticket, live: bool| {
         menu::finish_menu(ticket, panel, live.then_some(Ok(Some(TrayPick::Quit))))
@@ -306,30 +322,25 @@ fn foreground_transaction_returns_only_from_the_verified_panel_that_still_owns_f
     // These handles are identity tokens only; no OS call ever receives them.
     let panel = HWND(std::ptr::without_provenance_mut(1));
     let other = HWND(std::ptr::without_provenance_mut(2));
-    let held = Serving {
-        active_window: Some(panel),
-        ..Default::default()
+    let held = Active {
+        window: panel,
+        previous: None,
     };
-    assert_eq!(held.return_owner(Some(panel), panel), Some(panel));
+    assert_eq!(held.returns_to(Some(panel), panel), Some(panel));
     assert_eq!(
-        held.return_owner(Some(panel), other),
+        held.returns_to(Some(panel), other),
         None,
         "the user switched away"
     );
     assert_eq!(
-        held.return_owner(Some(other), other),
+        held.returns_to(Some(other), other),
         None,
         "a replacement marker is not the acquired window"
     );
     assert_eq!(
-        held.return_owner(None, panel),
+        held.returns_to(None, panel),
         None,
         "a discarded window no longer proves ownership"
-    );
-    assert_eq!(
-        Serving::default().return_owner(Some(panel), panel),
-        None,
-        "the panel never acquired focus"
     );
 }
 
@@ -339,7 +350,10 @@ fn foreground_transaction_a_reopen_waits_for_the_deferred_native_retirement() {
     SERVING.set(Some(Serving {
         opening: 1,
         claim: Claim::Tried,
-        active_window: Some(active),
+        held: Some(Active {
+            window: active,
+            previous: None,
+        }),
         ..Default::default()
     }));
     let surface = SurfaceId {
@@ -482,7 +496,7 @@ fn a_restoring_hide_inside_a_dock_turn_waits_with_the_panel_still_serving() {
     assert_eq!(
         SERVING
             .get()
-            .and_then(|s| s.return_owner(binding::panel(), window.0)),
+            .and_then(|s| s.held?.returns_to(binding::panel(), window.0)),
         Some(window.0),
         "the panel can still hand the foreground back"
     );

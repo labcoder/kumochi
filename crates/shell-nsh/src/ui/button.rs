@@ -1,19 +1,23 @@
-//! The app's button: one look per kind, with the shared states from `ui::control`.
+//! The app's button, Buttons v2: five kinds in two sizes, drawn from `kumochi_shell_core::button`,
+//! the tokens the GPUI shell's button reads too.
+//!
+//! The button is a group: its face, a layer under the label, takes the group's hover and press,
+//! and the button itself sinks on a press and springs back on release; a link, text alone, takes
+//! them on its label and doesn't sink. The platform runs each
+//! change natively; nothing runs at rest, and Enter or Space press without any motion.
 
-use nsh_base::{ButtonElement, button, theme};
-use nsh_core::element::{IntoReactive, ParentElement, SharedString, Styled, px, text};
+pub(crate) use kumochi_shell_core::button::Kind;
+use kumochi_shell_core::button::{
+    self as tokens, DAY, DUSK, Face, Faces, Metrics, Rgba, Shadow, Size, motion,
+};
+use nsh_base::{ButtonElement, button};
+use nsh_core::color::{Hsla, Rgba as Channels};
+use nsh_core::element::{
+    AdaptiveColor, BoxShadow, ComponentBuilder, FontWeight, IntoReactive, ParentElement,
+    Percentage, SharedString, Spring, StyleRefinement, Styled, dark, px, reduce_motion, text, view,
+};
 
-use super::control::Pressable;
-use super::theme::{Size, length};
-
-/// How a button looks: the destructive commit is filled red, and its opener only red text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Plain,
-    Primary,
-    Danger,
-    Destructive,
-}
+use super::control::focus_ring;
 
 /// A button that never submits anything but its own press.
 pub(crate) fn action(
@@ -25,31 +29,205 @@ pub(crate) fn action(
     action_button(label, kind, disabled).on_press(pressed)
 }
 
+/// A default-size button of `kind` reading `label`.
 pub(crate) fn action_button(
     label: impl IntoReactive<SharedString>,
     kind: Kind,
     disabled: impl Fn() -> bool + Clone + 'static,
 ) -> ButtonElement {
-    let (dim_fill, dim_text) = (disabled.clone(), disabled.clone());
-    let ink = move || match kind {
-        _ if dim_text() => theme().muted_foreground,
-        Kind::Primary | Kind::Destructive => theme().primary_foreground,
-        Kind::Danger => theme().destructive,
-        Kind::Plain => theme().foreground,
-    };
+    sized(label, kind, Size::Default.metrics(), disabled)
+}
+
+/// A compact button, for headers, rows and the message box.
+pub(crate) fn compact(
+    label: impl IntoReactive<SharedString>,
+    kind: Kind,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    sized(label, kind, Size::Compact.metrics(), disabled)
+}
+
+/// A compact pill that floats over content, like Latest.
+pub(crate) fn floating(label: impl IntoReactive<SharedString>, kind: Kind) -> ButtonElement {
+    let metrics = Size::Compact.metrics();
+    let radius = metrics.height / 2.0;
+    sized(label, kind, Metrics { radius, ..metrics }, || false)
+}
+
+/// A button of `kind` and `metrics` reading `label`.
+fn sized(
+    label: impl IntoReactive<SharedString>,
+    kind: Kind,
+    metrics: Metrics,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> ButtonElement {
+    let (face_off, label_off) = (disabled.clone(), disabled.clone());
+    let [x1, y1, x2, y2] = motion::EASE_OUT;
     button()
         .disabled(disabled)
-        .px(px(14.0))
-        .py(px(8.0))
-        .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .pressable(
-            move || match kind {
-                _ if dim_fill() => theme().muted,
-                Kind::Primary => theme().primary,
-                Kind::Destructive => theme().destructive,
-                Kind::Plain | Kind::Danger => theme().secondary,
-            },
-            ink.clone(),
+        .group()
+        .h(px(metrics.height))
+        .px(px(kind.padding_x(metrics)))
+        .rounded(px(metrics.radius))
+        .items_center()
+        .justify_center()
+        .transition_transform()
+        .ease_spring(Spring {
+            stiffness: motion::RELEASE_SPRING.0,
+            damping: motion::RELEASE_SPRING.1,
+            ..Spring::default()
+        })
+        .active(|s| {
+            s.scale(move || {
+                if reduce_motion() || !kind.sinks() {
+                    1.0
+                } else {
+                    motion::PRESS_SCALE
+                }
+            })
+            .ease_bezier(x1, y1, x2, y2)
+            .duration(motion::PRESS_MS)
+        })
+        .disabled_style(|s| s.scale(1.0))
+        .focus_visible(focus_ring)
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .rounded(px(metrics.radius))
+                .border_1()
+                .transition()
+                .ease_bezier(x1, y1, x2, y2)
+                .style_with(move |s| {
+                    if face_off() {
+                        disabled_face(s, kind)
+                    } else {
+                        face(s, kind)
+                    }
+                }),
         )
-        .child(text(label).text_color(ink))
+        .child(
+            text(label)
+                .text_size(px(tokens::LABEL_SIZE))
+                .transition()
+                .ease_bezier(x1, y1, x2, y2)
+                .style_with(move |s| {
+                    if label_off() {
+                        s.text_color(solid(palette().disabled))
+                            .font_weight(FontWeight(tokens::DISABLED_WEIGHT))
+                            .duration(motion::STATE_MS)
+                    } else {
+                        label_style(s, kind)
+                    }
+                }),
+        )
+}
+
+fn palette() -> &'static tokens::Palette {
+    if dark() { &DUSK } else { &DAY }
+}
+
+/// The disabled face in the look now: no fill, no depth, a dashed edge (none on a link); it
+/// ignores the pointer.
+fn disabled_face(s: StyleRefinement, kind: Kind) -> StyleRefinement {
+    let edge = if kind == Kind::Link {
+        Rgba::CLEAR
+    } else {
+        palette().disabled
+    };
+    s.border_dashed()
+        .border_color(solid(edge))
+        .bg(solid(Rgba::CLEAR))
+        .bg_gradient_none()
+        .shadow([])
+        .duration(motion::STATE_MS)
+}
+
+/// The face's styles in the look now: at rest, under the group's pointer and pressed.
+fn face(s: StyleRefinement, kind: Kind) -> StyleRefinement {
+    let Faces {
+        rest,
+        hover,
+        pressed,
+    } = palette().faces(kind);
+    painted(s, rest)
+        .duration(motion::HOVER_OUT_MS)
+        .group_hover(|s| painted(s, hover).duration(motion::HOVER_IN_MS))
+        .group_active(|s| painted(s, pressed).duration(press_ms()))
+}
+
+/// How long a press takes to land: at once with Reduce motion.
+fn press_ms() -> f32 {
+    if reduce_motion() {
+        0.0
+    } else {
+        motion::PRESS_MS
+    }
+}
+
+/// The label's styles in the look now. A link's deepens under the pointer and again pressed, and
+/// the pointer underlines it.
+fn label_style(s: StyleRefinement, kind: Kind) -> StyleRefinement {
+    let Faces {
+        rest,
+        hover,
+        pressed,
+    } = palette().faces(kind);
+    let s = s
+        .font_weight(FontWeight(tokens::LABEL_WEIGHT))
+        .text_color(solid(rest.label))
+        .duration(motion::HOVER_OUT_MS);
+    if kind == Kind::Link {
+        s.group_hover(|s| {
+            s.text_color(solid(hover.label))
+                .underline()
+                .duration(motion::HOVER_IN_MS)
+        })
+        .group_active(|s| {
+            s.text_color(solid(pressed.label))
+                .underline()
+                .duration(press_ms())
+        })
+    } else {
+        s
+    }
+}
+
+fn painted(s: StyleRefinement, face: Face) -> StyleRefinement {
+    s.border_solid()
+        .border_color(solid(face.edge))
+        .bg(solid(face.fill))
+        .bg_linear_to_b()
+        .gradient_from(solid(face.light))
+        .gradient_to(solid(face.light.faded()))
+        .gradient_to_position(Percentage(tokens::LIGHT_STOP))
+        .shadow([
+            layer(face.shadow),
+            BoxShadow {
+                inset: true,
+                ..layer(face.inset)
+            },
+        ])
+}
+
+fn layer(shadow: Shadow) -> BoxShadow {
+    BoxShadow {
+        offset_y: px(shadow.y),
+        blur: px(shadow.blur),
+        color: hsla(shadow.color).into(),
+        ..BoxShadow::default()
+    }
+}
+
+fn solid(color: Rgba) -> AdaptiveColor {
+    let color = hsla(color);
+    AdaptiveColor {
+        light: color,
+        dark: color,
+    }
+}
+
+pub(super) fn hsla(color: Rgba) -> Hsla {
+    let [r, g, b, a] = color.channels();
+    Channels { r, g, b, a }.into()
 }

@@ -1,4 +1,4 @@
-//! Streaming grammar, cursor boundaries, allocation checks and Rez measurements.
+//! Streaming grammar, cursor boundaries, allocation checks and reference-machine measurements.
 
 #[path = "support/tokenizer_fixture.rs"]
 mod tokenizer_fixture;

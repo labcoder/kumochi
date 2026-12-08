@@ -129,7 +129,7 @@ mod conduction;
 mod placement;
 
 #[test]
-#[ignore = "manual quiet-Rez v1 mirror admission timing, not a CI latency assertion"]
+#[ignore = "manual quiet-machine v1 mirror admission timing, not a CI latency assertion"]
 #[expect(
     clippy::too_many_lines,
     reason = "construct two legal cap workloads outside one admission timer"
