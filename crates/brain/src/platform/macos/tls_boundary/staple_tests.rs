@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use rcgen::{
-    BasicConstraints, CertificateParams, CustomExtension, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, SerialNumber,
+    BasicConstraints, CertificateParams, CustomExtension, DnType, DnValue, ExtendedKeyUsagePurpose,
+    IsCa, Issuer, KeyPair, KeyUsagePurpose, SerialNumber,
 };
 use ring::{rand, signature};
 use time::OffsetDateTime;
@@ -51,6 +51,25 @@ impl Pki {
             serial,
             now,
         )
+    }
+
+    /// The same issuer key under a subject re-encoded as a `PrintableString`, while the leaf's
+    /// issuer field keeps its `UTF8String`: one name, two encodings. Also returns the re-encoded
+    /// issuer's params, for delegates that name it as it names itself.
+    fn reencoded_issuer_subject(self) -> (Self, CertificateParams) {
+        let mut params = CertificateParams::new(Vec::new()).expect("issuer params");
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params.distinguished_name.push(
+            DnType::CommonName,
+            DnValue::PrintableString("Kumochi Test CA".try_into().expect("printable")),
+        );
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let issuer = params.self_signed(&self.issuer_key).expect("issuer");
+        let pki = Self {
+            issuer: issuer.der().to_vec(),
+            ..self
+        };
+        (pki, params)
     }
 
     /// A Must-Staple leaf that `issuer` signed.
@@ -146,7 +165,6 @@ impl Pki {
     }
 
     fn single(&self, status: Answer, hash: &'static [u64]) -> Single {
-        let (_, issuer) = x509_parser::parse_x509_certificate(&self.issuer).expect("issuer");
         let (_, leaf) = x509_parser::parse_x509_certificate(&self.leaf).expect("leaf");
         let digest = |data: &[u8]| {
             let algorithm = if hash == SHA1 {
@@ -158,7 +176,7 @@ impl Pki {
         };
         Single {
             hash,
-            name_hash: digest(issuer.subject().as_raw()),
+            name_hash: digest(leaf.issuer().as_raw()),
             key_hash: digest(&key_bits_of(&self.issuer)),
             serial: leaf.raw_serial().to_vec(),
             status,
@@ -461,6 +479,42 @@ fn unparsable_constraints() -> [CustomExtension; 2] {
     })
 }
 
+/// `cert` re-signed by the issuer with ECDSA with SHA-256, the outer algorithm, while its inner
+/// algorithm's last OID byte becomes `inner` (2 keeps SHA-256, 3 claims SHA-384).
+fn resigned(cert: &[u8], issuer_key: &KeyPair, inner: u8) -> Vec<u8> {
+    const INNER: &[u8] = &[
+        0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02,
+    ];
+    let mut outer = Der::whole(cert, SEQUENCE).expect("certificate");
+    let (tbs, _) = outer.read_tlv(SEQUENCE).expect("tbs certificate");
+    let at = tbs
+        .windows(INNER.len())
+        .position(|window| window == INNER)
+        .expect("inner ECDSA with SHA-256");
+    let mut tbs = tbs.to_vec();
+    tbs[at + INNER.len() - 1] = inner;
+    let random = rand::SystemRandom::new();
+    let key = signature::EcdsaKeyPair::from_pkcs8(
+        &signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+        &issuer_key.serialize_der(),
+        &random,
+    )
+    .expect("issuer signing key");
+    let proof = key.sign(&random, &tbs).expect("signed tbs");
+    let proof = proof.as_ref();
+    yasna::construct_der(|der| {
+        der.write_sequence(|cert| {
+            cert.next().write_der(&tbs);
+            cert.next().write_sequence(|algorithm| {
+                algorithm
+                    .next()
+                    .write_oid(&ObjectIdentifier::from_slice(ECDSA_SHA256));
+            });
+            cert.next().write_bitvec_bytes(proof, 8 * proof.len());
+        });
+    })
+}
+
 fn name(common: &str) -> rcgen::DistinguishedName {
     let mut name = rcgen::DistinguishedName::new();
     name.push(DnType::CommonName, common);
@@ -480,6 +534,11 @@ fn sha1(data: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, data)
         .as_ref()
         .to_vec()
+}
+
+fn issuer_of(cert: &[u8]) -> Vec<u8> {
+    let (_, cert) = x509_parser::parse_x509_certificate(cert).expect("certificate");
+    cert.issuer().as_raw().to_vec()
 }
 
 fn subject_of(cert: &[u8]) -> Vec<u8> {
@@ -534,6 +593,70 @@ fn a_tampered_or_unsupported_signature_refuses() {
     ] {
         assert_eq!(pki.check(&spec), Err(Refused));
     }
+}
+
+#[test]
+fn the_cert_id_hashes_the_leafs_issuer_field_as_encoded() {
+    let (pki, _) = Pki::new().reencoded_issuer_subject();
+    assert_ne!(subject_of(&pki.issuer), issuer_of(&pki.leaf));
+    assert_eq!(pki.check(&pki.good()), Ok(Status::Good));
+    let of_the_subject = Spec {
+        singles: vec![Single {
+            name_hash: sha1(&subject_of(&pki.issuer)),
+            ..pki.single(Answer::Good, SHA1)
+        }],
+        ..pki.good()
+    };
+    assert_eq!(pki.check(&of_the_subject), Err(Refused));
+}
+
+#[test]
+fn the_issuer_is_named_as_it_names_itself_or_as_the_leaf_names_it() {
+    let (pki, own) = Pki::new().reencoded_issuer_subject();
+    let by_name = |name: Vec<u8>| Spec {
+        responder: Id::Name(name),
+        ..pki.good()
+    };
+    assert_eq!(pki.check(&by_name(issuer_of(&pki.leaf))), Ok(Status::Good));
+    assert_eq!(
+        pki.check(&by_name(subject_of(&pki.issuer))),
+        Ok(Status::Good)
+    );
+    assert_eq!(pki.check(&by_name(subject_of(&pki.leaf))), Err(Refused));
+    let as_the_leaf_names_it = pki.responder(None, |_| {});
+    assert_eq!(issuer_of(&as_the_leaf_names_it.0), issuer_of(&pki.leaf));
+    assert_eq!(
+        pki.check(&pki.delegated(&as_the_leaf_names_it)),
+        Ok(Status::Good)
+    );
+    let pki = Pki {
+        issuer_params: own,
+        ..pki
+    };
+    let as_it_names_itself = pki.responder(None, |_| {});
+    assert_eq!(issuer_of(&as_it_names_itself.0), subject_of(&pki.issuer));
+    assert_eq!(
+        pki.check(&pki.delegated(&as_it_names_itself)),
+        Ok(Status::Good)
+    );
+    let mut other = CertificateParams::new(Vec::new()).expect("issuer params");
+    other.distinguished_name = name("Kumochi Other CA");
+    let pki = Pki {
+        issuer_params: other,
+        ..pki
+    };
+    let misnamed = pki.responder(None, |_| {});
+    assert_eq!(pki.check(&pki.delegated(&misnamed)), Err(Refused));
+}
+
+#[test]
+fn a_delegate_whose_inner_and_outer_signature_algorithms_differ_refuses() {
+    let pki = Pki::new();
+    let (cert, key) = pki.responder(None, |_| {});
+    let matching = (resigned(&cert, &pki.issuer_key, 2), key);
+    assert_eq!(pki.check(&pki.delegated(&matching)), Ok(Status::Good));
+    let mismatched = (resigned(&cert, &pki.issuer_key, 3), matching.1);
+    assert_eq!(pki.check(&pki.delegated(&mismatched)), Err(Refused));
 }
 
 #[test]

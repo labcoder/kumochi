@@ -362,8 +362,9 @@ is still progressing. Backlog errors have a short lead and separate recovery/exp
 new sign-in is disabled while that error is retained, without disabling Retry.
 
 The shell's theme module installs persistent light/dark palette overrides after Kit init.
-Light danger text and solid danger buttons use the darker semantic danger palette; dark
-danger is unchanged. Links retain a distinct blue palette across mode changes.
+Light danger text uses the darker semantic danger palette; dark danger is unchanged. Links
+retain a distinct blue palette across mode changes. Buttons draw from the shared Buttons v2
+tokens instead ([buttons.md](buttons.md)).
 
 ### Offline Accounts captures
 

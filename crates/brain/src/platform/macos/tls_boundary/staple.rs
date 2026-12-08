@@ -95,11 +95,17 @@ pub(super) fn check(
     no_critical(data.optional(EXPLICIT_1)?)?;
     data.end()?;
 
+    // The issuer's name as its own certificate encodes it, or as the leaf's issuer field does:
+    // SecTrust chained the two, and only the issuer's key can sign for either.
+    let issuer_names = [issuer.subject().as_raw(), leaf.issuer().as_raw()];
     let delegate;
-    let signer = if responder.names(&issuer, issuer_key) {
+    let signer = if issuer_names
+        .iter()
+        .any(|name| responder.names(name, issuer_key))
+    {
         &issuer
     } else {
-        delegate = delegated(certs, &responder, &issuer, now, algorithms)?;
+        delegate = delegated(certs, &responder, &issuer_names, &issuer, now, algorithms)?;
         &delegate
     };
     verify(
@@ -110,7 +116,7 @@ pub(super) fn check(
         signature,
     )?;
 
-    let single = single_response(responses, &leaf, &issuer, issuer_key)?;
+    let single = single_response(responses, &leaf, issuer_key)?;
     let next = single.next.ok_or(Refused)?;
     if produced > now + SKEW
         || single.this > now + SKEW
@@ -131,9 +137,10 @@ enum Responder<'a> {
 }
 
 impl Responder<'_> {
-    fn names(&self, cert: &X509Certificate<'_>, key: &[u8]) -> bool {
+    /// Whether this ID names the certificate with `subject` and subjectPublicKey bits `key`.
+    fn names(&self, subject: &[u8], key: &[u8]) -> bool {
         match self {
-            Self::Name(name) => *name == cert.subject().as_raw(),
+            Self::Name(name) => *name == subject,
             Self::Key(hash) => *hash == digest::digest(&SHA1_FOR_LEGACY_USE_ONLY, key).as_ref(),
         }
     }
@@ -141,10 +148,12 @@ impl Responder<'_> {
 
 /// The one certificate in `certs` the responder ID names, if the issuer delegated OCSP signing
 /// to it: an end entity the issuer signed, current, with `digitalSignature` if it states key
-/// usage, `OCSPSigning` as its only purpose, and no other critical extension.
+/// usage, `OCSPSigning` as its only purpose, and no other critical extension. Its issuer field
+/// must be one of `issuer_names`.
 fn delegated<'a>(
     certs: Option<&'a [u8]>,
     responder: &Responder<'_>,
+    issuer_names: &[&[u8]],
     issuer: &X509Certificate<'_>,
     now: u64,
     algorithms: &WebPkiSupportedAlgorithms,
@@ -154,7 +163,7 @@ fn delegated<'a>(
     while !list.is_empty() {
         let (der, _) = list.read_tlv(SEQUENCE)?;
         let cert = certificate(der)?;
-        if responder.names(&cert, key_bits(cert.public_key().raw)?) {
+        if responder.names(cert.subject().as_raw(), key_bits(cert.public_key().raw)?) {
             if found.is_some() {
                 return Err(Refused);
             }
@@ -165,7 +174,7 @@ fn delegated<'a>(
     let current = u64::try_from(cert.validity().not_before.timestamp())
         .is_ok_and(|from| from <= now)
         && u64::try_from(cert.validity().not_after.timestamp()).is_ok_and(|to| now <= to);
-    if cert.issuer().as_raw() != issuer.subject().as_raw() || !current {
+    if !issuer_names.contains(&cert.issuer().as_raw()) || !current {
         return Err(Refused);
     }
     // x509-parser reads a handled extension that didn't parse as absent, so each one must parse.
@@ -189,10 +198,16 @@ fn delegated<'a>(
         return Err(Refused);
     }
     let mut signed = Der::whole(der, SEQUENCE)?;
-    let (tbs, _) = signed.read_tlv(SEQUENCE)?;
+    let (tbs, fields) = signed.read_tlv(SEQUENCE)?;
     let algorithm = signed.read(SEQUENCE)?;
     let signature = bits(signed.read(BIT_STRING)?)?;
     signed.end()?;
+    let mut fields = Der::new(fields);
+    fields.optional(EXPLICIT_0)?;
+    fields.read(INTEGER)?;
+    if fields.read(SEQUENCE)? != algorithm {
+        return Err(Refused);
+    }
     verify(
         algorithms,
         issuer.public_key().raw,
@@ -209,12 +224,12 @@ struct Single {
     next: Option<u64>,
 }
 
-/// The one response whose `CertID` is this leaf's under this issuer. Every response must parse, use
-/// a known hash and carry no critical extension; none or several matches refuse.
+/// The one response whose `CertID` is this leaf's under this issuer: the name hash covers the
+/// leaf's issuer field as encoded (RFC 6960 §4.1.1), the key hash the issuer's key. Every response
+/// must parse, use a known hash and carry no critical extension; none or several matches refuse.
 fn single_response(
     responses: &[u8],
     leaf: &X509Certificate<'_>,
-    issuer: &X509Certificate<'_>,
     issuer_key: &[u8],
 ) -> Result<Single, Refused> {
     let mut responses = Der::new(responses);
@@ -250,7 +265,7 @@ fn single_response(
             .transpose()?;
         no_critical(single.optional(EXPLICIT_1)?)?;
         single.end()?;
-        if name == digest::digest(hash, issuer.subject().as_raw()).as_ref()
+        if name == digest::digest(hash, leaf.issuer().as_raw()).as_ref()
             && key == digest::digest(hash, issuer_key).as_ref()
             && serial == leaf.raw_serial()
         {
