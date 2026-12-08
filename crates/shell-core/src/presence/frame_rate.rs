@@ -142,7 +142,6 @@ impl Pacer {
     /// first frame, with no known refresh, whose callbacks can't be placed, and when the cap draws
     /// every first or second refresh, where waiting would skip none.
     pub(crate) fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
-        hertz(self.refresh)?;
         let refresh = self.refresh?;
         let last = self.last.filter(|_| self.drawn)?;
         let wait = min_gap(cap, self.refresh).saturating_sub(refresh);
