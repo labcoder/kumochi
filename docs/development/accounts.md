@@ -1019,7 +1019,7 @@ shell started can't publish its instance capability because Credential Manager i
 exits with `BRAIN_EXIT_STORE_FULL` (77). The shell keeps the child that `launch_detached`
 returns only to read that exit after a failed handshake, and drops it once connected. The
 attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: a short message
-that Credential Manager is full, with Retry. The user guide says how to make room. Shell messages
+that the credential store is full, with Retry. The user guide says how to make room. Shell messages
 name the store through `$store`, which `Strings` fills in for every message from the platform
 adapter's `platform::credential::STORE_NAME`: Windows Credential Manager on Windows, your keychain
 on macOS. Any other exit keeps retrying until the deadline. A
