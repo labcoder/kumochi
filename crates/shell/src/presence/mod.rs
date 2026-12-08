@@ -400,7 +400,7 @@ impl Presence {
         let spoken = self.link.output().spoken_level();
         let motion = kumo_view::motion(cx);
         self.kumo.update(cx, |kumo, cx| {
-            kumo.set_mood(mood, motion, heard, spoken, cx)
+            kumo.set_mood(mood, motion, heard, spoken, cx);
         });
     }
 
