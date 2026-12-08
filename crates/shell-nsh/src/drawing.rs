@@ -348,7 +348,7 @@ impl Drawings {
         let theme = match self.saved {
             Some(Look::Day) => Arc::new(Theme::light()),
             Some(Look::Dusk) => Arc::new(Theme::default()),
-            // shortcut: right after a change to Match system the shown palette is the old look's until the window applies it; resolve the system scheme here if a drawing begun in that turn matters.
+            // shortcut: until the root's first report at launch, and right after a change to Match system, the shown palette is a stale one (dark, or the old look's); resolve the system scheme here if a drawing begun in that turn matters.
             Some(Look::MatchSystem) | None => Arc::clone(&self.shown),
         };
         self.presenter.set_theme(theme);
