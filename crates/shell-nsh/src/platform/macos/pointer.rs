@@ -161,8 +161,7 @@ impl Pointer {
                         .rules
                         .press_bar(at, g.area, g.scale, input(Input::stamp))
                 {
-                    // shortcut: a drag whose Esc is refused goes on without it, unlike Windows',
-                    // whose drag is a capture that needs the hot key; AppKit's needs none.
+                    // A refused Esc leaves the drag going: unlike Windows', it's no capture.
                     self.held = self.escape.drag(());
                 }
                 None
@@ -372,7 +371,6 @@ mod native {
     };
     use nsh_platform_macos::objc2_foundation::{NSObject, NSPoint, NSRect};
 
-    use kumochi_shell_core::platform::macos::escape::on_press;
     pub(super) use kumochi_shell_core::platform::macos::escape::{
         MacEscape as Escape, MacEscapeRefused as EscapeRefused,
     };
@@ -537,9 +535,8 @@ mod native {
 
     /// Holds plain Esc for the bar's drag, its presses going to the pointer.
     pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
-        let mtm = MainThreadMarker::new().ok_or(EscapeRefused)?;
-        on_press(mtm, escape_pressed);
-        Escape::register(mtm)
+        let mtm = MainThreadMarker::new().ok_or(EscapeRefused::OffMain)?;
+        Escape::register(mtm, escape_pressed)
     }
 
     /// Acts on `event` in `view` as `contact` at its point, or as leaving where it has none.
@@ -572,8 +569,9 @@ pub(super) mod native {
 
     thread_local! {
         pub(in crate::platform::macos) static AT: Cell<Option<[i32; 2]>> = const { Cell::new(None) };
-        /// The plain Esc registrations held now.
+        /// The plain Esc registrations held now, and those asked for.
         pub(super) static ESCAPES: Cell<u32> = const { Cell::new(0) };
+        pub(super) static ASKED: Cell<u32> = const { Cell::new(0) };
         /// Whether the system refuses plain Esc.
         pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };
     }
@@ -588,8 +586,9 @@ pub(super) mod native {
     }
 
     pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
+        ASKED.set(ASKED.get() + 1);
         if REFUSE.get() {
-            return Err(EscapeRefused);
+            return Err(EscapeRefused::Status(-9878));
         }
         ESCAPES.set(ESCAPES.get() + 1);
         Ok(Escape)

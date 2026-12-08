@@ -535,7 +535,7 @@ impl<H> EscapeHold<H> {
                 self.stop = false;
             }
             Err(error) => {
-                tracing::warn!(%error, "can't hold Esc; showing Stop instead");
+                tracing::warn!(%error, "can't hold Esc");
                 self.stop = true;
             }
         }

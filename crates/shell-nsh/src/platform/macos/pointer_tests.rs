@@ -571,6 +571,7 @@ fn esc_with_no_drag_in_progress_leaves_a_press_alone() {
     assert_eq!(open.at(Contact::Down(CARD), AWAY), None);
     assert!(!open.interrupt());
     assert_eq!(open.at(Contact::Up(CARD), AWAY), CLICKED);
+    assert_eq!(native::ASKED.get(), 0, "only the bar's press asks for Esc");
 }
 
 /// The top-centre bar let go on the left side, under `stamp`.

@@ -167,8 +167,9 @@ through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
 ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
 drag gives Esc back. When the system refuses Esc (another app holds it), the drag goes on without
-it, unlike on Windows, whose drag is a capture that needs the hot key. While another app has
-Secure Event Input on, Carbon delivers no hot-key press, so Esc doesn't end the drag then.
+it, unlike on Windows, whose drag is a capture that needs the hot key. Registering, the refusal
+while another process holds Esc, and registering again after a release are measured on macOS
+26.5; a press reaching the app is not yet measured, and first light checks it.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it

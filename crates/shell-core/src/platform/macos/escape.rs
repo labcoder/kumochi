@@ -3,13 +3,13 @@
 //! Esc refuses it. On the main thread, where Carbon delivers its presses.
 //!
 //! `NativeShell` installs its own hot-key handler on the same target; each handles only its own
-//! signature and passes the other's on.
+//! signature and passes the other's on. The Carbon declarations and the handler adapt
+//! `NativeShell`'s `global_shortcut.rs`; its Apache-2.0 attribution is in THIRD-PARTY-NOTICES.md.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fmt;
 use std::ptr;
-use std::rc::Rc;
 
 use objc2::MainThreadMarker;
 
@@ -89,7 +89,7 @@ thread_local! {
     /// The serial of the plain Esc held now.
     static LIVE: Cell<Option<u32>> = const { Cell::new(None) };
     /// Where a press goes.
-    static SINK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static SINK: Cell<Option<fn()>> = const { Cell::new(None) };
 }
 
 /// Plain Esc, registered system-wide until dropped.
@@ -104,21 +104,27 @@ impl fmt::Debug for MacEscape {
     }
 }
 
-/// The system didn't give plain Esc: another app holds it, or Carbon refused.
+/// Plain Esc wasn't given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the system refused plain Esc")]
-pub struct MacEscapeRefused;
+pub enum MacEscapeRefused {
+    /// Asked off the main thread, where Carbon doesn't deliver presses.
+    #[error("plain Esc is held on the main thread only")]
+    OffMain,
+    /// Carbon refused the handler or the hot key: another app holds plain Esc (-9878), or worse.
+    #[error("the system refused plain Esc: status {0}")]
+    Status(OsStatus),
+}
 
 impl MacEscape {
-    /// Holds plain Esc, with no modifier, for this app alone.
+    /// Holds plain Esc, with no modifier, for this app alone; each press of it calls `press`, on
+    /// the main thread.
     ///
     /// # Errors
-    /// `MacEscapeRefused` when the handler can't be installed or the system refuses the hot key;
-    /// its status is logged as a number.
-    pub fn register(_mtm: MainThreadMarker) -> Result<Self, MacEscapeRefused> {
-        if !install_handler() {
-            return Err(MacEscapeRefused);
-        }
+    /// `MacEscapeRefused::Status` when the handler can't be installed or the system refuses the hot
+    /// key.
+    pub fn register(_mtm: MainThreadMarker, press: fn()) -> Result<Self, MacEscapeRefused> {
+        install_handler().map_err(MacEscapeRefused::Status)?;
+        SINK.set(Some(press));
         let serial = SERIAL.get().wrapping_add(1);
         SERIAL.set(serial);
         let id = EventHotKeyId {
@@ -139,8 +145,7 @@ impl MacEscape {
             )
         };
         if status != 0 {
-            tracing::warn!(status, "the system refused plain Esc");
-            return Err(MacEscapeRefused);
+            return Err(MacEscapeRefused::Status(status));
         }
         LIVE.set(Some(serial));
         Ok(Self { hot_key, serial })
@@ -160,15 +165,11 @@ impl Drop for MacEscape {
     }
 }
 
-/// Sends every press of the plain Esc held to `press`, on the main thread, replacing the last.
-pub fn on_press(_mtm: MainThreadMarker, press: impl Fn() + 'static) {
-    SINK.with(|sink| *sink.borrow_mut() = Some(Rc::new(press)));
-}
-
-/// Whether a press of the registration `pressed` is the one held now: a press queued before a
-/// release, or for an earlier registration, is stale.
-fn live(held: Option<u32>, pressed: u32) -> bool {
-    held == Some(pressed)
+/// What a hot-key press with `id` is while the plain Esc `held` is the live serial: `None` for
+/// another signature's, which passes on; else whether it reaches the sink. A press queued before
+/// a release, or for an earlier registration, is stale and stops here.
+fn heard(held: Option<u32>, id: &EventHotKeyId) -> Option<bool> {
+    (id.signature == SIGNATURE).then_some(held == Some(id.id))
 }
 
 /// The application's event target, where its hot keys' presses arrive.
@@ -177,10 +178,10 @@ fn application_target() -> EventTargetRef {
     unsafe { GetApplicationEventTarget() }
 }
 
-/// Installs the process's handler, once; whether it is.
-fn install_handler() -> bool {
+/// Installs the process's handler, once, or gives Carbon's status.
+fn install_handler() -> Result<(), OsStatus> {
     if HANDLER.get() {
-        return true;
+        return Ok(());
     }
     let types = EventTypeSpec {
         event_class: EVENT_CLASS_KEYBOARD,
@@ -198,11 +199,8 @@ fn install_handler() -> bool {
             ptr::null_mut(),
         )
     };
-    if status != 0 {
-        tracing::warn!(status, "InstallEventHandler failed");
-    }
     HANDLER.set(status == 0);
-    status == 0
+    if status == 0 { Ok(()) } else { Err(status) }
 }
 
 /// A hot key was pressed, on the main thread: Kumochi's live plain Esc goes to the sink, a stale
@@ -226,18 +224,17 @@ unsafe extern "C" fn pressed(
         )
     };
     if status != 0 {
-        return status;
-    }
-    if id.signature != SIGNATURE {
         return EVENT_NOT_HANDLED;
     }
-    if live(LIVE.get(), id.id) {
-        let sink = SINK.with(|sink| sink.borrow().clone());
-        if let Some(press) = sink {
-            press();
+    match heard(LIVE.get(), &id) {
+        None => EVENT_NOT_HANDLED,
+        Some(live) => {
+            if let Some(press) = SINK.get().filter(|_| live) {
+                press();
+            }
+            0
         }
     }
-    0
 }
 
 #[cfg(test)]
@@ -245,13 +242,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_registration_held_now_is_pressed() {
-        assert!(live(Some(3), 3));
-        assert!(
-            !live(Some(4), 3),
+    fn only_the_registration_held_now_is_pressed_and_another_signature_passes_on() {
+        let ours = |id| EventHotKeyId {
+            signature: SIGNATURE,
+            id,
+        };
+        assert_eq!(heard(Some(3), &ours(3)), Some(true));
+        assert_eq!(
+            heard(Some(4), &ours(3)),
+            Some(false),
             "an earlier registration's press is stale"
         );
-        assert!(!live(None, 3), "a press queued before the release is stale");
+        assert_eq!(
+            heard(None, &ours(3)),
+            Some(false),
+            "a press queued before the release is stale"
+        );
+        let other = EventHotKeyId {
+            signature: code(*b"NSHk"),
+            id: 3,
+        };
+        assert_eq!(heard(Some(3), &other), None, "NativeShell's own");
     }
 
     #[test]

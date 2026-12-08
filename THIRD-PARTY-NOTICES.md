@@ -161,6 +161,16 @@ layout/glyph APIs with one current color and no underline, strikethrough or back
 hard lines continue to use GPUI's public layout painter. No dependency source is modified.
 The full Apache-2.0 license is included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
 
+## Mac plain Esc hot key
+
+`crates/shell-core/src/platform/macos/escape.rs` adapts the Carbon hot-key declarations, the
+handler's installation and the press handler from NativeShell's
+`crates/nsh-platform-macos/src/global_shortcut.rs` at revision
+`9a8afffa70042b74600217e0862ae7e364635e61` (https://github.com/longbridge/nsh), licensed
+Apache-2.0. The adaptation holds one exclusive plain Esc with a serial per hold and drops stale
+presses; it takes no shortcut parsing or keyboard-layout code. The full Apache-2.0 license is
+included at `vendor/gpui-pre-windows/LICENSE-APACHE`.
+
 ## ptts 0.6.0 (`vendor/ptts/`)
 
 - Upstream: [gradium-ai/xn-ptts](https://github.com/gradium-ai/xn-ptts), the crates.io
