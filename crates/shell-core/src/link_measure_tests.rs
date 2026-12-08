@@ -193,7 +193,10 @@ fn stats(mut samples: Vec<u128>) -> String {
     )
 }
 
-#[expect(clippy::print_stdout, reason = "manual reference-machine measurement output")]
+#[expect(
+    clippy::print_stdout,
+    reason = "manual reference-machine measurement output"
+)]
 fn run(method: Method, label: &str) {
     for (workload, message) in workloads() {
         let frame = frame::encode(&message, Pipe::Data).expect("a bounded frame");

@@ -248,7 +248,9 @@ mod windows {
             fs::copy(source.join(pin.name), dir.join(pin.name)).expect("copied");
         }
         let natives = super::super::load(&dir).expect("the pinned natives load");
-        let memory = natives.gpu_memory().expect("the machine has a discrete GPU");
+        let memory = natives
+            .gpu_memory()
+            .expect("the machine has a discrete GPU");
         let (cpu, score) = natives.cpu;
         println!("gpu memory: {memory:?}; cpu variant: {cpu} scored {score}");
         assert!(0 < memory.free && memory.free <= memory.total, "{memory:?}");
