@@ -1441,8 +1441,9 @@ a timer.
 
 #### A task open
 
-Pressing a card other than Needs you, a reply field's **Open the task** or **Next** posts `TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the
-target. shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
+Pressing a card other than Needs you, a reply field's **Open the task** or **Next** posts
+`TasksInput::Open(Open)`. The pump keeps that intent in `Pump.open`; `Runs` alone keeps the target.
+shell-core's `tasks::apply` makes the target follow the tab and the intent, and is called on
 each Tasks visit's Enter and Leave (a hidden panel leaves) and on each `Open`. It compares
 `runs.target()` first, because `select_thread` and `back_to_kumo` each cancel a hold and forget held
 texts. `tasks::reconcile` then runs in every `tasks_settle` while the tab shows, so a link event
