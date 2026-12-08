@@ -636,6 +636,11 @@ fn a_release_waiting_behind_a_busy_main_thread_is_let_arrive() {
         "its release waits"
     );
     assert_eq!(rest.watch(Left::Released), Watch::Again, "still waiting");
+    assert_eq!(
+        rest.watch(Left::Up),
+        Watch::Again,
+        "a waiting release starts the count again"
+    );
     assert_eq!(escapes(), 1);
     assert_eq!(rest.at(Contact::Up(SIDE), AWAY), Some(dropped_at_side(1)));
     assert_eq!(escapes(), 0, "the drop gives Esc back");
