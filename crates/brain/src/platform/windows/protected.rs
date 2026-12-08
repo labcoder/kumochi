@@ -1,5 +1,6 @@
-//! The brain's protected operations on a held chain: marker files, deletion and model storage,
-//! built from kumochi-storage's chain check, which documents the threat model.
+//! The brain's protected operations on a held chain: model storage and the user's known folders,
+//! built from kumochi-storage's chain check, which documents the threat model. Marker files,
+//! plain holds and deletion live in kumochi-storage and are re-exported here.
 
 use std::io;
 use std::path::PathBuf;

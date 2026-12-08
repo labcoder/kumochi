@@ -1,4 +1,5 @@
-//! Windows: the application data roots, holding a folder chain, and the checks it's built from.
+//! Windows: the application data roots, holding a folder chain, the checks it's built from, and
+//! the marker, plain-hold and deletion operations on a held chain.
 
 mod admit;
 mod files;
