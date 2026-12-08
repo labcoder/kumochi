@@ -1602,6 +1602,7 @@ pub(super) mod tests {
         let due = keys::hold(first_keys, Instant::now());
         keys::release(first_keys, due);
         drop(first);
+        let first = keys::heard(&told);
         made(DOCK_SURFACE);
         let second = DOCK.take().expect("made");
         keys::hold(
@@ -1611,7 +1612,7 @@ pub(super) mod tests {
         drop(second);
         // The fence ends its last hold again on each reset, the first dock's disarm included.
         assert_eq!(
-            keys::heard(&told),
+            [first, keys::heard(&told)].concat(),
             [
                 (1, KeyEffect::Recognized(GestureId(1))),
                 (1, KeyEffect::Ended(GestureId(1))),

@@ -1142,3 +1142,38 @@ fn the_key_row_warns_before_a_paste_replaces_a_saved_key_and_names_each_failure(
         assert_eq!(key_lines(&model, now).1, Some(notice), "{view:?}");
     }
 }
+
+#[test]
+fn the_key_row_says_a_key_is_saved_only_while_its_check_is_open() {
+    let now = Instant::now();
+    let saved = |model: &Connections| model.rows(now)[Provider::ClaudeKey.index()].saved;
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    assert_eq!(saved(&model), None, "nothing stored yet");
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_eq!(saved(&model), None, "accepted says so itself");
+    for view in [KeyView::Checking, KeyView::Unconfirmed] {
+        model.receive(&claude(CURRENT, CLAUDE_OUT, view), now, unexpected);
+        assert_eq!(saved(&model), Some(Text::AnthropicSaved), "{view:?}");
+    }
+    assert!(model.disconnect_confirmed(
+        &action(&model, now, Provider::ClaudeKey, ActionKind::Disconnect),
+        |_| true
+    ));
+    assert_eq!(saved(&model), None, "a removal is running");
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_eq!(saved(&model), None, "removed");
+    assert_eq!(model.rows(now)[Provider::ClaudePlan.index()].saved, None);
+}

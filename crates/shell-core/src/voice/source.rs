@@ -114,7 +114,7 @@ impl Owner<'_> {
                 alive,
                 stamp,
             } => {
-                let current = || current(cx, stamp) && cx.link.input_is(watch.gesture());
+                let current = || cx.current(stamp) && cx.link.input_is(watch.gesture());
                 if let Some(notice) = self.state.near_limit(watch, alive, now, current) {
                     steps.push(self.notice(notice));
                 }
@@ -169,7 +169,7 @@ impl Owner<'_> {
         gesture: GestureId,
         accept: impl FnOnce() -> Result<(), Denied>,
     ) -> Result<Option<Text>, Denied> {
-        if !current(cx, stamp) || !cx.link.input_is(gesture) {
+        if !cx.current(stamp) || !cx.link.input_is(gesture) {
             return Err(Denied::Stale);
         }
         self.state.collecting(gesture, accept)
@@ -192,9 +192,4 @@ impl Owner<'_> {
             link.end(hold.session());
         }
     }
-}
-
-fn current(cx: &Ctx<'_>, stamp: Stamp) -> bool {
-    let target = (cx.runs.thread(), cx.runs.revision());
-    stamp.current(target, cx.link.choice_revision(), cx.session)
 }

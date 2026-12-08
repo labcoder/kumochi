@@ -137,6 +137,8 @@ pub struct Row {
     pub actions: Vec<Action>,
     /// Lines under the title, in order.
     pub notes: &'static [Text],
+    /// That a key is stored, announced with its status.
+    pub saved: Option<Text>,
     /// Why a failed row failed, announced with its status.
     pub notice: Option<Text>,
 }
@@ -317,7 +319,7 @@ impl Connections {
                 origin: Arc::clone(&self.origins[provider.index()]),
             })
             .collect::<Vec<_>>();
-            let (notes, notice): (&[Text], _) = if provider == Provider::ClaudeKey {
+            let (notes, saved, notice): (&[Text], _, _) = if provider == Provider::ClaudeKey {
                 let offered = actions
                     .iter()
                     .any(|action| action.kind == ActionKind::PasteKey);
@@ -327,11 +329,12 @@ impl Connections {
                     } else {
                         &KeyPaste::NOTES
                     },
+                    self.key.saved_line(),
                     (status == Status::Failed)
                         .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
                 )
             } else {
-                (&[], None)
+                (&[], None, None)
             };
             Row {
                 provider,
@@ -339,6 +342,7 @@ impl Connections {
                 needs_you,
                 actions,
                 notes,
+                saved,
                 notice,
             }
         })

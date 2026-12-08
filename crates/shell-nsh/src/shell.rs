@@ -44,6 +44,7 @@ use kumochi_shell_core::presence::wanted::{
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::voice::Stamp;
 
 use super::backstop::{Backstop, Order};
 use super::capture::{
@@ -122,6 +123,8 @@ pub(crate) mod connections;
 mod erase;
 #[path = "shell/escape.rs"]
 mod escape;
+#[path = "shell/hold.rs"]
+mod hold;
 #[path = "shell/peek.rs"]
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]
@@ -206,6 +209,12 @@ pub(crate) enum NativeEvent {
         stamp: u64,
         effect: KeyEffect,
     },
+    /// A step of the held talk chord for the pump's hold owner, under the link and choice its
+    /// keys saw; the target is the pump's.
+    Hold {
+        stamp: Stamp,
+        key: HoldKey,
+    },
     /// The dock's keys couldn't be armed.
     KeysLost,
     Shortcut(ShortcutEvent),
@@ -262,6 +271,7 @@ impl fmt::Debug for NativeEvent {
             Self::Typing(_) => "Typing",
             Self::Window(_) => "Window",
             Self::Keys { .. } => "Keys",
+            Self::Hold { .. } => "Hold",
             Self::KeysLost => "KeysLost",
             Self::Shortcut(_) => "Shortcut",
             Self::Exclusion(_) => "Exclusion",
@@ -288,6 +298,31 @@ pub(crate) enum KeyEffect {
     Ended(GestureId),
     /// Plain Esc, held for a drawing, was pressed; `Panel` when the typing panel was in front.
     Escape(SpeechEscapeOwner),
+}
+
+/// What the dock's keys tell the pump's hold owner of a held talk chord.
+pub(crate) enum HoldKey {
+    /// The chord's keys went down.
+    Warm { gesture: GestureId, qpc: u64 },
+    /// The hold was recognized and took the talk Esc, its generation the owner's to start or
+    /// retire; or it armed none and took no Esc. `checked` is the shortcut lease it was heard
+    /// under, if any.
+    Recognized {
+        gesture: GestureId,
+        generation: Result<
+            kumochi_shell_core::platform::microphone::Generation,
+            kumochi_shell_core::platform::microphone::MicError,
+        >,
+        qpc: u64,
+        checked: Option<ShortcutLease>,
+    },
+    End {
+        gesture: GestureId,
+        cancelled: bool,
+        qpc: u64,
+    },
+    /// No gesture is engaged any more.
+    Disengaged,
 }
 
 /// What the pump asks of the dock's plain Esc.
@@ -489,6 +524,8 @@ pub(crate) enum Next {
     Shortcut(ShortcutSection),
     /// Hold plain Esc for a shown drawing, or give it back.
     Escape(EscapeAsk),
+    /// Give the talk Esc back if this hold's keys still hold it.
+    TalkEscape(GestureId),
     /// The current brain's confirmed appearance choices.
     Appearance(AppearanceSettings),
 }
@@ -580,6 +617,8 @@ pub(crate) struct Shell {
     /// The last offer's id.
     offers: u64,
     keys: KeysRole,
+    /// The pending hold, its notice and its gates.
+    hold: hold::HoldOwner,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
     watch: Option<ReleaseWatch>,
@@ -640,6 +679,7 @@ impl Shell {
             tray: tray::Tray::default(),
             offers: 0,
             keys: KeysRole::default(),
+            hold: hold::HoldOwner::default(),
             capture: Capture::default(),
             watch: None,
             display: None,
@@ -992,6 +1032,10 @@ impl Shell {
                 self.keyed(stamp, effect, now);
                 None
             }
+            NativeEvent::Hold { stamp, key } => {
+                self.hold_key(stamp, key, now);
+                None
+            }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
                 let serial = self.prefs.shortcut.route().serial;
@@ -1049,6 +1093,7 @@ impl Shell {
                 None
             }
             NativeEvent::Tick => {
+                self.hold.poke();
                 self.capture.tick(now);
                 self.surface(SurfaceEvent::Tick, now);
                 None
@@ -1078,6 +1123,7 @@ impl Shell {
         let post = next.map(|request| self.post(request));
         self.publish_shortcut();
         self.excluding(now);
+        self.hold_settle(now);
         self.tell_kumo(now);
         post
     }
@@ -1102,6 +1148,7 @@ impl Shell {
                 } else {
                     Voice::On
                 },
+                run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
                 ..Facts::READY
             },
         };
@@ -1129,6 +1176,7 @@ impl Shell {
             self.linked,
             self.keys,
             self.offer,
+            self.hold.failed(now).map(|(_, text)| text),
         );
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
@@ -1205,8 +1253,8 @@ impl Shell {
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
-    /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here, and its
-    /// end's capture is refused.
+    /// is dropped. This is the keys' role, which hold's keys are down for the peek; the hold itself
+    /// is the hold owner's (`hold.rs`), and its end's capture is refused.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         if self.keys.failed || stamp < self.keys.stamp {
             return;
@@ -1591,7 +1639,26 @@ impl Shell {
             return None;
         }
         self.connections_heard(&event);
-        self.chat_heard(&event);
+        match event {
+            LinkEvent::State(_) => {
+                self.hold_lost();
+                self.hold_cancel();
+            }
+            LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::VoiceHold {
+                generation,
+                gesture,
+                status,
+            } => self.hold_status(generation, gesture, status, Instant::now()),
+            _ => {}
+        }
+        if let Some(applied) = self.chat_heard(&event)
+            && let LinkEvent::RunState {
+                run, thread, phase, ..
+            } = event
+        {
+            self.hold_run(run, thread, phase, &applied);
+        }
         self.compose_heard(&event);
         self.ask_fixture();
         self.attention
@@ -1751,6 +1818,7 @@ impl Shell {
             | LinkEvent::GitHub { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::RunState { .. }
+            | LinkEvent::VoiceHold { .. }
             | LinkEvent::ThreadsChanged
             | LinkEvent::TaskAttention { .. }
             | LinkEvent::TaskCounts { .. }
@@ -1761,7 +1829,6 @@ impl Shell {
             | LinkEvent::DrawingNotice { .. }
             // The rest answer flows this shell never starts: holds, queued audio, requests.
             | LinkEvent::NarrationReady(_)
-            | LinkEvent::VoiceHold { .. }
             | LinkEvent::HoldScreen { .. }
             | LinkEvent::VoicePreview { .. }
             | LinkEvent::VoicePreviewReady { .. }
@@ -1784,6 +1851,7 @@ impl Shell {
         let now = Instant::now();
         self.publish_shortcut();
         self.excluding(now);
+        self.hold_settle(now);
         let before = self.kumo.at(now).run;
         self.tell_kumo(now);
         if let Run::Failed(at) = self.kumo.facts.run
@@ -1818,6 +1886,7 @@ impl Shell {
 
     fn end(&mut self, act: Act) -> Option<Act> {
         self.voice.quit();
+        self.hold_quit();
         self.offer = Offer::None;
         self.attention.disconnected();
         self.prefs.shortcut.disconnected();
