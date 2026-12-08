@@ -178,7 +178,8 @@ impl TextView {
                     Action::ManageUsage => Text::AccountManageUsage,
                 };
                 let kind = match action {
-                    Action::Retry | Action::ManageUsage => Kind::Link,
+                    Action::Retry => Kind::Quiet,
+                    Action::ManageUsage => Kind::Link,
                     Action::SignIn | Action::OpenSettings | Action::Enable => Kind::Primary,
                 };
                 Some(

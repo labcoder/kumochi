@@ -109,10 +109,13 @@ fn sized(
         .child(
             text(label)
                 .text_size(px(tokens::LABEL_SIZE))
+                .transition()
+                .ease_bezier(x1, y1, x2, y2)
                 .style_with(move |s| {
                     if label_off() {
                         s.text_color(solid(palette().disabled))
                             .font_weight(FontWeight(tokens::DISABLED_WEIGHT))
+                            .duration(motion::STATE_MS)
                     } else {
                         label_style(s, kind)
                     }
@@ -147,15 +150,19 @@ fn face(s: StyleRefinement, kind: Kind) -> StyleRefinement {
         hover,
         pressed,
     } = palette().faces(kind);
-    let press_ms = if reduce_motion() {
-        0.0
-    } else {
-        motion::PRESS_MS
-    };
     painted(s, rest)
         .duration(motion::HOVER_OUT_MS)
         .group_hover(|s| painted(s, hover).duration(motion::HOVER_IN_MS))
-        .group_active(|s| painted(s, pressed).duration(press_ms))
+        .group_active(|s| painted(s, pressed).duration(press_ms()))
+}
+
+/// How long a press takes to land: at once with Reduce motion.
+fn press_ms() -> f32 {
+    if reduce_motion() {
+        0.0
+    } else {
+        motion::PRESS_MS
+    }
 }
 
 /// The label's styles in the look now. A link's deepens under the pointer and again pressed, and
@@ -168,10 +175,19 @@ fn label_style(s: StyleRefinement, kind: Kind) -> StyleRefinement {
     } = palette().faces(kind);
     let s = s
         .font_weight(FontWeight(tokens::LABEL_WEIGHT))
-        .text_color(solid(rest.label));
+        .text_color(solid(rest.label))
+        .duration(motion::HOVER_OUT_MS);
     if kind == Kind::Link {
-        s.group_hover(|s| s.text_color(solid(hover.label)).underline())
-            .group_active(|s| s.text_color(solid(pressed.label)).underline())
+        s.group_hover(|s| {
+            s.text_color(solid(hover.label))
+                .underline()
+                .duration(motion::HOVER_IN_MS)
+        })
+        .group_active(|s| {
+            s.text_color(solid(pressed.label))
+                .underline()
+                .duration(press_ms())
+        })
     } else {
         s
     }

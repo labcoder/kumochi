@@ -105,7 +105,7 @@ fn the_disabled_face_and_the_ring_stay_at_three_to_one() {
 #[test]
 fn only_a_press_presses_in_and_the_rest_is_raised() {
     for (look, palette, _) in SURFACES {
-        for kind in Kind::ALL.into_iter().filter(|kind| kind.sinks()) {
+        for kind in Kind::ALL.into_iter().filter(|&kind| kind != Kind::Link) {
             let faces = palette.faces(kind);
             assert_eq!(faces.pressed.shadow, Shadow::NONE, "{look} {kind:?}");
             assert_eq!(faces.pressed.light, Rgba::CLEAR, "{look} {kind:?}");
@@ -131,8 +131,12 @@ fn a_link_is_its_label_alone_at_the_contrast_the_board_states() {
             .zip(ratios)
         {
             let bare = Face {
+                fill: Rgba::CLEAR,
+                edge: Rgba::CLEAR,
                 label: face.label,
-                ..text_face(0)
+                light: Rgba::CLEAR,
+                inset: Shadow::NONE,
+                shadow: Shadow::NONE,
             };
             assert_eq!(face, bare, "{look}");
             for (surface, ratio) in surfaces.into_iter().zip(ratios) {

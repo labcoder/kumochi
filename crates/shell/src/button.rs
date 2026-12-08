@@ -1,4 +1,4 @@
-//! The shell's button, Buttons v2: four kinds, each drawn from `kumochi_shell_core::button`, the
+//! The shell's button, Buttons v2: five kinds, each drawn from `kumochi_shell_core::button`, the
 //! tokens `NativeShell`'s button reads too. A change of state eases from what is on screen to the
 //! new face, requesting frames only while it runs; a button at rest draws no frames.
 //!
