@@ -22,7 +22,7 @@ type Register<T, H, E> = Box<dyn Fn(T) -> Result<H, E>>;
 
 /// Plain Esc, registered on the armed target with `register` while a drawing is shown or a drag
 /// is held. A refusal is logged, and the next change tries again.
-pub struct EscapeLease<T: Copy, H, E> {
+pub struct EscapeLease<T, H, E> {
     register: Register<T, H, E>,
     target: Cell<Option<T>>,
     held: RefCell<EscapeHold<H>>,
@@ -34,6 +34,8 @@ pub struct EscapeLease<T: Copy, H, E> {
 pub struct DragEscape<T: Copy, H, E: Display>(Rc<EscapeLease<T, H, E>>);
 
 impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
+    /// A lease that holds Esc through `register`. Neither `register` nor dropping an `H` may call
+    /// back into the lease: it is borrowed while they run.
     pub fn new(register: impl Fn(T) -> Result<H, E> + 'static) -> Rc<Self> {
         Rc::new(Self {
             register: Box::new(register),
@@ -85,11 +87,8 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
         if self.sync() {
             return Some(DragEscape(Rc::clone(self)));
         }
+        // No retry: a drawing that wants Esc was just refused too.
         self.dragging.set(false);
-        // A drawing that wants Esc was just refused too: trying again now only spends an id.
-        if !self.drawing.get() {
-            self.sync();
-        }
         None
     }
 }
