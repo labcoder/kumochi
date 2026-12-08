@@ -12,6 +12,9 @@ use dispatch2::{DispatchRetained, DispatchSemaphore, DispatchTime};
 use super::Watch;
 use crate::stage::platform::Woke;
 
+#[cfg(test)]
+mod tests;
+
 /// The stage thread's wake: the semaphore every waker signals, and whether the signal itself was
 /// raised since the wait last answered it.
 pub(crate) struct Signal {

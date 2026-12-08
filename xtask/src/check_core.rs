@@ -4,8 +4,9 @@
 //! written in a form the shell's tests could miss: they build the core without `cfg(test)`.
 //! It holds `kumochi-render` too. On every target: only listed direct dependencies (normal,
 //! build and dev edges) and no UI framework in its tree. On `x86_64-pc-windows-msvc`'s normal
-//! edges: none of the GPU crate names ash, d3d12, glow, khronos-egl or metal. On those and
-//! `x86_64-unknown-linux-gnu`'s: exactly the wgpu features listed here for each. In its
+//! edges: none of the GPU crate names ash, d3d12, glow, khronos-egl or metal. On those,
+//! `x86_64-unknown-linux-gnu`'s and `aarch64-apple-darwin`'s: exactly the wgpu features listed
+//! here for each. In its
 //! source: no scene, presenter or owner path spelled on its stage side (`stage.rs` and
 //! `stage/`), and `wgpu` spelled nowhere else.
 
@@ -57,7 +58,9 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
 /// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
 /// Direct2D draws text at; `objc2-core-foundation`, `objc2-core-text` and `objc2-core-graphics`
-/// are the Mac's, for Core Text's measure and the label raster's bitmap.
+/// are the Mac's, for Core Text's measure and the label raster's bitmap; `objc2-metal`, `objc2`,
+/// `block2` and `dispatch2` are the Mac's too, for the device watch's marker command buffers,
+/// their completion handler and the stage thread's one semaphore.
 const RENDER_DEPENDENCIES: [&str; 18] = [
     "block2",
     "dispatch2",
@@ -97,10 +100,14 @@ const RENDER_GPU_BANNED: [&str; 5] = ["ash", "d3d12", "glow", "khronos-egl", "me
 const WGPU_FEATURES: [&str; 4] = ["dx12", "parking_lot", "std", "wgsl"];
 /// The same on Linux, which has no back end.
 const WGPU_FEATURES_LINUX: [&str; 3] = ["parking_lot", "std", "wgsl"];
+/// The same on the Mac: Metal.
+const WGPU_FEATURES_MAC: [&str; 4] = ["metal", "parking_lot", "std", "wgsl"];
 /// The target whose tree holds the renderer's GPU back end.
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 /// A target without it.
 const LINUX: &str = "x86_64-unknown-linux-gnu";
+/// The Mac's target, whose tree holds Metal.
+const MAC: &str = "aarch64-apple-darwin";
 
 /// Paths the renderer's stage side may not name: the scene and the presenter, directly or
 /// through the owner side's modules. This reads spellings, so it is a lint that catches a
@@ -253,9 +260,15 @@ fn render(root: &Path) -> Result<()> {
         LINUX,
         &["--package", "kumochi-render", "--edges", "features,normal"],
     )?;
+    let mac = tree(
+        root,
+        MAC,
+        &["--package", "kumochi-render", "--edges", "features,normal"],
+    )?;
     for (target, tree, listed) in [
         (WINDOWS, &windows, &WGPU_FEATURES[..]),
         (LINUX, &linux, &WGPU_FEATURES_LINUX[..]),
+        (MAC, &mac, &WGPU_FEATURES_MAC[..]),
     ] {
         let features = wgpu_features(tree);
         ensure!(
@@ -269,9 +282,9 @@ fn render(root: &Path) -> Result<()> {
     render_source(&root.join("crates/render/src"))?;
     println!(
         "kumochi-render: on every target, only listed direct dependencies and no UI framework in \
-         its tree; on {WINDOWS}'s normal edges, none of the banned GPU crate names; on those and \
-         {LINUX}'s, exactly the wgpu features listed for each; no scene, presenter or owner path \
-         spelled on its stage side, and no wgpu spelled outside it"
+         its tree; on {WINDOWS}'s normal edges, none of the banned GPU crate names; on those, \
+         {LINUX}'s and {MAC}'s, exactly the wgpu features listed for each; no scene, presenter or \
+         owner path spelled on its stage side, and no wgpu spelled outside it"
     );
     Ok(())
 }

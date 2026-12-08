@@ -8,8 +8,10 @@
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
 //! failures still panic inside wgpu: for example, wgpu-hal unwraps the timestamp frequency while a
 //! device opens, and dropping the device after a submission panics when a wait fails
-//! unexpectedly, or when its last wait runs out of memory or meets a hang. A release build aborts
-//! on panic, so these must be closed before a shell hosts the renderer.
+//! unexpectedly, or when its last wait runs out of memory or meets a hang. On Metal, wgpu-hal's
+//! present unwraps the queue's `commandBuffer()` (`metal/mod.rs` 611), so a queue that gives
+//! none panics there. A release build aborts on panic, so these must be closed before a shell
+//! hosts the renderer.
 
 mod draw;
 mod label;
@@ -57,8 +59,8 @@ static RETAINED: AtomicUsize = AtomicUsize::new(0);
 /// Why the GPU side can't do what it was asked: a fixed kind with no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum GpuFailure {
-    /// No Direct3D 12 back end in this build, or no adapter of the kind asked for.
-    #[error("no Direct3D 12 adapter")]
+    /// No back end of the platform's in this build, or no adapter of the kind asked for.
+    #[error("no GPU adapter of the platform's back end")]
     NoAdapter,
     /// The adapter lacks what drawing needs, or wgpu didn't answer at once.
     #[error("the GPU can't open the device drawing needs")]
@@ -93,10 +95,10 @@ pub enum GpuFailure {
     Poisoned,
 }
 
-/// One Direct3D 12 device and what every draw on it shares.
+/// One device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
-    /// The device's marker fence and its wake, taken only by the drop. It drops before the device
+    /// The device's marker watch and its wake, taken only by the drop. It drops before the device
     /// it holds, or is retained with it.
     watch: Option<Watch>,
     /// Set once something leaves this device's work in doubt; never cleared.

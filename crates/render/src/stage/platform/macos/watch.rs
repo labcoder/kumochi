@@ -71,9 +71,13 @@ pub(crate) struct Watch {
     refusing: AtomicBool,
 }
 
-// SAFETY: the handler block is only shared with Metal, which may call it on any thread; it
-// captures only an `Arc` of atomics and a semaphore, all `Send` and `Sync`.
+// SAFETY: `RcBlock` isn't `Send` only because a block may capture anything. This one is shared
+// only with Metal, which may call it on any thread, and its closure is `Send` and `Sync` (checked
+// where it is made). So `Gpu` stays `Send` on the Mac, as Windows' is.
 unsafe impl Send for Watch {}
+
+/// Compiles only for a value any thread may own and share.
+fn shareable<T: Send + Sync>(_: &T) {}
 
 impl Watch {
     /// A watch on `queue`, the device's one queue. None when the queue isn't Metal's.
@@ -91,12 +95,12 @@ impl Watch {
             fail: AtomicBool::new(false),
         });
         let done = Arc::clone(&completions);
-        let handler = RcBlock::new(
-            move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
-                // SAFETY: Metal passes the command buffer that completed, live for the call.
-                done.complete(unsafe { buffer.as_ref() }.status());
-            },
-        );
+        let complete = move |buffer: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            // SAFETY: Metal passes the command buffer that completed, live for the call.
+            done.complete(unsafe { buffer.as_ref() }.status());
+        };
+        shareable(&complete);
+        let handler = RcBlock::new(complete);
         Some(Self {
             queue,
             handler,

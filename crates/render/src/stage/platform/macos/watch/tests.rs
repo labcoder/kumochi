@@ -110,6 +110,8 @@ fn a_marker_behind_handed_work_wakes_the_wait_and_proves_rest() {
     );
     assert_eq!(gpu.observe(), Ok(()));
     assert!(gpu.rested(), "completed without an error");
+    assert_eq!(gpu.poll(), Ok(()));
+    assert_eq!(gpu.in_flight(), 0, "the work before the marker retired");
     assert_eq!(
         woken(&signal, gpu.watch(), SHORT),
         Some(Woke::Timer),

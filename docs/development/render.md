@@ -244,14 +244,17 @@ and the colour is premultiplied by it once and blended over. A full reveal draws
 whole and an empty one nothing, without the comparison; fills are never revealed. A retraced leg
 is skipped when its line is drawn whole and undashed.
 
-The device tests build on Windows only. They ask for Direct3D 12's software adapter
-(`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
-never skip. They read the resolved image back and check pixels worked by hand. The software
+The pixel and loss device tests build on Windows only. They ask for Direct3D 12's software
+adapter (`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is
+absent; they never skip. They read the resolved image back and check pixels worked by hand. The software
 adapter faults when two devices in one process work on different threads at once, so the device
 tests take turns through one lock. Product code only drops a device and never calls
 `wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
-loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
-answers `NoAdapter`.
+loss tests' helper. On the Mac, five tests beside the watch (`platform/macos/watch/tests.rs`) open
+a Metal device, and two beside the wake test the signal with none. A device test skips, printing
+`skipped: this machine has no Metal adapter`, only when wgpu lists no Metal adapter, which it
+checks apart from `Gpu::open`; with one listed, `Gpu::open` must succeed. Without a back end in
+the build, on Linux, one test checks that `Gpu::open` answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
 handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
@@ -262,7 +265,9 @@ panics in `Gpu::open`, while one caught as the queue is built returns an error. 
 in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
-that hangs without being removed. These must be closed before a shell hosts the renderer.
+that hangs without being removed. On Metal, wgpu-hal's present unwraps the queue's
+`commandBuffer()` (`metal/mod.rs:611`), so a queue that gives none panics there. These must be
+closed before a shell hosts the renderer.
 A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
@@ -441,7 +446,10 @@ retains the device instead ("A device lost mid-frame").
   whatever completes later. A queue that gives no command buffer commits nothing, so the work
   stays `Handed`. Metal reports no removal on the device itself, so `platform::removed` only
   fails closed for a device that isn't Metal's: a removal shows as a marker's error or wgpu's
-  loss callback, and a removal at rest goes unseen until the next marker. The tests run on a real
+  loss callback, and a removal at rest goes unseen until the next marker. A marker's error
+  reaches `Gpu::gone` only through the next `observe`, whose `reached` latches it as lost;
+  until then `gone` reads the device as there, and every path that tears down reads `observe`
+  first. The tests run on a real
   device, holding the queue behind a shared event, and simulate the error by marking the next
   completion failed, since Metal can't remove a GPU on demand.
 
@@ -491,13 +499,15 @@ flowchart TD
 
 - **Independent devices.** On Windows `Gpu::open` gives wgpu's instance Direct3D 12's
   independent-device factory on the system's own `D3D12Core.dll` (`platform::independent` points
-  the backend options at its folder and the SDK version it exports; nothing ships with the app), so its device is never the adapter's
-  per-process singleton and a new one opens while a removed one is still held. It also keeps the
+  the backend options at its folder and the SDK version it exports; nothing ships with the app),
+  so its device is never the adapter's per-process singleton and a new one opens while a removed
+  one is still held. It also keeps the
   stage's device apart from another component's in the same process, such as NativeShell's shader
   device. Where the factory is missing, or offers only the software adapter while the singleton
   path offers another, the singleton path is used while nothing is retained; once a device is
   retained only the factory may open the next, since the singleton path could hand back the very
-  device retained.
+  device retained. The Mac has no such factory, so there one device dropped without proved rest
+  is retained and every later open answers `NoDevice` until restart.
 - **No completion from a removed fence.** A removed device's fence reads `u64::MAX`. The carried
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
