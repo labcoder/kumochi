@@ -8,11 +8,12 @@
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use zeroize::Zeroizing;
 
+use super::super::clipboard::board::{Board, read_from};
 use super::super::clipboard::{ClipboardRefusal, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES};
 
 const OK: i32 = 0;
@@ -41,67 +42,6 @@ pub(in crate::platform) fn read(
     is_current: impl Fn() -> bool,
 ) -> KeyClipboardResult {
     read_from(Native::general, &IN_FLIGHT, expected, deadline, is_current)
-}
-
-/// What a read asks of a pasteboard: the native one, or a fake in tests.
-trait Board {
-    type Item;
-
-    fn change_count(&self) -> Result<isize, ClipboardRefusal>;
-
-    /// The board's item when it holds exactly one, `None` for any other count.
-    fn sole_item(&self) -> Result<Option<Self::Item>, ClipboardRefusal>;
-
-    /// The item's UTF-8 text length, its bytes in `into` when they fit; `None` for no text.
-    fn utf8(&self, item: &Self::Item, into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal>;
-}
-
-/// Gives the slot back when the read ends.
-struct Slot<'a>(&'a AtomicBool);
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-/// Opens the board only once the slot is held and the attempt is live, and compares the change
-/// count before the items are asked for, before the item is asked for its text, and after that,
-/// whatever it returned, so a new owner's data is never requested. The calls aren't atomic.
-fn read_from<B: Board>(
-    open: impl FnOnce() -> Result<B, ClipboardRefusal>,
-    slot: &AtomicBool,
-    expected: isize,
-    deadline: Instant,
-    is_current: impl Fn() -> bool,
-) -> KeyClipboardResult {
-    let live = || Instant::now() < deadline && is_current();
-    if !live() || slot.swap(true, Ordering::Acquire) {
-        return Err(ClipboardRefusal::Unavailable);
-    }
-    let _slot = Slot(slot);
-    let board = open()?;
-    let checked = || {
-        if board.change_count()? != expected {
-            return Err(ClipboardRefusal::Changed);
-        }
-        if live() {
-            Ok(())
-        } else {
-            Err(ClipboardRefusal::Unavailable)
-        }
-    };
-    checked()?;
-    let item = board.sole_item()?.ok_or(ClipboardRefusal::Invalid)?;
-    checked()?;
-    // shortcut: only Kumochi's copy is bounded and wiped; AppKit holds the provider's whole data
-    // first and frees it unwiped, and no API caps or wipes it. Upgrade if a hard process-memory
-    // bound is ever required.
-    let mut copy = Zeroizing::new(vec![0; MAX_KEY_CLIPBOARD_BYTES]);
-    let read = board.utf8(&item, &mut copy);
-    checked()?;
-    let len = read?.ok_or(ClipboardRefusal::Unavailable)?;
-    decode(&copy, len)
 }
 
 /// Strict UTF-8, bounded to 2,048 raw bytes before any trim, with no NUL.
@@ -147,9 +87,26 @@ impl Native {
         let status = unsafe { kumochi_kp_general(&raw mut board) };
         Owned::take(status, board).map(Self)
     }
+
+    /// The item's UTF-8 text length, its bytes in `into` when they fit; `None` for no text.
+    fn utf8(item: &Owned, into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal> {
+        let mut len = 0;
+        // SAFETY: the item is a live Objective-C object `item` holds at +1; `into` is writable for its
+        // whole length, which the shim never exceeds, and `len` is writable; any exception, a wrong
+        // class's included, is caught in the shim.
+        let status = unsafe {
+            kumochi_kp_utf8(item.0.as_ptr(), into.as_mut_ptr(), into.len(), &raw mut len)
+        };
+        match status {
+            OK => Ok(Some(len)),
+            NIL => Ok(None),
+            _ => Err(ClipboardRefusal::Unavailable),
+        }
+    }
 }
 
 impl Board for Native {
+    type Count = isize;
     type Item = Owned;
 
     fn change_count(&self) -> Result<isize, ClipboardRefusal> {
@@ -182,19 +139,13 @@ impl Board for Native {
         Owned::take(status, item).map(Some)
     }
 
-    fn utf8(&self, item: &Owned, into: &mut [u8]) -> Result<Option<usize>, ClipboardRefusal> {
-        let mut len = 0;
-        // SAFETY: the item is a live Objective-C object `item` holds at +1; `into` is writable for its
-        // whole length, which the shim never exceeds, and `len` is writable; any exception, a wrong
-        // class's included, is caught in the shim.
-        let status = unsafe {
-            kumochi_kp_utf8(item.0.as_ptr(), into.as_mut_ptr(), into.len(), &raw mut len)
-        };
-        match status {
-            OK => Ok(Some(len)),
-            NIL => Ok(None),
-            _ => Err(ClipboardRefusal::Unavailable),
-        }
+    fn text(&self, item: &Owned) -> KeyClipboardResult {
+        // shortcut: only Kumochi's copy is bounded and wiped; AppKit holds the provider's whole data
+        // first and frees it unwiped, and no API caps or wipes it. Upgrade if a hard process-memory
+        // bound is ever required.
+        let mut copy = Zeroizing::new(vec![0; MAX_KEY_CLIPBOARD_BYTES]);
+        let len = Self::utf8(item, &mut copy)?.ok_or(ClipboardRefusal::Unavailable)?;
+        decode(&copy, len)
     }
 }
 
