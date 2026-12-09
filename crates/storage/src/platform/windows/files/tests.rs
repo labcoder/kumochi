@@ -121,3 +121,53 @@ fn a_folder_swapped_after_its_check_is_never_listed() {
         "a file never opens to be listed"
     );
 }
+
+/// A folder that would let everyone append to whatever is made in it, so what's made there is
+/// refused.
+fn untrusted_heirs(root: &std::path::Path) -> PathBuf {
+    let folder = root.join("folder");
+    crate::set_dacl(&folder, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x4;;;WD)")
+    });
+    folder
+}
+
+#[test]
+fn a_marker_its_check_refuses_is_removed() {
+    let (_scratch, root) = scratch("mark-refused");
+    let marker = untrusted_heirs(&root).join("marker");
+    assert_eq!(super::mark_len(&marker, 3), Err(Untrusted::Unsafe));
+    assert_eq!(
+        fs::symlink_metadata(&marker).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_plain_file_its_check_refuses_is_removed() {
+    let (_scratch, root) = scratch("plain-refused");
+    let plain = untrusted_heirs(&root).join("lock");
+    assert_eq!(
+        super::hold_or_create_plain(&plain).err(),
+        Some(Untrusted::Unsafe)
+    );
+    assert_eq!(
+        fs::symlink_metadata(&plain).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_made_plain_file_is_held_without_delete_access() {
+    let (_scratch, root) = scratch("plain-made");
+    let plain = root.join("lock");
+    let held = super::hold_or_create_plain(&plain).expect("made and held");
+    // A later opener that never shares deleting, as SQLite's, still reaches the file.
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&plain)
+        .expect("opened beside the hold");
+    assert!(fs::remove_file(&plain).is_err(), "the hold denies deleting");
+    drop(held);
+}

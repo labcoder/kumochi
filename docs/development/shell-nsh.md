@@ -285,6 +285,12 @@ NativeShell's window class loads, so every window, the taskbar and Alt+Tab show 
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
 under the same names. The Mac's app icon and menu bar image aren't wired yet.
 
+**Version resource.** `build.rs` also writes the executable's version resource: its
+`FileDescription` and `ProductName` are the edition's display name from the protocol's
+`ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.
+Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
+they show the file name. A test reads the resource back from its own executable.
+
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
 The root grants NativeShell app lifecycle and five windows, including the overlay capability
