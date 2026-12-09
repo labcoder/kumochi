@@ -1259,6 +1259,63 @@ fn the_tray_menu_mirrors_the_peeks_esc_control_and_its_pick_stops_the_drawing() 
     assert_eq!(controls(&heard), [stopped(A, 1)], "the pick stops it");
 }
 
+/// A pending hold takes Esc before the drawing, so neither the peek nor the tray menu offers Esc's
+/// stop while it lasts, and a stale pick of it leaves the hold alone. Mutation: let the control
+/// ignore a pending hold.
+#[test]
+fn a_pending_hold_takes_esc_before_the_peeks_control() {
+    use super::hold::tests::{recognize, warm};
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let stop = Some(Action::Escape(Escape::Stop));
+    assert_eq!(
+        refused(&mut shell, KeyEffect::EscapeRefused(true)).map(|button| button.1),
+        Some(stop),
+        "the peek offers the drawing's stop"
+    );
+    let now = Instant::now();
+    let gesture = kumochi_protocol::message::GestureId(1);
+    shell.link.output().begin_quiet(1);
+    let ready = kumochi_protocol::message::PartState::Ready;
+    let view = kumochi_protocol::message::VoiceView {
+        speech_input: ready,
+        spoken_replies: ready,
+    };
+    let _ = shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view,
+    });
+    let center = kumochi_protocol::message::DockPosition::Center;
+    let _ = shell.apply(super::tests::settings_at(1, center));
+    warm(&mut shell, gesture, now);
+    recognize(&mut shell, gesture, now);
+    assert_eq!(
+        shell.hold.state.escape_owner(),
+        Some(gesture),
+        "the hold is pending"
+    );
+    shell.native(NativeEvent::Tick, now);
+    let (_, action) = peek_button(&mut shell).expect("the hold changes the peek");
+    assert_eq!(action, None, "the hold takes Esc first");
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(escape, None, "nor does the tray menu offer it");
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        now,
+    );
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+    assert_eq!(
+        shell.hold.state.escape_owner(),
+        Some(gesture),
+        "a stale pick leaves the hold"
+    );
+    assert!(
+        !controls(&heard).iter().any(|told| *told == stopped(A, 1)),
+        "and stops nothing"
+    );
+}
+
 #[test]
 fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     let jobs = Jobs::default();

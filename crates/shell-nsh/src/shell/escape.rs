@@ -102,12 +102,17 @@ impl Shell {
     /// The peek's Esc control while the plain Esc a drawing wants isn't held, because plain Esc
     /// failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
     /// [`Self::escape`] decides it for the key.
-    /// None while an open question or a playing voice sample would take the press first.
+    /// None while [`Self::escape`] would give the press to something else first.
+    /// Whether a pending hold, an open question or a playing voice sample takes a press of Esc
+    /// before the panel's order does, as [`Self::escape`] gives it.
+    fn escape_taken_first(&self) -> bool {
+        self.hold.state.escape_owner().is_some() || self.asking() || self.sample_view().active
+    }
+
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
         if !(self.plain_escape.refused || self.plain_escape.failed)
             || self.escape_wanted() != Some(true)
-            || self.asking()
-            || self.sample_view().active
+            || self.escape_taken_first()
         {
             return None;
         }
