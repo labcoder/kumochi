@@ -17,7 +17,7 @@ mod stage;
 
 pub use cache::{RenderCache, Stager};
 pub use handle::{Answer, Exit, Refusal, Refused, Renderer, Shutdown};
-pub use measure::Measure;
+pub use measure::{Measure, system_family};
 pub use painter::{Painter, Pass, Taken};
 pub use record::record;
 pub use stage::{

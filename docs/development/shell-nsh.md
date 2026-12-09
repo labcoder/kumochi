@@ -824,8 +824,8 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
-  and posts to the route it returns, and the preparation threads
+  (render's `system_family`: Segoe UI on Windows under an English UI, `.AppleSystemUIFont` on
+  the Mac) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread

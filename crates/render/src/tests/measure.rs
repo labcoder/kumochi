@@ -54,6 +54,30 @@ fn without_a_shaper_every_measure_is_refused() {
     assert_eq!(Measure::new("Segoe UI").err(), Some(MeasureError));
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn without_a_shaper_the_system_names_no_family() {
+    assert_eq!(crate::system_family(), None);
+}
+
+/// The system's UI family under an English UI: the message font.
+#[cfg(windows)]
+const SYSTEM_UI: &str = "Segoe UI";
+
+/// The system's UI family: the system font as Core Text names it.
+#[cfg(target_os = "macos")]
+const SYSTEM_UI: &str = ".AppleSystemUIFont";
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn the_system_names_its_ui_family_and_the_measure_takes_it() {
+    let family = crate::system_family();
+    assert_eq!(
+        (family, family.map(|family| Measure::new(family).is_ok())),
+        (Some(SYSTEM_UI), Some(true))
+    );
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_family_the_system_lacks_is_refused() {
@@ -249,10 +273,6 @@ fn a_measure_prints_no_label_and_zeroes_its_copy() {
     );
 }
 
-/// The Mac's UI font, the one its drawings measure in.
-#[cfg(target_os = "macos")]
-const MAC_UI: &str = ".AppleSystemUIFont";
-
 /// Labels across the scripts, emoji and symbols the brain's charge has a range for, which the
 /// Mac measures no larger than the brain charges. Measured on macOS 26: a failure after a runner
 /// or system upgrade is first a sign the system's fonts changed, not the measure.
@@ -292,7 +312,8 @@ const PAST_THE_CHARGE: [&str; 4] = ["\u{FDFD}", "\u{1242B}", "\u{2E3B}", "\u{BF8
 #[test]
 fn the_brains_charge_covers_the_corpus_on_the_macs_ui_font_but_four_wide_glyphs() {
     use kumochi_scene::display::WideMeasure;
-    let mut mac = Measure::new(MAC_UI).expect("the Mac has a UI font");
+    let family = crate::system_family().expect("the Mac names its UI family");
+    let mut mac = Measure::new(family).expect("the Mac measures in its UI family");
     for bold in [false, true] {
         for wrap in [None, Some(120.0)] {
             let style = TextStyle { size: 15.0, bold };
