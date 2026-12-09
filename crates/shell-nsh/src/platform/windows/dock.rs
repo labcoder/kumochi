@@ -1039,6 +1039,35 @@ pub(super) mod tests {
             .count()
     }
 
+    #[test]
+    fn a_refused_drag_cleanup_waits_for_the_current_hold() {
+        use pointer::native::{OWNER, REFUSE_RELEASE};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        let _held = keys::wired(keys::ready());
+        with_bound_drag(|_, proxy, told| {
+            let dock = DOCK.take().expect("bound");
+            let ui_keys = dock.keys.clone().expect("wired");
+            DOCK.set(Some(dock));
+            let due = keys::hold(&ui_keys, Instant::now());
+            REFUSE_RELEASE.set(true);
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            OWNER.set(HWND::default());
+            assert!(alive(proxy), "a rebuild now would reset the hold");
+            keys::release(&ui_keys, due);
+            assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+            assert!(
+                !alive(proxy),
+                "once it's done, the refused cleanup retires the proxy"
+            );
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok())
+                    .any(|event| matches!(event, NativeEvent::Destroyed(id) if id == DOCK_SURFACE))
+            );
+        });
+    }
+
     fn assert_refused_cleanup(refuse: &'static std::thread::LocalKey<Cell<bool>>, notes: usize) {
         use pointer::native::{OWNER, TIMER};
         use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
@@ -1708,6 +1737,12 @@ pub(super) mod tests {
         );
         keys::delivered(&ui_keys, proxy);
         assert!(!rebuild_posted(proxy), "once");
+        TURN.set(Turn::Open);
+        assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+        TURN.set(Turn::Idle);
+        assert!(!destroyed(), "a turn holding the dock puts it off");
+        keys::delivered(&ui_keys, proxy);
+        assert!(rebuild_posted(proxy), "to the next delivery");
         assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
         assert!(
             destroyed(),
