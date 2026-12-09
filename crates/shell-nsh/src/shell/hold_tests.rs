@@ -520,19 +520,30 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
     assert_eq!(key_ups.count(), 1, "hold 1 finished");
 }
 
-/// The last level the pump handed the root's Kumo since the last call, if any.
-fn heard_level(shell: &mut Shell) -> Option<VoiceLevel> {
+/// The level the pump handed the root's Kumo since the last call, as long as it handed one.
+fn heard_once(shell: &mut Shell, what: &str) -> VoiceLevel {
     let owed = shell.owed.drain(..);
-    owed.filter_map(|owed| match owed {
-        Owed::Next(Next::Heard(level)) => Some(level),
-        _ => None,
-    })
-    .next_back()
+    let heard: Vec<_> = owed
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Heard(level)) => Some(level),
+            _ => None,
+        })
+        .collect();
+    let [level] = <[_; 1]>::try_from(heard).expect(what);
+    level
 }
 
-/// Kumo follows a pending hold's own level, and an ended hold leaves it at 0 though the hold's
-/// level wasn't cleared, whether its keys cancel it while it listens or the brain is lost under
-/// it. Mutation: never hand the root a silent level at a hold's end.
+/// No level handed to the root's Kumo since the last call.
+fn heard_none(shell: &mut Shell) -> bool {
+    let mut owed = shell.owed.drain(..);
+    !owed.any(|owed| matches!(owed, Owed::Next(Next::Heard(_))))
+}
+
+/// Kumo follows a pending hold's own level, told once as the hold begins and once as it ends,
+/// and an ended hold leaves it at 0 though the hold's level wasn't cleared, whether its keys
+/// cancel it while it listens or the brain is lost under it. Mutations: never hand the root a
+/// silent level at a hold's end; tell the level on every turn; keep the ended hold as the one
+/// told.
 #[test]
 fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
     const SHOUT: [i16; 64] = [i16::MAX; 64];
@@ -540,12 +551,16 @@ fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
     let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
     let join = listening(&mut shell, G1, now);
     let level = join.route.level.clone();
-    let shown = heard_level(&mut shell).expect("the hold's level was told");
+    let shown = heard_once(&mut shell, "the hold's level, told once");
     level.hear_for_tests(&SHOUT);
     assert_eq!(shown.read(), 1.0, "the root follows the hold's own level");
+    shell.native(NativeEvent::Tick, now);
+    assert!(heard_none(&mut shell), "a later turn tells nothing");
     cancel(&mut shell, join, now);
-    let ended = heard_level(&mut shell).expect("the hold's end was told");
+    let ended = heard_once(&mut shell, "the hold's end, told once");
     assert_eq!((ended.read(), level.read()), (0.0, 1.0));
+    shell.native(NativeEvent::Tick, now);
+    assert!(heard_none(&mut shell), "nor after the end");
 
     let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
     warm(&mut shell, G2, now);
@@ -557,13 +572,15 @@ fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
         .as_ref()
         .expect("the hold was begun");
     hold.level().hear_for_tests(&SHOUT);
-    let shown = heard_level(&mut shell).expect("the lost hold's level was told");
+    let shown = heard_once(&mut shell, "the lost hold's level, told once");
     assert_eq!(shown.read(), 1.0, "the lost hold's own level");
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     shell.native(NativeEvent::Tick, now);
     assert!(shell.hold.state.pending.is_none(), "the hold ended");
-    let ended = heard_level(&mut shell).expect("the hold's end was told");
+    let ended = heard_once(&mut shell, "the lost hold's end, told once");
     assert_eq!(ended.read(), 0.0);
+    shell.native(NativeEvent::Tick, now);
+    assert!(heard_none(&mut shell), "nor after the loss");
 }
 
 /// A connected shell whose dock rests placed, so the peek's changes are told.
