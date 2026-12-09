@@ -408,7 +408,13 @@ impl Keys {
 
     /// Whether `message` is the plain Esc hotkey firing.
     pub fn plain_escape(&self, message: u32, wparam: WPARAM) -> bool {
-        hotkey::fired(message, wparam, self.escapes.plain.get())
+        hotkey::fired(message, wparam, self.escapes.plain_id.get())
+    }
+
+    /// The id plain Esc is held under, while it is.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn held_plain_escape(&self) -> Option<i32> {
+        Some(self.escapes.plain.get()).filter(|&id| id != 0)
     }
 
     /// False once an Esc hotkey couldn't be given back: no Esc lease is trusted after that.
@@ -607,9 +613,25 @@ struct Escapes {
     plain: Cell<i32>,
     talk: Cell<i32>,
     uncertain: Cell<bool>,
+    /// The one id plain Esc takes, every time, for these keys' life. A press Windows queued
+    /// before a give-back still matches it, and no hold spends a new id. A talk id is never
+    /// reused instead, so a queued chord can't cancel a later hold.
+    plain_id: Cell<i32>,
 }
 
 impl Escapes {
+    fn id(&self, kind: EscapeKind) -> Option<i32> {
+        match kind {
+            EscapeKind::Talk => hotkey::next_id(),
+            EscapeKind::Plain if self.plain_id.get() != 0 => Some(self.plain_id.get()),
+            EscapeKind::Plain => {
+                let id = hotkey::next_id()?;
+                self.plain_id.set(id);
+                Some(id)
+            }
+        }
+    }
+
     fn slot(&self, kind: EscapeKind) -> &Cell<i32> {
         match kind {
             EscapeKind::Plain => &self.plain,
@@ -683,7 +705,7 @@ impl EscapeHotkey {
         if !keys.escape_trusted() || slot.get() != 0 {
             return Err(KeysError::EscapeLease);
         }
-        let id = hotkey::next_id().ok_or(KeysError::EscapeLease)?;
+        let id = keys.escapes.id(kind).ok_or(KeysError::EscapeLease)?;
         #[cfg(any(test, feature = "test-support"))]
         if hwnd.is_invalid() {
             if keys.refuse_talk_escape.get() {
@@ -920,6 +942,38 @@ mod tests {
                 "late UI cleanup cannot retire the successor"
             );
         }
+    }
+
+    #[test]
+    fn plain_escape_keeps_one_id_and_a_press_queued_behind_its_release_still_counts() {
+        let keys = super::Keys::default();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let events = Rc::clone(&seen);
+        let deliver: super::Deliver = Box::new(move |event, _| {
+            events.borrow_mut().push(event);
+            None
+        });
+        assert!(keys.deliver.set(deliver).is_ok());
+        let first = EscapeHotkey::register(HWND::default(), &keys).unwrap();
+        let id = first.1;
+        drop(first);
+        assert_eq!(keys.held_plain_escape(), None, "given back");
+        let queued = WPARAM(usize::try_from(id).unwrap());
+        assert!(keys.on_message(HWND::default(), WM_HOTKEY, queued, LPARAM(0)));
+        assert_eq!(
+            *seen.borrow(),
+            [Event::Escape],
+            "the press Windows queued first"
+        );
+        for _ in 0..3 {
+            let again = EscapeHotkey::register(HWND::default(), &keys).unwrap();
+            assert_eq!(again.1, id, "each hold takes the same id");
+        }
+        let talk = EscapeHotkey::register_with_talk_keys(HWND::default(), &keys).unwrap();
+        assert_ne!(talk.1, id, "the chord has its own");
+        let other = super::Keys::default();
+        let theirs = EscapeHotkey::register(HWND::default(), &other).unwrap();
+        assert_ne!(theirs.1, id, "other keys on the thread have their own");
     }
 
     #[test]
