@@ -79,10 +79,7 @@ fn probed(
         audio,
         None,
         Some(Instant::now() + HANDSHAKE_TIMEOUT),
-        DrawingText {
-            profile: None,
-            font_family: None,
-        },
+        DrawingText::default(),
         || panic!("the probe never opens a data leg"),
         reopen,
     )
