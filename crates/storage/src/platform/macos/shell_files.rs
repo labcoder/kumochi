@@ -176,11 +176,12 @@ impl AdmittedLock {
 }
 
 impl Drop for AdmittedLock {
-    /// A `flock` belongs to the open file description, so a child that inherited the descriptor
-    /// would keep it past this owner's close; unlock first so the owner's end releases it.
+    /// A `flock` belongs to the open file description, so a forked child holding a copy (until
+    /// its exec, the descriptor being close-on-exec) would keep it past this owner's close;
+    /// unlock first so the owner's end releases it.
     fn drop(&mut self) {
-        // shortcut: a failed unlock is ignored here, the descriptor's close that follows still
-        // releases it unless a child holds a copy; upgrade if a log sink reaches storage.
+        // shortcut: storage has no logger, so a failed unlock falls back to the close's release;
+        // log it as SessionLock's drop does if storage gains tracing.
         let _ = self.file.unlock();
     }
 }
