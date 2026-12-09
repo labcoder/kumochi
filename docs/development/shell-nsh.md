@@ -830,17 +830,22 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (Segoe UI) and posts to the route it returns, and the preparation threads
+  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
+  and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
-  makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
-  it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
-  Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
+  makes its own render `Measure` in `FAMILY`, since a shaper measures on the thread that made it,
+  and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (no
+  shaper) every label fails at once with the measure's failure. A job is enqueued without waiting;
   the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot when the
-  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
-  the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
-  once it has one, and always the family. So the profile, the preparation and the label raster
+  shell draws: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, never joined,
+  one probe out at a time and one started per attempt, kept once it has one, and always the family.
+  The sample itself never waits; it says the probe is out until the attempt's deadline or 250 ms,
+  whichever is first. The link asks again every 5 ms while it is, before opening any pipe, and
+  stops on the answer, that deadline, Quit or the UI dropping the link. After Quit the attempt
+  goes on with the snapshot it has, under Quit's own connect rule; after the drop it connects
+  nothing. The handshake takes the snapshot as a value. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
   nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
@@ -1797,9 +1802,12 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+Double-tapping the shortcut or choosing Open Kumochi in the tray menu opens Chat.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
-pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
+tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
+`platform::TRAY_MENU`: the notification area menu on Windows, the app's menu in the menu bar on
+macOS. The native menu
 offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
 still requires its live offer. The tray callback receiver does not own the popup: either the
 confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.

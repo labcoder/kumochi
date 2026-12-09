@@ -41,14 +41,6 @@ pub(crate) mod connect_test {
 }
 
 pub(crate) use child::{ChildOwner, Exit, Settled, SpawnWord, Unconnected};
-#[cfg(any(test, feature = "test-support"))]
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "only the core's own tests script a failed attempt"
-    )
-)]
 pub(crate) use connect::LinkError;
 pub(crate) use connect::{Connection, Failed, HANDSHAKE_TIMEOUT, RETRY_DELAY, connect};
 #[cfg(windows)]
@@ -131,6 +123,16 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
         Err(SessionLockError::Unsupported)
     }
 }
+
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(windows)]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuWindows;
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(target_os = "macos")]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuMacos;
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuOther;
 
 pub(crate) fn logging_data_dir() -> Result<std::path::PathBuf, crate::logging::LoggingError> {
     #[cfg(windows)]

@@ -33,6 +33,23 @@ const TASK_COUNTS: &str = "
 /// A message's leading bytes read for its first line: enough to pass a few blank lines.
 const LAST_LINE_SCAN: usize = 4 * MAX_LAST_LINE_BYTES;
 
+/// How a page reads one event row of a kind.
+type ReadKind = fn(&Row<'_>) -> rusqlite::Result<PageEventKind>;
+
+/// The stored event kinds a page shows and how each reads; a page selects only these, so a kind
+/// a newer brain wrote is skipped, not fatal. A kind joins the page with one line here.
+const PAGE_KINDS: &[(&str, ReadKind)] = &[
+    ("user", user_event_kind),
+    ("assistant_text", |_| Ok(PageEventKind::AssistantText)),
+    ("note", |_| Ok(PageEventKind::Note)),
+    ("tool_call", tool_call_kind),
+    ("scene_step", scene_step_kind),
+    ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
+    ("model_changed", model_changed_kind),
+    ("draft", issue_kind),
+    ("action", issue_kind),
+];
+
 fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId, rusqlite::Error> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -547,7 +564,8 @@ impl Pages<'_> {
     /// Missing and deleting threads return an empty page. Limits are clamped to `1..=MAX_PAGE_ROWS`.
     ///
     /// # Errors
-    /// Fails with a content-free error when SQLite fails or a stored event kind is unknown.
+    /// Fails with a content-free error when SQLite fails or a shown row is malformed. Kinds the
+    /// page doesn't show, including ones a newer brain wrote, are skipped.
     #[cfg(test)]
     pub(crate) fn events_page(
         &self,
@@ -571,6 +589,11 @@ impl Pages<'_> {
             return Ok((Vec::new(), None));
         };
         let limit = limit.clamp(1, MAX_PAGE_ROWS);
+        let shown = PAGE_KINDS
+            .iter()
+            .map(|(kind, _)| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut query = self
             .0
             .prepare(&format!(
@@ -599,8 +622,7 @@ impl Pages<'_> {
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
-             AND e.kind NOT IN ('scene_begin', 'scene_cleared', 'scene_cut', 'revealed',
-                                'output_item', 'tool_result')
+             AND e.kind IN ({shown})
              ORDER BY e.id {order} LIMIT ?3"
             ))
             .map_err(|_| StoreError::Read)?;
@@ -627,26 +649,11 @@ impl Pages<'_> {
                     if let Err(error) = std::str::from_utf8(&text) {
                         text.truncate(error.valid_up_to());
                     }
-                    let kind = match kind.as_str() {
-                        "user" => user_event_kind(row)?,
-                        "assistant_text" => PageEventKind::AssistantText,
-                        "note" => PageEventKind::Note,
-                        "tool_call" => tool_call_kind(row)?,
-                        "scene_step" => row.get::<_, Option<i64>>(4)?.map_or(
-                            PageEventKind::SceneStep,
-                            |scene| PageEventKind::NoVisual {
-                                scene: SceneId(row_id(scene)),
-                            },
-                        ),
-                        "task_deleted" => PageEventKind::TaskDeleted,
-                        "model_changed" => PageEventKind::ModelChanged {
-                            choice: changed_choice(row.get_ref(5)?.as_bytes_or_null()?)?,
-                        },
-                        "draft" | "action" => PageEventKind::Issue {
-                            draft: issue_draft(row.get_ref(5)?.as_bytes_or_null()?)?,
-                        },
-                        _ => return Err(rusqlite::Error::InvalidQuery),
-                    };
+                    let (_, read) = PAGE_KINDS
+                        .iter()
+                        .find(|(shown, _)| *shown == kind)
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    let kind = read(row)?;
                     Ok(PageEvent {
                         id: EventId(row_id(row.get(0)?)),
                         created_ms: row.get(9)?,
@@ -666,6 +673,26 @@ impl Pages<'_> {
         let next = rows.last().filter(|_| more).map(|row| row.id);
         Ok((rows, next))
     }
+}
+
+fn scene_step_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(row
+        .get::<_, Option<i64>>(4)?
+        .map_or(PageEventKind::SceneStep, |scene| PageEventKind::NoVisual {
+            scene: SceneId(row_id(scene)),
+        }))
+}
+
+fn model_changed_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(PageEventKind::ModelChanged {
+        choice: changed_choice(row.get_ref(5)?.as_bytes_or_null()?)?,
+    })
+}
+
+fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(PageEventKind::Issue {
+        draft: issue_draft(row.get_ref(5)?.as_bytes_or_null()?)?,
+    })
 }
 
 fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
