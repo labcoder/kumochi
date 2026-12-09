@@ -93,6 +93,7 @@ fn picker_keys(pick: impl Fn(PickInput) + Clone + 'static) -> impl IntoElement {
             stroke,
             KeyOptions {
                 when: When::Always,
+                repeat: matches!(key, Key::Up | Key::Down),
                 ..KeyOptions::default()
             },
             move |_| pick(PickInput::Key(key)),
