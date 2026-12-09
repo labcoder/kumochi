@@ -5,14 +5,14 @@
 
 use windows::{
     Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_HIT_TEST_METRICS, DWRITE_FONT_STRETCH_NORMAL,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
-        IDWriteFontCollection, IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
-        IDWriteTextLayout,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
+        DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+        DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteFactory2, IDWriteFontCollection, IDWriteFontFamily,
+        IDWriteTextAnalysisSource, IDWriteTextFormat, IDWriteTextLayout,
     },
     core::{BOOL, Interface, PCWSTR, w},
 };
@@ -266,7 +266,8 @@ impl Shaper {
             .map_or(lines.len() - 1, |at| last + at);
         let end = length(lines.get(..=ends)?)? - usize::try_from(lines[ends].newlineLength).ok()?;
         let rest = text.get(start..end)?;
-        let sign = metrics(&self.laid(&[ELLIPSIS], format, None)?)?.widthIncludingTrailingWhitespace;
+        let sign =
+            metrics(&self.laid(&[ELLIPSIS], format, None)?)?.widthIncludingTrailingWhitespace;
         let room = cell - sign;
         let mut shown = Vec::with_capacity(end + 2);
         match last.checked_sub(1).map(|before| lines[before]) {
@@ -283,8 +284,10 @@ impl Shaper {
             let (mut trailing, mut inside) = (BOOL(0), BOOL(0));
             let mut hit = DWRITE_HIT_TEST_METRICS::default();
             // SAFETY: three writable answers.
-            unsafe { laid.HitTestPoint(room, 0.0, &raw mut trailing, &raw mut inside, &raw mut hit) }
-                .ok()?;
+            unsafe {
+                laid.HitTestPoint(room, 0.0, &raw mut trailing, &raw mut inside, &raw mut hit)
+            }
+            .ok()?;
             keep = if inside.as_bool() {
                 usize::try_from(hit.textPosition).ok()?
             } else {
