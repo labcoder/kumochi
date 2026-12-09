@@ -72,6 +72,9 @@ pub(super) fn wire(tell: Sender<NativeEvent>) {
 }
 
 impl crate::platform::Keys for super::Windows {
+    /// Plain Esc is the dock keys' own hotkey.
+    const PLAIN_ESCAPE: crate::platform::EscapeSource = crate::platform::EscapeSource::Keys;
+
     fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         super::keys::watch(link, route);
     }

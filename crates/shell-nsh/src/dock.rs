@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::AppearanceSettings;
 use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
 use nsh_core::element::{
     AdaptiveColor, BoxShadow, Memo, NativeView, ParentElement, Signal, Styled, View, color, effect,
@@ -79,6 +80,7 @@ pub(super) fn content(
     copy: Signal<PeekCopy>,
     reveal: motion::Reveal,
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
+    voices: (Signal<VoiceLevel>, VoiceLevel),
 ) -> View {
     let pill = view()
         .size_full()
@@ -154,6 +156,7 @@ pub(super) fn content(
             copy,
             appearance,
             <Os as Dock>::peek_action,
+            voices,
         ))
 }
 

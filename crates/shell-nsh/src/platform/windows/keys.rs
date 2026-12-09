@@ -18,7 +18,7 @@ use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
-use kumochi_shell_core::input::{Effect, Event, Gesture};
+use kumochi_shell_core::input::{Effect, Event, Gesture, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
@@ -296,11 +296,14 @@ impl Hold {
                 }
                 Intent::End { gesture, cancelled } => {
                     self.release_talk();
+                    let trusted = keys.upgrade().is_some_and(|keys| keys.escape_trusted());
                     hold(HoldKey::End {
                         gesture,
                         cancelled,
                         qpc: qpc(),
                         pointer: pointer(),
+                        held: at.held,
+                        continuous: at.layout_current() && trusted,
                     });
                     KeyEffect::Ended(gesture)
                 }
@@ -353,6 +356,8 @@ impl Hold {
                 cancelled: true,
                 qpc,
                 pointer: None,
+                held: TalkHeld::default(),
+                continuous: false,
             });
         }
     }
@@ -1013,6 +1018,46 @@ pub(super) mod tests {
                 (1, Ended(GestureId(1))),
                 (1, Ended(GestureId(2)))
             ]
+        );
+    }
+
+    /// An end whose talk Esc went back is continuous; one whose Esc couldn't go back isn't.
+    /// Mutation: drop the Esc trust from the end.
+    #[test]
+    fn an_end_whose_escape_couldn_t_go_back_is_not_continuous() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        release(&keys, due);
+        let due = hold(&keys, due + LATER);
+        let window = Window::top_level();
+        // Registered for no window, so giving it back to a real one fails: uncertain.
+        assert!(!keys.on_message(window.0, WM_INPUTLANGCHANGE, WPARAM(0), LPARAM(0)));
+        release(&keys, due);
+        let ends = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
+            NativeEvent::Hold {
+                key: HoldKey::Recognized { generation, .. },
+                ..
+            } => {
+                generation
+                    .map(|generation| generation.discard_unstarted().ok())
+                    .ok();
+                None
+            }
+            NativeEvent::Hold {
+                key:
+                    HoldKey::End {
+                        gesture,
+                        continuous,
+                        ..
+                    },
+                ..
+            } => Some((gesture, continuous)),
+            _ => None,
+        });
+        assert_eq!(
+            ends.collect::<Vec<_>>(),
+            [(GestureId(1), true), (GestureId(2), false)]
         );
     }
 

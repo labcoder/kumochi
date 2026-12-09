@@ -502,6 +502,12 @@ impl Shell {
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }
+            SettingsPress::Pick { generation, input } => {
+                let admission = super::voice_settings::Admission { host, generation };
+                if self.settings_admitted(admission) {
+                    self.pick(super::chat::pick::PickAt::Settings(admission), input);
+                }
+            }
             SettingsPress::OpenDocument {
                 generation,
                 document,

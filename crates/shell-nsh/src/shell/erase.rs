@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
+use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
@@ -152,6 +152,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Voice) {
                 self.left_welcome_voice();
             }
+            if self.page == Page::Welcome(Welcome::Connect) {
+                self.connections_welcome(Leave::HandOverSignIns);
+            }
         }
         if page != Page::Hidden
             && (self.page == Page::Hidden
@@ -260,6 +263,7 @@ impl Shell {
         if self.quit {
             return;
         }
+        let models = self.settings_chip();
         let status = self.erase_status();
         self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
@@ -328,6 +332,7 @@ impl Shell {
             && old.appearance_error == appearance_error
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
+            && *old.models == models
             && *old.privacy == privacy
             && old.about == self.about
         {
@@ -349,6 +354,7 @@ impl Shell {
             appearance_error,
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
+            models: std::sync::Arc::new(models),
             privacy: std::sync::Arc::new(privacy),
             about: self.about,
         };

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_channel::Receiver;
 use kumochi_protocol::message::{ControlToBrain, DataToShell, Incarnation, RunId, SceneId};
 use kumochi_render::fixture::{self, Asked, Stage};
-use kumochi_render::{Failure, Outcome, Stager};
+use kumochi_render::{Failure, Outcome, Stager, Tick};
 use kumochi_scene::Step;
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::layout::SurfaceGeometry;
@@ -1232,10 +1232,14 @@ impl Rig {
         drop(self.stage().controls());
     }
 
-    /// One tick with the pointer at `at`, then the settle after it: what the stage was asked.
-    fn tick_at(&mut self, at: [i32; 2]) -> Vec<Asked> {
+    /// One tick due `due` with the pointer at `at`, then the settle after it: what the stage was
+    /// asked.
+    fn tick_at(&mut self, at: [i32; 2], due: Instant) -> Vec<Asked> {
         POINTER.set(Some(PhysicalPoint(at)));
-        let tick = self.stage().tick(None);
+        let tick = self.stage().report(Report::Tick(Tick {
+            at: due,
+            interval: None,
+        }));
         self.driver().stage(tick);
         self.driver().settle();
         self.stage().controls()
@@ -1250,20 +1254,24 @@ impl Rig {
 
 /// The line starts past the dead zone, 24 logical pixels from where the hold began: short of it
 /// the painter has no line and no host opens; at it the painter takes the line, the middle of
-/// each pixel, and the host opens for it alone. Mutations: keep the host wanted for a line with
-/// no points; hand the painter the line on every tick.
+/// each pixel, and the host opens for it alone. The line eases on the ticks' clock, however late
+/// either tick is handled: the first is due a minute from now, the second one 144 Hz frame after
+/// it. Mutations: keep the host wanted for a line with no points; hand the painter the line on
+/// every tick; sample the line at the wall clock.
 #[test]
 fn a_hold_s_line_opens_the_host_only_past_the_dead_zone() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
-    let short = rig.tick_at([123, 100]);
+    let first = Instant::now() + Duration::from_secs(60);
+    let short = rig.tick_at([123, 100], first);
     assert_eq!(
         (opens(&short).len(), rig.line()),
         (0, None),
         "inside the dead zone"
     );
-    let past = rig.tick_at([124, 100]);
-    let points = vec![[100.5, 100.5], [124.5, 100.5]];
+    let past = rig.tick_at([124, 100], first + Duration::from_millis(7));
+    // 7 ms of a 12 ms lag takes the eased point 24 * (1 - e^(-7/12)) = 10.6 pixels on: 111.
+    let points = vec![[100.5, 100.5], [111.5, 100.5], [124.5, 100.5]];
     assert_eq!((opens(&past).len(), rig.line()), (1, Some((points, 10.0))));
 }
 
@@ -1274,7 +1282,7 @@ fn a_hold_s_line_is_as_wide_as_the_picture_s_edge_on_its_display() {
     let widths = [PRIMARY_1440, PRIMARY_2160].map(|primary| {
         let mut rig = Rig::new();
         rig.start_line(primary);
-        rig.tick_at([200, 100]);
+        rig.tick_at([200, 100], Instant::now());
         rig.line().map(|(_, width)| width)
     });
     assert_eq!(widths, [Some(10.0), Some(15.0)]);
@@ -1285,7 +1293,7 @@ fn a_hold_s_line_is_as_wide_as_the_picture_s_edge_on_its_display() {
 fn a_stopped_line_clears_and_retires_its_host() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
-    let asked = rig.tick_at([200, 100]);
+    let asked = rig.tick_at([200, 100], Instant::now());
     let [(host, request)] = opens(&asked)[..] else {
         panic!("the line opened the host");
     };
@@ -1309,5 +1317,20 @@ fn a_tick_after_the_line_stopped_asks_for_no_other() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
     assert!(rig.drawings.stop_line().is_some());
-    assert_eq!(rig.tick_at([200, 100]), []);
+    assert_eq!(rig.tick_at([200, 100], Instant::now()), []);
+}
+
+/// A pointer that goes off the primary display keeps no point there, so a release off it carries
+/// an empty path. Mutation: give the line's recorder a display wider than the primary.
+#[test]
+fn a_pointer_off_the_display_leaves_the_release_an_empty_path() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let off = [2570, 100];
+    rig.tick_at(off, Instant::now());
+    let sampler = rig
+        .drawings
+        .stop_line()
+        .expect("the sampler goes to the release");
+    assert_eq!(sampler.finish(PhysicalPoint(off)).0, []);
 }

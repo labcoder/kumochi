@@ -318,7 +318,12 @@ impl ChatMount {
         }
     }
 
-    fn content(self, header: Header, connections: impl Fn() + 'static) -> impl IntoElement {
+    fn content(
+        self,
+        header: Header,
+        field: ElementRef,
+        connections: impl Fn() + 'static,
+    ) -> impl IntoElement {
         let Self {
             conversation,
             visit,
@@ -341,6 +346,7 @@ impl ChatMount {
             .accessibility_elements_hidden(move || !active())
             .child(chat_view::content(
                 conversation,
+                field,
                 active,
                 visit,
                 move |visit, input| {
@@ -706,7 +712,7 @@ impl Mount {
                                     view()
                                         .size_full()
                                         .children(chat.map(|mount| {
-                                            mount.content(header, move || {
+                                            mount.content(header, field, move || {
                                                 header.navigate(Some(field), state, |n| {
                                                     n.settings(Some(SettingsTarget::Section(
                                                         Section::Connections,
@@ -748,6 +754,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         settings_view::PreferencePress::Privacy(press) => {
             SettingsPress::Privacy { generation, press }
         }
+        settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,
             document,

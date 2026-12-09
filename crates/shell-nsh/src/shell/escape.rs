@@ -2,15 +2,35 @@
 //! sources, and shell-core's order says what a press does: stop what moves, then clear a drawing,
 //! then dismiss the panel. The stop and the clear reach the presenter before the brain is told.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
+use kumochi_protocol::message::RunId;
+use kumochi_shell_core::escape::{
+    self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner, SpeechPress, SpeechRoute,
+    SpeechStop,
+};
+use kumochi_shell_core::link::Session;
+use kumochi_shell_core::link::policy::Told;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
 use super::{EscapeAsk, KeyEffect, Next, Owed, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
+
+/// The first wait before a busy speech read is asked again; it doubles up to three times.
+const SPEECH_RETRY: Duration = Duration::from_millis(10);
+
+/// The speech lease the pump last read: the pair that presents a run's audio, the run, and when
+/// that evidence runs out.
+#[derive(Debug, Default)]
+pub(super) struct Speech {
+    pub(super) lease: Option<(u64, RunId, Instant)>,
+    /// Busy reads in a row, up to three: the next retry waits twice as long for each.
+    busy: u32,
+    /// The earliest pump wake owed and not yet reached: a lease's end, or a busy read's retry.
+    woken: Option<Instant>,
+}
 
 /// What a press of Esc goes to, in Esc's order: a pending hold, an open question, a playing voice
 /// sample, then the panel's own decision.
@@ -42,9 +62,7 @@ impl Shell {
             EscapeTaker::Panel(panel) => panel,
         };
         match self.escape_decision(panel, Instant::now()) {
-            Escape::Stop => {
-                self.stop_moving();
-            }
+            Escape::Stop => self.stop_escape(Instant::now()),
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,
             Escape::CancelEdit => {
@@ -78,8 +96,21 @@ impl Shell {
     }
 
     /// The held plain Esc's press: the typing panel's own Esc when it was in front, else the
-    /// pop-out's, which never dismisses.
+    /// pop-out's, which never dismisses. After a pending hold, a press on speech from outside
+    /// Kumochi only stops that speech, and one on a pair that's gone does nothing.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
+        let press = SpeechPress::capture(self.speech.lease, now, owner)
+            .filter(|_| self.hold.state.escape_owner().is_none());
+        if let Some(press) = press {
+            match press.route(self.open_session().as_ref().map(Session::generation)) {
+                SpeechRoute::Outside => {
+                    self.stop_speech(press, now);
+                    return;
+                }
+                SpeechRoute::Stale => return,
+                SpeechRoute::Current => {}
+            }
+        }
         match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
             Some(panel) => {
                 let placed = self.typed(TypingEvent::Escape(panel.opening.id()), now);
@@ -101,13 +132,89 @@ impl Shell {
         }
     }
 
-    /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
-    /// the runs' drawing while the typing panel is open.
-    pub(super) fn escape_settle(&mut self) {
-        let Some(wanted) = self.escape_wanted() else {
-            return;
+    /// Reads the speech lease by GPUI's rule: a busy owner keeps only a lease still live for this
+    /// pair, and the pump wakes again after a doubling backoff, or else at the lease's end.
+    pub(super) fn read_speech(&mut self, now: Instant) {
+        let session = self.session.as_ref().map(Session::generation);
+        let read = session.map(|session| {
+            self.link
+                .output()
+                .speech(session)
+                .map(|lease| lease.map(|(run, until)| (session, run, until)))
+        });
+        let speech = &mut self.speech;
+        speech.lease = match read {
+            Some(Ok(lease)) => lease,
+            Some(Err(_)) => speech
+                .lease
+                .filter(|&(held, _, until)| Some(held) == session && until > now),
+            None => None,
         };
-        let ask = if wanted && !self.plain_escape.failed {
+        let wake = if let Some(Err(_)) = read {
+            let at = now + SPEECH_RETRY * 2_u32.pow(speech.busy);
+            speech.busy = (speech.busy + 1).min(3);
+            Some(at)
+        } else {
+            speech.busy = 0;
+            speech.lease.map(|(.., until)| until)
+        };
+        speech.woken = speech.woken.filter(|&owed| owed > now);
+        // A wake already owed reads the lease again, so only an earlier one is owed beside it.
+        if let Some(at) = wake
+            && speech.woken.is_none_or(|owed| at < owed)
+        {
+            speech.woken = Some(at);
+            self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+    }
+
+    /// The run whose audio the native route presents at `now`, and when that evidence ends.
+    pub(super) fn speaking(&self, now: Instant) -> Option<(RunId, Instant)> {
+        self.speech
+            .lease
+            .filter(|&(.., until)| until > now)
+            .map(|(_, run, until)| (run, until))
+    }
+
+    /// Esc's stop: the speech playing now as [`Self::stop_speech`] stops it, else what moves.
+    fn stop_escape(&mut self, now: Instant) {
+        let press = SpeechPress::capture(self.speech.lease, now, SpeechEscapeOwner::Panel);
+        if !press.is_some_and(|press| self.stop_speech(press, now)) {
+            self.stop_moving();
+        }
+    }
+
+    /// Stops `press`'s speech on its own pair as shell-core's press decides: a live run through
+    /// the moving stop, whose speaker stop follows the brain's, and an ended run's tail at its
+    /// speaker only, with nothing told the brain. False when that pair isn't open.
+    fn stop_speech(&mut self, press: SpeechPress, now: Instant) -> bool {
+        let Some(session) = self
+            .open_session()
+            .filter(|pair| press.on(Some(pair.generation())))
+        else {
+            return false;
+        };
+        let stop = {
+            let runs = self.chat.runs();
+            let moving = match &self.scenes {
+                Scenes::Drawn(drawings) => escape::moving_run(&runs, drawings.presenter(), now),
+                Scenes::Refused(_) => runs.stoppable(),
+            };
+            press.stop(&runs, moving)
+        };
+        match stop {
+            SpeechStop::Speaker => self.hold.stops.push(session, press.run, Told::SpeakerOnly),
+            SpeechStop::Run => {
+                self.stop_moving();
+            }
+        }
+        true
+    }
+
+    /// Asks for plain Esc while a drawing is shown, as D1 holds it, or while Kumo speaks: what the
+    /// presenter shows, or the runs' drawing while the typing panel is open.
+    pub(super) fn escape_settle(&mut self) {
+        let ask = if self.escape_wanted() && !self.plain_escape.failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
@@ -118,22 +225,29 @@ impl Shell {
         }
     }
 
-    /// Whether a drawing wants plain Esc, held or not; none while drawings are refused.
-    fn escape_wanted(&self) -> Option<bool> {
+    /// Whether a drawing or Kumo's speech wants plain Esc, held or not.
+    fn escape_wanted(&self) -> bool {
+        let speaking = self.speaking(Instant::now()).is_some();
         let Scenes::Drawn(drawings) = &self.scenes else {
-            return None;
+            return speaking;
         };
-        Some(drawings.presenter().drawn() || (self.chat.runs().drawing() && self.panel().is_some()))
+        speaking
+            || drawings.presenter().drawn()
+            || (self.chat.runs().drawing() && self.panel().is_some())
     }
 
-    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because plain Esc
-    /// failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
+    /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what
+    /// wants it.
+    pub(super) fn escape_held(&self) -> bool {
+        self.escape_wanted() && !(self.plain_escape.refused || self.plain_escape.failed)
+    }
+
+    /// The peek's Esc control while the plain Esc speech or a drawing wants isn't held, because
+    /// plain Esc failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
     /// [`Self::escape`] decides it for the key.
     /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.plain_escape.refused || self.plain_escape.failed)
-            || self.escape_wanted() != Some(true)
-        {
+        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted() {
             return None;
         }
         let EscapeTaker::Panel(panel) = self.escape_taker(Panel::Closed) else {
@@ -143,11 +257,15 @@ impl Shell {
             .filter(|decision| matches!(decision, Escape::Stop | Escape::Clear))
     }
 
+    /// What a press from `panel` does at `now`. Speech counts unless a focused panel other than
+    /// the typing panel takes the press itself, as GPUI's `speaking` has it.
     pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {
+        let speaking = matches!(panel, Panel::Open | Panel::Closed) && self.speaking(now).is_some();
         let runs = self.chat.runs();
         let Scenes::Drawn(drawings) = &self.scenes else {
             let activity = Activity {
                 working: runs.working() && self.open_session().is_some(),
+                speaking,
                 ..Activity::default()
             };
             return escape::decide(activity, panel);
@@ -155,6 +273,7 @@ impl Shell {
         let presenter = drawings.presenter();
         let activity = Activity {
             working: runs.working() || presenter.live_work(now),
+            speaking,
             drawing: (runs.drawing() && panel == Panel::Open) || presenter.drawn(),
             ..Activity::default()
         };

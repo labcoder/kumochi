@@ -1084,6 +1084,50 @@ fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below(
     );
 }
 
+/// Where plain Esc is a lease of its own (the Mac's pointer), neither newer keys nor lost keys
+/// touch it: the refusal stays on the peek and the lease's presses still stop and clear the
+/// drawing. Mutations: let newer keys clear the refusal; let lost keys fail plain Esc.
+#[test]
+fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    shell.plain_escape.source = EscapeSource::Own;
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    shell.native(
+        NativeEvent::PlainEscape(KeyEffect::EscapeRefused(true)),
+        Instant::now(),
+    );
+    assert_eq!(
+        peek_button(&mut shell),
+        Some(("Stop".into(), Some(Action::Escape(Escape::Stop)))),
+        "the refusal puts Esc's Stop on the peek"
+    );
+    let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 2,
+            effect: newer,
+        },
+        Instant::now(),
+    );
+    shell.native(NativeEvent::KeysLost, Instant::now());
+    assert_eq!(
+        shell.escape_control(Instant::now()),
+        Some(Escape::Stop),
+        "the lease's refusal stays shown"
+    );
+    assert_eq!(escape_asks(&mut shell), [], "the hold stays asked");
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+    leased(&mut shell, KeyEffect::Escape(OUTSIDE));
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+}
+
 #[test]
 fn without_its_role_plain_escape_is_never_asked_while_the_keys_still_work() {
     let jobs = Jobs::default();
@@ -1307,7 +1351,7 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
     let now = Instant::now();
     let gesture = kumochi_protocol::message::GestureId(1);
     warm(&mut shell, gesture, now);
-    recognize(&mut shell, gesture, now);
+    recognize(&mut shell, gesture, None, now);
     assert_eq!(
         shell.hold.state.escape_owner(),
         Some(gesture),

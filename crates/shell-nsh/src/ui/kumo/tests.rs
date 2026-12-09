@@ -14,6 +14,7 @@ use kumochi_shell_core::presence::kumo::{
     Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
 };
 use kumochi_shell_core::strings::Strings;
+use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
@@ -162,7 +163,7 @@ fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
         let preset = Preset::parse(name).expect(name);
         let facts = preset.facts_at_mount(now).at(now);
         assert_eq!(facts.mood(now), state, "{name}");
-        let mut stage = Stage::new(facts, now);
+        let mut stage = Stage::new(facts, now, VoiceLevel::default());
         let shown = stage.step(live(facts), now);
         assert_eq!(strings.get(shown.state.word()), word);
         // `words` has no place for blush or sparkle; a presenter that starts setting them needs one.
@@ -206,7 +207,7 @@ fn a_reply_mood_reaches_the_eyes_words_and_keeps_the_state_s_word() {
             reply_expression: Some(mood),
             ..Facts::READY
         };
-        let mut stage = Stage::new(Facts::READY, now);
+        let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
         // Reduced motion shows the mood's still pose at once.
         let shown = stage.step(Input::new(None, Told::only(facts), true, true), now);
         assert_eq!(shown.state, Mood::Ready, "{mood:?}");
@@ -257,7 +258,7 @@ fn a_settled_state_holds_equal_words_and_asks_for_no_frame() {
         ),
     ] {
         let start = now + Duration::from_secs(10);
-        let mut stage = Stage::new(facts, start);
+        let mut stage = Stage::new(facts, start, VoiceLevel::default());
         let first = stage.step(live(facts), start);
         assert_eq!(first.wake, wake, "{facts:?}");
         let later = stage.step(live(facts), start + Duration::from_secs(1));
@@ -268,7 +269,7 @@ fn a_settled_state_holds_equal_words_and_asks_for_no_frame() {
 #[test]
 fn a_change_of_state_eases_over_frames_and_a_loop_keeps_moving() {
     let now = Instant::now();
-    let mut stage = Stage::new(Facts::READY, now);
+    let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
     let rest = stage.step(live(Facts::READY), now);
     let working = live(run(Run::Working));
     // Three seconds of rest move nothing: the first Working frame still shows Ready's lids.
@@ -300,7 +301,7 @@ fn reduced_motion_and_the_plain_kumo_take_no_frames_and_keep_done_s_deadline() {
         Input::new(None, Told::only(done), true, true),
         Input::new(None, Told::only(done), false, false),
     ] {
-        let mut stage = Stage::new(done, now);
+        let mut stage = Stage::new(done, now, VoiceLevel::default());
         let shown = stage.step(input, now + Duration::from_millis(200));
         assert_eq!((shown.state, shown.wake), (Mood::Done, Wake::At(end)));
         // The still pose is Done's smile, not a hop's middle.
@@ -309,7 +310,7 @@ fn reduced_motion_and_the_plain_kumo_take_no_frames_and_keep_done_s_deadline() {
         assert_eq!((after.state, after.wake), (Mood::Ready, Wake::None));
     }
     // Shaders that stop drawing mid-hop leave the same one deadline.
-    let mut stage = Stage::new(done, now);
+    let mut stage = Stage::new(done, now, VoiceLevel::default());
     let hop = stage.step(live(done), now + Duration::from_millis(200));
     assert_eq!(hop.wake, Wake::Frame);
     let fell_back = stage.step(
@@ -326,11 +327,11 @@ fn reduced_motion_and_the_plain_kumo_take_no_frames_and_keep_done_s_deadline() {
 fn a_peek_reopened_after_done_ended_shows_ready_and_arms_only_its_blink() {
     let now = Instant::now();
     let done = run(Run::Done(now));
-    let mut stage = Stage::new(done, now);
+    let mut stage = Stage::new(done, now, VoiceLevel::default());
     assert_eq!(stage.step(live(done), now).wake, Wake::Frame);
     // The peek closed, which dropped that stage and its wake; it opens again after the hop's end.
     let later = now + Duration::from_secs(4);
-    let mut stage = Stage::new(done, later);
+    let mut stage = Stage::new(done, later, VoiceLevel::default());
     let shown = stage.step(live(done), later);
     assert_eq!(
         (shown.state, shown.wake),
@@ -351,7 +352,7 @@ fn a_hop_gives_way_to_what_follows_it_at_its_own_end_and_never_to_ready() {
     };
     for (reduced, during) in [(false, Wake::Frame), (true, Wake::At(end))] {
         let input = Input::new(None, told, reduced, true);
-        let mut stage = Stage::new(told.at(now), now);
+        let mut stage = Stage::new(told.at(now), now, VoiceLevel::default());
         let hop = stage.step(input, now + Duration::from_millis(1499));
         assert_eq!((hop.state, hop.wake), (Mood::Done, during));
         // The wake the hop asked for is the only one: no word from the pump comes between.
@@ -388,7 +389,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
     ] {
         let preset = Preset::parse(preset).expect(preset);
         let input = Input::new(Some(preset), preset.facts_at_mount(now), false, true);
-        let mut stage = Stage::new(working, now);
+        let mut stage = Stage::new(working, now, VoiceLevel::default());
         stage.rate = rate;
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
         // Two seconds of a 144 Hz display's frames: 48 a second in focus, 28.8 ambient.
@@ -638,7 +639,7 @@ fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
     let mut widest = 0.0_f32;
     for (name, _) in STATES {
         let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
-        let mut stage = Stage::new(facts, now);
+        let mut stage = Stage::new(facts, now, VoiceLevel::default());
         for frame in 0..900 {
             let shown = stage.step(live(facts), now + Duration::from_millis(16) * frame);
             widest = widest.max(shown.words.pose[0] * EDGE);
@@ -647,4 +648,127 @@ fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
     // A voice state's breath, 1.6% tall, is 0.96% wide at its trough.
     assert!((widest - EDGE * 1.0096).abs() < 1e-4, "{widest}");
     assert!(widest <= SPREAD[0], "{widest}");
+}
+
+/// A speaker buffer of silence, and one at full scale.
+const SILENT: [f32; 64] = [0.0; 64];
+const LOUD: [f32; 64] = [1.0; 64];
+
+/// A stage for `facts` at `now` whose speaker last played `played`.
+fn speaking_stage(facts: Facts, now: Instant, played: &[f32]) -> Stage {
+    let spoken = VoiceLevel::default();
+    spoken.play_for_tests(played);
+    Stage::new(facts, now, spoken)
+}
+
+#[test]
+fn a_speaking_kumo_s_light_and_mouth_follow_the_spoken_level() {
+    let now = Instant::now();
+    let facts = Preset::parse("speaking")
+        .expect("speaking")
+        .facts_at_mount(now)
+        .at(now);
+    // The second frame, a second on, has eased the level all the way to the speaker's.
+    let later = now + Duration::from_secs(1);
+    let [silent, loud] = [SILENT, LOUD].map(|played| {
+        let mut stage = speaking_stage(facts, now, &played);
+        stage.step(live(facts), now);
+        stage.step(live(facts), later).words
+    });
+    // Speaking's mouth, 0.25, opens by three more of itself at full level; the light's radius
+    // grows by a quarter of its level glow, 0.9, and the rim by six tenths of it.
+    assert_eq!((silent.fx[1], loud.fx[1]), (0.25, 1.0));
+    assert!(
+        near(silent.glow, [silent.glow[0], silent.glow[1], 0.59, 1.0]),
+        "{silent:?}"
+    );
+    assert!(
+        near(
+            loud.glow,
+            [silent.glow[0], silent.glow[1], 0.59 * 1.225, 1.54]
+        ),
+        "{loud:?}"
+    );
+}
+
+#[test]
+fn only_a_speaking_kumo_follows_the_speaker() {
+    let now = Instant::now();
+    for (name, state) in STATES
+        .into_iter()
+        .filter(|(_, state)| *state != Mood::Speaking)
+    {
+        let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
+        let [silent, loud] = [SILENT, LOUD].map(|played| {
+            let mut stage = speaking_stage(facts, now, &played);
+            let first = stage.step(live(facts), now).words;
+            (
+                first,
+                stage.step(live(facts), now + Duration::from_secs(1)).words,
+            )
+        });
+        assert_eq!(silent, loud, "{state:?}");
+    }
+}
+
+/// A microphone chunk of silence, and one at full scale.
+const QUIET: [i16; 64] = [0; 64];
+const SHOUT: [i16; 64] = [i16::MAX; 64];
+
+/// A stage for `facts` at `now` whose hold last heard `heard`, as the view hands it the hold's
+/// level.
+fn listening_stage(facts: Facts, now: Instant, heard: &[i16]) -> Stage {
+    let stage = Stage::new(facts, now, VoiceLevel::default());
+    stage.heard.hear_for_tests(heard);
+    stage
+}
+
+#[test]
+fn a_listening_kumo_s_light_follows_the_heard_level() {
+    let now = Instant::now();
+    let facts = Preset::parse("listening")
+        .expect("listening")
+        .facts_at_mount(now)
+        .at(now);
+    // The second frame, a second on, has eased the level all the way to the hold's.
+    let later = now + Duration::from_secs(1);
+    let [silent, loud] = [QUIET, SHOUT].map(|heard| {
+        let mut stage = listening_stage(facts, now, &heard);
+        stage.step(live(facts), now);
+        stage.step(live(facts), later).words
+    });
+    // The light's radius grows by a quarter of Listening's level glow, 1.1, and the rim by six
+    // tenths of it.
+    assert!(
+        near(silent.glow, [silent.glow[0], silent.glow[1], 0.59, 1.0]),
+        "{silent:?}"
+    );
+    assert!(
+        near(
+            loud.glow,
+            [silent.glow[0], silent.glow[1], 0.59 * 1.275, 1.66]
+        ),
+        "{loud:?}"
+    );
+}
+
+#[test]
+fn only_a_listening_kumo_follows_what_it_hears() {
+    let now = Instant::now();
+    // Speaking, a hold's end mid-reply, is the one other state whose light follows a voice.
+    for (name, state) in STATES
+        .into_iter()
+        .filter(|(_, state)| *state != Mood::Listening)
+    {
+        let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
+        let [silent, loud] = [QUIET, SHOUT].map(|heard| {
+            let mut stage = listening_stage(facts, now, &heard);
+            let first = stage.step(live(facts), now).words;
+            (
+                first,
+                stage.step(live(facts), now + Duration::from_secs(1)).words,
+            )
+        });
+        assert_eq!(silent, loud, "{state:?}");
+    }
 }

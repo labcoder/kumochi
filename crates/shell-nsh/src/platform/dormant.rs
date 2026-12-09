@@ -26,7 +26,7 @@ use super::shell::{
     Announcement, DockGeometry, EscapeAsk, NativeEvent, Presentation, TypingAsk, TypingEvent,
     WatchAsk,
 };
-use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
+use super::{Aids, Dock, EscapeSource, Keys, Log, Panels, Surfaces, Watch};
 
 /// A backend that serves none of the roles below yet, so each answers as this module does. Its
 /// `REPORT` wires none of them: the pump fails the keys, plain Esc and the screen watch.
@@ -133,6 +133,8 @@ impl<T: Dormant> Watch for T {
 
     fn backdrop_stop() {}
 
+    const INPUT_COUNTER: Option<fn() -> i64> = None;
+
     fn cursor() -> Option<PhysicalPoint> {
         None
     }
@@ -166,6 +168,9 @@ impl<T: Dormant> Aids for T {
 }
 
 impl<T: DormantKeys> Keys for T {
+    /// No keys hold it: the backend's plain Esc, if wired, is its own lease.
+    const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
+
     /// Nothing listens: Keys isn't in `REPORT`, so the pump has failed the keys.
     fn watch(_link: LinkHandle, _route: Sender<NativeEvent>) {}
 

@@ -67,6 +67,11 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
+    /// A message's Try again or Ask again, as its row offered it.
+    Repeat(
+        kumochi_protocol::message::EventId,
+        kumochi_protocol::message::RepeatHow,
+    ),
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -217,7 +222,10 @@ impl Model {
         } else {
             (&self.threads, &mut self.rows)
         };
-        let handoff = rows.update(threads, preview, self.day_at, |_| MineFacts::default());
+        let runs = &self.runs;
+        let handoff = rows.update(threads, preview, self.day_at, |event| MineFacts {
+            asking: runs.asking(event),
+        });
         self.handoff = handoff.or_else(|| {
             self.handoff.take().filter(|old| {
                 rows.rows()
@@ -422,6 +430,7 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
+            Input::Repeat(..) => return,
         }
         m.refresh();
     }
@@ -598,8 +607,10 @@ impl Shell {
             }
     }
 
-    pub(super) fn chat_input(&self, visit: Visit, input: Input) {
-        if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
+    pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
+        if let Input::Repeat(event, how) = input {
+            self.repeat(visit, event, how);
+        } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
         }
     }

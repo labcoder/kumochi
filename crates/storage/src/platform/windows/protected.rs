@@ -189,7 +189,7 @@ pub(super) fn owner_only_product_dir(path: &Path) -> Result<File, Untrusted> {
 
 /// No one untrusted may add to the folder or inherit write on what's made in it. Adding a
 /// subfolder is append-data on a folder; inherited write would open the databases.
-fn no_untrusted_heirs(security: &Security) -> Result<(), Untrusted> {
+pub(super) fn no_untrusted_heirs(security: &Security) -> Result<(), Untrusted> {
     // CREATOR OWNER only ever names whoever made the child, whom the change check already limits.
     let mut heirs = Trusted::new()?;
     heirs.0.push(Sid::parse("S-1-3-0")?);

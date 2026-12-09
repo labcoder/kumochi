@@ -3,24 +3,28 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DockPosition, Phase, RunId, RunOrigin, ScreenChoice, ThreadId,
-    WorkingTask,
+    ControlToBrain, DataToBrain, DataToShell, DockPosition, EventId, PageEvent, PageEventKind,
+    PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
 
+use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
-use crate::platform::shell::chat::pick::ModelShown;
+use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
+use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 struct Opened {
     shell: Shell,
     sent: Receiver<DataToBrain>,
     controls: Receiver<ControlToBrain>,
     visit: Visit,
+    /// Kumo's history read, unanswered.
+    read: Option<u32>,
 }
 
 /// A placed shell on pair 1 with Kumo's chat (thread 1) open on panel opening 1's Chat tab.
@@ -42,8 +46,17 @@ fn chat_open() -> Opened {
         sent,
         controls,
         visit,
+        read: None,
     };
     opened.step();
+    opened.read =
+        std::iter::from_fn(|| opened.sent.try_recv().ok()).find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Events { .. },
+            } => Some(request),
+            _ => None,
+        });
     drop(opened.turns());
     drop(controls_of(&opened.controls));
     opened
@@ -102,6 +115,40 @@ impl Opened {
                     DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
                 )
             })
+            .collect()
+    }
+
+    /// Kumo's history reads `kind` as its one message, event 1.
+    fn stored(&mut self, kind: PageEventKind) {
+        let _ = self.shell.apply(LinkEvent::Data {
+            generation: 1,
+            bytes: 40,
+            message: DataToShell::Page {
+                request: self.read.take().expect("Kumo's history was read"),
+                thread: ThreadId(1),
+                next: None,
+                events: vec![PageEvent {
+                    id: EventId(1),
+                    created_ms: 0,
+                    run: None,
+                    kind,
+                    text: "my words".into(),
+                    cut: false,
+                }],
+            },
+        });
+    }
+
+    fn repeat(&mut self) {
+        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain);
+        let _ = self
+            .shell
+            .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
+    }
+
+    fn repeats(&self) -> Vec<DataToBrain> {
+        std::iter::from_fn(|| self.sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::Repeat { .. }))
             .collect()
     }
 
@@ -166,8 +213,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             working: false,
             stops: false,
             asking: None,
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         })
     );
 }
@@ -245,6 +291,42 @@ fn offline_the_box_stays_and_a_send_goes_nowhere() {
         [("kept", Submission::Refused(Text::TurnOffline))]
     );
     assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_event() {
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::FailedUser);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    chat.repeat();
+    let (composer, _) = chat.step();
+    assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
+    assert_eq!(chat.repeats(), []);
+    chat.ask(Input::NotNow);
+    chat.step();
+    chat.ask(Input::Replace(String::new()));
+    assert_eq!(chat.repeats(), [], "Not now spends the press");
+
+    chat.repeat();
+    let (composer, _) = chat.step();
+    assert!(
+        composer.and_then(|c| c.asking).is_some(),
+        "pressed again, it asks again"
+    );
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(
+        chat.repeats(),
+        [DataToBrain::Repeat {
+            turn: 1,
+            thread: ThreadId(1),
+            event: EventId(1),
+            how: RepeatHow::AskAgain,
+            working: Some(TASK),
+        }]
+    );
 }
 
 #[test]
@@ -427,8 +509,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             working: false,
             stops: true,
             asking: None,
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -483,8 +564,7 @@ fn what_the_box_is_told_never_prints_its_words() {
             asking: Some(Asking {
                 task: Some(MARK.into()),
             }),
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         }),
     ];
     for next in carried {
@@ -784,16 +864,16 @@ mod picker {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let composer = opened.step().0.expect("the catalogs name the chip");
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Luna".into(),
                 effort: Some(High)
             }
         );
-        assert_eq!(composer.picker, None);
+        assert_eq!(composer.chip.picker, None);
 
         opened.ask(Input::Pick(PickInput::Open));
-        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        let picker = opened.step().0.and_then(|c| c.chip.picker).expect("open");
         assert_eq!(
             picker.groups,
             [
@@ -814,14 +894,14 @@ mod picker {
         );
         let composer = opened.step().0.expect("the pick shows");
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
                 effort: Some(High)
             }
         );
         assert_eq!(
-            composer.picker.map(|p| (p.levels, p.level)),
+            composer.chip.picker.map(|p| (p.levels, p.level)),
             Some((vec![Medium, High], Some(High))),
             "still open, on Opus's levels"
         );
@@ -832,9 +912,9 @@ mod picker {
             sets(choice("opus", Medium, ClaudeCode))
         );
         let composer = opened.step().0.expect("closed");
-        assert_eq!(composer.picker, None);
+        assert_eq!(composer.chip.picker, None);
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
                 effort: Some(Medium)
@@ -846,9 +926,9 @@ mod picker {
     fn a_withdrawn_default_asks_for_another_and_esc_writes_nothing() {
         let mut opened = offered(choice("gpt-old", Low, ChatGpt));
         let composer = opened.step().0.expect("named");
-        assert_eq!(composer.model, ModelShown::PickAnother);
+        assert_eq!(composer.chip.model, ModelShown::PickAnother);
         opened.ask(Input::Pick(PickInput::Open));
-        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        let picker = opened.step().0.and_then(|c| c.chip.picker).expect("open");
         assert_eq!(
             (picker.highlight, picker.levels, picker.level),
             (None, Vec::new(), None)
@@ -856,7 +936,7 @@ mod picker {
         opened.ask(Input::Pick(PickInput::Search("ter".into())));
         opened.ask(Input::Pick(PickInput::Key(Key::Escape)));
         assert_eq!(controls_of(&opened.controls), []);
-        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+        assert_eq!(opened.step().0.map(|c| c.chip.picker), Some(None));
         opened.ask(Input::Pick(PickInput::Level(Low)));
         assert_eq!(
             controls_of(&opened.controls),
@@ -869,7 +949,7 @@ mod picker {
     fn leaving_the_chat_closes_the_picker() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         opened.ask(Input::Pick(PickInput::Open));
-        assert!(opened.step().0.is_some_and(|c| c.picker.is_some()));
+        assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
         let _ = opened.shell.native(
             NativeEvent::Chat(opened.visit.clone(), chat::Input::Leave),
             Instant::now(),
@@ -879,7 +959,7 @@ mod picker {
             NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter),
             Instant::now(),
         );
-        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+        assert_eq!(opened.step().0.map(|c| c.chip.picker), Some(None));
     }
 
     #[test]
@@ -891,7 +971,11 @@ mod picker {
         opened.shell.session.as_ref().expect("connected").close();
         opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
         assert_eq!(controls_of(&opened.controls), []);
-        let picker = opened.step().0.and_then(|c| c.picker).expect("still open");
+        let picker = opened
+            .step()
+            .0
+            .and_then(|c| c.chip.picker)
+            .expect("still open");
         assert_eq!(
             (picker.query.as_str(), picker.levels, picker.level),
             ("a", vec![Low, Medium, High], Some(High)),
@@ -917,11 +1001,54 @@ mod picker {
             bytes,
         });
         assert_eq!(
-            opened.step().0.map(|c| c.model),
+            opened.step().0.map(|c| c.chip.model),
             Some(ModelShown::Model {
                 name: "Luna".into(),
                 effort: Some(High)
             })
         );
     }
+}
+
+/// The question is up while Kumo speaks an ended run's tail, run 7, on pair 1.
+fn asked_while_speaking() -> Opened {
+    let mut chat = chat_open();
+    chat.asked("hello");
+    speak(&chat.shell, Some((7, Instant::now() + NEVER)));
+    tick(&mut chat.shell, Instant::now());
+    chat
+}
+
+/// Mutation: an outside press follows the panel's order.
+#[test]
+fn an_outside_press_stops_only_the_speech_and_leaves_the_question_open() {
+    let mut chat = asked_while_speaking();
+    press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    assert!(chat.shell.asking(), "the question stays");
+    assert_eq!(controls_of(&chat.controls), []);
+}
+
+#[test]
+fn a_panel_press_closes_the_question_before_the_speech() {
+    let mut chat = asked_while_speaking();
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert!(!chat.shell.asking());
+    assert_eq!(speaker_stops(&chat.shell), [], "the speech plays on");
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert_eq!(
+        speaker_stops(&chat.shell),
+        [(RunId(7), true)],
+        "the next press stops it"
+    );
+}
+
+#[test]
+fn a_press_on_a_closed_pairs_speech_does_nothing() {
+    let mut chat = asked_while_speaking();
+    chat.shell.session.as_ref().expect("pair 1 is up").close();
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert!(chat.shell.asking(), "the question stays");
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(controls_of(&chat.controls), []);
 }

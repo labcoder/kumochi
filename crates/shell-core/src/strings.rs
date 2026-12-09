@@ -108,6 +108,7 @@ texts! {
     PeekKeyboardOpen => "peek-keyboard-open",
     PeekKeyboardRetry => "peek-keyboard-retry",
     PeekKeyboardEscape => "peek-keyboard-escape",
+    PeekSpeakingEscape => "peek-speaking-escape",
     PeekStoreFull => "peek-store-full",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
@@ -137,6 +138,11 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
+    ChatAskAgain => "chat-ask-again",
+    ChatSending => "chat-sending",
+    ChatAskedAgainBelow => "chat-asked-again-below",
+    ChatRepeatSuperseded => "chat-repeat-superseded",
+    ChatRepeatRefused => "chat-repeat-refused",
     ChatUnavailable => "chat-unavailable",
     ChatLatest => "chat-latest",
     ChatAnsweringLatest => "chat-answering-latest",
@@ -303,6 +309,10 @@ texts! {
     General => "settings-general",
     Accounts => "settings-accounts",
     Connections => "settings-connections",
+    Models => "settings-models",
+    ModelsChat => "settings-models-chat",
+    ModelsChatHelp => "settings-models-chat-help",
+    ModelsNote => "settings-models-note",
     ConnectionChatGptPlan => "connection-chatgpt-plan",
     ConnectionClaudePlan => "connection-claude-plan",
     ConnectionEmpty => "connection-empty",
@@ -1498,6 +1508,10 @@ mod tests {
         assert_eq!(
             strings.get(Text::PeekKeyboardEscape),
             format!("Choose Stop or Clear in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekSpeakingEscape),
+            "Speaking \u{b7} Esc to stop"
         );
     }
 

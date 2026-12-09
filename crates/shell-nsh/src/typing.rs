@@ -25,6 +25,7 @@ use nsh_core::element::{
     IntoElements, Memo, ParentElement, SharedString, Signal, Styled, View, color, computed, effect,
     element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
 };
+use nsh_core::overlay::Placement;
 use nsh_core::{LiveRegion, PressEvent, SubmitBehavior};
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
@@ -536,9 +537,12 @@ fn send_row(
                 .h_full()
                 .flex_row()
                 .items_center()
-                .child(picker::model_chip(composer, admitted, move |input| {
-                    pick(compose::Input::Pick(input));
-                })),
+                .child(picker::model_chip(
+                    computed(move || composer.with(|c| c.chip.clone())),
+                    move || admitted.get(),
+                    Placement::Top,
+                    move |input| pick(compose::Input::Pick(input)),
+                )),
         )
         .child(end(shows(Trailing::Keys), keys))
         .child(end(shows(Trailing::Send), send))
@@ -1287,7 +1291,7 @@ mod tests {
 
     #[test]
     fn the_chip_names_the_model_and_its_level_or_asks_for_one() {
-        use crate::platform::shell::chat::pick::ModelShown;
+        use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
         for (model, expected) in [
             (
                 ModelShown::Model {
@@ -1308,7 +1312,10 @@ mod tests {
         ] {
             let (_, _, said) = sending(compose::Composer {
                 online: true,
-                model,
+                chip: ChipShown {
+                    model,
+                    picker: None,
+                },
                 ..compose::Composer::default()
             });
             assert!(said.iter().any(|s| s == expected), "{expected}: {said:?}");

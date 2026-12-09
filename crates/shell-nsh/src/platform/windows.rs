@@ -92,11 +92,6 @@ impl super::Host for Windows {
         Role::Drawing,
     ]);
 
-    /// Segoe UI.
-    // shortcut: Windows' UI font under the English UI, where GPUI's `.SystemUIFont` resolves to it;
-    // read the system's message font when another UI language ships.
-    const DRAWING_FAMILY: &'static str = "Segoe UI";
-
     /// The session's lock, taken before the app runs, with the log open.
     type Held = InstanceLock;
 
@@ -166,6 +161,88 @@ mod tests {
             concat!(env!("CARGO_BIN_NAME"), ".exe"),
             constants::NSH_SHELL_EXE
         );
+    }
+
+    #[test]
+    fn the_executable_names_its_edition_for_the_taskbar() {
+        let expected = if constants::GATE_IDENTITY {
+            "Kumochi Gate"
+        } else if cfg!(debug_assertions) {
+            "Kumochi Dev"
+        } else {
+            "Kumochi"
+        };
+        let info = version_info();
+        let text = |key| {
+            let value = query(&info, &format!(r"\StringFileInfo\040904B0\{key}"))?;
+            let words: Vec<u16> = value
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
+                .take_while(|&word| word != 0)
+                .collect();
+            String::from_utf16(&words).ok()
+        };
+        assert_eq!(text("FileDescription").as_deref(), Some(expected));
+        assert_eq!(text("ProductName").as_deref(), Some(expected));
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(text("FileVersion").as_deref(), Some(version));
+        assert_eq!(text("ProductVersion").as_deref(), Some(version));
+        let fixed = query(&info, r"\").expect("the fixed file information");
+        let word =
+            |at: usize| u32::from_le_bytes(fixed[at..at + 4].try_into().expect("four bytes"));
+        let [major, minor, patch] = [
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ]
+        .map(|part| part.parse::<u32>().expect("a numeric version part"));
+        assert_eq!(
+            [word(0), word(8), word(12)],
+            [0xFEEF_04BD, major << 16 | minor, patch << 16]
+        );
+    }
+
+    /// This test executable's version resource, which `build.rs` links into it as into the shell.
+    #[expect(unsafe_code, reason = "reads the executable's version resource")]
+    fn version_info() -> Vec<u8> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW};
+        use windows::core::PCWSTR;
+
+        let exe = std::env::current_exe().expect("a test knows its executable");
+        let exe: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path is NUL-terminated and outlives the call.
+        let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(exe.as_ptr()), None) };
+        let mut info = vec![0; usize::try_from(size).expect("a u32 fits a usize")];
+        // SAFETY: the path is NUL-terminated, and the buffer holds the size just reported.
+        unsafe { GetFileVersionInfoW(PCWSTR(exe.as_ptr()), None, size, info.as_mut_ptr().cast()) }
+            .expect("the executable has a version resource");
+        info
+    }
+
+    /// The bytes from one value in a version block to its end, by `VerQueryValueW`'s path.
+    #[expect(unsafe_code, reason = "looks a value up in a version resource")]
+    fn query<'a>(info: &'a [u8], path: &str) -> Option<&'a [u8]> {
+        use windows::Win32::Storage::FileSystem::VerQueryValueW;
+        use windows::core::PCWSTR;
+
+        let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut value = std::ptr::null_mut();
+        let mut len = 0;
+        // SAFETY: `info` is a block `GetFileVersionInfoW` filled and the path is NUL-terminated;
+        // the value it returns points into `info`.
+        let found = unsafe {
+            VerQueryValueW(
+                info.as_ptr().cast(),
+                PCWSTR(path.as_ptr()),
+                &raw mut value,
+                &raw mut len,
+            )
+        };
+        let start = value.addr().checked_sub(info.as_ptr().addr())?;
+        found.as_bool().then(|| info.get(start..)).flatten()
     }
 
     #[test]

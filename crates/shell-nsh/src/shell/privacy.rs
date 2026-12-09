@@ -21,9 +21,9 @@ impl Shell {
         }
         match press {
             PrivacyPress::ShowScreen(on) => {
-                // shortcut: this shell publishes no screen offer yet, so the save's before and
-                // after steps have none to revoke or refresh; run them once screen holds land
-                // (OSC-953).
+                // shortcut: no notice or marks show here, and a hold's `Begin` and release read
+                // the choice in flight, so the save's revoke and refresh steps aren't run; run them
+                // once this shell shows the notice.
                 let pair = self.session.as_ref().map(|session| (&self.link, session));
                 self.prefs.apply_save(Save::ShowScreen(on), pair);
             }

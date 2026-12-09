@@ -197,7 +197,8 @@ impl Capture {
         }
     }
 
-    /// The drawing host's open under `lease` failed: that lease, and no later one, is revoked.
+    /// `lease` failed, as the drawing host's open under it or a release under it: that lease, and
+    /// no later one, is revoked.
     pub(crate) fn revoked(&mut self, lease: LeaseGeneration) {
         if self.exclusion.owns(lease) {
             self.revoke();
@@ -319,13 +320,6 @@ impl Capture {
 
     /// Notes a written `ScreenRelease`. The release stamp precedes lease acquisition; the
     /// brain's latest start plus its capture deadline cannot extend past this lease's end.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "this shell writes no `ScreenRelease` yet; the release that does publishes its lease"
-        )
-    )]
     pub(crate) fn publish(&mut self, lease: LeaseGeneration, session: u64, input: CaptureFor) {
         self.published = Some(Published {
             session,

@@ -7,9 +7,9 @@ use kumochi_shell_core::picker::{Click, Key, connection_title, effort_name};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::element::{
-    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, ParentElement,
-    PressEvent, SharedString, Signal, Styled, View, each, effect, element_ref, on_key_with, px,
-    scroll, text, view, when,
+    Accessible, Element, ElementRef, Interactive, IntoElement, KeyOptions, Memo, ParentElement,
+    PressEvent, SharedString, Styled, View, each, effect, element_ref, on_key_with, px, scroll,
+    text, view, when,
 };
 use nsh_core::keymap::When;
 use nsh_core::overlay::Placement;
@@ -19,8 +19,7 @@ use super::button::{Kind, compact};
 use super::control::{clear, pressable_view};
 use super::text::{caption, muted};
 use super::theme::text_input;
-use crate::platform::shell::chat::compose::Composer;
-use crate::platform::shell::chat::pick::{ModelRow, ModelShown, PickInput, PickerShown};
+use crate::platform::shell::chat::pick::{ChipShown, ModelRow, ModelShown, PickInput, PickerShown};
 
 /// The popover's one height, so it never grows or moves as the list filters.
 const HEIGHT: f32 = 320.0;
@@ -39,15 +38,17 @@ pub(crate) fn chip_text(model: &ModelShown) -> String {
     }
 }
 
-/// The chip in the message box's second row; pressing it opens the picker above it.
+/// The chip, in the message box's second row or on Settings › Models; pressing it opens the
+/// picker at `placement`.
 pub(crate) fn model_chip(
-    composer: Signal<Composer>,
-    admitted: Signal<bool>,
+    chip: Memo<ChipShown>,
+    admitted: impl Fn() -> bool + Copy + 'static,
+    placement: Placement,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     let (changed, keys) = (pick.clone(), pick.clone());
     let search_field = element_ref();
-    let open = move || composer.with(|c| c.picker.is_some());
+    let open = move || chip.with(|c| c.picker.is_some());
     let picker = popover()
         .open(move || Some(open()))
         .on_open_change(move |event: &PopoverEvent| {
@@ -60,18 +61,18 @@ pub(crate) fn model_chip(
             }
         })
         .on_open(move || search_field.focus())
-        .placement(Placement::Top)
+        .placement(placement)
         .trigger(
             compact(
-                move || SharedString::from(composer.with(|c| chip_text(&c.model))),
+                move || SharedString::from(chip.with(|c| chip_text(&c.model))),
                 Kind::Quiet,
-                move || !admitted.get(),
+                move || !admitted(),
             )
             .accessibility_label(move || {
-                Some(SharedString::from(composer.with(|c| chip_text(&c.model))))
+                Some(SharedString::from(chip.with(|c| chip_text(&c.model))))
             }),
         )
-        .child(content(composer, search_field, pick));
+        .child(content(chip, search_field, pick));
     view()
         .child(picker)
         .child(when(open, move || picker_keys(keys.clone())))
@@ -103,13 +104,13 @@ fn picker_keys(pick: impl Fn(PickInput) + Clone + 'static) -> impl IntoElement {
 }
 
 /// What the open picker shows through `read`; the default while it's closed.
-fn shown<T: Default>(composer: Signal<Composer>, read: impl Fn(&PickerShown) -> T) -> T {
-    composer.with(|c| c.picker.as_ref().map_or_default(read))
+fn shown<T: Default>(chip: Memo<ChipShown>, read: impl Fn(&PickerShown) -> T) -> T {
+    chip.with(|c| c.picker.as_ref().map_or_default(read))
 }
 
 /// The search over the two sides.
 fn content(
-    composer: Signal<Composer>,
+    chip: Memo<ChipShown>,
     search_field: ElementRef,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
@@ -129,7 +130,7 @@ fn content(
             text_input()
                 .label(strings.get(Text::ModelSearch))
                 .placeholder(strings.get(Text::ModelSearch))
-                .value(move || shown(composer, |p| p.query.clone()))
+                .value(move || shown(chip, |p| p.query.clone()))
                 .element_ref(&search_field)
                 .on_change(move |query: &str| search(PickInput::Search(query.to_owned())))
                 .on_submit(move |_: &str| submit(PickInput::Key(Key::Enter)))
@@ -145,21 +146,21 @@ fn content(
                 .min_h(px(0.0))
                 .flex_row()
                 .gap(px(8.0))
-                .child(model_list(composer, pick.clone()))
-                .child(level_list(composer, pick)),
+                .child(model_list(chip, pick.clone()))
+                .child(level_list(chip, pick)),
         )
 }
 
 /// The models under their connections' headings: the only part that scrolls.
 fn model_list(
-    composer: Signal<Composer>,
+    chip: Memo<ChipShown>,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     scroll()
         .flex_1()
         .min_h(px(0.0))
         .child(view().flex_col().child(each(
-            move || shown(composer, |p| p.groups.clone()),
+            move || shown(chip, |p| p.groups.clone()),
             |(connection, _)| *connection,
             move |group, _| {
                 let pick = pick.clone();
@@ -173,7 +174,7 @@ fn model_list(
                     .child(each(
                         move || group.with(|(_, rows)| rows.clone()),
                         |row| (row.place, row.name.clone()),
-                        move |row, _| model_row(composer, row.get_untracked(), pick.clone()),
+                        move |row, _| model_row(chip, row.get_untracked(), pick.clone()),
                     ))
             },
         )))
@@ -181,7 +182,7 @@ fn model_list(
 
 /// The picked model's levels, under Thinking; they never follow the pointer or the keys' place.
 fn level_list(
-    composer: Signal<Composer>,
+    chip: Memo<ChipShown>,
     pick: impl Fn(PickInput) + Clone + 'static,
 ) -> impl IntoElement {
     view()
@@ -190,21 +191,21 @@ fn level_list(
         .gap(px(2.0))
         .child(muted(Strings::english().get(Text::ModelThinking)))
         .child(each(
-            move || shown(composer, |p| p.levels.clone()),
+            move || shown(chip, |p| p.levels.clone()),
             |effort| Effort::ALL.iter().position(|level| level == effort),
-            move |effort, _| level_row(composer, effort.get_untracked(), pick.clone()),
+            move |effort, _| level_row(chip, effort.get_untracked(), pick.clone()),
         ))
 }
 
 /// A model: ticked when picked, tinted while the keys are on it. A double-click picks and closes.
 fn model_row(
-    composer: Signal<Composer>,
+    chip: Memo<ChipShown>,
     row: ModelRow,
     pick: impl Fn(PickInput) + 'static,
 ) -> impl IntoElement {
     let place = row.place;
     let picked = move || {
-        composer.with(|c| {
+        chip.with(|c| {
             c.picker.as_ref().is_some_and(|p| {
                 p.groups
                     .iter()
@@ -214,7 +215,7 @@ fn model_row(
         })
     };
     let highlighted = move || {
-        composer.with(|c| {
+        chip.with(|c| {
             c.picker
                 .as_ref()
                 .is_some_and(|p| p.highlight == Some(place))
@@ -243,14 +244,13 @@ fn model_row(
 
 /// A level of the picked model: ticked when it's the picked level.
 fn level_row(
-    composer: Signal<Composer>,
+    chip: Memo<ChipShown>,
     effort: Effort,
     pick: impl Fn(PickInput) + 'static,
 ) -> impl IntoElement {
-    let picked =
-        move || composer.with(|c| c.picker.as_ref().is_some_and(|p| p.level == Some(effort)));
+    let picked = move || chip.with(|c| c.picker.as_ref().is_some_and(|p| p.level == Some(effort)));
     let highlighted = move || {
-        composer.with(|c| {
+        chip.with(|c| {
             c.picker
                 .as_ref()
                 .is_some_and(|p| p.level_highlight == Some(effort))

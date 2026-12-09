@@ -586,6 +586,16 @@ impl OutputOwner {
             Err(std::sync::TryLockError::Poisoned(state)) => state.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Err(Denied::Busy),
         };
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let fake = &mut state.speech_for_tests;
+            if std::mem::take(&mut fake.busy) {
+                return Err(Denied::Busy);
+            }
+            if let Some((held, run, until)) = fake.lease {
+                return Ok((held == session && until > Instant::now()).then_some((run, until)));
+            }
+        }
         Ok(state.queue(session).and_then(|(_, owner)| {
             let active = owner.active.as_ref()?;
             Some((active.id, active.speech.until()?))
@@ -650,7 +660,10 @@ impl OutputOwner {
     /// # Errors
     /// `Busy` on contention.
     pub fn stop_locally(&self, session: u64, run: RunId) -> Result<(), Denied> {
-        if let Some((_, owner)) = self.try_lock()?.queue(session) {
+        let mut state = self.try_lock()?;
+        #[cfg(any(test, feature = "test-support"))]
+        state.speech_for_tests.stopped(session, (run, true));
+        if let Some((_, owner)) = state.queue(session) {
             owner.stop(run);
         }
         Ok(())

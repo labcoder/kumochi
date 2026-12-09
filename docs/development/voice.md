@@ -125,8 +125,10 @@ Before changing any existing file, the entire attempt checks the physical local 
 every final and every partial. Junctions, symbolic links, redirected ancestors and network paths
 are refused without cleanup or writes through them. Writable partials must have one name and
 stay open exclusively across hashing, resets and writes; publication renames that checked handle
-into its held parent, without replacing an unexpected arrival. A partial whose checks refuse it
-right after it's created is removed through the handle that created and locked it; if another
+into its held parent, without replacing an unexpected arrival. A folder that
+gives anyone untrusted write, append or extended-attribute access to itself or, inheritably, to
+what's made in it is refused when it's held for creation, before anything is made in it. A partial whose checks refuse it right after it's created, as one racing a change to
+its folder, is removed through the handle that created and locked it; if another
 holder has it locked, it stays. Read-only final hardlinks remain supported for the development
 installer, with writers and rebinding excluded while held.
 Both model constructors hold their checked parents and model files until the loaded engine is
@@ -1523,9 +1525,13 @@ A release goes through the owner's `released` (`voice/release.rs`). A hold that 
 screen comes back as a `Cover`: the shell stops the line and covers presence, and `covered` reads
 the input counter after the cover, then returns a `Watch`. The shell starts the screen watch only
 if `holds` still passes, and `watched` rechecks and sends the one `ScreenRelease`. Both rechecks
-read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease. A
-`Cover` answered after its hold ended only gives its lease back. GPUI answers both tickets in the
-same update, so the order is unchanged.
+read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease.
+NativeShell reads its Esc trust once, as the keys come up, so trust lost later isn't seen by a
+release already in flight (shell-nsh.md). A `Cover` answered after its hold ended only gives its
+lease back. A release with a `Cover` is `releasing`: its `KeyUp` and its `Stopping` wait until
+`covered` refuses it or `watched` answers, so the brain has the `ScreenRelease` before the words.
+GPUI answers both tickets in the same update, so its order is unchanged; NativeShell answers them
+as the cover and the watch land, at most the lease's lifetime later.
 
 ```mermaid
 flowchart LR
