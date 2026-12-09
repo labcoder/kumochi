@@ -1,11 +1,11 @@
 //! Drawing a frame's pictures into a target: the records written into the record buffer, then
-//! per record one indexed draw and one draw of its labels into a 4x multisampled image, resolved
-//! into the target.
+//! per record one indexed draw and one draw of its labels, then the hold line's draw over them,
+//! into a 4x multisampled image, resolved into the target.
 
 use std::{fmt, sync::atomic::Ordering};
 
 use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
-use crate::limits::DASH;
+use crate::limits::{DASH, STAGE_RECORDS};
 use crate::stage::{FrameBuf, Picture, Record};
 
 /// Words per encoded record: four rows of four.
@@ -14,6 +14,30 @@ const RECORD_WORDS: usize = 16;
 pub(super) const RECORD_BYTES: usize = RECORD_WORDS * 4;
 /// The vertex stride: `VERTEX_WORDS` of four bytes.
 const VERTEX_STRIDE: u64 = 28;
+/// The hold line's record slot, past every slot a frame's pictures use.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the record slots fit u32, and From isn't const"
+)]
+const LINE_AT: u32 = STAGE_RECORDS as u32;
+/// The hold line's record: drawn whole and opaque, its points in target pixels.
+const LINE: Record = Record {
+    object: 0,
+    first: 0,
+    count: 0,
+    transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    opacity: 1.0,
+    draw: 1.0,
+    color: None,
+    flow: 0.0,
+    paint_scale: 1.0,
+};
+/// A view in target pixels, as the hold line's points are.
+const PIXELS: View = View {
+    origin: [0.0, 0.0],
+    scale: 1.0,
+};
 
 /// Where a frame's world lands in its target: a target pixel is `(world − origin) × scale`.
 #[derive(Clone, Copy, PartialEq)]
@@ -78,6 +102,7 @@ impl Gpu {
         let pictures = self.pictures(frame, picture, built)?;
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, target.size())?;
+        self.stage_line(target.size())?;
         let done = self.submitted + 1;
         let (encoder, drawn) =
             self.encode(&target.samples, &target.view, frame, pictures, built, done);
@@ -199,8 +224,22 @@ impl Gpu {
                     drawn.empty += 1;
                 }
             }
+            if self.line.len > 0 {
+                pass.set_bind_group(0, &self.line.bind, &[]);
+                pass.set_vertex_buffer(0, self.line.vertices.slice(..));
+                pass.set_index_buffer(self.line.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.line.len, 0, LINE_AT..LINE_AT + 1);
+            }
         }
         (encoder, drawn)
+    }
+
+    /// Stages the hold line's record for an image of `image` pixels while the line draws.
+    pub(super) fn stage_line(&self, image: [u32; 2]) -> Result<(), GpuFailure> {
+        if self.line.len == 0 {
+            return Ok(());
+        }
+        self.stage_records(LINE_AT, &[LINE], PIXELS, image)
     }
 
     /// Stages `records` for their slots from `first` on, as an upload stages its buffers.

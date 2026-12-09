@@ -22,8 +22,8 @@ pub use painter::{Painter, Pass, Taken};
 pub use record::record;
 pub use stage::{
     Align, BatchLease, BuildInput, Built, Color, Cursor, Drawn, Event, EventSink, Failure,
-    FrameBuf, FrameLease, GeometryId, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Label, Mesh,
-    Object, Open, OpenFailure, Opened, Outcome, Page, Part, Picture, Piece, Placed, Record,
+    FrameBuf, FrameLease, GeometryId, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Label, Line,
+    Mesh, Object, Open, OpenFailure, Opened, Outcome, Page, Part, Picture, Piece, Placed, Record,
     Released, Report, RequestId, Shape, Sheet, Span, Stack, SubmissionId, Surface, Swap, Target,
     Tick, Vertex, View,
 };

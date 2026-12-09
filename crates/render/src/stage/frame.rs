@@ -7,7 +7,7 @@ use std::{fmt, time::Instant};
 use kumochi_protocol::message::SceneId;
 
 use super::{Color, Failure, GeometryId, index, push};
-use crate::limits::{PICTURES, RECORDS, STAGE_RECORDS, UPLOADED};
+use crate::limits::{PICTURES, RECORDS, ROUND_POINTS, ROUND_WIDTH, STAGE_RECORDS, UPLOADED};
 
 /// One drawn range of one object, with its sampled pose.
 #[derive(Clone, Copy, PartialEq)]
@@ -69,25 +69,108 @@ pub struct Swap {
     pub until: Instant,
 }
 
-/// One frame's pictures and records, and the swap it waits on, reserved once.
+/// A hold's line as its owner sets it, drawn over every picture.
+#[derive(Clone, Copy)]
+pub struct Line<'a> {
+    /// Its points in target pixels, at most [`ROUND_POINTS`].
+    pub points: &'a [[f32; 2]],
+    /// Its edge's width, at most [`ROUND_WIDTH`]; its core is three fifths of that.
+    pub width: f32,
+}
+
+/// A hold's line in a buffer reserved once, and the revision each change moves.
+pub(crate) struct LineBuf {
+    points: Vec<[f32; 2]>,
+    /// None while there is no line.
+    width: Option<f32>,
+    revision: u64,
+}
+
+/// Counts only: the points are the pointer's path.
+impl fmt::Debug for Line<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Line")
+            .field("points", &self.points.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LineBuf {
+    pub(crate) fn with_capacity(points: usize) -> Self {
+        Self {
+            points: Vec::with_capacity(points),
+            width: None,
+            revision: 0,
+        }
+    }
+
+    /// Takes `line`, or no line for one past a round line's caps; whether that changed it.
+    pub(crate) fn set(&mut self, line: Option<Line<'_>>) -> bool {
+        let line = line.filter(|line| {
+            line.points.len() <= ROUND_POINTS && (0.0..=ROUND_WIDTH).contains(&line.width)
+        });
+        if self.get() == line.map(|line| (line.points, line.width)) {
+            return false;
+        }
+        self.points.clear();
+        self.points
+            .extend_from_slice(line.map_or(&[][..], |line| line.points));
+        self.width = line.map(|line| line.width);
+        self.revision += 1;
+        true
+    }
+
+    /// The line's points and width; none without one.
+    pub(crate) fn get(&self) -> Option<(&[[f32; 2]], f32)> {
+        self.width.map(|width| (&self.points[..], width))
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The bytes its points really reserve.
+    #[cfg(test)]
+    pub(crate) fn reserved(&self) -> usize {
+        self.points.capacity() * size_of::<[f32; 2]>()
+    }
+}
+
+/// Counts only: the points are the pointer's path.
+impl fmt::Debug for LineBuf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LineBuf")
+            .field("points", &self.points.len())
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One frame's pictures and records, the swap it waits on and the hold's line, reserved once.
 pub struct FrameBuf {
     pictures: Vec<Picture>,
     records: Vec<Record>,
     swap: Option<Swap>,
+    line: LineBuf,
     most: [usize; 2],
 }
 
 impl FrameBuf {
     /// Bytes one buffer reserves, boxed.
-    pub const BYTES: usize =
-        size_of::<Self>() + PICTURES * size_of::<Picture>() + RECORDS * size_of::<Record>();
+    pub const BYTES: usize = size_of::<Self>()
+        + PICTURES * size_of::<Picture>()
+        + RECORDS * size_of::<Record>()
+        + ROUND_POINTS * size_of::<[f32; 2]>();
     /// Bytes one of the stage's lists reserves.
     pub(crate) const STAGE_BYTES: usize =
         size_of::<Self>() + UPLOADED * size_of::<Picture>() + STAGE_RECORDS * size_of::<Record>();
 
-    /// Reserves room for every picture of a frame and all their records.
+    /// Reserves room for every picture of a frame, all their records and a hold's line.
     pub fn new() -> Self {
-        Self::reserving(PICTURES, RECORDS)
+        Self {
+            line: LineBuf::with_capacity(ROUND_POINTS),
+            ..Self::reserving(PICTURES, RECORDS)
+        }
     }
 
     fn reserving(pictures: usize, records: usize) -> Self {
@@ -95,6 +178,7 @@ impl FrameBuf {
             pictures: Vec::with_capacity(pictures),
             records: Vec::with_capacity(records),
             swap: None,
+            line: LineBuf::with_capacity(0),
             most: [pictures, records],
         }
     }
@@ -107,6 +191,19 @@ impl FrameBuf {
     /// Names the swap this frame waits on; [`FrameBuf::clear`] forgets it.
     pub fn set_swap(&mut self, swap: Option<Swap>) {
         self.swap = swap;
+    }
+
+    /// The hold's line this frame carries.
+    pub(crate) fn line(&self) -> &LineBuf {
+        &self.line
+    }
+
+    /// Carries `line`, its revision included, in the room this buffer reserved.
+    pub(crate) fn set_line(&mut self, line: &LineBuf) {
+        self.line.points.clear();
+        self.line.points.extend_from_slice(&line.points);
+        self.line.width = line.width;
+        self.line.revision = line.revision;
     }
 
     /// The pictures listed so far, in the order they were written.
@@ -268,6 +365,7 @@ impl FrameBuf {
         size_of::<Self>()
             + self.pictures.capacity() * size_of::<Picture>()
             + self.records.capacity() * size_of::<Record>()
+            + self.line.points.capacity() * size_of::<[f32; 2]>()
     }
 }
 
@@ -283,6 +381,7 @@ impl fmt::Debug for FrameBuf {
         f.debug_struct("FrameBuf")
             .field("pictures", &self.pictures.len())
             .field("records", &self.records.len())
+            .field("line", &self.line)
             .finish_non_exhaustive()
     }
 }

@@ -24,6 +24,7 @@ mod hidden;
 #[cfg(windows)]
 mod host;
 mod label;
+mod line;
 mod measure;
 mod painter;
 #[cfg(any(windows, target_os = "macos"))]
@@ -61,10 +62,10 @@ use crate::{
     BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
     limits::{
         BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
-        RECORDS, TESSELLATOR_BYTES, UPLOADED,
+        RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
     },
     record,
-    stage::Show,
+    stage::{LineBuf, Show},
 };
 
 /// The family the stage thread shapes labels in, as the measure's tests make theirs.
@@ -234,6 +235,7 @@ fn sampled(mesh: &Mesh, piece: u32, at: [f32; 2]) -> Vec<[f64; 2]> {
 #[test]
 fn fixed_bytes_is_what_the_buffers_reserve_the_label_page_and_lyons_allowance() {
     let reserved = 3 * FrameBuf::new().reserved()
+        + LineBuf::with_capacity(ROUND_POINTS).reserved()
         + Show::new().reserved()
         + BuildInput::new().reserved()
         + Mesh::new().reserved()

@@ -187,7 +187,17 @@ impl Rig {
         self.queue(host, buf, input)
     }
 
-    fn queue(&self, host: HostId, buf: FrameLease, input: Option<BatchLease>) -> SubmissionId {
+    /// A frame lease of this rig's renderer.
+    pub(super) fn lease(&self) -> FrameLease {
+        FrameLease::new(self.renderer)
+    }
+
+    pub(super) fn queue(
+        &self,
+        host: HostId,
+        buf: FrameLease,
+        input: Option<BatchLease>,
+    ) -> SubmissionId {
         let id = SubmissionId::next();
         let submission = Submission {
             host,

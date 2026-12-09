@@ -250,6 +250,7 @@ impl Gpu {
         let pictures = self.pictures(frame, None, built)?;
         let (first, records) = frame.span(pictures);
         self.stage_records(first, records, view, surface.size)?;
+        self.stage_line(surface.size)?;
         self.live()?;
         let mut image = Image {
             surface,
