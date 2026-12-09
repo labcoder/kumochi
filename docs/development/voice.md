@@ -1523,8 +1523,9 @@ A release goes through the owner's `released` (`voice/release.rs`). A hold that 
 screen comes back as a `Cover`: the shell stops the line and covers presence, and `covered` reads
 the input counter after the cover, then returns a `Watch`. The shell starts the screen watch only
 if `holds` still passes, and `watched` rechecks and sends the one `ScreenRelease`. Both rechecks
-read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease. A
-`Cover` answered after its hold ended only gives its lease back. A release with a `Cover` is
+read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease.
+NativeShell reads its Esc trust once, as the keys come up (shell-nsh.md). A `Cover` answered
+after its hold ended only gives its lease back. A release with a `Cover` is
 `releasing`: its `KeyUp` and its `Stopping` wait until `covered` refuses it or `watched`
 answers, so the brain has the `ScreenRelease` before the words. GPUI answers both tickets in the
 same update, so its order is unchanged; NativeShell answers them as the cover and the watch

@@ -30,7 +30,7 @@ use super::super::{
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
 
-fn stamp(link: &LinkHandle) -> Stamp {
+pub(super) fn stamp(link: &LinkHandle) -> Stamp {
     Stamp {
         target: (None, 0),
         session: 1,
@@ -446,6 +446,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
+        continuous: false,
     };
     key(shell, end, now);
     let receipt = joined(&mut mic);
@@ -496,6 +497,7 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
         qpc: 3,
         pointer: None,
         held: TalkHeld::default(),
+        continuous: true,
     };
     key(&mut shell, end, now);
     assert!(joined(&mut mic).is_ok(), "its device joined");
@@ -669,6 +671,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
         qpc: 3,
         pointer,
         held: TalkHeld::default(),
+        continuous: true,
     };
     for key in [recognized, end] {
         let event = NativeEvent::Hold {

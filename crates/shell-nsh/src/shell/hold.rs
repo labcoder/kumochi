@@ -156,16 +156,19 @@ impl HoldOwner {
 struct NshLive<'a> {
     capture: &'a Capture,
     keys: &'a KeysRole,
-    /// The keys the hold was released under.
-    stamp: u64,
+    /// The keys the hold was released under; none when they read it discontinuous.
+    stamp: Option<u64>,
     session: Option<&'a Session>,
     gesture: GestureId,
     now: Instant,
 }
 
 impl Live for NshLive<'_> {
+    // shortcut: the talk Esc's trust is read once, as the keys come up; one lost while covering
+    // or starting is seen only as the keys' next event resets them, where GPUI reads it fresh.
+    // Tell the pump when the keys stop trusting Esc.
     fn input_continuous(&self) -> bool {
-        !self.keys.failed && self.keys.stamp == self.stamp
+        !self.keys.failed && self.stamp == Some(self.keys.stamp)
     }
 
     fn lease_live(&self, lease: LeaseGeneration) -> bool {
@@ -180,13 +183,13 @@ impl Live for NshLive<'_> {
 pub(super) struct HoldCover {
     cover: Cover,
     sampler: Option<Sampler>,
-    keys: u64,
+    keys: Option<u64>,
 }
 
 /// A hold's covered release waiting for the screen watch to start.
 pub(super) struct HoldWatch {
     watch: Watch,
-    keys: u64,
+    keys: Option<u64>,
 }
 
 impl HoldCover {
@@ -223,7 +226,7 @@ impl Shell {
     fn owner_live<T>(
         &mut self,
         gesture: GestureId,
-        stamp: u64,
+        stamp: Option<u64>,
         now: Instant,
         call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, (bool, Option<&ModelName>)) -> T,
     ) -> T {
@@ -372,6 +375,7 @@ impl Shell {
                 qpc,
                 pointer,
                 held,
+                continuous,
             } => {
                 // Its keys gave the Esc back as they went up.
                 if self.hold.escape == Some(gesture) {
@@ -380,7 +384,7 @@ impl Shell {
                 let (show, offer, keys) = (
                     self.prefs.show_screen_choice(),
                     self.current_offer(),
-                    self.keys.stamp,
+                    continuous.then_some(self.keys.stamp),
                 );
                 let (steps, cover) =
                     self.owner_live(gesture, keys, now, |mut owner, mut cx, live, inputs| {
@@ -783,7 +787,7 @@ impl Shell {
 
     /// Answers a release's [`Cover`]: the line stops first, then presence is covered for it, and
     /// the cover's answer waits in the watch. A refused capture refuses the release at once.
-    fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: u64, now: Instant) {
+    fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: Option<u64>, now: Instant) {
         let sampler = self.stop_line();
         let input = CaptureFor::Gesture(cover.gesture);
         let ticket = HoldCover {
@@ -791,13 +795,15 @@ impl Shell {
             sampler,
             keys,
         };
-        if self
-            .request_capture(input, Admission::Screen(held), now)
-            .is_err()
-        {
-            self.hold_covered(ticket, Err(Error::Busy), now);
-        } else if let Some(watch) = &mut self.watch {
-            watch.phase = WatchPhase::Covering(held, Some(ticket));
+        let asked = (self.request_capture(input, Admission::Screen(held), now)).is_ok();
+        // Its watch may have left the wait as it was asked; the ticket is answered either way.
+        let waiting = (self.watch.as_mut())
+            .filter(|watch| asked && matches!(watch.phase, WatchPhase::Covering(_, None)));
+        match waiting {
+            Some(watch) => watch.phase = WatchPhase::Covering(held, Some(ticket)),
+            None => {
+                self.hold_covered(ticket, Err(Error::Busy), now);
+            }
         }
     }
 
@@ -919,7 +925,7 @@ impl Shell {
                     let current = self.hold.gates.publish(self.current_offer());
                     let offer = (self.hold.gates.offer_of(ticket.gesture))
                         .filter(|seen| Some(*seen) == current);
-                    let (gesture, keys) = (ticket.gesture, self.keys.stamp);
+                    let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
                     let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
                         owner.begin(cx, ticket, offer, inputs.0, inputs.1)
                     });
@@ -932,8 +938,9 @@ impl Shell {
                     }
                 }
                 Step::StopLine => drop(self.stop_line()),
-                // The brain never saw this lease, or its release didn't go: it goes back now.
-                Step::Revoke(_) | Step::ReleaseFailed(..) => self.capture.revoke(),
+                // The brain never saw this lease, or its release didn't go: it goes back now, and no
+                // later one does.
+                Step::Revoke(lease) | Step::ReleaseFailed(_, lease) => self.capture.revoked(lease),
                 Step::Leased(lease) => {
                     let session = self.session.as_ref().map(Session::generation);
                     if let (Some(session), Some(watch)) = (session, &self.watch) {

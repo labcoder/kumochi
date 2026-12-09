@@ -197,7 +197,8 @@ impl Capture {
         }
     }
 
-    /// The drawing host's open under `lease` failed: that lease, and no later one, is revoked.
+    /// `lease` failed, as the drawing host's open under it or a release under it: that lease, and
+    /// no later one, is revoked.
     pub(crate) fn revoked(&mut self, lease: LeaseGeneration) {
         if self.exclusion.owns(lease) {
             self.revoke();

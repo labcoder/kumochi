@@ -345,6 +345,9 @@ pub(crate) enum HoldKey {
         pointer: Option<ReleasePointer>,
         /// The chord's keys still down through the release, which the screen watch ignores.
         held: TalkHeld,
+        /// Read in the layout still in front, with the talk Esc trusted once it went back: only then
+        /// may the release show the screen.
+        continuous: bool,
     },
     /// No gesture is engaged any more.
     Disengaged,
@@ -1768,8 +1771,15 @@ impl Shell {
                 answer: true,
                 ..
             } if self.replay_owed == Some(generation) => self.replay_owed = None,
-            // Whether the brain takes a hold's screen now; the batch's end follows it.
-            LinkEvent::ScreenHolds { ref state, .. } => {
+            // Whether the brain takes a hold's screen now, on this pair only; the batch follows it.
+            LinkEvent::ScreenHolds {
+                generation,
+                ref state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
                 self.chat.runs_mut().set_screen_holds(state.clone());
             }
             LinkEvent::VoiceHold {

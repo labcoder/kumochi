@@ -1818,16 +1818,19 @@ sequenceDiagram
 
 Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
 stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
-a refused request refuses the release at once. Each ticket lives in one `WatchPhase`:
-`Covering` holds the cover, `Starting` the watch, and `Listening` none. `advance_watch` waits
-while the cover is acquired, then reads the input counter (`Watch::INPUT_COUNTER`), after the
-last exclude, through `covered`, and starts the screen watch if `holds` passes; `WatchStarted`
-answers `watched`, which sends the one `ScreenRelease` and publishes its lease. The watch's one
-exit, once it isn't current or its hold's gesture is over, answers the phase's ticket (which
-refuses the release), stops a started watch and gives back a lease still acquiring or granted.
-The hold's words wait for that answer (voice.md), and the lease's own lifetime bounds it. The link's
-`ScreenHolds` and the model catalog are kept for the offer, and every link batch ends with
-`hold_screen_changed`, which republishes it and stops a hold's line once the notice isn't `On`.
+a refused request, or a watch that left the wait as it was asked, refuses the release at once.
+Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
+`Listening` none. `advance_watch` waits while the cover is acquired, then reads the input counter
+(`Watch::INPUT_COUNTER`), after the last exclude, through `covered`, and starts the screen watch if
+`holds` passes; `WatchStarted` answers `watched`, which sends the one `ScreenRelease` and publishes
+its lease. The watch's one exit, once it isn't current or its hold's gesture is over, answers the
+phase's ticket (which refuses the release), stops a started watch and gives back a granted lease,
+or a cover still acquiring for a hold that ended. The hold's words wait for that answer (voice.md),
+and the lease's own lifetime bounds it. The link's `ScreenHolds` for the current pair and the model
+catalog are kept for the offer, and every link batch ends with `hold_screen_changed`, which
+republishes it and stops a hold's line once the notice isn't `On`. The keys mark an end continuous
+only when they read it in the layout still in front with the talk Esc trusted once it went back;
+`NshLive` checks that mark with the keys' stamp, and doesn't read the Esc trust again later.
 
 For an admitted request, the first dock snapshot prepares core's mouse worker without
 registering for input. Only after exclusion is granted does the UI thread synchronously start

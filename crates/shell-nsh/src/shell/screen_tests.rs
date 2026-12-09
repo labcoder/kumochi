@@ -2,7 +2,9 @@
 //! sent, stamped after its last exclude, sent once, and its key-up waits for it; every end on the
 //! way answers its ticket and sends nothing.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::pin::pin;
+use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
@@ -21,7 +23,7 @@ use kumochi_shell_core::platform::microphone::Finalization;
 use super::super::capture_tests::connected;
 use super::super::tests::settings_at;
 use super::super::*;
-use super::tests::{joined, key, listening_at, recognize, warm};
+use super::tests::{joined, key, listening_at, recognize, stamp, warm};
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
 
@@ -92,11 +94,25 @@ fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain
     shell.scenes = Scenes::Drawn(Box::new(drawings));
     shell.counter = Some(counter);
     shell.link.output().begin_quiet(1);
+    let [voice, settings, models] = ready_on(1);
+    let on = LinkEvent::ScreenHolds {
+        generation: 1,
+        state: on(),
+    };
+    batch(&mut shell, [voice, settings, models, on]);
+    assert!(
+        shell.current_offer().is_some(),
+        "a hold may show the screen"
+    );
+    shell.owed.clear();
+    (shell, stage, heard)
+}
+
+/// Pair `generation`'s speech input ready, its default model Luna, and Luna in its catalog.
+fn ready_on(generation: u64) -> [LinkEvent; 3] {
     let LinkEvent::Settings {
-        generation,
-        mut view,
-        answer,
-    } = settings_at(1, DockPosition::Center)
+        mut view, answer, ..
+    } = settings_at(generation, DockPosition::Center)
     else {
         unreachable!("settings_at gives settings");
     };
@@ -113,41 +129,38 @@ fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain
         connection: ConnectionKind::ChatGpt,
         models: vec![luna()],
     };
-    batch(
-        &mut shell,
-        [
-            LinkEvent::Voice {
-                generation: 1,
-                view: voice,
-            },
-            LinkEvent::Settings {
-                generation,
-                view,
-                answer,
-            },
-            LinkEvent::Data {
-                generation: 1,
-                message: models,
-                bytes: 0,
-            },
-            LinkEvent::ScreenHolds {
-                generation: 1,
-                state: on(),
-            },
-        ],
-    );
-    assert!(
-        shell.current_offer().is_some(),
-        "a hold may show the screen"
-    );
-    shell.owed.clear();
-    (shell, stage, heard)
+    [
+        LinkEvent::Voice {
+            generation,
+            view: voice,
+        },
+        LinkEvent::Settings {
+            generation,
+            view,
+            answer,
+        },
+        LinkEvent::Data {
+            generation,
+            message: models,
+            bytes: 0,
+        },
+    ]
 }
 
 /// A screen hold listening with the pointer at `ORIGIN`, and the line's host open and shown,
 /// as its first sample past the dead zone opens it.
 fn screen_hold(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> (Join, HostId) {
-    let join = listening_at(shell, G1, Some(ReleasePointer(ORIGIN)), now);
+    screen_hold_at(shell, stage, ORIGIN, now)
+}
+
+/// [`screen_hold`] with the pointer at `origin`.
+fn screen_hold_at(
+    shell: &mut Shell,
+    stage: &fixture::Stage,
+    origin: PhysicalPoint,
+    now: Instant,
+) -> (Join, HostId) {
+    let join = listening_at(shell, G1, Some(ReleasePointer(origin)), now);
     let Scenes::Drawn(drawings) = &mut shell.scenes else {
         unreachable!("the shell draws");
     };
@@ -168,14 +181,19 @@ fn screen_hold(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> (Join
 /// The keys release the hold at `at`.
 fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
     shell.link.microphone_gate().release(G1);
-    let end = HoldKey::End {
+    key(shell, end(at, true), now);
+}
+
+/// The hold's end at `at`, as the keys read it.
+fn end(at: PhysicalPoint, continuous: bool) -> HoldKey {
+    HoldKey::End {
         gesture: G1,
         cancelled: false,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
         held: TalkHeld::default(),
-    };
-    key(shell, end, now);
+        continuous,
+    }
 }
 
 /// The root joins the hold's microphone and tells its receipt.
@@ -433,6 +451,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
         qpc: 4,
         pointer: None,
         held: TalkHeld::default(),
+        continuous: false,
     };
     key(&mut shell, fenced, now);
     shell.exclusion_turn(now);
@@ -564,9 +583,9 @@ fn lost_keys_while_covering_send_nothing_and_end_the_hold() {
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
 }
 
-/// P4. A notice that goes off and comes back while a screen hold listens stops its line at Off
-/// and leaves it voice only: its release covers nothing and sends no screen, and its key-up goes.
-/// Mutation: skip the owner's `screen_changed` at the batch's end.
+/// P4. A notice that goes off and comes back while a screen hold listens, each in its own link
+/// batch through the pump, leaves it voice only: its release covers nothing and sends no screen,
+/// and its key-up goes. Mutation: skip `hold_screen_changed` at the pump's batch end.
 #[test]
 fn a_notice_that_goes_off_and_back_leaves_the_hold_voice_only() {
     let now = Instant::now();
@@ -579,23 +598,64 @@ fn a_notice_that_goes_off_and_back_leaves_the_hold_voice_only() {
         )
     });
     assert!(shows, "the hold shows the screen");
-    let off = LinkEvent::ScreenHolds {
+    let (link, at) = (shell.link.clone(), stamp(&shell.link));
+    let (links, link_events) = async_channel::unbounded();
+    let (natives, native_events) = async_channel::unbounded();
+    let covered = RefCell::new(false);
+    let post = |next| {
+        if matches!(next, Next::Exclusion(..)) {
+            *covered.borrow_mut() = true;
+        }
+    };
+    let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    let none = None::<NoStage>;
+    let mut running = pin!(run(
+        shell,
+        link_events,
+        native_events,
+        none,
+        wired,
+        drop,
+        post
+    ));
+    let mut turn = || {
+        let polled = running
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(polled.is_pending(), "the pump waits for more");
+    };
+    let notice = |state| LinkEvent::ScreenHolds {
         generation: 1,
-        state: ScreenHolds::Off(ScreenOff::TurnedOff),
+        state,
     };
-    batch(&mut shell, [off]);
-    let Scenes::Drawn(drawings) = &mut shell.scenes else {
-        unreachable!("the shell draws");
+    assert!(
+        links
+            .try_send(notice(ScreenHolds::Off(ScreenOff::TurnedOff)))
+            .is_ok()
+    );
+    turn();
+    assert!(links.try_send(notice(on())).is_ok());
+    turn();
+    link.microphone_gate().release(G1);
+    let released = NativeEvent::Hold {
+        stamp: at,
+        key: end(ACROSS, true),
     };
-    assert!(drawings.stop_line().is_none(), "the line stopped at Off");
-    let on = LinkEvent::ScreenHolds {
-        generation: 1,
-        state: on(),
+    assert!(natives.try_send(released).is_ok());
+    turn();
+    let Join { mut mic, token, .. } = join;
+    assert!(joined(&mut mic).is_ok(), "its device joined");
+    let receipt = MicEvent::Receipt {
+        gesture: G1,
+        receipt: Ok(Finalization::Released { packets: 2 }),
+        count: 2,
+        stopped: None,
     };
-    batch(&mut shell, [on]);
-    release(&mut shell, ACROSS, now);
-    assert!(exclusions(&mut shell).is_empty(), "nothing is covered");
-    receipt(&mut shell, join, now);
+    for event in [MicEvent::Received(token), receipt] {
+        assert!(natives.try_send(NativeEvent::Mic(event)).is_ok());
+    }
+    turn();
+    assert!(!*covered.borrow(), "nothing is covered");
     assert_eq!(counts(&told(&heard)), (0, 1));
 }
 
@@ -681,8 +741,9 @@ fn a_quit_while_covering_or_starting_sends_nothing() {
 }
 
 /// H1a and H1b. A display change, or the lease's lifetime, while the watch starts with the
-/// microphone joined: one key-up, no screen release, and the hold settles once the brain answers.
-/// Mutation: the watch's exit leaves a starting ticket unanswered.
+/// microphone joined: one key-up before the watch says it started, no screen release, and the hold
+/// settles once the brain answers. Mutations: the watch's exit leaves a starting ticket unanswered;
+/// drop the lease check from `watch_current`.
 #[test]
 fn a_display_change_or_the_lease_s_end_while_starting_still_ends_the_hold() {
     for lapse in [false, true] {
@@ -702,8 +763,17 @@ fn a_display_change_or_the_lease_s_end_while_starting_still_ends_the_hold() {
             now
         };
         shell.exclusion_turn(at);
+        assert_eq!(
+            counts(&told(&heard)),
+            (0, 1),
+            "the exit answers the starting ticket on its own, lapse {lapse}"
+        );
         watch_started(&mut shell, lease, at);
-        assert_eq!(counts(&told(&heard)), (0, 1), "lapse {lapse}");
+        assert_eq!(
+            counts(&told(&heard)),
+            (0, 0),
+            "the late start sends nothing, lapse {lapse}"
+        );
         settled(&mut shell);
     }
 }
@@ -722,4 +792,83 @@ fn a_lost_session_while_starting_ends_the_hold() {
     assert!(stopped(&shell), "the watch is stopped");
     assert!(given_back(&shell));
     assert_eq!(counts(&told(&heard)).0, 0, "no screen release");
+}
+
+/// C1. A hold whose keys read its end in another layout, or couldn't give the talk Esc back, is
+/// released voice only: nothing is covered, no screen goes, and its key-up does. Mutation: drop the
+/// end's continuity from the release's rechecks.
+#[test]
+fn a_release_the_keys_read_discontinuous_sends_no_screen() {
+    let now = Instant::now();
+    let (mut shell, stage, heard) = screen_ready(now);
+    let (join, _) = screen_hold(&mut shell, &stage, now);
+    shell.link.microphone_gate().release(G1);
+    key(&mut shell, end(ACROSS, false), now);
+    assert!(exclusions(&mut shell).is_empty(), "nothing is covered");
+    receipt(&mut shell, join, now);
+    assert_eq!(counts(&told(&heard)), (0, 1));
+}
+
+/// M1. The last pair's late `On` after a reconnect isn't the new pair's: nothing is offered until
+/// the new pair's own. Mutation: drop the pair check from `ScreenHolds`.
+#[test]
+fn a_late_notice_from_the_last_pair_offers_nothing_on_the_next() {
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let session = Session::detached(2, Incarnation(1));
+    assert!(shell.apply(LinkEvent::Connected(session)).is_some());
+    let [voice, settings, models] = ready_on(2);
+    let late = LinkEvent::ScreenHolds {
+        generation: 1,
+        state: on(),
+    };
+    batch(&mut shell, [voice, settings, models, late]);
+    assert_eq!(shell.current_offer().map(|offer| offer.session), None);
+    let own = LinkEvent::ScreenHolds {
+        generation: 2,
+        state: on(),
+    };
+    batch(&mut shell, [own]);
+    assert_eq!(shell.current_offer().map(|offer| offer.session), Some(2));
+}
+
+/// P7, a released hold's part. Where the pointer was is the user's: the watch holding a covering
+/// release, its sampler beside it, and then a starting one, print none of it as text or as its
+/// bytes. Mutation: print the covering ticket's line in `WatchPhase`'s `Debug`.
+#[test]
+fn no_debug_output_carries_a_released_hold_s_pointer() {
+    let now = Instant::now();
+    let marked = PhysicalPoint([31_337, 4_242]);
+    let (mut shell, stage, _heard) = screen_ready(now);
+    let Scenes::Drawn(drawings) = &mut shell.scenes else {
+        unreachable!("the shell draws");
+    };
+    drawings.primary = || {
+        let display = PhysicalRect {
+            origin: [0, 0],
+            size: [40_000, 5_000],
+        };
+        Some((display, 1.0))
+    };
+    let (_join, _) = screen_hold_at(&mut shell, &stage, marked, now);
+    release(&mut shell, marked, now);
+    let excludes = snapshots(&mut shell, now);
+    land(&mut shell, excludes, now);
+    let phase = |shell: &Shell| {
+        shell
+            .watch
+            .as_ref()
+            .map(|watch| format!("{:?}", watch.phase))
+    };
+    assert_eq!(phase(&shell).as_deref(), Some("Covering { ticket: true }"));
+    let covering = format!("{:?}", shell.watch);
+    drawing_excluded(&mut shell, &stage, drawing_exclude(&stage), now);
+    assert_eq!(phase(&shell).as_deref(), Some("Starting { ticket: true }"));
+    let starting = format!("{:?}", shell.watch);
+    for text in [covering, starting] {
+        for marker in ["31337", "4242", "105, 122", "146, 16"] {
+            assert!(!text.contains(marker), "{text} carries {marker}");
+        }
+    }
 }
