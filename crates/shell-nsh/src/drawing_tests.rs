@@ -1327,7 +1327,7 @@ fn a_pointer_off_the_display_leaves_the_release_an_empty_path() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
     let off = [2570, 100];
-    rig.tick_at(off);
+    rig.tick_at(off, Instant::now());
     let sampler = rig
         .drawings
         .stop_line()
