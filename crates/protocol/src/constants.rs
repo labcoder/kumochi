@@ -88,6 +88,9 @@ pub const ROAMING_APPDATA_OVERRIDE: &str = "KUMOCHI_GATE_APPDATA";
 /// Stored namespaces, selectable independently of the caller's build profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProductIdentity {
+    /// The edition's name people see: the Windows executable's description, which Explorer names
+    /// its taskbar button by.
+    pub display_name: &'static str,
     /// The data and configuration folder.
     pub data_dir: &'static str,
     /// The independent local host anchor folder.
@@ -111,6 +114,7 @@ pub struct ProductIdentity {
 macro_rules! identity {
     ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
         ProductIdentity {
+            display_name: $name,
             data_dir: $name,
             host_anchor_dir: concat!($name, " Host Anchor"),
             credential_service: $name,

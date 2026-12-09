@@ -285,6 +285,12 @@ NativeShell's window class loads, so every window, the taskbar and Alt+Tab show 
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
 under the same names. The Mac's app icon and menu bar image aren't wired yet.
 
+**Version resource.** `build.rs` also writes the executable's version resource: its
+`FileDescription` and `ProductName` are the edition's display name from the protocol's
+`ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.
+Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
+they show the file name. A test reads the resource back from its own executable.
+
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
 The root grants NativeShell app lifecycle and five windows, including the overlay capability
@@ -1083,6 +1089,9 @@ what follows, since the speaker moves it on as audio plays: the pump wakes at th
 reads the lease again, and tells Kumo quiet, and gives plain Esc back (Held Esc, below), once it
 is gone. Only the earliest wake is owed at a time. A stop leaves the lease to the output, which
 ends it once the audio has stopped; the Tick of that output change is the turn that tells Ready.
+While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_held`), the peek's
+state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
+leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
@@ -1354,7 +1363,22 @@ this message. Kumochi keeps no copy.", is its accessible name and its tooltip, w
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
 included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it. The list's row estimate, 82
+it.
+
+The thread's newest message, when its page says it failed in a way that allows it, offers a
+repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
+repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
+answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
+button's name is its label and the message's words. A press goes to the pump as
+`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
+pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
+button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
+Send's does; a refusal shows its reason beside it, in a polite
+live region, and the button can be pressed again; a refusal because the page no longer offers that
+repeat shows its reason alone. The store's refusal fails the run, shown as any failure is. The
+message itself changes only with its page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
+and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The

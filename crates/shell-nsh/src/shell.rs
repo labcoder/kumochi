@@ -1348,7 +1348,7 @@ impl Shell {
             self.offer,
             self.hold.failed(now).map(|(_, text)| text),
         )
-        .escape(self.escape_control(now));
+        .escape(self.escape_control(now), self.escape_held());
         let event = match (key.status_word(), view.facts.run) {
             (Text::KumoDone, Run::Done(_)) => self
                 .session

@@ -5,14 +5,14 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::Content;
+use kumochi_protocol::message::{Content, EventId, RepeatHow, WorkingTask};
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{Target, TaskReplacement};
+use kumochi_shell_core::runs::{RepeatDecision, Target, TaskReplacement};
 use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
@@ -149,11 +149,29 @@ impl fmt::Debug for Composer {
     }
 }
 
+/// What the open question would send once a working task may be stopped.
+enum Question {
+    Send(TaskReplacement),
+    /// A message's repeat, which `Runs` holds.
+    Repeat(WorkingTask),
+}
+
+impl Question {
+    fn working(&self) -> WorkingTask {
+        match self {
+            Self::Send(offer) => offer.working(),
+            Self::Repeat(working) => *working,
+        }
+    }
+}
+
 /// The pump's half of the box: the open question, a send held for its pair, and what is owed.
 #[derive(Default)]
 pub(super) struct Compose {
-    asking: Option<(Visit, TaskReplacement)>,
+    asking: Option<(Visit, Question)>,
     held: Option<(Visit, u64, String)>,
+    /// The visit whose repeat waits for its pair's `TextReady`.
+    repeat_held: Option<Visit>,
     told: Vec<Told>,
     /// What the box was last told, while a visit shows it.
     shown: Option<Composer>,
@@ -164,6 +182,18 @@ pub(super) struct Compose {
 impl Compose {
     pub(super) fn restore(&mut self, words: Content, to: Target) {
         self.told.push(Told::Restore { words, to });
+    }
+}
+
+impl super::Model {
+    /// Closes the open question; a repeat's ask goes with it. False when none was open.
+    fn close_question(&mut self) -> bool {
+        let closed = self.compose.asking.take();
+        if matches!(closed, Some((_, Question::Repeat(_)))) {
+            self.runs.drop_repeat();
+            self.refresh();
+        }
+        closed.is_some()
     }
 }
 
@@ -183,7 +213,9 @@ impl Shell {
                 }
             }
             Input::Replace(words) => self.replace(&visit, words),
-            Input::NotNow => self.chat.0.borrow_mut().compose.asking = None,
+            Input::NotNow => {
+                self.chat.0.borrow_mut().close_question();
+            }
             Input::Stop => {
                 self.stop_moving();
             }
@@ -206,7 +238,7 @@ impl Shell {
             Decision::Now => typing::submit(&mut m.runs, &self.link, session.as_ref(), &words),
             Decision::Refused(text) => Submission::Refused(text),
             Decision::Ask(offer) => {
-                m.compose.asking = Some((visit, offer));
+                m.compose.asking = Some((visit, Question::Send(offer)));
                 return;
             }
             Decision::Wait => {
@@ -228,8 +260,16 @@ impl Shell {
     fn replace(&mut self, visit: &Visit, words: String) {
         let session = self.open_session();
         let mut m = self.chat.0.borrow_mut();
-        let Some((_, offer)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
+        let Some((_, question)) = m.compose.asking.take_if(|(asked, _)| *asked == *visit) else {
             return;
+        };
+        let offer = match question {
+            Question::Send(offer) => offer,
+            Question::Repeat(working) => {
+                drop(m);
+                self.decide_repeat(visit.clone(), Some(working));
+                return;
+            }
         };
         let to = m.runs.target();
         let audio = self.link.audio_session();
@@ -245,6 +285,47 @@ impl Shell {
             submission: result.into(),
             to,
         });
+    }
+
+    /// A message's Try again or Ask again: a second press while one goes does nothing.
+    pub(crate) fn repeat(&mut self, visit: Visit, event: EventId, how: RepeatHow) {
+        if !self.admits_chat(visit.host()) || self.chat.0.borrow().visit.as_ref() != Some(&visit) {
+            return;
+        }
+        if self.chat.0.borrow_mut().runs.ask_repeat(event, how) {
+            self.decide_repeat(visit, None);
+        }
+    }
+
+    /// Decides the asked repeat against what its page offers now; one that would stop a working
+    /// task asks first, and one its pair isn't ready for waits for `TextReady`.
+    fn decide_repeat(&mut self, visit: Visit, confirmed: Option<WorkingTask>) {
+        let session = self.open_session();
+        let admission = typing::admit(&self.link, session.as_ref());
+        let mut m = self.chat.0.borrow_mut();
+        m.project();
+        let offered = m
+            .runs
+            .repeat_asked()
+            .and_then(|event| m.member().1.offered(event));
+        let decision = m.runs.decide_repeat(
+            admission,
+            |_| offered,
+            confirmed,
+            |message| {
+                session
+                    .as_ref()
+                    .is_some_and(|session| self.link.send_data(session, message))
+            },
+        );
+        match decision {
+            RepeatDecision::Wait => m.compose.repeat_held = Some(visit),
+            RepeatDecision::Ask(working) => {
+                m.compose.asking = Some((visit, Question::Repeat(working)));
+            }
+            RepeatDecision::Sent | RepeatDecision::Refused(_) | RepeatDecision::Ignore => {}
+        }
+        m.refresh();
     }
 
     /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
@@ -284,7 +365,7 @@ impl Shell {
     }
 
     pub(crate) fn close_question(&mut self) -> bool {
-        self.chat.0.borrow_mut().compose.asking.take().is_some()
+        self.chat.0.borrow_mut().close_question()
     }
 
     /// The one stop of Esc and Stop: cancels the turns sent and not answered and fences the moving
@@ -346,6 +427,10 @@ impl Shell {
     pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
         match *event {
             LinkEvent::TextReady { generation } => {
+                let repeat = self.chat.0.borrow_mut().compose.repeat_held.take();
+                if let Some(visit) = repeat {
+                    self.decide_repeat(visit, None);
+                }
                 let held = self.chat.0.borrow_mut().compose.held.take();
                 if let Some((visit, pair, words)) = held
                     && pair == generation
@@ -373,6 +458,7 @@ impl Shell {
                     let to = m.runs.target();
                     m.compose.restore(text, to);
                 }
+                m.refresh();
             }
             _ => {}
         }
@@ -391,10 +477,16 @@ impl Shell {
             let m = self.chat.0.borrow();
             let current =
                 |visit: &Visit| m.visit.as_ref() == Some(visit) && self.admits_chat(visit.host());
-            let asking =
-                m.compose.asking.as_ref().is_some_and(|(visit, offer)| {
-                    current(visit) && m.runs.replacement_stands(offer)
-                });
+            let asking = m.compose.asking.as_ref().is_some_and(|(visit, question)| {
+                current(visit)
+                    && match question {
+                        Question::Send(offer) => m.runs.replacement_stands(offer),
+                        Question::Repeat(working) => {
+                            m.runs.repeat_asked().is_some()
+                                && m.runs.hold_warning() == Some(*working)
+                        }
+                    }
+            });
             let held = m.compose.held.as_ref().is_some_and(|(visit, pair, _)| {
                 current(visit)
                     && self
@@ -406,7 +498,7 @@ impl Shell {
         };
         let mut m = self.chat.0.borrow_mut();
         if !asking {
-            m.compose.asking = None;
+            m.close_question();
         }
         if !held {
             m.compose.held = None;
@@ -419,8 +511,8 @@ impl Shell {
             // Another task's run asks before it stops, so Send stays for it.
             working: online && m.runs.working() && m.runs.hold_warning().is_none(),
             stops,
-            asking: m.compose.asking.as_ref().map(|(_, offer)| {
-                let working = offer.working();
+            asking: m.compose.asking.as_ref().map(|(_, question)| {
+                let working = question.working();
                 Asking {
                     task: m
                         .threads
