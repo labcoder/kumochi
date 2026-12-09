@@ -122,9 +122,8 @@ impl TasksState {
     }
 }
 
-// shortcut: only Browse's first page shows, until scrolling reads more with the window's columns
-// (OSC-946), so "Show
-// sleeping" counts the sleeping tasks on that page, not the brain's count across every page.
+// shortcut: only Browse's first page shows, so "Show sleeping" counts the sleeping tasks on that
+// page, not the brain's count across every page; see the follow-up for paging and per-state counts.
 // The wide overview lays the same groups out in columns (`board`) while `wide` holds.
 #[expect(
     clippy::too_many_lines,

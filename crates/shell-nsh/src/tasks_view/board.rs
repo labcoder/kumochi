@@ -17,6 +17,7 @@ use crate::platform::shell::chat::tasks::{Card, Cards};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::{Pressable, clear};
 use crate::ui::text::{body, muted};
+use crate::ui::theme::{Size, length};
 
 /// The cards `group` holds on this page.
 fn held(cards: &Cards, group: Group) -> Vec<Card> {
@@ -59,6 +60,7 @@ pub(super) fn board<S: Fn(TasksInput) + Clone + 'static>(
 }
 
 /// A column's count: its first group's cards on this page, the number its header shows too.
+// shortcut: this page only, not every task; see the follow-up for paging and per-state counts.
 fn tile(column: Column, cards: Signal<Cards>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
     let group = column.groups()[0];
     let count = move || cards.with(|c| u32::try_from(held(c, group).len()).unwrap_or(u32::MAX));
@@ -224,7 +226,7 @@ pub(crate) fn sidebar(
         let cards = state.cards;
         let overview = strings.get(Text::TasksOverview);
         view()
-            .w(px(220.0))
+            .w(|| px(length(Size::SidebarTasks, 220.0)))
             .flex_shrink_0()
             .h_full()
             .border_r_1()
