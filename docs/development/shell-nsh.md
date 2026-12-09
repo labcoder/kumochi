@@ -1466,16 +1466,17 @@ sequenceDiagram
   the window in front (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line
   and lose the bound proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold
   Esc again.
-- **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
-  has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
-  which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
-  refusal, the peek's second line becomes a Stop or Clear button, worded by the same decision a
-  press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
+- **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
+  NativeShell has no status panel, so the peek offers it. The lease tells each change of the
+  drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
+  and it isn't held, because the newest keys' last answer was a refusal or the keys can't hold it
+  (`Role::Escape` unwired or `KeysLost`), the peek's second line becomes a Stop or Clear button,
+  worded by the same decision a press takes with the panel closed; it takes a Retry link's place,
+  since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
-  peek, and keys that failed to arm show no control; follow-ups mirror it in the tray menu and
-  cover lost keys.
+  peek; a follow-up mirrors it in the tray menu.
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 
