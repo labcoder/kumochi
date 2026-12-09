@@ -522,8 +522,14 @@ mod tests {
                 !send(EVENT_OBJECT_HIDE, elsewhere.0),
                 "not the window in front"
             );
-            assert!(send(EVENT_OBJECT_HIDE, ours.0), "ours in front hid");
-            assert!(send(EVENT_OBJECT_DESTROY, ours.0), "ours in front closed");
+            assert!(
+                send(EVENT_OBJECT_HIDE, ours.0),
+                "ours in front was reported hidden"
+            );
+            assert!(
+                send(EVENT_OBJECT_DESTROY, ours.0),
+                "ours in front was reported destroyed"
+            );
             assert!(
                 send(EVENT_SYSTEM_DESKTOPSWITCH, HWND::default()),
                 "the desktop switched"
