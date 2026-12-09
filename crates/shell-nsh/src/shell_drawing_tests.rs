@@ -712,6 +712,65 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
     assert_eq!(opens(&stage), [], "nothing of the late commit opens a host");
 }
 
+/// Plain Esc while Kumo speaks a drawing run whose scene credit the shell still holds: the brain's
+/// stop goes out on the control pipe at once, then the speaker's, and the held credit is released
+/// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
+/// the dropped scene's credit.
+#[test]
+fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
+    use kumochi_shell_core::speaker::Command;
+
+    let jobs = Jobs::default();
+    let (link, heard) = recording();
+    let (painter, stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, queued(&jobs), system_dark);
+    let (mut shell, _) = place_with(
+        Shell::drawing(link.clone(), drawings),
+        WIRED,
+        Instant::now(),
+    );
+    let (session, open) = connected(1);
+    for event in open {
+        let _ = shell.apply(event);
+    }
+    let (speaker, _tail) = link.output().scripted(1);
+    let _ = shell.apply(answering());
+    let _ = shell.apply(scene(1, begin(A), 10));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    link.output().speech_for_tests(|speech| {
+        speech.lease = Some((1, RUN, Instant::now() + Duration::from_secs(5)));
+    });
+    assert!(shell.native(NativeEvent::Tick, Instant::now()).is_none());
+    drop(controls(&heard));
+    assert_eq!(
+        session.granted(),
+        10,
+        "the begin's 10 bytes went back; the commit's 20 are held until its step is shown"
+    );
+    assert!(speaker.try_recv().is_err(), "nothing stops before the Esc");
+    assert_eq!(
+        key_escape(&mut shell, OUTSIDE),
+        ["wake"],
+        "the speaker's stop is owed a pump turn"
+    );
+    assert_eq!(controls(&heard), [stopped(A, 0)]);
+    assert_eq!(speaker.try_recv(), Ok(Command::Stop(RUN)));
+    assert!(speaker.try_recv().is_err(), "the speaker is stopped once");
+    assert_eq!(shell.chat.runs().stoppable(), None, "the run is fenced");
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "the held commit's preparation still runs"
+    );
+    shell.drawn();
+    assert_eq!(opens(&stage), [], "and shows nothing of the stopped run");
+    assert_eq!(
+        session.granted(),
+        30,
+        "the held credit goes back to the brain"
+    );
+}
+
 #[test]
 fn with_the_panel_open_esc_stops_then_clears_a_drawing_before_it_dismisses() {
     let jobs = Jobs::default();
