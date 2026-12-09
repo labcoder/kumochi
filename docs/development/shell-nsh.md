@@ -171,12 +171,16 @@ so a press queued before Esc went back, or for an earlier hold, is dropped. A pr
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
 each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`, and the drawing holds Esc whichever window is in front. The hot key is exclusive
-and takes Esc before the key window sees it, so while the typing panel has the keyboard its IME
-composition can't be cancelled with Esc, and the pump's Esc may stop the run or dismiss the panel
-mid-composition. Windows gives the hold back while its own window is in front
-(`Front::Ours`); the Mac owes the same, fed by the typing panel's key-window changes, before or
-with the change that flips render's `HOSTING`. A placed dock tells the
+pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
+Windows (OSC-1486), a drawing holds it only while no window of ours that takes the keyboard is
+key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWindowDidResignKey`
+notifications, and `dock::front` keeps the key window's number: a window that becomes key is
+kept, and a resign clears only the window still kept, so the order `AppKit` tells them in doesn't
+matter. The kept window is `Front::Ours` unless it is the dock's own (its window number, kept as
+it is anchored), or no dock is placed yet; none is `Front::Other`. The pointer's and the
+drawings' panels are borderless and never become key. While ours is
+key, the typing panel and its IME composition see Esc; a drag holds it whichever window is key.
+A press that beats the notice still takes the panel's route. A placed dock tells the
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
@@ -1504,7 +1508,12 @@ sequenceDiagram
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
   the window in front (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line
   and lose the bound proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold
-  Esc again.
+  Esc again. Every such loss of the proxy, a drag's refused cleanup included, waits while a hold
+  is current, since the old keys' disarm resets it: while the chord is down or the hold's input is
+  still tracked (`keys::defer_rebuild`). The first key delivery that finds the hold done posts the
+  rebuild to the proxy, outside the dispatcher it disarms. shortcut: input that clears with no
+  later key delivery, or never clears, keeps the old keys until the next delivery, ask, front
+  change or drag end.
 - **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc

@@ -191,7 +191,12 @@ impl Pointer {
         }
     }
 
-    fn refuse_live_proxy(&self, hwnd: HWND) {
+    /// Loses `hwnd` if it is the live proxy, so the dock is rebuilt; after the current hold, since
+    /// the old keys' disarm would reset it.
+    pub(super) fn refuse_live_proxy(&self, hwnd: HWND) {
+        if super::super::keys::defer_rebuild() {
+            return;
+        }
         if super::PROXY.with_borrow(|proxy| {
             proxy
                 .as_ref()
