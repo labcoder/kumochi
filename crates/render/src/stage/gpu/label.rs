@@ -4,11 +4,12 @@
 use std::fmt;
 
 use super::{FORMAT, GpuFailure, SAMPLES, bytes, stage};
-use crate::stage::{Placed, extent};
+use crate::stage::{Color, Placed, extent};
 
-/// Words per encoded label: its cell packed in two, its anchor, baseline row, opacity, whether
-/// an override recolours it, and one of padding.
-const LABEL_WORDS: usize = 8;
+/// Words per encoded label: its cell packed in two, its anchor, its ink's column and baseline row
+/// packed in one, its opacity, whether an override recolours it, its colour, and its halo's
+/// colour and opacity.
+const LABEL_WORDS: usize = 10;
 
 /// A geometry's labels for its upload: where each sits on the page, and the page read in place.
 #[derive(Clone, Copy)]
@@ -19,6 +20,8 @@ pub struct Page<'a> {
     pub pixels: &'a [u8],
     /// Bytes from one row of `pixels` to the next.
     pub stride: u32,
+    /// The paint under its haloed labels.
+    pub halo: Option<Color>,
 }
 
 /// The pixels and the labels are drawing content: their counts only.
@@ -164,7 +167,9 @@ pub(super) fn upload(
         queue,
         &buffer,
         page.placed.len(),
-        page.placed.iter().flat_map(words),
+        page.placed
+            .iter()
+            .flat_map(|placed| words(placed, page.halo)),
     )?;
     // shortcut: wgpu copies these rows into an upload buffer of its own, uncounted; move to an
     // owned mapped buffer if a measurement ever shows staging pressure.
@@ -205,18 +210,25 @@ pub(super) fn upload(
 }
 
 /// A label as drawing reads it: its cell's corner and size, two `u16`s a word, then its
-/// anchor, baseline row, opacity and recolour flag.
-fn words(placed: &Placed) -> [u32; LABEL_WORDS] {
+/// anchor, its ink's column and baseline row as two `u16`s, opacity, recolour flag and colour,
+/// and the colour and opacity of `halo` when it rings the label, zero when it doesn't.
+fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
     let [x, y, width, height] = placed.cell.map(u32::from);
     let label = &placed.label;
+    let halo = halo.filter(|_| label.halo).unwrap_or(Color {
+        rgb: 0,
+        opacity: 0.0,
+    });
     [
         x | (y << 16),
         width | (height << 16),
         label.anchor[0].to_bits(),
         label.anchor[1].to_bits(),
-        f32::from(label.baseline).to_bits(),
+        u32::from(label.left) | (u32::from(label.baseline) << 16),
         label.color.opacity.to_bits(),
         u32::from(label.recolour),
-        0,
+        label.color.rgb,
+        halo.rgb,
+        halo.opacity.to_bits(),
     ]
 }

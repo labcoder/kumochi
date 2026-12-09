@@ -105,15 +105,18 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
 }
 
 // cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink
-// in primitive space; baseline: its row in the cell; alpha: the label's opacity; recolour: 1 when
-// an override recolours it.
+// in primitive space; origin: that ink's column and the baseline's row in the cell, a u16 pair;
+// alpha: the label's opacity; recolour: 1 when an override recolours it; ink: its 0xRRGGBB;
+// halo, halo_alpha: its halo's 0xRRGGBB and opacity, zero without one.
 struct Label {
     cell: vec2<u32>,
     anchor: vec2<f32>,
-    baseline: f32,
+    origin: u32,
     alpha: f32,
     recolour: u32,
-    pad: u32,
+    ink: u32,
+    halo: u32,
+    halo_alpha: f32,
 }
 
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -147,25 +150,38 @@ fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record:
     let zoom = sqrt(abs(r.pose.x * r.pose.w - r.pose.z * r.pose.y) * half.x * half.y);
     let packed = vec4(l.cell.x & 0xFFFFu, l.cell.x >> 16u, l.cell.y & 0xFFFFu, l.cell.y >> 16u);
     let cell = vec4<f32>(packed);
-    let pixel = snapped + zoom * (corner * cell.zw - vec2(1.0, l.baseline));
+    let origin = vec2(f32(l.origin & 0xFFFFu), f32(l.origin >> 16u));
+    let pixel = snapped + zoom * (corner * cell.zw - origin);
     let uv = (cell.xy + corner * cell.zw) / vec2<f32>(textureDimensions(atlas));
     return Texel(vec4(pixel.x / half.x - 1.0, 1.0 - pixel.y / half.y, 0.0, 1.0), uv, index, record);
 }
 
-// The atlas is premultiplied with the label's colour at full opacity, so one factor fades it;
-// an override replaces the colour of a label without colour glyphs and fades every label.
+// The atlas is premultiplied with the label's colour at full opacity, so one factor fades it; an
+// override replaces the colour of a label without colour glyphs and fades every label. A
+// recolourable label with a halo is coverage instead, its ink in alpha and the halo under that
+// ink in red, painted here in its own colour, or an override's, and the halo's. A label with
+// colour glyphs has its halo already under it.
 @fragment
 fn label_fragment(t: Texel) -> @location(0) vec4<f32> {
     let r = records[t.record];
     let l = labels[t.label];
     let texel = textureSample(atlas, bilinear, t.uv);
     var color = texel.xyz;
+    var alpha = texel.w;
     var k = l.alpha * r.place.z;
-    if r.dash.y > 0.0 {
+    let overridden = r.dash.y > 0.0;
+    if overridden {
         k = k * r.over.w;
-        if l.recolour != 0u {
+    }
+    if l.recolour != 0u {
+        if l.halo_alpha > 0.0 {
+            let ink = select(unpack4x8unorm(l.ink).zyx, r.over.xyz, overridden);
+            let under = l.halo_alpha * texel.x;
+            color = ink * texel.w + unpack4x8unorm(l.halo).zyx * under;
+            alpha = texel.w + under;
+        } else if overridden {
             color = r.over.xyz * texel.w;
         }
     }
-    return vec4(color, texel.w) * clamp(k, 0.0, 1.0);
+    return vec4(color, alpha) * clamp(k, 0.0, 1.0);
 }

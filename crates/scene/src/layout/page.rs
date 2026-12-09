@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{LayoutState, PrepareError};
-use crate::display::{Prim, Shelf, TextMeasure, label_cell};
+use crate::display::{LABEL_HALO, Prim, Shelf, TextMeasure, backs_its_labels, label_cell};
 
 impl LayoutState {
     /// Measures every label of the picture this layout shows, as the shell's renderer shapes it,
@@ -25,11 +25,21 @@ impl LayoutState {
         }
         let mut objects: Vec<_> = self
             .placed()
-            .map(|(item, ..)| (item.handle, &item.primitives))
+            .map(|(item, ..)| {
+                let halo = self.halo.is_some() && item.halo && !backs_its_labels(&item.primitives);
+                (
+                    item.handle,
+                    &item.primitives,
+                    if halo { LABEL_HALO } else { 0 },
+                )
+            })
             .collect();
-        objects.sort_unstable_by_key(|(handle, _)| *handle);
+        objects.sort_unstable_by_key(|(handle, ..)| *handle);
         let mut page = Shelf::EMPTY;
-        for prim in objects.iter().flat_map(|(_, prims)| prims.iter()) {
+        for (prim, halo) in objects
+            .iter()
+            .flat_map(|(_, prims, halo)| prims.iter().map(|prim| (prim, *halo)))
+        {
             let Prim::Text {
                 text,
                 style,
@@ -45,8 +55,8 @@ impl LayoutState {
             let size = measure
                 .measure(text.as_str(), *style, *max_width)
                 .map_err(|_| PrepareError::TextMeasure)?;
-            label_cell(size)
-                .and_then(|cell| page.place(cell))
+            label_cell(size, halo)
+                .and_then(|cell| page.place(cell.size))
                 .ok_or(PrepareError::OverLabelPage)?;
         }
         Ok(())
