@@ -240,8 +240,8 @@ one that belongs to another Kumochi profile on this Windows account. Kumochi can
 so it can't tell you whose it is either.
 
 If another Kumochi profile on this Windows account, for example a copy in another folder, still
-has connections you want to keep, leave the entries as they are: Delete everything stays
-incomplete, but nothing of the other profile's is lost.
+has connections you want to keep, leave the entries as they are: Delete everything still finishes
+and says how many it left, and nothing of the other profile's is lost.
 
 If you know the remaining sign-ins are yours, for example because this is the only Kumochi
 profile you've used on this Windows account, you can remove them yourself:
@@ -256,5 +256,4 @@ profile you've used on this Windows account, you can remove them yourself:
      `Kumochi/chatgpt/0/3`
    - `anthropic-key.Kumochi` or `anthropic-key-staged.Kumochi`
 4. Expand each one and choose **Remove**. Leave every other entry alone.
-5. Start Kumochi. It tries the unfinished deletion again on its own; choose **Try again** only if
-   the window still offers it.
+5. Start Kumochi. The deletion already finished, so there's nothing to repeat.
