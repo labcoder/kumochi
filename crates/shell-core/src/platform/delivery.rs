@@ -43,7 +43,8 @@ thread_local! {
 }
 
 /// Off Windows, lets a test fixture say whether this thread has a current keyboard layout, which
-/// [`EventTime::layout_current`] then reports.
+/// [`EventTime::layout_current`] then reports; on the Mac, whose layout is always current, it
+/// changes nothing.
 #[cfg(not(windows))]
 #[cfg(any(test, feature = "test-support"))]
 pub fn detached_layout(current: fn() -> bool) {
@@ -103,9 +104,19 @@ impl EventTime {
             .is_none_or(|layout| super::keys::raw::foreground_layout() == Some(layout))
     }
 
-    /// Off Windows there's no layout to check, so this is false, unless a test fixture stands in
-    /// for one.
-    #[cfg(not(windows))]
+    /// On the Mac a key code is a physical position and no layout synthesizes a chord key, as
+    /// Windows' right-Alt layouts do with a left Ctrl, so the event's layout is always current. A
+    /// hold's end can then be continuous, which matters only once the Mac holds the screen; today
+    /// it doesn't.
+    #[cfg(target_os = "macos")]
+    pub fn layout_current(self) -> bool {
+        let _ = self;
+        true
+    }
+
+    /// Elsewhere there's no layout to check, so this is false, unless a test fixture stands in for
+    /// one.
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn layout_current(self) -> bool {
         let _ = self;
         #[cfg(any(test, feature = "test-support"))]
