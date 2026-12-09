@@ -320,7 +320,7 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
     );
 }
 
-/// An active panel on Chat whose one message ChatGPT turned down for a lapsed sign-in.
+/// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
 #[cfg(windows)]
 struct FailedChatPanel;
 

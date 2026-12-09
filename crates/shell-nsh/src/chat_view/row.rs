@@ -201,12 +201,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         content = content.child(cause_line(list, &strings, cause));
     }
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
-        let copy_name = if mine {
-            strings.get(Text::ChatCopyMine)
-        } else {
-            strings.with_names(Text::ChatCopyAssistant, assistant)
-        };
-        content = content.child(copy(&strings, body, copy_name, current));
+        content = content.child(copy(&strings, body, (!mine).then_some(assistant), current));
     }
     view().group_named(MESSAGE).child(content)
 }
@@ -319,16 +314,20 @@ fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> Vi
         }))
 }
 
-/// Copy under a settled message. It shows under the pointer, with the message cursor or the focus
-/// and while it reads what the clipboard did; otherwise it fades out, keeping its height so nothing
-/// moves and taking no pointer so a tap under the message copies nothing. The keyboard reaches it
-/// from the message cursor.
+/// Copy under a settled message, named for whose it is. It shows under the pointer, with the
+/// message cursor or the focus and while it reads what the clipboard did; otherwise it fades out,
+/// keeping its height so nothing moves and taking no pointer so a tap under the message copies
+/// nothing. The keyboard reaches it from the message cursor.
 fn copy(
     strings: &Rc<Strings>,
     body: Memo<(SharedString, bool)>,
-    name: String,
+    assistant: Option<&str>,
     current: Memo<bool>,
 ) -> View {
+    let name = assistant.map_or_else(
+        || strings.get(Text::ChatCopyMine),
+        |assistant| strings.with_names(Text::ChatCopyAssistant, assistant),
+    );
     let notes = Notes::new(COPIED_FOR);
     let word = move |strings: &Strings| {
         strings.get(match notes.note() {
