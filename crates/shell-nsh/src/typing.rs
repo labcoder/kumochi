@@ -10,6 +10,7 @@ use crate::ui::{
     control::{Pressable, clear},
     keycap::keycap,
     motion::{ComposerFrame, LIGHT_MS},
+    picker,
     theme::{Size, Tone, text_input},
 };
 use kumochi_shell_core::input::shortcut;
@@ -460,8 +461,8 @@ fn notice(refusal: Option<Text>, composer: &Composer) -> Option<Text> {
     }
 }
 
-/// Row two: the talk keys while the box is empty, Send once it holds words, Stop while Kumo
-/// works, cross-fading in `LIGHT_MS`. Send is pressable only with words, a pair and no open
+/// Row two: the model chip on the left; on the right the talk keys while the box is empty, Send
+/// once it holds words, Stop while Kumo works, cross-fading in `LIGHT_MS`. Send is pressable only with words, a pair and no open
 /// question, and its name says why it can't be. A press hands the focus back to the field, since
 /// the pressed button leaves as Kumo starts or stops. A faded-out end takes no press and stays out
 /// of a screen reader's way.
@@ -480,6 +481,7 @@ fn send_row(
     let shows =
         move |end: Trailing| move || composer.with(|c| draft.with(|d| c.trailing(d))) == end;
     let sendable = move || admitted.get() && composer.with(|c| c.online && c.asking.is_none());
+    let pick = compose.clone();
     let (send_with, stop_with) = (compose.clone(), compose);
     let (named, offline) = (
         strings.get(Text::MessageSend),
@@ -526,6 +528,18 @@ fn send_row(
         .h(px(28.0))
         .mx(px(8.0))
         .mb(px(8.0))
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .h_full()
+                .flex_row()
+                .items_center()
+                .child(picker::model_chip(composer, admitted, move |input| {
+                    pick(compose::Input::Pick(input));
+                })),
+        )
         .child(end(shows(Trailing::Keys), keys))
         .child(end(shows(Trailing::Send), send))
         .child(end(shows(Trailing::Stop), stop))
@@ -960,23 +974,23 @@ mod tests {
             panic!("the composer should be the only input");
         };
         let input = *input;
-        let send = initial
-            .items
-            .iter()
-            .find_map(|item| match item {
+        let labelled = |label: &str| {
+            initial.items.iter().find_map(|item| match item {
                 MountItem::ViewProps { id, props }
-                    if props.accessibility.label.as_deref() == Some("Send") =>
+                    if props.accessibility.label.as_deref() == Some(label) =>
                 {
                     Some(*id)
                 }
                 _ => None,
             })
-            .expect("the box has its Send button");
+        };
+        let send = labelled("Send").expect("the box has its Send button");
+        let chip = labelled("Choose a model").expect("the box has its model chip");
         assert!(
             !initial.items.iter().any(|item| {
                 let id = match item {
                     MountItem::ViewProps { id, .. } | MountItem::Events { id, .. }
-                        if *id != input && *id != send =>
+                        if ![input, send, chip].contains(id) =>
                     {
                         id
                     }
@@ -1272,6 +1286,36 @@ mod tests {
     }
 
     #[test]
+    fn the_chip_names_the_model_and_its_level_or_asks_for_one() {
+        use crate::platform::shell::chat::pick::ModelShown;
+        for (model, expected) in [
+            (
+                ModelShown::Model {
+                    name: "Luna".into(),
+                    effort: Some(kumochi_protocol::message::Effort::XHigh),
+                },
+                "Luna · Extra high",
+            ),
+            (
+                ModelShown::Model {
+                    name: "Plain".into(),
+                    effort: None,
+                },
+                "Plain",
+            ),
+            (ModelShown::PickAnother, "Pick another"),
+            (ModelShown::Unknown, "Choose a model"),
+        ] {
+            let (_, _, said) = sending(compose::Composer {
+                online: true,
+                model,
+                ..compose::Composer::default()
+            });
+            assert!(said.iter().any(|s| s == expected), "{expected}: {said:?}");
+        }
+    }
+
+    #[test]
     fn a_question_names_the_task_and_offers_not_now_and_send_and_stop_it() {
         let (_, _, said) = sending(compose::Composer {
             online: true,
@@ -1280,6 +1324,7 @@ mod tests {
             asking: Some(Asking {
                 task: Some("Pricing notes".into()),
             }),
+            ..compose::Composer::default()
         });
         for expected in [
             "Pricing notes is working. Sending this stops it.",
