@@ -267,9 +267,9 @@ impl<'a> Key<'a> {
         key
     }
 
-    /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance or a
-    /// Retry link: Windows refuses plain Esc while a drawing is shown, so nothing else on screen can
-    /// stop or clear it, and Retry stays in the tray.
+    /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance, a
+    /// Retry link or the shortcut's check: plain Esc isn't held while a drawing is shown, so
+    /// nothing else on screen can stop or clear it, and Retry stays in the tray.
     pub(super) fn escape(self, control: Option<Escape>) -> Self {
         let word = match control {
             Some(Escape::Stop) => Text::Stop,

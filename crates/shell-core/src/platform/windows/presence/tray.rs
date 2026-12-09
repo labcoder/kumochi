@@ -65,6 +65,7 @@ pub enum TrayMessage {
 /// [`forget`](Self::forget) before the window goes, and the drop is a backstop.
 pub struct TrayIcon {
     data: NOTIFYICONDATAW,
+    icon: Cell<HICON>,
     tip: Cell<[u16; 128]>,
     /// Explorer broadcasts this after it restarts, when every tray icon must be added again.
     taskbar_created: u32,
@@ -118,6 +119,7 @@ impl TrayIcon {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let tray = Self {
             data,
+            icon: Cell::new(icon),
             tip: Cell::new(tip(tooltip)),
             taskbar_created,
             added: Cell::new(false),
@@ -317,9 +319,29 @@ impl TrayIcon {
         }
     }
 
+    /// Swaps the installed icon, and the one its next Explorer re-add shows, even when this
+    /// update is refused. The caller keeps `icon` alive until the next `set_icon` or the drop.
+    ///
+    /// # Errors
+    /// Returns an error if the icon is gone or Explorer refused the update.
+    pub fn set_icon(&self, icon: HICON) -> Result<(), WindowError> {
+        self.icon.set(icon);
+        let data = NOTIFYICONDATAW {
+            uFlags: NIF_ICON,
+            hIcon: icon,
+            ..self.data
+        };
+        if self.added.get() && (self.notify)(NIM_MODIFY, &data) {
+            Ok(())
+        } else {
+            Err(WindowError::Tray)
+        }
+    }
+
     fn register(&self) -> Result<(), WindowError> {
         let data = NOTIFYICONDATAW {
             szTip: self.tip.get(),
+            hIcon: self.icon.get(),
             ..self.data
         };
         if !(self.notify)(NIM_ADD, &data) {

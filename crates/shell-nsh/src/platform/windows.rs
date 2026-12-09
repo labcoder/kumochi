@@ -38,7 +38,10 @@ mod dock;
 )]
 mod fullscreen;
 mod keys;
-#[expect(unsafe_code, reason = "reads the apps' color scheme from the registry")]
+#[expect(
+    unsafe_code,
+    reason = "reads the apps' and taskbar's color scheme from the registry"
+)]
 mod scheme;
 mod shortcut;
 #[expect(unsafe_code, reason = "asks winmm for millisecond timers")]

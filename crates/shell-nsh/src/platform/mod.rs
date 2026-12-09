@@ -117,7 +117,7 @@ use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-use kumochi_protocol::message::GestureId;
+use kumochi_protocol::message::{GestureId, ModelChoice};
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
@@ -153,6 +153,12 @@ pub(crate) trait Host {
 
     /// Prepares the root's link, which reports on `events`.
     fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+
+    /// The default model the shell sends on each open connection, for a brain this backend starts
+    /// on the drawing replay with no settings file to name it; none where the launcher names it.
+    fn replay_model() -> Option<ModelChoice> {
+        None
+    }
 
     /// Which requests beyond the app's own reach the root's one quit.
     fn quit_requests() -> QuitRequestOptions;

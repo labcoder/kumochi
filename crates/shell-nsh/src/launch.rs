@@ -1,11 +1,13 @@
-//! The shell's launch flags: `--quit-after-ms=<1..=120000>`, and in a Gate build
-//! `--open-typing-after-ms=<1..=120000>`, `--kumo-preset=<state>[:<option>]...` and
-//! `--draw-timing`, each at most once, and nothing else.
+//! The shell's launch flags: `--quit-after-ms=<1..=120000>`, in a Gate build
+//! `--open-typing-after-ms=<1..=120000>` and `--kumo-preset=<state>[:<option>]...`, and where
+//! [`draw_admission`] admits it `--draw-timing`, each at most once, and nothing else.
 
 use std::ffi::OsString;
 use std::time::Duration;
 
-use kumochi_protocol::constants::GATE_IDENTITY;
+use kumochi_protocol::constants::{
+    self, DrawRefusal, GATE_IDENTITY, ProductIdentity, Side, StartMode,
+};
 use kumochi_shell_core::startup::quit_after_ms;
 
 use crate::ui::kumo::Preset;
@@ -20,7 +22,7 @@ pub(crate) struct Launch {
     /// The Kumo the peek shows, held open, in place of the live one; Gate only.
     pub(crate) kumo: Option<Preset>,
     /// Whether the shell asks the brain's offline drawing replay once, as soon as its pair admits
-    /// turns; Gate only.
+    /// turns; only where [`draw_admission`] admits it.
     pub(crate) draw_timing: bool,
 }
 
@@ -48,19 +50,21 @@ pub(crate) enum LaunchError {
 impl Launch {
     /// The flags in `args`, the program name left out.
     pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, LaunchError> {
-        Self::parse_in::<GATE_IDENTITY>(args)
+        Self::parse_in::<GATE_IDENTITY>(draw_admission(StartMode::Draw), args)
     }
 
-    /// The flags in `args`, taking the typing opener and Kumo's preset only in a `GATE` build: any
-    /// other build refuses them as unknown.
+    /// The flags in `args`, taking the typing opener and Kumo's preset only in a `GATE` build, and
+    /// `--draw-timing` only when its `timing` admission answers `Draw`: any other build refuses
+    /// them as unknown.
     fn parse_in<const GATE: bool>(
+        timing: Result<StartMode, DrawRefusal>,
         args: impl Iterator<Item = OsString>,
     ) -> Result<Self, LaunchError> {
         let (mut quit_after, mut open_typing_after, mut kumo) = (None, None, None);
         let mut draw_timing = false;
         for arg in args {
             let arg = arg.to_str().ok_or(LaunchError::Unknown)?;
-            if GATE && arg == "--draw-timing" {
+            if timing == Ok(StartMode::Draw) && arg == "--draw-timing" {
                 if std::mem::replace(&mut draw_timing, true) {
                     return Err(LaunchError::DrawTimingRepeated);
                 }
@@ -95,6 +99,21 @@ impl Launch {
             draw_timing,
         })
     }
+}
+
+/// This shell's drawing admission when a launch asks for `asked` (`Draw` with `--draw-timing`):
+/// the shared predicate's shell rows, given this build's switches. On Windows a Gate build draws,
+/// flag or not; on the Mac only a `first-light` Dev debug build given the flag.
+pub(crate) fn draw_admission(asked: StartMode) -> Result<StartMode, DrawRefusal> {
+    constants::draw_admission(
+        Side::Shell,
+        kumochi_protocol::platform::Os::CURRENT,
+        ProductIdentity::ACTIVE,
+        cfg!(debug_assertions),
+        false,
+        cfg!(feature = "first-light"),
+        asked,
+    )
 }
 
 #[cfg(test)]
@@ -145,7 +164,9 @@ mod tests {
 
     #[test]
     fn only_a_gate_build_takes_the_typing_opener() {
-        let gate = |args: &[&str]| Launch::parse_in::<true>(args.iter().map(OsString::from));
+        let gate = |args: &[&str]| {
+            Launch::parse_in::<true>(Ok(StartMode::Draw), args.iter().map(OsString::from))
+        };
         let opens = |millis| Launch {
             open_typing_after: Some(Duration::from_millis(millis)),
             ..after(500)
@@ -183,7 +204,9 @@ mod tests {
 
     #[test]
     fn only_a_gate_build_takes_kumos_preset() {
-        let gate = |args: &[&str]| Launch::parse_in::<true>(args.iter().map(OsString::from));
+        let gate = |args: &[&str]| {
+            Launch::parse_in::<true>(Ok(StartMode::Draw), args.iter().map(OsString::from))
+        };
         let preset = Preset::parse("working:48:day").expect("a state and two options");
         for (args, expected) in [
             (
@@ -212,7 +235,9 @@ mod tests {
 
     #[test]
     fn only_a_gate_build_takes_the_draw_timing_fixture() {
-        let gate = |args: &[&str]| Launch::parse_in::<true>(args.iter().map(OsString::from));
+        let gate = |args: &[&str]| {
+            Launch::parse_in::<true>(Ok(StartMode::Draw), args.iter().map(OsString::from))
+        };
         assert_eq!(
             gate(&["--quit-after-ms=500", "--draw-timing"]),
             Ok(Launch {
@@ -226,10 +251,32 @@ mod tests {
         );
         assert_eq!(gate(&["--draw-timing=1"]), Err(LaunchError::Unknown));
         assert_eq!(
-            parse(&["--draw-timing"]),
+            Launch::parse_in::<true>(
+                Err(DrawRefusal::RequiresGate),
+                std::iter::once("--draw-timing".into())
+            ),
             Err(LaunchError::Unknown),
-            "the tests build without the Gate identity"
+            "the flag follows the admission, not the Gate identity"
         );
+    }
+
+    /// The tests build without the Gate identity, so only first light's Mac debug build takes it.
+    #[test]
+    fn this_build_takes_the_draw_timing_flag_only_on_mac_first_light() {
+        let expected = if cfg!(all(
+            target_os = "macos",
+            feature = "first-light",
+            debug_assertions
+        )) {
+            Ok(Launch {
+                draw_timing: true,
+                ..after(500)
+            })
+        } else {
+            Err(LaunchError::Unknown)
+        };
+        assert_eq!(parse(&["--quit-after-ms=500", "--draw-timing"]), expected);
+        assert_eq!(parse(&["--quit-after-ms=500"]), Ok(after(500)));
     }
 
     #[test]

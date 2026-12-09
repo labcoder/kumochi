@@ -14,7 +14,7 @@ use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
     Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
 };
-use kumochi_shell_core::threads::{HistoryEdge, Threads};
+use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
 use super::{Next, Owed, Page, Shell};
 
@@ -436,6 +436,16 @@ impl Chat {
         }
         m.overview.dirty = true;
         due
+    }
+
+    /// The brain cleared Kumo's chat: both history views drop it and read it again.
+    pub(super) fn main_cleared(&self, main: ThreadId) {
+        let mut m = self.0.borrow_mut();
+        m.threads
+            .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
+        m.browse
+            .invalidate_main_history(main, MainHistoryInvalidation::CommittedClear);
+        m.refresh();
     }
 
     /// Something the overview reads may have changed.

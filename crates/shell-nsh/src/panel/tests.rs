@@ -17,7 +17,9 @@ use nsh_core::{
 
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::settings_view::{GeneralDisplay, GeneralPress, NameDisplay, NameInput};
+use crate::platform::settings_view::{
+    GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay, PrivacyPress,
+};
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -538,13 +540,14 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
 
 thread_local! {
     static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on.
-struct OfferedPrivacy;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view.
+struct OfferedPrivacy<const OFFLINE: bool = false>;
 
-impl Component for OfferedPrivacy {
+impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -555,10 +558,22 @@ impl Component for OfferedPrivacy {
         let settings = Settings {
             screen: signal(Screen {
                 status: EraseStatus::Available,
-                link: kumochi_shell_core::link::LinkState::Connected,
+                link: if OFFLINE {
+                    kumochi_shell_core::link::LinkState::Reconnecting
+                } else {
+                    kumochi_shell_core::link::LinkState::Connected
+                },
                 offered: true,
                 opening: Some(7),
-                appearance_generation: Some(1),
+                appearance_generation: (!OFFLINE).then_some(1),
+                assistant: "Kumo".to_owned(),
+                privacy: std::sync::Arc::new(PrivacyDisplay {
+                    show_screen: Preference {
+                        choice: Some(true),
+                        ..Preference::default()
+                    },
+                    ..PrivacyDisplay::default()
+                }),
                 ..Screen::default()
             }),
             ..Settings::new(crate::platform::shortcut_section)
@@ -568,7 +583,11 @@ impl Component for OfferedPrivacy {
             || Section::Privacy,
             (px(160.0), settings_view::section_refs()),
             |_| {},
-            |_, _| {},
+            |generation, press| {
+                if let settings_view::PreferencePress::Privacy(press) = press {
+                    PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
+                }
+            },
             |opening, remove_models| {
                 CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
             },
@@ -2222,5 +2241,114 @@ fn general_sends_its_presses_under_their_settings_view() {
             ),
             (1, GeneralPress::Quit),
         ]
+    );
+}
+
+/// Privacy reads as Paper lays it out: the screen switch, what stays, what leaves and no tracking,
+/// then Your data. The switch sends its press under the settings view it was made on.
+#[test]
+fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
+    use nsh_core::Checked;
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    let checked = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == switch => props.accessibility.state.checked,
+        _ => None,
+    });
+    assert_eq!(checked, Some(Checked::True));
+    let tops: Vec<f32> = [
+        "It all stays here",
+        "What leaves",
+        "No tracking",
+        "Your data",
+    ]
+    .into_iter()
+    .map(|text| top(&items, items_text(&items, text)))
+    .collect();
+    assert!(top(&items, switch) < tops[0], "the switch comes first");
+    assert!(
+        tops.is_sorted_by(|a, b| a < b),
+        "in Paper's order: {tops:?}"
+    );
+
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ShowScreen(false))]
+    );
+}
+
+/// Clear asks first: its question takes the focus on Cancel, and only its own final button sends
+/// the press, under the opening the question was asked in.
+#[test]
+fn clear_asks_first_with_cancel_focused_and_sends_its_opening() {
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+    };
+    press(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+    let opened = core.commit().expect("the question opens").items;
+    items.extend(opened.iter().cloned());
+    assert_eq!(PRIVACY_PRESSES.take(), [], "nothing is sent by asking");
+    let button = |items: &[MountItem], label: &str| {
+        let role = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.accessibility.role),
+                _ => None,
+            })
+        };
+        path_from_root(items, items_text(items, label))
+            .into_iter()
+            .rev()
+            .find(|&node| role(node) == Some(AccessibilityRole::Button))
+            .unwrap_or_else(|| panic!("{label} is a button"))
+    };
+    let cancel = button(&items, "Cancel");
+    assert!(
+        opened.iter().any(|item| matches!(
+            item,
+            MountItem::Command { id, command: Command::Focus } if *id == cancel
+        )),
+        "Cancel takes the focus"
+    );
+    press(&mut core, button(&items, "Clear chat"));
+    let _closed = core.commit();
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ClearChat { opening: 7 })]
+    );
+}
+
+/// Without a connection Clear… waits and the row says why, so its question can't close unanswered.
+#[test]
+fn an_offline_clear_waits_and_says_to_connect() {
+    let (_core, items) = mount::<OfferedPrivacy<true>>();
+    let clear = labelled(&items, "Clear Kumo’s chat, Clear…");
+    let disabled = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == clear => {
+            Some(props.accessibility.state.disabled)
+        }
+        _ => None,
+    });
+    assert_eq!(disabled, Some(true));
+    items_text(
+        &items,
+        "Connect to the background process to clear the chat.",
     );
 }

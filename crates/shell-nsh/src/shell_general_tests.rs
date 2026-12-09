@@ -36,7 +36,7 @@ fn rename(shell: &mut Shell, generation: u64, name: &str, now: Instant) {
     );
 }
 
-fn active_panel(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(super) fn active_panel(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     let (mut shell, heard) = placed_with_a_profile(now);
     for event in [
         NativeEvent::OpenTyping,
