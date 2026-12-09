@@ -421,9 +421,11 @@ impl Shell {
         if self.replay_owed.is_some() {
             return;
         }
-        if let Scenes::Drawn(drawings) = &self.scenes
+        // The question stands in for a hold, whose start wakes the stage before anything is asked.
+        if let Scenes::Drawn(drawings) = &mut self.scenes
             && !drawings.warmed()
         {
+            drawings.wake();
             return;
         }
         let Some(session) = self.open_session() else {

@@ -882,7 +882,10 @@ impl Shell {
                     self.hold_failed(text, now);
                 }
                 // A newer hold began: an older failure no longer leads the peek.
-                Step::TurnBegan => self.hold.failed = None,
+                Step::TurnBegan => {
+                    self.hold.failed = None;
+                    self.wake_stage();
+                }
                 // shortcut: a hold's turn ends `Failed` or `Dropped` only, so the peek never takes
                 // the spoken linger after an answer; end it `Spoken` once it speaks (OSC-1503).
                 Step::TurnEnded => {

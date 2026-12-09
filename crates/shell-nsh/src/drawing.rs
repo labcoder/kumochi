@@ -240,8 +240,7 @@ pub(crate) struct Drawings {
     covers: Covers,
     /// What the host's drawing slot owes the capture owner, oldest first.
     bound: Vec<Bound>,
-    /// Nothing is left to wait for before a first frame: the stage has reported its warm, or it has
-    /// stopped.
+    /// The stage has reported a warm, or it has stopped: what the draw-timing question waits for.
     warmed: bool,
     /// What picks the palette of drawings begun next.
     look: PaletteLook,
@@ -270,15 +269,13 @@ enum PaletteLook {
 impl Drawings {
     /// `painter` posts to the route the pump reads; `spawn`'s completions come back to it too;
     /// `system_dark` reads the system's scheme, which Match system takes.
-    /// The painter's stage makes its device now, off this thread, and holds it for the session,
-    /// so no first ink waits for it.
+    /// The painter's stage stays cold until [`Drawings::wake`].
     pub(crate) fn new(
         presenter: Presenter,
-        mut painter: Painter,
+        painter: Painter,
         spawn: Spawn,
         system_dark: fn() -> bool,
     ) -> Self {
-        painter.warm();
         let mut drawings = Self {
             presenter,
             frames: FrameLoop::default(),
@@ -316,10 +313,17 @@ impl Drawings {
         drawings
     }
 
-    /// Whether a first frame would wait for no warm: the stage has done it, made the device or left
-    /// it to the first open, or has stopped.
+    /// Whether the stage has reported a warm, making the device or leaving it to the first open,
+    /// or has stopped.
     pub(crate) fn warmed(&self) -> bool {
         self.warmed
+    }
+
+    /// A hold or a run started: the stage makes its device and label raster now, off this thread,
+    /// behind the speech or the model's first step, and holds them until render's `WARM_IDLE`
+    /// passes with nothing drawn.
+    pub(crate) fn wake(&mut self) {
+        self.painter.warm();
     }
 
     /// The drawing owner and its stage route when a build admitted to `mode` with `report` draws
@@ -471,14 +475,13 @@ impl Drawings {
     }
 
     /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
-    /// none when that display can't be read. The stage warms and ticks for it.
+    /// none when that display can't be read. The stage ticks for it; the hold's start woke it.
     pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
         let Some((display, scale)) = (self.primary)() else {
             return;
         };
         let recorder = PathRecorder::new(origin, scale, display);
         self.line = Some(Sampler::new(gesture, recorder));
-        self.painter.warm();
         self.painter.want_tick();
     }
 

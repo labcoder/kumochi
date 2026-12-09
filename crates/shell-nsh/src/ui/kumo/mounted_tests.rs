@@ -150,7 +150,7 @@ impl Component for Peek {
             });
         }
         let ground = card::ground(reveal, computed(|| Backdrop::Solid));
-        view().child(ground).children(on_peek(
+        view().child(ground).child(on_peek(
             facts,
             geometry,
             preset,
@@ -544,9 +544,10 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     );
 }
 
+/// No warm-up mounts a shader beside the peek, so a settled Kumo mounts nothing after its first
+/// commit and keeps no clock. Mutation: put the warm-up's point back.
 #[test]
-fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_kumo_has_no_clock()
-{
+fn a_settled_kumo_mounts_nothing_more_and_has_no_clock() {
     let (mut peek, first) = mount("quiet", &[]);
     assert_eq!(
         texts(&first),
@@ -569,9 +570,7 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
             (!items.is_empty()).then_some((step, layers))
         })
         .collect();
-    // The placed dock's first frame is the second step's. 500 ms on is 32 frames from the mount,
-    // and a second more is 92: the point comes on the step that reaches each.
-    assert_eq!(drawn, [(31, vec![true]), (91, vec![])]);
+    assert_eq!(drawn, []);
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
 }
@@ -580,7 +579,7 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
 fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
     let (mut peek, _) = mount("working", &[2000]);
     // The close's timer starts on the first step, so two seconds on is the 121st: moving until
-    // then, and past the warm-up.
+    // then.
     for _ in 0..120 {
         peek.step();
     }
@@ -726,14 +725,13 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
         announcements(&ready).is_empty(),
         "the mounted polite region owns updates"
     );
-    // The return fade ends before Done's deadline and takes its timer with it: the next one due
-    // is the warm-up's, later than Done's end, and nothing turns Ready.
+    // The return fade ends before Done's deadline and takes its timer with it: none is left, and
+    // nothing turns Ready.
     let (mut peek, _) = mount("done:still", &[1000]);
-    let ends = peek.at + Duration::from_millis(1500);
     for _ in 0..70 {
         peek.step();
     }
-    assert!(peek.core.next_task_timer().is_some_and(|due| due > ends));
+    assert_eq!(peek.core.next_task_timer(), None);
     for step in 70..95 {
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
@@ -1098,7 +1096,7 @@ const BUDGET: u64 = 65;
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
     let (mut peek, _) = mount("working", &[]);
-    // Past the warm-up and every first growth.
+    // Past every first growth.
     for _ in 0..120 {
         peek.step();
     }

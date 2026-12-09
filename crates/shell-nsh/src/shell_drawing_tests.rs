@@ -1564,15 +1564,30 @@ fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     );
 }
 
+/// A connected drawing shell's stage stays cold at rest and through a run's end, and a run's start
+/// wakes it. Mutations: warm the stage in `Drawings::new`; drop the wake at a run's start.
 #[test]
-fn the_drawing_owner_holds_the_stage_warm_from_its_start() {
-    let (painter, stage) = fixture::painter();
-    let before = stage.warm();
-    let _drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
+fn a_drawing_shell_wakes_its_stage_when_a_run_starts_and_not_before() {
+    use kumochi_protocol::message::{Phase, ThreadId};
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable(&jobs);
+    let run = |phase| LinkEvent::RunState {
+        generation: 1,
+        run: RUN,
+        thread: ThreadId(1),
+        phase,
+        error: None,
+        origin: None,
+    };
+    let rest = stage.warm();
+    let _ = shell.apply(run(Phase::Done));
+    let ended = stage.warm();
+    let _ = shell.apply(run(Phase::Thinking));
     assert_eq!(
-        (before, stage.warm(), stage.controls()),
-        (false, true, vec![]),
-        "warm from the owner's start, with no turn, and no control slot taken"
+        (rest, ended, stage.warm()),
+        (false, false, true),
+        "cold until a run starts"
     );
 }
 

@@ -148,7 +148,7 @@ pub(super) fn content(
             pill,
             card::contact(geometry, reveal),
         ])
-        .children(kumo::view::on_peek(
+        .child(kumo::view::on_peek(
             facts,
             geometry,
             preset,

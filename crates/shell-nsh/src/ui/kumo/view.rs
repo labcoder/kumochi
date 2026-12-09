@@ -17,7 +17,7 @@ use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
     blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
-    signal, spawn, timer, timer_until, untracked, view, when,
+    signal, spawn, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
@@ -61,11 +61,6 @@ fn shader_source() -> String {
     )
 }
 
-/// The warm-up (docs/development/kumo.md): this long after the placed dock's first frame, the
-/// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
-const WARM_AFTER: Duration = Duration::from_millis(500);
-const WARM_FOR: Duration = Duration::from_secs(1);
-
 /// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
 /// top, mid, low, ink and shadow.
 const PALETTE: [Tone; 5] = [
@@ -85,8 +80,7 @@ const SILHOUETTE: [[f32; 4]; 4] = [
     [0.5625, 0.333, 0.354, 0.354],
 ];
 
-/// Kumo on the open peek, mounted and gone with it, and the warm-up before the first one. `facts`
-/// are the same ones the bar reads; `heard` is the pending hold's level and `spoken` the link
+/// Kumo on the open peek, mounted and gone with it. `facts` are the same ones the bar reads; `heard` is the pending hold's level and `spoken` the link
 /// speaker's.
 #[expect(
     clippy::too_many_arguments,
@@ -101,7 +95,7 @@ pub(crate) fn on_peek(
     appearance: Signal<AppearanceSettings>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
-) -> [AnyElement; 2] {
+) -> AnyElement {
     let place = computed(move || {
         let geometry = geometry.get()?;
         if geometry.preview.is_some()
@@ -116,7 +110,7 @@ pub(crate) fn on_peek(
         let (travel, header) = reveal.travel();
         super::place(geometry, width, travel, header)
     });
-    // Compiled once, by the warm-up or the first peek, whichever comes first.
+    // Compiled once, by the first peek.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
         compiled
@@ -131,58 +125,24 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
-    // shortcut: the pin's Windows backend opens the GPU device with the blocking `Renderer::new`
-    // on the UI thread, so the first shader to mount stalls it once; the warm-up moves that stall
-    // off the first peek and can't remove it. Drop the warm-up once the backend opens the device
-    // with the pin's async `Renderer::open`.
-    // A hidden window's shader draws nothing, so the warm-up waits for the dock's placement and a
-    // frame of it. A dock that is placed again warms again.
-    let placed = computed(move || geometry.with(Option::is_some));
-    let warming = signal(false);
-    effect(move || {
-        warming.set(false);
-        if placed.get() {
-            spawn(async move {
-                next_frame().await;
-                timer(WARM_AFTER).await;
-                warming.set(true);
-                timer(WARM_FOR).await;
-                warming.set(false);
-            });
-        }
-    });
-    let warm = program.clone();
-    [
-        when(
-            move || warming.get() && shaders_available(),
-            move || {
-                warm().map_or_else(
-                    || view().into_element(),
-                    |program| {
-                        let point = shader().source(program).absolute();
-                        point.w(px(1.0)).h(px(1.0)).into_element()
-                    },
-                )
-            },
-        )
-        .into_element(),
-        when(
-            move || place.with(Option::is_some),
-            move || {
-                mounted(
-                    facts,
-                    place,
-                    preset,
-                    (program(), appearance),
-                    reveal,
-                    copy,
-                    publish,
-                    (heard, spoken.clone()),
-                )
-            },
-        )
-        .into_element(),
-    ]
+    // The surface opens its GPU device off the UI thread the first time a shader mounts, so a
+    // closed peek holds none and the first peek opens it.
+    when(
+        move || place.with(Option::is_some),
+        move || {
+            mounted(
+                facts,
+                place,
+                preset,
+                (program(), appearance),
+                reveal,
+                copy,
+                publish,
+                (heard, spoken.clone()),
+            )
+        },
+    )
+    .into_element()
 }
 
 /// The open peek's Kumo: the stage and its clock, the cloud's box and the word.

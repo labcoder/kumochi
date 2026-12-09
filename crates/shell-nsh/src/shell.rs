@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
+    LeaseGeneration, ModelChoice, Phase, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -882,6 +882,13 @@ impl Shell {
             reason = "the method's path fixes the driver's lifetime before the borrow names it"
         )]
         self.drive(|driver| driver.ended());
+    }
+
+    /// A hold or a run started: the drawing stage, if this shell draws, makes its device now.
+    fn wake_stage(&mut self) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.wake();
+        }
     }
 
     /// One of the drawing stage's events; its warm, or its stop, may be what the replay's question
@@ -1854,6 +1861,10 @@ impl Shell {
                 self.hold_cancel();
             }
             LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::RunState {
+                phase: Phase::Thinking | Phase::Answering,
+                ..
+            } => self.wake_stage(),
             LinkEvent::Settings {
                 generation,
                 answer: true,

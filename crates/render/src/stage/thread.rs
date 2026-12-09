@@ -19,7 +19,7 @@ use super::{
     ring,
     show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED};
+use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED, WARM_IDLE};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +139,9 @@ pub(crate) struct Stage {
     /// The family labels are shaped in, the measure's.
     family: String,
     wanted: Option<Tick>,
-    /// The owner holds the device and the raster for its life, past the last host.
-    warm: bool,
+    /// Until when the owner's warm holds the device and the raster with no host: [`WARM_IDLE`]
+    /// past the last warm or the last host, whichever is later. None while cold.
+    warm: Option<Instant>,
     slept: bool,
     cut_short: bool,
     sink: Box<dyn EventSink>,
@@ -196,7 +197,7 @@ impl Stage {
             raster: Labels::Unmade,
             family,
             wanted: None,
-            warm: false,
+            warm: None,
             slept: false,
             cut_short: false,
             sink,
@@ -218,14 +219,17 @@ impl Stage {
         )
     }
 
-    /// One turn: the thread's messages, the owner's warm wish once it is made, every control in
-    /// the order sent, a hidden host's present once it reads visible, the holds that ran out,
+    /// One turn: the thread's messages, the owner's warm wish and a warm that ran out, every control
+    /// in the order sent, a hidden host's present once it reads visible, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        if self.inbox.warm() && !self.warm {
-            self.warm();
+        if self.inbox.take_warm() {
+            self.warm(clock());
+        }
+        if self.warm.is_some() {
+            self.cool(clock());
         }
         while !self.cut_short {
             match self.inbox.control() {
@@ -291,6 +295,7 @@ impl Stage {
             self.wanted.filter(|_| !self.hidden()).map(|tick| tick.at),
             self.show.next_expiry(),
             retry,
+            self.warm.filter(|_| !self.held()),
         ];
         Turn::Idle(due.into_iter().flatten().min())
     }
@@ -480,7 +485,7 @@ impl Stage {
     /// reservations and a made label raster go too, whatever the device does; the next open makes
     /// them again, and a refused raster stays refused.
     fn reap(&mut self) {
-        let unheld = !self.warm && self.live.is_none() && self.slots.iter().all(Option::is_none);
+        let unheld = self.warm.is_none() && !self.held();
         let bare = self.bare();
         self.gpu
             .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
@@ -493,17 +498,36 @@ impl Stage {
     }
 
     /// Makes the device and the label raster ahead of an open, about 300 ms of device the first
-    /// frame would wait for (docs/development/render.md), and keeps them past the last host. A
-    /// device that can't be made now, or is lost later, is left to the next open, which makes a
-    /// new one or reports why.
-    fn warm(&mut self) {
-        self.warm = true;
+    /// frame would wait for (docs/development/render.md), and keeps them [`WARM_IDLE`] past `now`
+    /// or the last host; a warm stage only moves that end. A device that can't be made now, or is
+    /// lost later, is left to the next open, which makes a new one or reports why.
+    fn warm(&mut self, now: Instant) {
+        if self.warm.replace(now + WARM_IDLE).is_some() {
+            return;
+        }
         self.shed();
         if self.gpu.is_none() {
             self.gpu = (self.open)(GPU_BUDGET).ok();
         }
         self.make_raster();
         self.post(Report::Warmed);
+    }
+
+    /// Moves a warm stage's end while a host or a geometry holds the device. Once the end passes
+    /// with neither, the stage is cold, and the device, the mesh's reservations and the raster go
+    /// as at a cold stage's last host.
+    fn cool(&mut self, now: Instant) {
+        if self.held() {
+            self.warm = Some(now + WARM_IDLE);
+        } else if self.warm.is_some_and(|until| until <= now) {
+            self.warm = None;
+            self.reap();
+        }
+    }
+
+    /// Whether a host or an uploaded geometry holds the device.
+    fn held(&self) -> bool {
+        self.live.is_some() || self.slots.iter().any(Option::is_some)
     }
 
     /// Makes the label raster once; a refused raster stays refused.

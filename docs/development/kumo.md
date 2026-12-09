@@ -451,14 +451,13 @@ flowchart LR
   body stays opaque inside the antialiased edge. Both paths mix cool grey into the body using
   the pose's grey word, then scale body and eye RGB by brightness instead of fading the group.
   The shader takes its grey coefficients from the same values as the plain view.
-- **Warm-up.** 500 ms after the placed dock's first frame, the program draws one transparent
-  point for a second: the one time a closed peek holds a shader view. A hidden window's shader
-  draws nothing, so it waits for the placement. It is best effort: it takes the GPU device's
-  opening and the pipeline's build off the first peek, and a peek opened sooner pays them
-  itself.
+- **No warm-up.** A closed peek holds no shader view, so a shell at rest opens no shader
+  device. The first peek's mount opens it, on the pin's `nsh-shader-device` thread, and builds
+  the pipeline on `nsh-shader-pipelines`, off the UI thread; until both are done that peek's
+  cloud draws nothing beside its card. The device then stays for the window's life.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
+  for the renderer a step while Kumo moves, nothing mounted beside the peek once it settles, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
   peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
   Kumo's light following the level the root holds. The test build's
@@ -508,11 +507,11 @@ Known limits:
 - The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
   would then be blank beside its word; the plain views cover only a program that doesn't compile
   and a machine that reports no shaders.
-- The pin's Windows backend opens the GPU device on the UI thread when a window's first shader
-  view mounts, which blocks that thread once, for 72 to 88 ms as measured above. The warm-up
-  puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
-  it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
-  use it yet.
+- The 72 to 88 ms stall above was the pin's Windows backend opening the GPU device on the UI
+  thread. It now opens it with `Renderer::open`, off that thread, so the first peek waits for the
+  device without blocking; how long its cloud stays blank isn't measured.
+- Once opened, the shader device stays until the window closes, so a shell that has shown its
+  peek keeps it at rest; the pin has no release.
 - The mounted test holds a warmed Working step of NativeShell's core to at most 65 requests for
   memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
   the commit on the thread that steps the core. What the platform does with a commit, including

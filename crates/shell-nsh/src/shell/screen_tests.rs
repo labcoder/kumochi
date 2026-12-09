@@ -312,6 +312,19 @@ fn told(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
 /// joins while the drawing's is still out, and nothing goes. Its receipt then grants the cover
 /// and the watch starts: one screen release, stamped after the last exclude, then one key-up.
 /// Mutations: read the counter before the capture is asked; drop `releasing` from `key_up`.
+/// A hold's start wakes the drawing stage, cold through its key-down; with no pointer it starts no
+/// line, so the start alone wakes it. Mutation: drop the wake at a hold's start.
+#[test]
+fn a_hold_s_start_wakes_the_drawing_stage_and_its_key_down_does_not() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = screen_ready(now);
+    warm(&mut shell, G1, now);
+    let down = stage.warm();
+    recognize(&mut shell, G1, None, now);
+    assert!(shell.hold.state.pending.is_some(), "the hold began");
+    assert_eq!((down, stage.warm()), (false, true), "woken at its start");
+}
+
 #[test]
 fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it() {
     let now = Instant::now();
