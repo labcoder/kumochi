@@ -75,6 +75,7 @@ peek-check-connections = Check your connections.
 peek-keyboard-open = Double-tap the shortcut, or choose Open { $app } in { $tray }.
 peek-keyboard-retry = Choose Retry in { $tray }.
 peek-keyboard-escape = Choose Stop or Clear in { $tray }.
+peek-speaking-escape = Speaking · Esc to stop
 peek-store-full = No room in { $store }.
 peek-reply-failed = The reply failed.
 peek-chatgpt-signed-out = ChatGPT is signed out.

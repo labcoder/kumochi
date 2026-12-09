@@ -24,7 +24,8 @@ use windows_sys::Win32::System::WindowsProgramming::{
 
 use super::files::{check_marker, hold_file, names, unlink_on_close};
 use super::protected::{
-    Kind, Trusted, attributes, check, hold_chain, open, owner_only_dir, same_final_path,
+    Kind, Security, Trusted, attributes, check, hold_chain, no_untrusted_heirs, open,
+    owner_only_dir, same_final_path,
 };
 use crate::platform::Untrusted;
 
@@ -94,7 +95,8 @@ pub fn model_file(path: &Path) -> Result<File, Untrusted> {
     Ok(file)
 }
 
-/// The checked folder `path`, held while a model is created in it.
+/// The checked folder `path`, held while a model is created in it. A folder that would give anyone
+/// untrusted write on what's made in it is refused here, before anything is.
 pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
     let bound = File::options()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
@@ -103,6 +105,7 @@ pub fn hold_model_creation(path: &Path) -> Result<File, Untrusted> {
         .open(path)
         .map_err(|_| Untrusted::Io)?;
     check(&bound, path, Kind::Folder, &Trusted::new()?)?;
+    no_untrusted_heirs(&Security::read(&bound)?)?;
     Ok(bound)
 }
 
@@ -318,6 +321,19 @@ mod tests {
             std::fs::symlink_metadata(&partial).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn a_part_folder_whose_children_would_inherit_untrusted_append_is_refused_before_any_write() {
+        let (_scratch, case) = trusted("model-hold-heirs");
+        let dir = case.join("part");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Everyone may append to whatever is made here, though not to the folder itself.
+        crate::set_dacl(&dir, |user| {
+            format!("D:P(A;OICI;FA;;;{user})(A;OICIIO;0x4;;;WD)")
+        });
+        assert_eq!(hold_model_creation(&dir).err(), Some(Untrusted::Unsafe));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     }
 
     #[test]
