@@ -1060,10 +1060,12 @@ at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presen
 open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
 again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
-[expression](reply-mood.md) comes from `kumo_reply_expression`, and the lease's end is what follows
-when it comes before the expression's: Kumo is quiet from then. The pump also wakes at that end,
-to give plain Esc back (Held Esc, below). A stop leaves the lease to the output, which ends it once the audio has
-stopped; the Tick of that output change is the turn that tells Ready. Before the first `Connected` the root holds
+[expression](reply-mood.md) comes from `kumo_reply_expression`. The lease's end isn't told as
+what follows, since the speaker moves it on as audio plays: the pump wakes at the end it read,
+reads the lease again, and tells Kumo quiet, and gives plain Esc back (Held Esc, below), once it
+is gone. Only the earliest wake is owed at a time. A stop leaves the lease to the output, which
+ends it once the audio has stopped; the Tick of that output change is the turn that tells Ready.
+Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its
@@ -1521,14 +1523,16 @@ sequenceDiagram
   without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
   keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
   lease tells `PlainEscape`, which no keys' stamp orders.
-- **Esc on Kumo's speech.** With the typing panel or the pop-out in front, or none, a press while
-  Kumo speaks is Stop, as for a run at work; a pending hold, an open question, a playing voice
-  sample or a model pull still takes it first,
-  and another focused panel keeps its own Esc. shell-core's `SpeechPress` takes
-  the lease the press found, on the open pair only, and decides: a run still under way stops as
-  Stop does (`stop_moving`, which tells the brain and then the speaker), while an ended run's
-  spoken tail stops only the speaker (`Told::SpeakerOnly` in the hold's speaker stops), so the
-  brain hears no stop for a run it already finished.
+- **Esc on Kumo's speech.** shell-core's `SpeechPress` takes the lease a held press found and
+  its owner, and routes it (`SpeechPress::route`) once a pending hold hasn't taken it. A press
+  from outside Kumochi only stops the speech: it closes no question and cancels no edit. A press
+  on a pair that's no longer open does nothing. A Kumochi window's press keeps Esc's order: a
+  pending hold, an open question, a playing voice sample or an unsaved Settings name edit takes it
+  first, another focused panel keeps its own Esc, and with the typing panel or the pop-out in
+  front, or none, speech is Stop, as for a run at work. Either way the press decides on its own
+  pair: a run still under way stops as Stop does (`stop_moving`, which tells the brain and then
+  the speaker), while an ended run's spoken tail stops only the speaker (`Told::SpeakerOnly` in
+  the hold's speaker stops), so the brain hears no stop for a run it already finished.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of

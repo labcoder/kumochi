@@ -555,6 +555,6 @@ the eye sizes already reach `kumo.wgsl`.
 NativeShell's Chat model feeds the main chat's runs and their mood hints into the same `Runs`,
 and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before telling them
 ([shell-nsh.md](shell-nsh.md#kumo-on-the-peek)). While the output presents a reply, the pump
-passes that run as playing and tells Speaking. `Runs::reply_expression_ends` gives the
-Done window's end, which no event marks; the pump tells it, or the speech lease's end when that
-comes first, as `Told.then`.
+passes that run as playing and tells Speaking until a read finds the lease gone.
+`Runs::reply_expression_ends` gives the Done window's end, which no event marks; the pump tells
+it as `Told.then`.

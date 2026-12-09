@@ -1,5 +1,6 @@
 //! Kumo's speech through the pump: the lease it reads, the facts and Esc ask that follow it, and
-//! Esc's stop of a live run or an ended run's tail. Shell-core's tests own the press's decision.
+//! Esc's stop of a live run or an ended run's tail. Shell-core's tests own the press's decision;
+//! the message box's tests (`compose_tests`) show the press's route around an open question.
 
 use kumochi_protocol::message::{ControlToBrain, Phase, RunId, ThreadId};
 use kumochi_shell_core::escape::SpeechEscapeOwner;
@@ -19,14 +20,14 @@ fn spoken() -> (Shell, Receiver<ControlToBrain>) {
 }
 
 /// The output presents `run` on pair 1 until `until`, or nothing.
-fn speak(shell: &Shell, lease: Option<(u64, Instant)>) {
+pub(super) fn speak(shell: &Shell, lease: Option<(u64, Instant)>) {
     shell.link.output().speech_for_tests(|speech| {
         speech.lease = lease.map(|(run, until)| (1, RunId(run), until));
     });
 }
 
 /// The speaker stops of the lease's run so far, each true for a local one.
-fn speaker_stops(shell: &Shell) -> Vec<(RunId, bool)> {
+pub(super) fn speaker_stops(shell: &Shell) -> Vec<(RunId, bool)> {
     shell
         .link
         .output()
@@ -34,7 +35,7 @@ fn speaker_stops(shell: &Shell) -> Vec<(RunId, bool)> {
 }
 
 /// One output change's turn, as `playback_wakes` ticks the pump.
-fn tick(shell: &mut Shell, now: Instant) {
+pub(super) fn tick(shell: &mut Shell, now: Instant) {
     assert!(shell.native(NativeEvent::Tick, now).is_none());
 }
 
@@ -49,9 +50,9 @@ fn run_state(run: u64, phase: Phase) -> LinkEvent {
     }
 }
 
-/// Plain Esc's held press from outside Kumochi.
-fn press(shell: &mut Shell) {
-    let effect = KeyEffect::Escape(OUTSIDE);
+/// Plain Esc's held press, from `owner`.
+pub(super) fn press(shell: &mut Shell, owner: SpeechEscapeOwner) {
+    let effect = KeyEffect::Escape(owner);
     assert!(
         shell
             .native(NativeEvent::Keys { stamp: 1, effect }, Instant::now())
@@ -87,7 +88,7 @@ fn voice(shell: &mut Shell) -> (Heard, Vec<Instant>) {
     (last, wakes)
 }
 
-/// Mutation: drop `voice = Speaking`.
+/// Mutations: drop `voice = Speaking`; tell the lease's end as `then`.
 #[test]
 fn a_playing_run_shows_speaking_until_its_lease_ends() {
     let (mut shell, _heard) = spoken();
@@ -97,11 +98,42 @@ fn a_playing_run_shows_speaking_until_its_lease_ends() {
     tick(&mut shell, now);
     assert_eq!(
         voice(&mut shell),
-        (
-            Some((Voice::Speaking, Some((until, Voice::On)))),
-            vec![until]
-        ),
-        "Speaking, quiet from the lease's end, and the pump wakes then for Esc"
+        (Some((Voice::Speaking, None)), vec![until]),
+        "Speaking with no end told, since the speaker moves it; the pump wakes at it"
+    );
+    speak(&shell, None);
+    tick(&mut shell, until);
+    assert_eq!(
+        voice(&mut shell),
+        (Some((Voice::On, None)), vec![]),
+        "the wake reads the lease gone and tells Kumo quiet"
+    );
+}
+
+/// Mutation: owe a wake on every turn that reads a lease.
+#[test]
+fn a_lease_that_grows_owes_one_wake_until_that_wake_comes() {
+    let (mut shell, _heard) = spoken();
+    let now = Instant::now();
+    let (first, later) = (now + LONG, now + LONG + Duration::from_secs(1));
+    speak(&shell, Some((5, first)));
+    tick(&mut shell, now);
+    assert_eq!(
+        voice(&mut shell),
+        (Some((Voice::Speaking, None)), vec![first])
+    );
+    speak(&shell, Some((5, later)));
+    tick(&mut shell, now + Duration::from_millis(1));
+    assert_eq!(
+        voice(&mut shell),
+        (None, vec![]),
+        "the wake owed already reads the newer end"
+    );
+    tick(&mut shell, first);
+    assert_eq!(
+        voice(&mut shell),
+        (None, vec![later]),
+        "still Speaking, and the turn at that wake owes the next"
     );
 }
 
@@ -125,7 +157,7 @@ fn esc_on_a_live_run_fences_it_stops_its_speaker_and_kumo_is_ready_once_it_is_qu
     speak(&shell, Some((5, Instant::now() + LONG)));
     tick(&mut shell, Instant::now());
     shell.owed.clear();
-    press(&mut shell);
+    press(&mut shell, OUTSIDE);
     assert!(
         matches!(
             controls(&heard).as_slice(),
@@ -136,9 +168,8 @@ fn esc_on_a_live_run_fences_it_stops_its_speaker_and_kumo_is_ready_once_it_is_qu
     assert_eq!(
         speaker_stops(&shell),
         [(RunId(5), false)],
-        "its speaker stop follows the brain's"
+        "its speaker stop follows the brain's, which ends the lease"
     );
-    speak(&shell, None);
     let now = Instant::now();
     tick(&mut shell, now);
     let (facts, _) = told(&mut shell);
@@ -159,11 +190,12 @@ fn esc_on_an_ended_runs_tail_stops_only_its_speaker() {
     let _ = shell.apply(run_state(5, Phase::Done));
     speak(&shell, Some((5, Instant::now() + LONG)));
     tick(&mut shell, Instant::now());
-    press(&mut shell);
+    press(&mut shell, OUTSIDE);
     assert_eq!(controls(&heard), [], "the brain is told nothing");
     assert_eq!(speaker_stops(&shell), [(RunId(5), true)]);
 }
 
+/// Mutations: no doubling; keep an ended lease while busy.
 #[test]
 fn a_busy_read_keeps_a_live_lease_and_retries_after_a_doubling_wait() {
     let (mut shell, _heard) = spoken();
@@ -181,22 +213,27 @@ fn a_busy_read_keeps_a_live_lease_and_retries_after_a_doubling_wait() {
         (voice(shell), shell.speech.lease)
     };
     let lease = Some((1, RunId(5), until));
-    let (first, second) = (
-        now + Duration::from_millis(1),
-        now + Duration::from_millis(2),
-    );
+    let first = now + Duration::from_millis(1);
+    let retry = first + Duration::from_millis(10);
     assert_eq!(
         busy(&mut shell, first),
-        ((None, vec![first + Duration::from_millis(10)]), lease),
+        ((None, vec![retry]), lease),
         "the lease stays, so Kumo is told nothing new"
     );
     assert_eq!(
-        busy(&mut shell, second),
-        ((None, vec![second + Duration::from_millis(20)]), lease)
+        busy(&mut shell, retry),
+        ((None, vec![retry + Duration::from_millis(20)]), lease),
+        "the retry's turn owes the next, twice as far"
     );
     assert_eq!(
         busy(&mut shell, until),
-        ((None, vec![until + Duration::from_millis(40)]), None),
-        "a busy read at the lease's end keeps nothing; Kumo's told `then` already covers it"
+        (
+            (
+                Some((Voice::On, None)),
+                vec![until + Duration::from_millis(40)]
+            ),
+            None
+        ),
+        "a busy read at the lease's end keeps nothing, so Kumo is quiet"
     );
 }

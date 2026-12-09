@@ -47,7 +47,7 @@ pub type Abort = Arc<dyn Fn() + Send + Sync>;
 pub type Witness = Box<dyn FnMut(&Command) + Send>;
 
 /// A test's speech in place of a queued route's: the lease `speech` reports, whether its next read
-/// finds the owner busy, and each stop of the lease's run, true for a local one.
+/// finds the owner busy, and each stop of the lease's run, true for a local one, which ends it.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 pub struct SpeechForTests {
@@ -65,6 +65,7 @@ impl SpeechForTests {
             .is_some_and(|(held, spoken, _)| held == session && spoken == run)
         {
             self.stops.push(stop);
+            self.lease = None;
         }
     }
 }

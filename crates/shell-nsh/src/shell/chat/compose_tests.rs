@@ -10,11 +10,13 @@ use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::presence::typing::Submission;
 use kumochi_shell_core::strings::Text;
 
+use super::escape::{press, speak, speaker_stops, tick};
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::shell::chat::{self, Host, Visit};
+use kumochi_shell_core::escape::SpeechEscapeOwner;
 
 struct Opened {
     shell: Shell,
@@ -924,4 +926,47 @@ mod picker {
             })
         );
     }
+}
+
+/// The question is up while Kumo speaks an ended run's tail, run 7, on pair 1.
+fn asked_while_speaking() -> Opened {
+    let mut chat = chat_open();
+    chat.asked("hello");
+    speak(&chat.shell, Some((7, Instant::now() + NEVER)));
+    tick(&mut chat.shell, Instant::now());
+    chat
+}
+
+/// Mutation: an outside press follows the panel's order.
+#[test]
+fn an_outside_press_stops_only_the_speech_and_leaves_the_question_open() {
+    let mut chat = asked_while_speaking();
+    press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    assert_eq!(speaker_stops(&chat.shell), [(RunId(7), true)]);
+    assert!(chat.shell.asking(), "the question stays");
+    assert_eq!(controls_of(&chat.controls), []);
+}
+
+#[test]
+fn a_panel_press_closes_the_question_before_the_speech() {
+    let mut chat = asked_while_speaking();
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert!(!chat.shell.asking());
+    assert_eq!(speaker_stops(&chat.shell), [], "the speech plays on");
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert_eq!(
+        speaker_stops(&chat.shell),
+        [(RunId(7), true)],
+        "the next press stops it"
+    );
+}
+
+#[test]
+fn a_press_on_a_closed_pairs_speech_does_nothing() {
+    let mut chat = asked_while_speaking();
+    chat.shell.session.as_ref().expect("pair 1 is up").close();
+    press(&mut chat.shell, SpeechEscapeOwner::Panel);
+    assert!(chat.shell.asking(), "the question stays");
+    assert_eq!(speaker_stops(&chat.shell), []);
+    assert_eq!(controls_of(&chat.controls), []);
 }
