@@ -45,6 +45,7 @@ const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("tool_call", tool_call_kind),
     ("scene_step", scene_step_kind),
     ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
+    ("model_changed", model_changed_kind),
     ("draft", issue_kind),
     ("action", issue_kind),
 ];
@@ -680,6 +681,12 @@ fn scene_step_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
         .map_or(PageEventKind::SceneStep, |scene| PageEventKind::NoVisual {
             scene: SceneId(row_id(scene)),
         }))
+}
+
+fn model_changed_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(PageEventKind::ModelChanged {
+        choice: changed_choice(row.get_ref(5)?.as_bytes_or_null()?)?,
+    })
 }
 
 fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
