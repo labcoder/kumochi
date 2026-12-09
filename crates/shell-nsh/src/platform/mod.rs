@@ -309,9 +309,13 @@ pub(crate) trait Scheme {
     fn system_dark() -> bool;
 }
 
-/// What the system lends a person beyond the windows: a screen reader's announcements and the
-/// microphone's devices.
+/// What the system lends a person beyond the windows: a screen reader's announcements, the
+/// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    /// Whether this system's package places Kumochi's own documents beside the executable, for
+    /// About to look for and open.
+    const DOCUMENTS: bool;
+
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)>;

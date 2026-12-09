@@ -135,6 +135,10 @@ impl<T: Dormant> Watch for T {
 
 /// Nothing is said and no microphone is listed.
 impl<T: Dormant> Aids for T {
+    // shortcut: no package places the documents beside the executable here, so About offers
+    // neither; look for them once the Mac's packaging decides where they live.
+    const DOCUMENTS: bool = false;
+
     /// A sender whose receiver is gone: every announcement is dropped.
     fn announce_start(_link: Option<LinkHandle>, _root: Owner) -> Sender<(Announcement, Instant)> {
         async_channel::bounded(1).0

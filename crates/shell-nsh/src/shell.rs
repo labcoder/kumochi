@@ -120,6 +120,8 @@ pub(crate) use copy::{Hint, PeekCopy};
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
+#[path = "shell/about.rs"]
+mod about;
 #[path = "shell/chat.rs"]
 pub(crate) mod chat;
 #[path = "shell/connections.rs"]
@@ -201,6 +203,10 @@ pub(crate) enum NativeEvent {
     KeyWritten(KeyWriteResult),
     MicrophoneObserved(u64, voice_settings::Observation),
     MicrophonePrivacy(u64, voice_settings::PrivacyLaunch),
+    /// Which of About's documents are there to open.
+    Documents([bool; 2]),
+    /// The system didn't open a document.
+    DocumentFailed,
     PreviewSubmitted(voice_settings::PreviewReceipt),
     Welcome {
         window: u64,
@@ -282,6 +288,8 @@ impl fmt::Debug for NativeEvent {
             Self::KeyWritten(_) => "KeyWritten",
             Self::MicrophoneObserved(..) => "MicrophoneObserved",
             Self::MicrophonePrivacy(..) => "MicrophonePrivacy",
+            Self::Documents(_) => "Documents",
+            Self::DocumentFailed => "DocumentFailed",
             Self::PreviewSubmitted(..) => "PreviewSubmitted",
             Self::Chat(_, _) => "Chat",
             Self::Tasks(_, _) => "Tasks",
@@ -412,6 +420,11 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
     },
+    /// One of About's documents, to open in the system's viewer.
+    OpenDocument {
+        generation: u64,
+        document: crate::platform::settings_view::Document,
+    },
     /// Delete everything's final button, under the erase opening its dialog was made for.
     ConfirmErase { opening: u64, remove_models: bool },
 }
@@ -523,6 +536,8 @@ pub(crate) enum Next {
     SettleBar(u64),
     /// A request for the UI thread.
     Post(Post),
+    /// Open one of About's documents.
+    Document(crate::platform::settings_view::Document),
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
     /// The binding ended with its marker's window or its proxy while no bind was out, for its log
@@ -693,6 +708,9 @@ pub(crate) struct Shell {
     window: u64,
     /// What the last Clear of Kumo's chat came to, until the next Settings visit.
     clear_said: Option<Text>,
+    /// The documents the platform found to open, and whether the last one failed to, until the
+    /// next Settings visit.
+    about: crate::platform::settings_view::AboutDisplay,
 }
 
 impl Shell {
@@ -750,6 +768,7 @@ impl Shell {
             openings: 0,
             window: 0,
             clear_said: None,
+            about: crate::platform::settings_view::AboutDisplay::default(),
         }
     }
 
@@ -924,6 +943,14 @@ impl Shell {
             }
             NativeEvent::MicrophonePrivacy(ticket, result) => {
                 self.microphone_privacy_result(ticket, result);
+                None
+            }
+            NativeEvent::Documents(shipped) => {
+                self.about.shipped = shipped;
+                None
+            }
+            NativeEvent::DocumentFailed => {
+                self.about.failed = true;
                 None
             }
             NativeEvent::PreviewSubmitted(receipt) => {
