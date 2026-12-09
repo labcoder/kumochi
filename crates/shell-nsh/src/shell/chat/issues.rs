@@ -37,15 +37,7 @@ impl Chat {
     pub(crate) fn issue_row(&self, event: EventId, draft: DraftId, strings: &Strings) -> IssueRow {
         let m = self.0.borrow();
         let threads = m.member().0;
-        let (title, cut) = threads
-            .events
-            .iter()
-            .find(|e| e.id == event)
-            .filter(|e| !e.text.is_empty())
-            .map_or_else(
-                || (strings.get(Text::ChatIssue), false),
-                |e| (e.text.clone(), e.cut),
-            );
+        let event = threads.events.iter().find(|e| e.id == event);
         let entry = threads.issue(draft);
         let shown = Window {
             active: true,
@@ -69,7 +61,7 @@ impl Chat {
                 ReviewControl::Hidden | ReviewControl::Open { .. } => None,
             });
         IssueRow {
-            text: strings.issue_row(entry.as_deref(), &title, cut),
+            text: strings.issue_row(entry.as_deref(), event),
             check_again: offers(IssueOp::CheckAgain { draft }),
             dismiss: offers(IssueOp::Discard { draft }),
             guidance,

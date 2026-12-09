@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{
-    ActionState, FailReason, IssueCard, IssueRefused, IssueUnavailableKind, LookupResult,
+    ActionState, FailReason, IssueCard, IssueRefused, IssueUnavailableKind, LookupResult, PageEvent,
 };
 
 use super::{FluentArgs, Strings, Text};
@@ -19,14 +19,13 @@ pub struct IssueRowText {
 }
 
 impl Strings {
-    /// A saved issue's row: its card while one is read, else its event's `fallback_title`, which
-    /// may have been `cut`.
-    pub fn issue_row(
-        &self,
-        entry: Option<&IssueEntry>,
-        fallback_title: &str,
-        cut: bool,
-    ) -> IssueRowText {
+    /// A saved issue's row: its card while one is read, else the title its `event` saved, which
+    /// may have been cut.
+    pub fn issue_row(&self, entry: Option<&IssueEntry>, event: Option<&PageEvent>) -> IssueRowText {
+        let (fallback_title, cut) = event.filter(|event| !event.text.is_empty()).map_or_else(
+            || (self.get(Text::ChatIssue), false),
+            |event| (event.text.clone(), event.cut),
+        );
         let loading = entry.is_some_and(IssueEntry::loading);
         let state = entry.and_then(IssueEntry::state);
         let card = entry.and_then(IssueEntry::card);
@@ -73,7 +72,7 @@ impl Strings {
         });
         IssueRowText {
             status,
-            title: self.issue_title(card.map_or(fallback_title, |card| card.title.as_str())),
+            title: self.issue_title(card.map_or(&fallback_title, |card| card.title.as_str())),
             details: format!("{details}\n\n{}", self.get(Text::IssueReadOnly)),
             warning: duplicate.then(|| self.get(Text::IssueDuplicate)),
             feedback,

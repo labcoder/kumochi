@@ -136,13 +136,12 @@ pub(crate) struct Conversation {
     chat: Stored<Chat>,
     page: Signal<Page>,
     life: Memo<Option<(u64, ThreadId)>>,
-    version: Stored<u64>,
+    /// The chat version of the last page built; issue rows read again only when it moves.
+    version: Signal<u64>,
     reading: Signal<Reading>,
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
-    /// The chat version of the last page built, which moves only when the chat changed.
-    revision: Signal<u64>,
     spoken: Signal<u64>,
     speaking: Stored<Option<(u64, ThreadId)>>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
@@ -160,13 +159,12 @@ impl Conversation {
         Self {
             page,
             life: computed(move || page.with(|p| p.life)),
-            version: stored(chat.version()),
+            version: signal(chat.version()),
             chat: stored(chat),
             reading: signal(Reading::Following),
             passage: stored(None),
             known_end: stored(None),
             live: signal(0),
-            revision: signal(0),
             spoken: signal(0),
             speaking: stored(None),
             opened: stored(HashMap::new()),
@@ -248,9 +246,10 @@ impl Conversation {
 
     fn publish(self) {
         let page = self.chat.with(|chat| {
-            (self.version.replace(chat.version()) != chat.version()).then(|| Self::page(chat))
+            let version = chat.version();
+            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
-        if let Some(page) = page {
+        if let Some((version, page)) = page {
             if self.page.with_untracked(|old| old.life != page.life) {
                 self.opened.with(HashMap::clear);
                 self.known_end.replace(None);
@@ -289,7 +288,7 @@ impl Conversation {
                 }
             }
             self.page.set(page);
-            self.revision.set(self.version.get());
+            self.version.set(version);
         }
         self.live.update(|n| *n = n.wrapping_add(1));
     }
@@ -315,7 +314,7 @@ impl Conversation {
 
     /// A saved issue's row, read again only when the chat's version moves.
     fn issue(self, event: EventId, draft: DraftId) -> IssueRow {
-        self.revision.get();
+        self.version.get();
         self.chat
             .with(|chat| self.strings.with(|s| chat.issue_row(event, draft, s)))
     }

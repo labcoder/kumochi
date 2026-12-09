@@ -50,9 +50,9 @@ struct Shown {
     heard: Receiver<ControlToBrain>,
 }
 
-/// Kumo's conversation showing draft 7's event, titled `title`, before its card is read; returns
-/// the card read's request id.
-fn listed(title: &str, cut: bool) -> (Shown, u32) {
+/// Kumo's conversation showing draft 7's event before its card is read, titled in full or with
+/// `cut_title`; returns the card read's request id.
+fn listed(cut_title: Option<&str>) -> (Shown, u32) {
     let (mut link, sent) = LinkHandle::recording();
     let heard = link.record_controls();
     let (mut shell, _) = placed(link, Instant::now());
@@ -88,8 +88,8 @@ fn listed(title: &str, cut: bool) -> (Shown, u32) {
             created_ms: 0,
             run: None,
             kind: PageEventKind::Issue { draft: DRAFT },
-            text: title.into(),
-            cut,
+            text: cut_title.unwrap_or("Crash on resume").into(),
+            cut: cut_title.is_some(),
         }],
         next: None,
     }));
@@ -116,7 +116,7 @@ fn listed(title: &str, cut: bool) -> (Shown, u32) {
 
 /// Kumo's conversation showing draft 7's card in `state`, with what was sent so far drained.
 fn shown(state: ActionState) -> Shown {
-    let (mut s, cards) = listed("Crash on resume", false);
+    let (mut s, cards) = listed(None);
     let _ = s.shell.apply(data(DataToShell::IssueCardRead {
         request: cards,
         card: card(state),
@@ -319,7 +319,7 @@ fn a_press_after_the_panel_hides_sends_nothing() {
 
 #[test]
 fn a_cut_title_says_so_until_its_card_is_read() {
-    let (Shown { shell, .. }, _) = listed("Crash on res", true);
+    let (Shown { shell, .. }, _) = listed(Some("Crash on res"));
     let row = row(&shell);
     assert_eq!(row.text.title, "Issue: Crash on res");
     assert_eq!(row.text.cut.as_deref(), Some("This message was shortened."));
