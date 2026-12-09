@@ -91,8 +91,10 @@ offer the model, the chip says **Pick another**.
 If nothing is connected that could answer, a card above the box says **I need a model to think
 with**, and **Open Connections** takes you there; the box stays, so you can write ahead. If your
 newest message failed because your ChatGPT plan is used up, the card says so, with **Manage
-usage**, which opens ChatGPT's usage page, and **Pick another model**, which opens Settings ›
-Models. It goes away once you send another message or pick another model.
+usage**, which opens ChatGPT's usage page. In Kumo's chat it also has **Pick another model**,
+which opens the model picker by the box. It goes away once you send another message, or in Kumo's
+chat once you pick a model. If the limit was hit before your message finished sending, the
+message only says something went wrong and no card shows, even after you reopen the chat.
 
 While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
 default); **Send** takes their place once you type. Type in the box under the conversation and

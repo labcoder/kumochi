@@ -7,7 +7,6 @@ use kumochi_protocol::{
     message::{EventId, PageEventKind, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
-use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
     AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
@@ -432,8 +431,8 @@ struct List {
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
     serial: Stored<u64>,
     send: Stored<Rc<dyn Fn(Input)>>,
-    /// Opens a Settings section: Connections, where a failure's cause is mended, or Models.
-    settings: Stored<Rc<dyn Fn(Section)>>,
+    /// Opens Settings › Connections, where a failure's cause is mended.
+    connections: Stored<Rc<dyn Fn()>>,
 }
 
 impl List {
@@ -447,8 +446,8 @@ impl List {
         }
     }
 
-    fn settings(self, section: Section) {
-        (self.settings.get())(section);
+    fn connections(self) {
+        (self.connections.get())();
     }
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
@@ -707,7 +706,7 @@ pub(crate) fn content(
     active: impl Fn() -> bool + 'static,
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
-    settings: impl Fn(Section) + 'static,
+    connections: impl Fn() + 'static,
 ) -> impl IntoElement {
     let active = computed(active);
     let life = conversation.life;
@@ -751,7 +750,7 @@ pub(crate) fn content(
                 send(visit, input);
             }
         })),
-        settings: stored(Rc::new(settings)),
+        connections: stored(Rc::new(connections)),
     };
     conversation.follow_today();
     list.observe_cursor();

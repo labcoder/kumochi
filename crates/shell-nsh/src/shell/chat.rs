@@ -68,6 +68,8 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
+    /// The card's Pick another model: open the box's picker.
+    PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
         kumochi_protocol::message::EventId,
@@ -333,6 +335,7 @@ impl Chat {
             CardFacts {
                 connected: m.connected,
                 live: m.answer().is_some(),
+                picks: !m.on_task(),
             },
         )
     }
@@ -456,7 +459,7 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
-            Input::Repeat(..) => return,
+            Input::Repeat(..) | Input::PickModel => return,
         }
         m.refresh();
     }
@@ -636,6 +639,10 @@ impl Shell {
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::PickModel = input {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+                self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
+            }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
         }

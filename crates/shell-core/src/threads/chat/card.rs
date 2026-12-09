@@ -10,7 +10,8 @@ pub enum Card {
     /// Nothing is connected that could answer.
     NoModel,
     /// The newest turn failed on the `ChatGPT` plan's usage limit, and no model was picked since.
-    PlanUsedUp,
+    /// `pick` while the box's picker picks this chat's model, so its pick lands on this page.
+    PlanUsedUp { pick: bool },
 }
 
 /// Whether anything connected could answer.
@@ -29,6 +30,9 @@ pub struct CardFacts {
     pub connected: Connected,
     /// An answer is live in the conversation.
     pub live: bool,
+    /// The box's picker picks this conversation's model: Kumo's chat, whose pick is the default
+    /// and leaves its model change on this page.
+    pub picks: bool,
 }
 
 /// The card a chat shows: `NoModel` while nothing could answer, else `PlanUsedUp` while no answer
@@ -64,5 +68,5 @@ pub fn card(threads: &Threads, facts: CardFacts) -> Option<Card> {
             ..
         }
     )
-    .then_some(Card::PlanUsedUp)
+    .then_some(Card::PlanUsedUp { pick: facts.picks })
 }

@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{DeliveryProof, HistoryFailureCause, RunId, ThreadId};
-use kumochi_shell_core::presence::navigation::Section;
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -395,7 +394,7 @@ fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> Vi
         .children(fix.map(|fix| {
             compact(strings.get(fix), Kind::Link, move || !list.active.get()).on_press(move || {
                 if list.accepts(visit) {
-                    list.settings(Section::Connections);
+                    list.connections();
                 }
             })
         }))

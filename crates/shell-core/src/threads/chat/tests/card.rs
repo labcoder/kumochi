@@ -33,14 +33,14 @@ fn the_plan_card_shows_only_while_the_newest_turn_failed_on_the_plan_limit() {
     let cases = [
         (
             vec![failed(2, ChatGptUsageLimit), event(1, 1)],
-            Some(Card::PlanUsedUp),
+            Some(Card::PlanUsedUp { pick: true }),
         ),
         (
             vec![
                 with(3, PageEventKind::AssistantText),
                 failed(2, ChatGptUsageLimit),
             ],
-            Some(Card::PlanUsedUp),
+            Some(Card::PlanUsedUp { pick: true }),
         ),
         (vec![event(3, 1), failed(2, ChatGptUsageLimit)], None),
         (
@@ -57,7 +57,13 @@ fn the_plan_card_shows_only_while_the_newest_turn_failed_on_the_plan_limit() {
     for (events, shown) in cases {
         let kinds: Vec<_> = events.iter().map(|e| e.kind.clone()).collect();
         assert_eq!(
-            card(&read(events), CardFacts::default()),
+            card(
+                &read(events),
+                CardFacts {
+                    picks: true,
+                    ..CardFacts::default()
+                }
+            ),
             shown,
             "{kinds:?}"
         );
@@ -67,9 +73,18 @@ fn the_plan_card_shows_only_while_the_newest_turn_failed_on_the_plan_limit() {
 #[test]
 fn a_live_answer_hides_the_plan_card_and_no_model_wins_over_it() {
     use Connected::{Nothing, Something};
-    let facts = |connected, live| CardFacts { connected, live };
+    let facts = |connected, live| CardFacts {
+        connected,
+        live,
+        picks: true,
+    };
     let threads = read(vec![failed(2, ChatGptUsageLimit)]);
     assert_eq!(card(&threads, facts(Something, true)), None);
+    assert_eq!(
+        card(&threads, CardFacts::default()),
+        Some(Card::PlanUsedUp { pick: false }),
+        "a box whose pick lands elsewhere offers no pick"
+    );
     assert_eq!(card(&threads, facts(Nothing, false)), Some(Card::NoModel));
     assert_eq!(card(&threads, facts(Nothing, true)), Some(Card::NoModel));
     assert_eq!(card(&open(), facts(Nothing, false)), Some(Card::NoModel));

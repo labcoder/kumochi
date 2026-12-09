@@ -1384,11 +1384,20 @@ Under the list, right above the box, a card says why Kumo can't answer now
 - **Plan used up** ("Your ChatGPT plan is used up for now", Manage usage · Pick another model)
   while the page, read at its newest end with no live answer, ends on a turn stored with
   `ChatGptUsageLimit`: a later turn or a model change takes it away, and a reload shows it again.
+  It reads only the stored cause: a usage-limit 429 that arrives before the turn's upload
+  finishes is stored with no cause, so that turn reads "Something went wrong" and shows no card,
+  after a reload too.
 
-Open Connections and Pick another model open Settings › Connections and › Models through the
-same callback as a cause's move; Manage usage opens ChatGPT's usage page in the browser and says
-"Couldn't open the link." if it couldn't. Each move is admitted on the list's visit and spends
-nothing. The card is a polite live region. The box stays, so you can write ahead.
+Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
+another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
+only while the card still offers it. The press hands the focus
+to the message box, as a repeat does, so it never stays on a card that's going; the picker's
+search field takes it as the picker opens. The picker writes the default, whose model
+change the brain notes only in Kumo's conversation, so only Kumo's card offers it
+(`CardFacts::picks`) and a task's card has Manage usage alone. Manage usage opens ChatGPT's usage
+page in the browser, once until that open answers, and says "Couldn't open the link." if it
+couldn't. Each move is admitted on the list's visit and spends nothing. The card is a polite live
+region. The box stays, so you can write ahead.
 
 shortcut: a local-only setup can show No model yet for a moment at start, until the local
 catalog arrives, since local chat has no Connections state; add one if it's seen.
