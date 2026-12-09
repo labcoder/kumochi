@@ -1053,11 +1053,15 @@ fn plain_escape_from_the_typing_panel_in_front_is_the_panel_s_own() {
 
 /// The peek's second line and its button, as the newest copy the pump owes posts them.
 fn peek_button(shell: &mut Shell) -> Option<(String, Option<Action>)> {
+    peek_copy(shell).map(|copy| (copy.second, copy.action))
+}
+
+fn peek_copy(shell: &mut Shell) -> Option<PeekCopy> {
     shell
         .owed
         .drain(..)
         .filter_map(|owed| match owed {
-            Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.action)),
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy),
             _ => None,
         })
         .next_back()
@@ -1118,13 +1122,38 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     let (mut shell, heard, _stage) = presented(&jobs);
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
     shell.native(NativeEvent::KeysLost, Instant::now());
-    let (_, action) = peek_button(&mut shell).expect("the lost keys' copy");
+    let copy = peek_copy(&mut shell).expect("the lost keys' copy");
+    let failed = kumochi_shell_core::strings::Strings::english()
+        .with_app(kumochi_shell_core::strings::Text::PeekShortcutFailed);
     assert_eq!(
-        action,
+        (copy.first, copy.destructive),
+        (failed, true),
+        "the failure keeps the first line"
+    );
+    assert_eq!(
+        copy.action,
         Some(Action::Escape(Escape::Stop)),
         "nothing holds the drawing's Esc, so the peek offers its stop"
     );
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    assert!(shell.native(press, Instant::now()).is_none());
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
+}
+
+#[test]
+fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
+    let jobs = Jobs::default();
+    let report = Report::wired(&[Role::Surfaces, Role::Keys]);
+    let (mut shell, heard, _stage) = presented_with(&jobs, report);
+    assert_eq!(
+        escape_asks(&mut shell),
+        Vec::<EscapeAsk>::new(),
+        "nothing can hold it"
+    );
+    shell.native(NativeEvent::Tick, Instant::now());
+    let (_, action) = peek_button(&mut shell).expect("the drawing's copy");
+    assert_eq!(action, Some(Action::Escape(Escape::Stop)));
     let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
     assert!(shell.native(press, Instant::now()).is_none());
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");

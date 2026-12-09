@@ -1426,8 +1426,9 @@ sequenceDiagram
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
   and it isn't held, because the newest keys' last answer was a refusal or the keys can't hold it
-  (`Role::Escape` unwired or `KeysLost`), the peek's second line becomes a Stop or Clear button, worded by the same decision a
-  press takes with the panel closed; it takes a Retry link's place, since Retry stays in the tray.
+  (`Role::Escape` unwired or `KeysLost`), the peek's second line becomes a Stop or Clear button,
+  worded by the same decision a press takes with the panel closed; it takes a Retry link's place,
+  since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
