@@ -1,0 +1,335 @@
+//! A failed user turn sent again: which deliveries allow it, once, for the thread's newest turn
+//! only, with its words and no screen; how its page reads; and what the model's context leaves out.
+
+use kumochi_protocol::message::{
+    DeliveryProof, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEventKind,
+    RepeatHow, RunId, ThreadId,
+};
+use rusqlite::Connection;
+
+use super::context::Snapshot;
+use super::{Begun, EventKind, Failure, Interruption, NewEvent, RunEnd, Store, schema};
+use crate::context::Body;
+use crate::test_support::Scratch;
+
+const WORDS: &str = "What changed in the release notes?";
+
+/// How a turn ended, and what repeating it as `TryAgain` and as `AskAgain` does.
+type Case = (fn() -> RunEnd, [Begun; 2]);
+
+fn failure(delivery: DeliveryProof) -> RunEnd {
+    RunEnd::Failed(Failure::Connection(HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery,
+    }))
+}
+
+fn next(store: &Store) -> (ThreadId, RunId) {
+    let (thread, run) = store.high_water().expect("high water");
+    (ThreadId(thread.0 + 1), RunId(run.0 + 1))
+}
+
+/// The id of the newest event of `thread`.
+fn newest(store: &Store, thread: ThreadId) -> EventId {
+    let (rows, _) = store.pages().events_page(thread, None, 1).expect("page");
+    rows[0].id
+}
+
+/// A new thread whose one turn, carrying `held`, ended as `end` after `answer`; its user event.
+fn ended(
+    store: &mut Store,
+    held: Option<HeldScreen>,
+    answer: Option<&str>,
+    end: RunEnd,
+) -> (ThreadId, EventId) {
+    let (thread, run) = next(store);
+    store
+        .begin_held_turn(thread, Some("t"), run, WORDS, held)
+        .expect("turn");
+    let user = newest(store, thread);
+    let events: Vec<NewEvent<'_>> = answer
+        .map(|text| NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some(text),
+            body: None,
+        })
+        .into_iter()
+        .collect();
+    store.end_run(thread, run, &events, end).expect("ended");
+    (thread, user)
+}
+
+fn repeat(store: &mut Store, thread: ThreadId, event: EventId, how: RepeatHow) -> Begun {
+    let (_, run) = next(store);
+    store
+        .begin_repeat(thread, run, event, how, None)
+        .expect("store")
+}
+
+/// The newest run's turn text, screen and link.
+fn newest_run(store: &Store) -> (String, Option<String>, Option<i64>, Option<String>) {
+    store
+        .conn
+        .query_row(
+            "SELECT e.text, r.screen, r.repeats, r.repeat FROM runs r
+             JOIN events e ON e.run = r.id AND e.kind = 'user'
+             ORDER BY r.id DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("a run")
+}
+
+fn id(event: EventId) -> i64 {
+    i64::try_from(event.0).expect("small id")
+}
+
+#[test]
+fn a_failed_turn_is_repeated_once_as_its_delivery_allows_with_its_words() {
+    use Begun::{Stored, Unrepeatable};
+    use RepeatHow::{AskAgain, TryAgain};
+    let stopped = || RunEnd::Interrupted(Interruption::Stop);
+    let cases: [Case; 6] = [
+        (|| failure(DeliveryProof::NotSent), [Stored, Unrepeatable]),
+        (
+            || failure(DeliveryProof::NotAccepted),
+            [Unrepeatable, Unrepeatable],
+        ),
+        (
+            || failure(DeliveryProof::PartialAnswer),
+            [Unrepeatable, Stored],
+        ),
+        (|| RunEnd::Failed(Failure::Engine), [Unrepeatable, Stored]),
+        (|| RunEnd::Done, [Unrepeatable, Unrepeatable]),
+        (stopped, [Unrepeatable, Unrepeatable]),
+    ];
+    let scratch = Scratch::new("repeat-delivery");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    for (end, expected) in cases {
+        for (how, expected) in [TryAgain, AskAgain].into_iter().zip(expected) {
+            let (thread, event) = ended(&mut store, None, None, end());
+            assert_eq!(repeat(&mut store, thread, event, how), expected, "{how:?}");
+            if expected == Stored {
+                let column = match how {
+                    TryAgain => "try_again",
+                    AskAgain => "ask_again",
+                };
+                assert_eq!(
+                    newest_run(&store),
+                    (
+                        WORDS.to_owned(),
+                        None,
+                        Some(id(event)),
+                        Some(column.to_owned())
+                    )
+                );
+                assert_eq!(
+                    repeat(&mut store, thread, event, how),
+                    Unrepeatable,
+                    "once only"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_live_threads_newest_user_turn_is_repeated() {
+    let scratch = Scratch::new("repeat-newest");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, first) = ended(&mut store, None, None, failure(DeliveryProof::NotSent));
+    let (other, elsewhere) = ended(&mut store, None, None, failure(DeliveryProof::NotSent));
+    assert_eq!(
+        repeat(&mut store, thread, elsewhere, RepeatHow::TryAgain),
+        Begun::Unrepeatable,
+        "another thread's turn"
+    );
+    assert_eq!(
+        repeat(&mut store, ThreadId(999), elsewhere, RepeatHow::TryAgain),
+        Begun::Unrepeatable,
+        "a thread with no turns"
+    );
+    let (_, run) = next(&store);
+    store
+        .begin_turn(thread, None, run, "Newer")
+        .expect("newer turn");
+    store
+        .end_run(thread, run, &[], failure(DeliveryProof::NotSent))
+        .expect("ended");
+    assert_eq!(
+        repeat(&mut store, thread, first, RepeatHow::TryAgain),
+        Begun::Unrepeatable,
+        "not the newest"
+    );
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET state = 'deleting' WHERE id = ?1",
+            [i64::try_from(other.0).expect("small id")],
+        )
+        .expect("deleting");
+    assert_eq!(
+        repeat(&mut store, other, elsewhere, RepeatHow::TryAgain),
+        Begun::Unrepeatable,
+        "a thread being deleted"
+    );
+    let (thread, answered) = ended(
+        &mut store,
+        None,
+        Some("half"),
+        failure(DeliveryProof::PartialAnswer),
+    );
+    let answer = newest(&store, thread);
+    assert_ne!(answer, answered);
+    assert_eq!(
+        repeat(&mut store, thread, answer, RepeatHow::AskAgain),
+        Begun::Unrepeatable,
+        "an answer"
+    );
+    assert_eq!(
+        repeat(&mut store, thread, answered, RepeatHow::AskAgain),
+        Begun::Stored
+    );
+}
+
+#[test]
+fn a_holds_repeat_carries_its_words_alone_and_its_original_keeps_what_it_was_stored_with() {
+    let scratch = Scratch::new("repeat-held");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let not_sent = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotSent,
+    };
+    let (thread, event) = ended(
+        &mut store,
+        Some(HeldScreen::NotIncluded(
+            kumochi_protocol::message::ScreenClass::Changed,
+        )),
+        None,
+        RunEnd::Failed(Failure::Connection(not_sent)),
+    );
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::TryAgain),
+        Begun::Stored
+    );
+    assert_eq!(newest_run(&store).1, None, "no screen goes with a repeat");
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    let kinds: Vec<_> = rows.iter().rev().map(|row| (row.id, row.kind)).collect();
+    assert_eq!(
+        kinds[0],
+        (
+            event,
+            PageEventKind::Repeated {
+                how: RepeatHow::TryAgain,
+                failure: Some(not_sent),
+                screen: Some(HeldScreen::NotIncluded(
+                    kumochi_protocol::message::ScreenClass::Changed
+                )),
+            }
+        )
+    );
+    assert_eq!(kinds[1].1, PageEventKind::User, "the repeat, still active");
+
+    let (thread, event) = ended(&mut store, None, None, RunEnd::Failed(Failure::Engine));
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::AskAgain),
+        Begun::Stored
+    );
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    assert_eq!(
+        rows.last().map(|row| row.kind),
+        Some(PageEventKind::Repeated {
+            how: RepeatHow::AskAgain,
+            failure: None,
+            screen: None,
+        })
+    );
+}
+
+#[test]
+fn a_repeated_turn_and_its_partial_answer_stay_out_of_the_models_context() {
+    let scratch = Scratch::new("repeat-context");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, event) = ended(
+        &mut store,
+        None,
+        Some("Two things: pri"),
+        failure(DeliveryProof::PartialAnswer),
+    );
+    assert_eq!(
+        repeat(&mut store, thread, event, RepeatHow::AskAgain),
+        Begun::Stored
+    );
+    let snapshot = Snapshot::begin(&store.conn).expect("snapshot");
+    let said: Vec<String> = snapshot
+        .conversation(thread, None, usize::MAX)
+        .expect("conversation")
+        .into_iter()
+        .map(|item| match item.body {
+            Body::User(text) => format!("user: {text}"),
+            Body::Assistant(text) => format!("assistant: {text}"),
+            _ => "other".to_owned(),
+        })
+        .collect();
+    assert_eq!(said, [format!("user: {WORDS}")]);
+    let plain = snapshot
+        .plain_conversation(thread, usize::MAX)
+        .expect("plain")
+        .expect("plain text");
+    assert_eq!(plain.len(), 1);
+    let (spoken, _) = snapshot
+        .span(thread, None, EventId(u64::from(u32::MAX)), usize::MAX)
+        .expect("span");
+    assert_eq!(
+        spoken
+            .iter()
+            .map(|said| said.text.as_str())
+            .collect::<Vec<_>>(),
+        [WORDS]
+    );
+}
+
+#[test]
+fn a_v18_store_migrates_to_v19_and_an_event_is_repeated_by_one_run_at_most() {
+    let scratch = Scratch::new("repeat-upgrade");
+    std::fs::create_dir_all(scratch.db().parent().expect("a folder")).expect("folder");
+    let mut conn = Connection::open(scratch.db()).expect("file");
+    schema::migrate_to(&mut conn, 18).expect("V18");
+    conn.execute_batch(
+        "INSERT INTO threads (id, title, created_ms, updated_ms) VALUES (5, 't', 1, 1);
+         INSERT INTO runs (id, thread, state, started_ms, ended_ms) VALUES (7, 5, 'failed', 1, 2);
+         INSERT INTO events (id, thread, run, kind, text, created_ms)
+             VALUES (9, 5, 7, 'user', 'words', 3);",
+    )
+    .expect("V18 rows");
+    drop(conn);
+    let store = Store::open(&scratch.db()).expect("opens at V19");
+    let link: (Option<i64>, Option<String>) = store
+        .conn
+        .query_row("SELECT repeats, repeat FROM runs WHERE id = 7", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("row");
+    assert_eq!(link, (None, None));
+    let insert = |run: i64| {
+        store.conn.execute(
+            "INSERT INTO runs (id, thread, state, started_ms, repeats, repeat)
+             VALUES (?1, 5, 'active', 4, 9, 'ask_again')",
+            [run],
+        )
+    };
+    assert_eq!(insert(8).expect("the first repeat"), 1);
+    let refused = |result: rusqlite::Result<usize>| {
+        matches!(result, Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation)
+    };
+    assert!(refused(insert(10)), "a second repeat of event 9");
+    assert!(
+        refused(store.conn.execute(
+            "INSERT INTO runs (id, thread, state, started_ms, repeats)
+             VALUES (11, 5, 'active', 4, 3)",
+            [],
+        )),
+        "a link without how"
+    );
+}

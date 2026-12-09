@@ -68,6 +68,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 |---|---|
 | `threads` | Title, timestamps, `state` (`live` or `deleting`), `deletion_generation`, `kind` (`main` or `thread`), `title_source` (`words`, `model` or `user`), and the nullable `model` and `effort`. `AUTOINCREMENT`, so a deleted thread's id never comes back for a new thread that late work could be mistaken for |
 | `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window) or `pending_screen` (screen). Neither shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached` or `screen`; those marks never change. A send proved unsent restores pending if the same picture may still go, or clears it or records the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
+| `runs`, since version 19 | `repeats`, the failed user event a run's turn repeats, and `repeat`, how (`try_again` or `ask_again`): both set or both NULL, NULL for every other run and every older one. A unique partial index lets an event be repeated by one run at most ([Repeats](#repeats)). |
 | `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it |
 | `events_fts` | FTS5 over `events.text`, kept by triggers, with FTS5's `secure-delete` on so a deleted row's entries leave the index at once. A deleted term can still survive whole as an `events_fts_idx` separator key until the purge rebuilds the index (see below) |
 | `purge_pending` | One row while deleted contents owe a purge, written with the content removal and cleared in the clean copy. Leftover files still count as owed cleanup after the swap |
@@ -567,6 +568,32 @@ with its live rows kept, which a plain move of the snapshot would fail.
 Beyond what deleting rows can reach: SSD wear levelling, the disk clusters a removed or
 truncated file frees (`purge-old`, the snapshot, the WAL), Volume Shadow Copy restore points,
 backups and the pagefile.
+
+## Repeats
+
+`Store::begin_repeat` stores the turn that sends a failed user turn again
+(`store/repeat.rs`), in one transaction. First it checks the original:
+- it's the live thread's newest user event;
+- its run failed in a way that allows that repeat, judged from the failure its page shows (a
+  NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
+  `PartialAnswer` or no recorded failure allows `ask_again`. `NotAccepted`, a done run and a
+  stopped run allow neither.
+
+The repeat's own user event is newer than the original, so the newest-turn rule also makes a
+repeat single-use; the `runs_repeats` unique index keeps that true in the file itself.
+
+Then it binds a local task as a typed turn would, writes the run and its user event with the
+original's words and no screen, and links the run. Anything else answers `Unrepeatable` and
+writes nothing.
+
+A page shows the original as `Repeated { how, failure, screen }` from then on. The model's
+context leaves it out: `conversation`, `plain_conversation` and `span` skip every event of a
+run whose user event a later run repeats, so neither the question nor a partial answer to it
+is read twice.
+
+V19 adds the two columns and the index. Like every migration it is forward-only: it runs in
+the one migration transaction and never rewrites a row, and older runs keep NULL. An older
+build refuses a version-19 file (`StoreError::NewerSchema`) instead of reading it.
 
 ## Recovery at start
 

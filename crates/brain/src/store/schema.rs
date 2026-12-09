@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -305,6 +305,15 @@ END;
 
 /// Older page readers don't recognize the new activity row kind.
 const V18: &str = "";
+
+/// The failed user turn a run's turn repeats, and how (`try_again`, `ask_again`); both NULL for
+/// every other run and every older one. The unique index lets a turn be repeated once.
+const V19: &str = "
+ALTER TABLE runs ADD COLUMN repeats INTEGER CHECK (repeats > 0);
+ALTER TABLE runs ADD COLUMN repeat TEXT
+    CHECK ((repeat IS NULL) = (repeats IS NULL) AND repeat IN ('try_again', 'ask_again'));
+CREATE UNIQUE INDEX runs_repeats ON runs (repeats) WHERE repeats IS NOT NULL;
+";
 
 /// Brings the schema up to date.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
