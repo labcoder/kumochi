@@ -2472,7 +2472,9 @@ own for it: `voice.watched`, the hold whose release the watch was last told of, 
 once named. It is apart from `voice.pending`, which is gone by `Answering` while the brain's
 word on the screenshot can still come. Every report but the release can come twice and
 changes nothing the second time; the release is made once, immediately before its
-`ScreenRelease` is written. A lost session forgets the watched hold.
+`ScreenRelease` is written. A lost session forgets the watched hold. NativeShell makes the same
+reports from `drawing/marks.rs` and its pump ([shell-nsh.md](shell-nsh.md#screen-marks)), except
+`run_ended`, `screen_off` and `marks_skipped`, which come with OSC-954's next change.
 
 | Call | From | When |
 |---|---|---|

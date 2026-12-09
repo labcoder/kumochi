@@ -947,11 +947,14 @@ impl Shell {
                         self.capture.publish(lease, session, watch.input);
                     }
                 }
-                // shortcut: no marks here until this shell shows them. tell_kumo follows each
-                // event.
-                Step::MarksDropped(_)
-                | Step::MarksChanged
-                | Step::Dock
+                Step::MarksDropped(gesture) => {
+                    self.drive(|driver| driver.marks_dropped(gesture));
+                }
+                Step::MarksChanged => {
+                    self.drive(|driver| driver.marks_changed());
+                }
+                // tell_kumo follows each event.
+                Step::Dock
                 | Step::ShowAnswer
                 | Step::Admitted { dispatch: false }
                 | Step::Failed(_) => {}

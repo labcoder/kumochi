@@ -2159,6 +2159,41 @@ The worker creates its message window asynchronously. The hold owner admits voic
 production path even prepares it yet. When wiring screen admission, prepare it at recognition:
 if the window isn't ready by release, the synchronous start refuses instead of waiting.
 
+### Screen marks
+
+A screen hold's answer can mark the screen ([scene.md](scene.md#screen-scenes-in-the-shell)). The
+presenter inside `Drawings` is the screen watch's one owner and its only writer, and who starts the
+sources depends on the build:
+
+| | Refused (default builds) | Drawn (Gate builds) |
+|---|---|---|
+| Who starts the sources | the release watch asks `WatchAsk::Start` on its own bit | `marks_released`: the presenter's `screen_released` starts its `Relay`, which asks the same `Start` |
+| What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
+| Capture ends after its release | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
+| Any other exit | sets its bit and asks `Stop` | `marks_changed`: the presenter's watch has seen a change and stops its sources |
+| Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
+
+`ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
+`Own` arm is a `shortcut:` that goes when drawings are on in every build (OSC-956). Reading the
+presenter's watch rather than its bit matters: the presenter takes the bit on every data frame, so
+a click during the capture that a frame read first would otherwise never revoke the lease.
+
+`drawing/marks.rs` holds the rest. `Relay` is the presenter's `Sources`: each start and stop is a
+`WatchAsk` for the UI thread under the release's lease, which the pump hands on after every drive,
+and the UI thread's `ScreenSources` answer it as before. `Watched` is the hold whose release the
+watch was told of. The pump tells the presenter:
+
+- `marks_released` as the covered release starts its watch, with the newest run named so far;
+- `marks_run` on every applied `RunState`: the watched hold's first state names its run, and one
+  that Esc or a delete fenced off drops the watch;
+- `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and
+  `marks_dropped` on its `MarksDropped`;
+- `marks_display` on each `Display` placement, with the primary display as it reads then (marks
+  show on the primary display only);
+- `source_woke` on `ScreenWoke`.
+
+Each step's marks appear as it commits; they aren't timed to the spoken sentence.
+
 ## The dock's keys
 
 The dock's proxy also carries the hold keys (`Role::Keys`) through core's dispatcher
@@ -2508,6 +2543,11 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- Screen marks are unproved in the app: the tests drive the presenter's watch through the pump with
+  a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
+  another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
+  dark desktop, and the next hold's picture holding no marks are native rows. The marks' 60-second
+  limit, the setting and the "Marks skipped" line come with OSC-954's next change.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
