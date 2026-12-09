@@ -10,16 +10,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Hosts, Op, Opener, Panel, Posted, Remote, Reply};
+use kumochi_protocol::geometry::WindowRef;
+
+use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
 use crate::limits::MAIN_OP_DEADLINE;
+use crate::stage::Stack;
 
 /// What every fake panel did, in order: the act and the panel's number.
 type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
 
-/// A panel that notes each act; its close is verified only when `closes`.
+/// A panel that notes each act; its close is verified only when `closes`, and the system reads
+/// it visible after a show only when `seen`.
 struct Fake {
     number: u64,
     closes: bool,
+    seen: bool,
     log: Log,
 }
 
@@ -33,9 +38,19 @@ impl Fake {
 }
 
 impl Panel for Fake {
-    fn place(&mut self) -> bool {
+    fn place(&mut self, _: Option<WindowRef>) -> Stack {
         self.note("place");
-        true
+        Stack::Behind
+    }
+
+    fn show(&mut self) -> Option<bool> {
+        self.note("show");
+        Some(self.seen)
+    }
+
+    fn stack(&mut self, _: Option<WindowRef>) -> Stack {
+        self.note("stack");
+        Stack::Unanchored
     }
 
     fn hide(&mut self) -> bool {
@@ -54,6 +69,7 @@ fn opener(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
         closes: true,
+        seen: true,
         log: Arc::clone(log),
     })
 }
@@ -63,6 +79,7 @@ fn stuck(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
         closes: false,
+        seen: true,
         log: Arc::clone(log),
     })
 }
@@ -147,7 +164,7 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
     let first = stage.open(opener(&log, 1));
     drain(&queue, &mut hosts);
     // A place that timed out at the stage, still queued behind main's stall.
-    let queued = stage.send(Op::Place);
+    let queued = stage.send(Op::Place(None));
     stage.retire();
     let open = stage.open(opener(&log, 2));
     step(&queue, &mut hosts);
@@ -173,7 +190,7 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
         lane: Arc::clone(&stage.lane),
         generation: 1,
         ticket: queued,
-        op: Op::Place,
+        op: Op::Place(None),
     });
     assert_eq!(
         acts(&log),
@@ -286,7 +303,7 @@ fn retire_all_closes_every_panel_and_drops_later_ops() {
     first.open(opener(&log, 1));
     second.open(opener(&log, 2));
     drain(&queue, &mut hosts);
-    first.send(Op::Place);
+    first.send(Op::Place(None));
     hosts.retire_all();
     let open = second.open(opener(&log, 3));
     let destroy = first.retire();
@@ -342,4 +359,72 @@ fn a_wait_ends_at_its_deadline_through_other_answers() {
         "the wait ran to its deadline, {elapsed:?}"
     );
     waiter.join().expect("the waiter ends");
+}
+
+#[test]
+fn a_stale_generation_never_overwrites_a_newer_answer() {
+    let occlusion = Occlusion::default();
+    occlusion.write(2, true);
+    occlusion.write(1, false);
+    assert!(
+        occlusion.visible(2),
+        "the older generation's late write changed nothing"
+    );
+    assert!(!occlusion.visible(1), "another generation reads hidden");
+    occlusion.write(2, false);
+    assert!(!occlusion.visible(2), "the same generation overwrites");
+    occlusion.write(3, true);
+    assert_eq!(
+        [occlusion.visible(2), occlusion.visible(3)],
+        [false, true],
+        "a newer generation overwrites"
+    );
+}
+
+#[test]
+fn a_show_keeps_what_the_system_reads_not_a_constant() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    stage.open(open(Fake {
+        number: 1,
+        closes: true,
+        seen: false,
+        log: Arc::clone(&log),
+    }));
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
+    assert!(
+        !stage.lane.occlusion.visible(1),
+        "ordered in while the system reads it occluded, it reads hidden"
+    );
+    stage.retire();
+    stage.open(opener(&log, 2));
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
+    assert!(
+        stage.lane.occlusion.visible(2),
+        "read visible, it reads visible"
+    );
+}
+
+#[test]
+fn a_place_and_a_stack_read_each_answer_their_own_read() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    stage.open(opener(&log, 1));
+    let place = stage.send(Op::Place(Some(WindowRef(7))));
+    drain(&queue, &mut hosts);
+    let placed = answered(&stage, place);
+    let stack = stage.send(Op::Stack(Some(WindowRef(7))));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        (placed, answered(&stage, stack)),
+        (
+            Some(Reply::Stacked(Stack::Behind)),
+            Some(Reply::Stacked(Stack::Unanchored))
+        ),
+        "the fake's place reads behind and its stack unanchored"
+    );
 }

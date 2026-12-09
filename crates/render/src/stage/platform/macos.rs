@@ -11,6 +11,7 @@
     )
 )]
 mod hosts;
+mod panel;
 mod raster;
 mod text;
 mod wake;
