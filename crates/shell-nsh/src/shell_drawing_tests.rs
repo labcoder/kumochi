@@ -834,7 +834,7 @@ fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
     assert!(matches!(shell.screen.page, Page::Welcome(_)));
     let window = shell.screen.window;
     drop(controls(&heard));
-    let mut press = |shell: &mut Shell| {
+    let press = |shell: &mut Shell| {
         shell.native(
             NativeEvent::Erase(Press::WelcomeEscape { window }),
             Instant::now(),

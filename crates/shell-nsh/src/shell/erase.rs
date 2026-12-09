@@ -219,10 +219,7 @@ impl Shell {
         }
     }
 
-    /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
-    /// build may make; the next consent needs a new opening. The host stays up and its row reads
-    /// the request; only maintenance withdraws it.
-    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
+    /// Welcome's Finish later, or an Esc the order lets close it: not while finishing is saving.
     fn finish_later(&mut self, window: u64) {
         if self.window == window && matches!(self.page, Page::Welcome(_)) && !self.prefs.finishing()
         {
@@ -230,6 +227,10 @@ impl Shell {
         }
     }
 
+    /// One send per opening, from the admitted Settings host whose dialog it was, and only one this
+    /// build may make; the next consent needs a new opening. The host stays up and its row reads
+    /// the request; only maintenance withdraws it.
+    #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
         if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
             return;
