@@ -1116,6 +1116,48 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
+/// The tray menu a right-click on the icon asks for, and its ticket.
+fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
+    shell.native(NativeEvent::TrayMenu([0, 0]), Instant::now());
+    let asks: Vec<_> = shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            _ => None,
+        })
+        .collect();
+    let [menu] = asks[..] else {
+        panic!("one right-click asks one menu");
+    };
+    menu
+}
+
+#[test]
+fn the_tray_menu_mirrors_the_peeks_esc_control_and_its_pick_stops_the_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(escape, None, "Esc is held, so the menu has no Stop");
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, None)),
+        Instant::now(),
+    );
+    refused(&mut shell, KeyEffect::EscapeRefused(true));
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(
+        escape,
+        Some(Escape::Stop),
+        "the menu offers the peek's stop"
+    );
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        Instant::now(),
+    );
+    assert_eq!(controls(&heard), [stopped(A, 1)], "the pick stops it");
+}
+
 #[test]
 fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     let jobs = Jobs::default();

@@ -40,6 +40,7 @@ const QUIT_COMMAND: usize = 11;
 const OPEN_COMMAND: usize = 12;
 const SETTINGS_COMMAND: usize = 13;
 const OPEN_WINDOW_COMMAND: usize = 14;
+const ESCAPE_COMMAND: usize = 15;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -487,6 +488,9 @@ fn pick(
         // SAFETY: the submenu owns command IDs 1 through 9, and flag 0 selects by command ID.
         unsafe { CheckMenuRadioItem(positions.0, 1, 9, selected, 0) }?;
     }
+    if let Some(escape) = labels.escape {
+        menu.append(MF_STRING, ESCAPE_COMMAND, escape)?;
+    }
     if let Some(retry) = labels.retry.filter(|_| labels.retry_enabled) {
         menu.append(MF_STRING, RETRY_COMMAND, retry)?;
     }
@@ -556,6 +560,7 @@ fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
         OPEN_COMMAND if menu.open.is_some() => Some(TrayPick::Open),
         OPEN_WINDOW_COMMAND if menu.open_window.is_some() => Some(TrayPick::OpenWindow),
         SETTINGS_COMMAND if menu.settings.is_some() => Some(TrayPick::Settings),
+        ESCAPE_COMMAND if menu.escape.is_some() => Some(TrayPick::Escape),
         position @ 1..=9 => Some(TrayPick::Position(position - 1)),
         RETRY_COMMAND if menu.retry.is_some() && menu.retry_enabled => Some(TrayPick::Retry),
         QUIT_COMMAND => Some(TrayPick::Quit),

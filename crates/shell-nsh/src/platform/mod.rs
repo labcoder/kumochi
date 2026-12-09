@@ -238,9 +238,15 @@ pub(crate) trait Dock {
     /// as the root mounts.
     fn tooltip(text: String, natives: &Sender<NativeEvent>);
 
-    /// Opens the tray menu for `ticket` at `at`, on the engine thread, from a task `root` owns,
-    /// telling `natives` if it never opens.
-    fn tray_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>);
+    /// Opens the tray menu for `ticket` at `at`, with `escape`'s Stop or Clear item, on the engine
+    /// thread, from a task `root` owns, telling `natives` if it never opens.
+    fn tray_menu(
+        ticket: Ticket,
+        at: [i32; 2],
+        escape: Option<kumochi_shell_core::escape::Escape>,
+        root: Owner,
+        natives: &Sender<NativeEvent>,
+    );
 
     /// Reports each cleanup failure on `reports` from now; queued before the first bind.
     fn watch_cleanup(reports: Sender<Self::CleanupFailure>);

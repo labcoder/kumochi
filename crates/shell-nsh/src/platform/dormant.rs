@@ -78,7 +78,13 @@ impl<T: DormantDock> Dock for T {
 
     fn tooltip(_text: String, _natives: &Sender<NativeEvent>) {}
 
-    fn tray_menu(ticket: Ticket, _at: [i32; 2], _root: Owner, natives: &Sender<NativeEvent>) {
+    fn tray_menu(
+        ticket: Ticket,
+        _at: [i32; 2],
+        _escape: Option<kumochi_shell_core::escape::Escape>,
+        _root: Owner,
+        natives: &Sender<NativeEvent>,
+    ) {
         drop(natives.try_send(NativeEvent::Tray(tray::Reply::MenuClosed(ticket, None))));
     }
 
@@ -338,7 +344,7 @@ mod tests {
         assert_eq!(Idle::offer(Some(3)), Some(false));
         let (natives, heard) = async_channel::unbounded();
         let ticket = Ticket::new(9);
-        Idle::tray_menu(ticket, [0, 0], Owner::detached(), &natives);
+        Idle::tray_menu(ticket, [0, 0], None, Owner::detached(), &natives);
         assert!(matches!(
             heard.try_recv(),
             Ok(NativeEvent::Tray(tray::Reply::MenuClosed(closed, None))) if closed == ticket

@@ -7,6 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use async_channel::Sender;
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::platform::presence::{TrayIcon, TrayMenu, TrayMessage, WindowError};
 use nsh_core::element::Owner;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -19,10 +20,19 @@ use crate::platform::tray_menu::{Labels, picked};
 
 const MENU_TIMER: usize = usize::MAX;
 
-pub(super) fn ask_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
+/// A queued menu: its ticket, its point and the peek's Esc control to mirror.
+type Queued = (Ticket, [i32; 2], Option<Escape>);
+
+pub(super) fn ask_menu(
+    ticket: Ticket,
+    at: [i32; 2],
+    escape: Option<Escape>,
+    root: Owner,
+    natives: &Sender<NativeEvent>,
+) {
     let natives = natives.clone();
     super::ask(
-        move || super::dock::tray_menu(ticket, at),
+        move || super::dock::tray_menu(ticket, at, escape),
         None,
         root,
         move |armed| {
@@ -59,7 +69,7 @@ pub(super) struct TrayState {
     /// The placed position's index; `usize::MAX`, which checks nothing, before the first.
     pub(super) position: Cell<usize>,
     retry: Cell<Option<u64>>,
-    pending: Cell<Option<(Ticket, [i32; 2])>>,
+    pending: Cell<Option<Queued>>,
     /// The icon was refused, or Explorer's re-add was.
     lost: Cell<bool>,
 }
@@ -99,7 +109,7 @@ impl TrayState {
 
     /// Removes the icon, while the proxy's window still lives.
     pub(super) fn forget(&self, proxy: Option<HWND>) {
-        if let Some((ticket, _)) = self.pending.take() {
+        if let Some((ticket, ..)) = self.pending.take() {
             if let Some(proxy) = proxy {
                 stop_timer(proxy);
             }
@@ -110,7 +120,13 @@ impl TrayState {
         }
     }
 
-    pub(super) fn queue_menu(&self, proxy: HWND, ticket: Ticket, at: [i32; 2]) -> bool {
+    pub(super) fn queue_menu(
+        &self,
+        proxy: HWND,
+        ticket: Ticket,
+        at: [i32; 2],
+        escape: Option<Escape>,
+    ) -> bool {
         if self.tray.get().is_none() || self.lost.get() || self.pending.get().is_some() {
             return false;
         }
@@ -118,7 +134,7 @@ impl TrayState {
         if unsafe { SetTimer(Some(proxy), MENU_TIMER, 10, None) } == 0 {
             return false;
         }
-        self.pending.set(Some((ticket, at)));
+        self.pending.set(Some((ticket, at, escape)));
         true
     }
 
@@ -133,10 +149,10 @@ impl TrayState {
     ) -> Option<LRESULT> {
         if message == WM_TIMER && wparam.0 == MENU_TIMER {
             if !super::dock::busy()
-                && let Some((ticket, at)) = self.pending.take()
+                && let Some((ticket, at, escape)) = self.pending.take()
             {
                 stop_timer(proxy);
-                let pick = self.show_menu(at, destroyed);
+                let pick = self.show_menu(at, escape, destroyed);
                 binding::tell(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)));
             }
             return Some(LRESULT(0));
@@ -166,19 +182,25 @@ impl TrayState {
         }
     }
 
-    fn show_menu(&self, at: [i32; 2], destroyed: &Cell<bool>) -> Option<Pick> {
+    fn show_menu(
+        &self,
+        at: [i32; 2],
+        escape: Option<Escape>,
+        destroyed: &Cell<bool>,
+    ) -> Option<Pick> {
         let tray = self.tray.get()?;
         let offer = self.retry.get();
-        if let Ok(pick) = super::typing::tray_menu(tray, &self.menu(), at, destroyed) {
-            pick.and_then(|pick| picked(pick, offer))
+        if let Ok(pick) = super::typing::tray_menu(tray, &self.menu(escape), at, destroyed) {
+            pick.and_then(|pick| picked(pick, offer, escape))
         } else {
             binding::tell(NativeEvent::Noted("the tray menu failed"));
             None
         }
     }
 
-    fn menu(&self) -> TrayMenu<'_> {
-        self.labels.menu(self.position.get(), self.retry.get())
+    fn menu(&self, escape: Option<Escape>) -> TrayMenu<'_> {
+        self.labels
+            .menu(self.position.get(), self.retry.get(), escape)
     }
 
     fn lose(&self, note: &'static str) {
@@ -229,7 +251,7 @@ pub(super) mod tests {
     #[test]
     fn a_new_trays_menu_checks_nothing_and_an_offer_enables_retry() {
         let state = TrayState::new();
-        let menu = state.menu();
+        let menu = state.menu(None);
         let open = format!("Open {}", kumochi_protocol::constants::DISPLAY_NAME);
         assert_eq!(menu.open, Some(open.as_str()));
         assert_eq!(menu.settings, Some("Settings"));
@@ -237,10 +259,10 @@ pub(super) mod tests {
         assert_eq!(menu.retry, None);
         assert_eq!((menu.position, menu.retry_enabled), (usize::MAX, false));
         assert!(!state.offer(Some(1)), "no icon, so nothing to offer it in");
-        assert!(state.menu().retry_enabled);
-        assert_eq!(state.menu().retry, Some("Retry"));
+        assert!(state.menu(None).retry_enabled);
+        assert_eq!(state.menu(None).retry, Some("Retry"));
         assert!(!state.offer(None));
-        assert!(!state.menu().retry_enabled, "withdrawn");
+        assert!(!state.menu(None).retry_enabled, "withdrawn");
     }
 
     #[test]
@@ -253,12 +275,12 @@ pub(super) mod tests {
         binding::watch(natives);
         let first = Ticket::new(3);
         assert!(
-            !state.queue_menu(proxy.0, first, [10, 20]),
+            !state.queue_menu(proxy.0, first, [10, 20], None),
             "no installed icon"
         );
         state.install(proxy.0);
-        assert!(state.queue_menu(proxy.0, first, [10, 20]));
-        assert!(!state.queue_menu(proxy.0, Ticket::new(4), [30, 40]));
+        assert!(state.queue_menu(proxy.0, first, [10, 20], None));
+        assert!(!state.queue_menu(proxy.0, Ticket::new(4), [30, 40], None));
         state.forget(Some(proxy.0));
         assert!(matches!(
             heard.try_recv(),
@@ -282,7 +304,7 @@ pub(super) mod tests {
         let other = TrayState::new();
         other.install(proxy.0);
         let second = Ticket::new(4);
-        assert!(other.queue_menu(proxy.0, second, [30, 40]));
+        assert!(other.queue_menu(proxy.0, second, [30, 40], None));
         other.tray.get().expect("installed").forget();
         tick(&other);
         assert!(matches!(

@@ -399,8 +399,8 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
-                Next::Tray(shell::tray::Ask::Menu(ticket, at)) => {
-                    Os::tray_menu(ticket, at, root, &poster);
+                Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
+                    Os::tray_menu(ticket, at, escape, root, &poster);
                 }
                 Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
