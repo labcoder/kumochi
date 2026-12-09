@@ -53,10 +53,11 @@ no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and ev
   environment. Hold them in `Secret`, which prints `***`.
 - A fresh profile's random ChatGPT host ID is not an authentication credential. It lives in the
   profile's SQLite authority and stays redacted; this does not move any secret out of the vault.
-- The one exception: Claude Code's own credential file may exist only inside Kumochi's Claude
-  Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its
-  contents. Disconnect deletes the local folder without invoking provider logout, since the
-  folder alone doesn't prove session custody. Nothing else is exempt.
+- The one exception: Claude Code's own credential files may exist only inside Kumochi's Claude
+  Code folder (`config\.credentials.json` and the pinned profile store's
+  `appdata\Anthropic\credentials\`), readable by the user and SYSTEM only. Kumochi never reads,
+  copies or relays their contents. Disconnect deletes the local folder without invoking provider
+  logout, since the folder alone doesn't prove session custody. Nothing else is exempt.
 - Never log prompts, transcripts, screen text, images or tool arguments.
 - Screenshots go only to the model the user chose.
 - Use only the connections the user sets up inside Kumochi. Never read, copy or depend on credentials, tokens, sessions or config that other apps or the developer's machine hold (Claude Code, Codex, gh, browsers and the like).
