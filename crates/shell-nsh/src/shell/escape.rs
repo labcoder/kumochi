@@ -77,10 +77,10 @@ impl Shell {
     /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
     /// the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
-        let Some(shown) = self.escape_wanted() else {
+        let Some(wanted) = self.escape_wanted() else {
             return;
         };
-        let ask = if shown {
+        let ask = if wanted && !self.plain_escape.failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
@@ -91,23 +91,20 @@ impl Shell {
         }
     }
 
-    /// Whether plain Esc is wanted for a drawing; none while drawings are refused.
+    /// Whether a drawing wants plain Esc, held or not; none while drawings are refused.
     fn escape_wanted(&self) -> Option<bool> {
         let Scenes::Drawn(drawings) = &self.scenes else {
             return None;
         };
-        Some(
-            !self.plain_escape.failed
-                && (drawings.presenter().drawn()
-                    || (self.chat.runs().drawing() && self.panel().is_some())),
-        )
+        Some(drawings.presenter().drawn() || (self.chat.runs().drawing() && self.panel().is_some()))
     }
 
-    /// The peek's Esc control while the system refuses the plain Esc a drawing wants: what a press
-    /// of it does, `Stop` or `Clear`, as [`Self::escape`] decides it for the key.
+    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because plain Esc
+    /// failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
+    /// [`Self::escape`] decides it for the key.
     /// None while an open question or a playing voice sample would take the press first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !self.plain_escape.refused
+        if !(self.plain_escape.refused || self.plain_escape.failed)
             || self.escape_wanted() != Some(true)
             || self.asking()
             || self.sample_view().active
