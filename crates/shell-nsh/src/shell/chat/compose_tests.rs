@@ -13,6 +13,7 @@ use kumochi_shell_core::strings::Text;
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
+use crate::platform::shell::chat::pick::ModelShown;
 use crate::platform::shell::chat::{self, Host, Visit};
 
 struct Opened {
@@ -165,6 +166,8 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             working: false,
             stops: false,
             asking: None,
+            model: ModelShown::Unknown,
+            picker: None,
         })
     );
 }
@@ -424,6 +427,8 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             working: false,
             stops: true,
             asking: None,
+            model: ModelShown::Unknown,
+            picker: None,
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -478,6 +483,8 @@ fn what_the_box_is_told_never_prints_its_words() {
             asking: Some(Asking {
                 task: Some(MARK.into()),
             }),
+            model: ModelShown::Unknown,
+            picker: None,
         }),
     ];
     for next in carried {
@@ -681,4 +688,190 @@ fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works
             Trailing::Stop
         ]
     );
+}
+
+mod picker {
+    use kumochi_protocol::message::{
+        ConnectionKind::{self, ChatGpt, ClaudeCode},
+        DataToShell,
+        Effort::{self, High, Low, Medium},
+        EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug, SettingsOp,
+    };
+    use kumochi_shell_core::picker::{Click, Key};
+
+    use super::*;
+    use crate::platform::shell::chat::pick::{ModelRow, PickInput};
+
+    fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice {
+        ModelChoice {
+            model: ModelSlug::new(slug).expect("slug"),
+            effort,
+            connection,
+        }
+    }
+
+    fn catalog(connection: ConnectionKind, models: &[(&str, &str, &[Effort])]) -> LinkEvent {
+        LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::Models {
+                connection,
+                models: models
+                    .iter()
+                    .map(|(slug, name, levels)| ModelInfo {
+                        slug: ModelSlug::new(slug).expect("slug"),
+                        display_name: ModelName::new(name).expect("name"),
+                        supported_efforts: EffortSet::new(levels.iter().copied()),
+                    })
+                    .collect(),
+            },
+            bytes: 20,
+        }
+    }
+
+    fn row(place: usize, name: &str, picked: bool) -> ModelRow {
+        ModelRow {
+            place,
+            name: name.into(),
+            picked,
+        }
+    }
+
+    /// Kumo's chat open with `default` saved and both catalogs held.
+    fn offered(default: ModelChoice) -> Opened {
+        let mut opened = chat_open();
+        let LinkEvent::Settings {
+            generation,
+            mut view,
+            answer,
+        } = settings_at(1, DockPosition::Center)
+        else {
+            unreachable!("settings_at gives settings");
+        };
+        view.default_model = Some(default);
+        let _ = opened.shell.apply(LinkEvent::Settings {
+            generation,
+            view,
+            answer,
+        });
+        let _ = opened.shell.apply(catalog(
+            ChatGpt,
+            &[
+                ("gpt-a", "Luna", &[Low, Medium, High]),
+                ("gpt-b", "Terra", &[Low, High]),
+            ],
+        ));
+        let _ = opened
+            .shell
+            .apply(catalog(ClaudeCode, &[("opus", "Opus", &[Medium, High])]));
+        opened
+    }
+
+    fn sets(choice: ModelChoice) -> [ControlToBrain; 1] {
+        [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
+            choice,
+        ))]
+    }
+
+    #[test]
+    fn the_chip_opens_the_picker_and_each_pick_writes_kumos_default() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let composer = opened.step().0.expect("the catalogs name the chip");
+        assert_eq!(
+            composer.model,
+            ModelShown::Model {
+                name: "Luna".into(),
+                effort: Some(High)
+            }
+        );
+        assert_eq!(composer.picker, None);
+
+        opened.ask(Input::Pick(PickInput::Open));
+        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        assert_eq!(
+            picker.groups,
+            [
+                (ChatGpt, vec![row(0, "Luna", true), row(1, "Terra", false)]),
+                (ClaudeCode, vec![row(2, "Opus", false)]),
+            ]
+        );
+        assert_eq!(
+            (picker.highlight, picker.levels, picker.level),
+            (Some(0), vec![Low, Medium, High], Some(High))
+        );
+        assert_eq!(controls_of(&opened.controls), []);
+
+        opened.ask(Input::Pick(PickInput::Model(2, Click::Single)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            sets(choice("opus", High, ClaudeCode))
+        );
+        let composer = opened.step().0.expect("the pick shows");
+        assert_eq!(
+            composer.model,
+            ModelShown::Model {
+                name: "Opus".into(),
+                effort: Some(High)
+            }
+        );
+        assert_eq!(
+            composer.picker.map(|p| (p.levels, p.level)),
+            Some((vec![Medium, High], Some(High))),
+            "still open, on Opus's levels"
+        );
+
+        opened.ask(Input::Pick(PickInput::Level(Medium)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            sets(choice("opus", Medium, ClaudeCode))
+        );
+        let composer = opened.step().0.expect("closed");
+        assert_eq!(composer.picker, None);
+        assert_eq!(
+            composer.model,
+            ModelShown::Model {
+                name: "Opus".into(),
+                effort: Some(Medium)
+            }
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_default_asks_for_another_and_esc_writes_nothing() {
+        let mut opened = offered(choice("gpt-old", Low, ChatGpt));
+        let composer = opened.step().0.expect("named");
+        assert_eq!(composer.model, ModelShown::PickAnother);
+        opened.ask(Input::Pick(PickInput::Open));
+        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        assert_eq!(
+            (picker.highlight, picker.levels, picker.level),
+            (None, Vec::new(), None)
+        );
+        opened.ask(Input::Pick(PickInput::Search("ter".into())));
+        opened.ask(Input::Pick(PickInput::Key(Key::Escape)));
+        assert_eq!(controls_of(&opened.controls), []);
+        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+        opened.ask(Input::Pick(PickInput::Level(Low)));
+        assert_eq!(
+            controls_of(&opened.controls),
+            [],
+            "nothing is open to pick from"
+        );
+    }
+
+    #[test]
+    fn leaving_the_chat_closes_the_picker() {
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        opened.ask(Input::Pick(PickInput::Open));
+        assert!(opened.step().0.is_some_and(|c| c.picker.is_some()));
+        let _ = opened.shell.native(
+            NativeEvent::Chat(opened.visit.clone(), chat::Input::Leave),
+            Instant::now(),
+        );
+        drop(opened.step());
+        let _ = opened.shell.native(
+            NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter),
+            Instant::now(),
+        );
+        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+    }
 }
