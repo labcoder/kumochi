@@ -175,7 +175,6 @@ pub(crate) trait Host {
     fn run(root: Root) -> ExitCode;
 }
 
-/// The dock's keys and their shortcut listener, on the UI thread unless a function says otherwise.
 /// Whose registration plain Esc is, which each backend states once (`Keys::PLAIN_ESCAPE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum EscapeSource {
@@ -190,6 +189,7 @@ pub(crate) enum EscapeSource {
     Own,
 }
 
+/// The dock's keys and their shortcut listener, on the UI thread unless a function says otherwise.
 pub(crate) trait Keys {
     /// Whose registration plain Esc is: the keys' own, lost with them and made afresh by each
     /// newer keys, or a lease of its own that neither touches.
