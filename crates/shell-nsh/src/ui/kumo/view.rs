@@ -217,9 +217,11 @@ fn mounted(
         input
     };
     let first = untracked(read);
-    let mut stage = Stage::new(first.told.at(start), start);
-    stage.spoken = spoken;
-    let stage = Rc::new(RefCell::new(stage));
+    let stage = Rc::new(RefCell::new(Stage::new(
+        first.told.at(start),
+        start,
+        spoken,
+    )));
     {
         let stage = Rc::clone(&stage);
         effect(move || stage.borrow_mut().rate = appearance.with(|settings| settings.kumo_rate));

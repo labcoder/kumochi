@@ -408,20 +408,22 @@ pub(crate) struct Shown {
 pub(crate) struct Stage {
     presenter: Presenter,
     rate: KumoRate,
-    /// What Kumo hears while listening; no hold's level reaches this view yet (OSC-1548).
+    /// What Kumo hears while listening, which reads 0 until the hold's level reaches this view
+    /// (OSC-1548).
     heard: VoiceLevel,
     /// What the link's speaker plays, which Kumo follows while speaking.
     spoken: VoiceLevel,
 }
 
 impl Stage {
-    /// Kumo as `facts` have it at `now`, already in that state's pose.
-    pub(crate) fn new(facts: Facts, now: Instant) -> Self {
+    /// Kumo as `facts` have it at `now`, already in that state's pose, following `spoken` while
+    /// it speaks.
+    pub(crate) fn new(facts: Facts, now: Instant, spoken: VoiceLevel) -> Self {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
-            spoken: VoiceLevel::default(),
+            spoken,
         }
     }
 
