@@ -1494,8 +1494,12 @@ sequenceDiagram
   popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
   watch's foreground event tells the keys which window is in front (`escape::Front`); the dock,
   the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
-  window is in front. A press that beats the foreground event still takes the panel route above;
-  one queued behind it is lost, as a press queued behind a drawing's release already is. Every
+  window is in front. A press that beats the foreground event still takes the panel route above,
+  and one queued behind it, or behind a drawing's release, still reaches the pump: plain Esc takes
+  the same hotkey id for its keys' life, so each re-register after a foreground change spends no
+  new id, and a press Windows queued before a give-back still matches. A press queued behind a
+  drag's give-back was the drag's: the lease remembers that a drag gave Esc back last, until
+  something holds it again, and the pointer swallows that press instead of stopping a run. Every
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
   to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
   apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
