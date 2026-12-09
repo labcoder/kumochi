@@ -339,6 +339,7 @@ fn reply() -> Reply {
     let until = Instant::now() + LONG;
     speak(&shell, Some((7, until)));
     tick(&mut shell, Instant::now());
+    shell.chat_settle(Instant::now());
     drop(controls(&heard));
     Reply {
         shell,

@@ -684,6 +684,13 @@ the framework. What it does with each event:
   nothing. If the mailbox refuses a refusal, the shell seals the session at once, forgets it and
   ends it with `LinkHandle::end` on NativeShell's blocking pool, as the GPUI shell does; the link
   then reconnects.
+- **`ModelChoice`** goes to `Runs`' by-id tracker ([ipc](ipc.md)) first thing in `chat_heard`,
+  before any of its early returns, and only from the open pair's generation, because request
+  numbers start again on each connection. `chat_settle` starts with `model_settle` on every
+  settle, whether or not a panel or Tasks shows: it sends the read `Runs::model_read` owes, hands
+  one the link didn't take (a closed pair or a full control queue) back to `Runs::model_unsent` to
+  go again, and posts a `Wake` at `Runs::model_due` (a failed read's retry, or a read's or
+  write's deadline) only when that instant moved.
 - **Everything else** is dropped: control lists (`ScenesV1`, legacy `Scenes`) owe no credit,
   settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
   this shell never starts.
