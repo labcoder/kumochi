@@ -121,8 +121,8 @@ impl<T: Copy, H, E: Display> EscapeLease<T, H, E> {
         }
     }
 
-    /// Whether a press of Esc that reaches the target now counts: one Windows queued before a
-    /// give-back still does, unless a drag held it, since that drag has ended.
+    /// Whether a press of Esc that reaches the target now counts: one queued before a give-back
+    /// still does, unless a drag held it, since that drag has ended.
     pub fn press_counts(&self) -> bool {
         self.held.borrow().held() || !self.drag_gave_back.get()
     }

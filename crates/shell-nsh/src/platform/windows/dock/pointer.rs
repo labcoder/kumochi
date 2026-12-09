@@ -379,6 +379,9 @@ impl Pointer {
         let held = stamp.is_some();
         if self.keys.plain_escape(msg, wparam) && (held || !self.escape.press_counts()) {
             // A press queued behind the drag's give-back was the drag's, which has ended.
+            // shortcut: read when handled, not when queued, so a hold taken between the drag's
+            // give-back and its queued press lets that press count; add a per-press generation
+            // if that is ever seen.
             if held {
                 self.interrupt();
             }
