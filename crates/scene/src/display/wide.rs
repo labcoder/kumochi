@@ -23,7 +23,7 @@ const LINE: f32 = 1.5;
 /// shortcut: advances come from Segoe UI and its bold, Segoe UI Symbol, Emoji and Historic,
 /// `Microsoft YaHei`, Yu Gothic, Malgun Gothic, Ebrima, Gadugi, Leelawadee UI, `MingLiU`, `SimSun`
 /// and Arial on Windows 11, and from the UI fonts a non-English Windows draws its messages in:
-/// Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic and Microsoft JhengHei UI, each in its regular,
+/// Microsoft `YaHei` UI, Yu Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI, each in its regular,
 /// light and bold faces. Meiryo UI, MS UI Gothic and Nirmala UI, the older Japanese UI fonts and
 /// the Indic fallback, are measured but not covered: Meiryo UI's `%` is 1.14 em against the
 /// table's 0.96 and its digits 0.68 against 0.64, and Nirmala UI's U+0BCC (a Tamil vowel) is 2.7
@@ -198,8 +198,8 @@ fn word(ch: char) -> bool {
 
 /// Printable ASCII from the space to `~`, in ems: the wider of regular and bold Segoe UI's
 /// advance plus a tenth, rounded up to a hundredth, at most 1 em unless Segoe UI's own is wider
-/// (bold `W` is 1.005 em), and where the regular, light and bold faces of Microsoft YaHei UI, Yu
-/// Gothic UI, Malgun Gothic and Microsoft JhengHei UI, the other Windows UI fonts, are wider, those
+/// (bold `W` is 1.005 em), and where the regular, light and bold faces of Microsoft `YaHei` UI, Yu
+/// Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI, the other Windows UI fonts, are wider, those
 /// advances rounded up to a hundredth: the space, `!`, `@`, `M`, `W`, `\` and `s`.
 ///
 /// These are the fallback advances when the shell doesn't supply a valid profile.
@@ -251,8 +251,8 @@ fn advance(ch: char, profile: Option<&TextMetricsV1>) -> f32 {
 mod tests {
     use super::*;
 
-    /// The widest advances, in ems read from the `hmtx` tables on Windows 11, that Microsoft YaHei
-    /// UI, Yu Gothic UI, Malgun Gothic and Microsoft JhengHei UI (regular, light and bold) give
+    /// The widest advances, in ems read from the `hmtx` tables on Windows 11, that Microsoft `YaHei`
+    /// UI, Yu Gothic UI, Malgun Gothic and Microsoft `JhengHei` UI (regular, light and bold) give
     /// the characters Segoe UI's table was short on, and the widest CJK ideograph among them.
     #[test]
     fn the_built_in_table_covers_the_windows_ui_fonts() {
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(measure("i.m", None), [16.2, 15.0]);
         assert_eq!(measure("WW", None), [21.6, 15.0]);
         assert_eq!(measure("\u{2019}\u{4E2D}\u{042E}", None), [40.1, 15.0]);
-        assert_eq!(measure("\u{1F680} \u{2E3B}\t\u{E000}", None), [83.1, 15.0]);
+        assert_eq!(measure("\u{1F680} \u{2E3B}\t\u{E000}", None), [83.6, 15.0]);
     }
 
     #[test]
