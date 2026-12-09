@@ -1996,8 +1996,15 @@ stateDiagram-v2
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
 
-**Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
-isn't built here), and the Delete everything row.
+**Settings → Privacy.** `settings_view::privacy` draws Paper's rows: the screen switch, then It
+all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
+built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
+save at a time, under the settings view it was pressed on; a refusal returns it to the saved
+choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
+refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
+Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
+folder yet. "Your data" holds Clear's row, placed with an inert **Clear…** (its flow isn't built
+here), and the Delete everything row.
 
 - **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
