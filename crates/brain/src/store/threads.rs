@@ -225,55 +225,68 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<LocalRow> = tx
-            .query_row(
-                "SELECT model, effort, connection, local_tag,
-                 EXISTS(SELECT 1 FROM runs WHERE thread = ?1)
-                 OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND kind <> 'model_changed')
-                 FROM threads WHERE id = ?1 AND state = 'live' AND kind = 'thread'",
-                params![thread],
-                |row| {
-                    Ok(LocalRow {
-                        choice: StoredChoice::decode(
-                            row.get_ref(0)?.as_str_or_null()?,
-                            row.get_ref(1)?.as_str_or_null()?,
-                            row.get_ref(2)?.as_str_or_null()?,
-                        ),
-                        bound: row.get(3)?,
-                        used: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some(row) = row.filter(|row| {
-            matches!(
-                row.choice,
-                StoredChoice::Valid {
-                    connection: ConnectionKind::LocalChat,
-                    effort: Some(_),
-                    ..
-                }
-            )
-        }) else {
+        if !bind_local(&tx, thread, tag)? {
             return Ok(false);
-        };
-        let wanted = local_tag(tag);
-        match (row.bound, wanted) {
-            (_, None) => return Ok(false),
-            (Some(bound), Some(wanted)) if bound != wanted => return Ok(false),
-            (Some(_), Some(_)) => {}
-            (None, Some(_)) if row.used => return Ok(false),
-            (None, Some(wanted)) => {
-                tx.execute(
-                    "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
-                    params![thread, wanted],
-                )?;
-            }
         }
         insert_turn(&tx, thread, run, text, None, now_ms())?;
         tx.commit()?;
         Ok(true)
     }
+}
+
+/// Binds `thread` to the local server `tag` names, as [`Store::begin_local_turn`] says, before
+/// its turn is written in the same transaction; false, with nothing written, where it refuses.
+pub(super) fn bind_local(
+    tx: &rusqlite::Connection,
+    thread: i64,
+    tag: ConnectionTag,
+) -> Result<bool, StoreError> {
+    let row: Option<LocalRow> = tx
+        .query_row(
+            "SELECT model, effort, connection, local_tag,
+             EXISTS(SELECT 1 FROM runs WHERE thread = ?1)
+             OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND kind <> 'model_changed')
+             FROM threads WHERE id = ?1 AND state = 'live' AND kind = 'thread'",
+            params![thread],
+            |row| {
+                Ok(LocalRow {
+                    choice: StoredChoice::decode(
+                        row.get_ref(0)?.as_str_or_null()?,
+                        row.get_ref(1)?.as_str_or_null()?,
+                        row.get_ref(2)?.as_str_or_null()?,
+                    ),
+                    bound: row.get(3)?,
+                    used: row.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(row) = row.filter(|row| {
+        matches!(
+            row.choice,
+            StoredChoice::Valid {
+                connection: ConnectionKind::LocalChat,
+                effort: Some(_),
+                ..
+            }
+        )
+    }) else {
+        return Ok(false);
+    };
+    let wanted = local_tag(tag);
+    match (row.bound, wanted) {
+        (_, None) => return Ok(false),
+        (Some(bound), Some(wanted)) if bound != wanted => return Ok(false),
+        (Some(_), Some(_)) => {}
+        (None, Some(_)) if row.used => return Ok(false),
+        (None, Some(wanted)) => {
+            tx.execute(
+                "UPDATE threads SET local_tag = ?2 WHERE id = ?1",
+                params![thread, wanted],
+            )?;
+        }
+    }
+    Ok(true)
 }
 
 /// What a local turn's write reads of its thread first.

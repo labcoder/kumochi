@@ -620,6 +620,10 @@ fn project_event(
             Delivery::Failed(Some(failure.delivery)),
             Some(failure.cause),
         ),
+        PageEventKind::Repeated { failure, .. } => (
+            Delivery::Failed(failure.map(|failure| failure.delivery)),
+            failure.map(|failure| failure.cause),
+        ),
         PageEventKind::AssistantText => {
             return Some((RowKey::Event(event.id), Row::Kumo(Answer::Stored)));
         }
@@ -648,6 +652,7 @@ fn project_event(
         PageEventKind::HeldTurn { screen }
             | PageEventKind::FailedHeldTurn { screen }
             | PageEventKind::ConnectionFailed { screen: Some(screen), .. }
+            | PageEventKind::Repeated { screen: Some(screen), .. }
             if matches!(screen, HeldScreen::Attached | HeldScreen::Screen)
     );
     let MineFacts { repeat } = facts(event.id);

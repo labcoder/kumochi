@@ -17,18 +17,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId,
+    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId,
+    UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
+use crate::context::ConnectionTag;
 use crate::coordinator::{ClearMainKey, Input, ScreenGrantRefusal, StoreOp};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
-    Cancel, Copied, Deletion, EventKind, NewEvent, Side, Store, StoreError, Swap, UnsentScreen,
-    cleared_body,
+    Begun, Cancel, Copied, Deletion, EventKind, NewEvent, Side, Store, StoreError, Swap,
+    UnsentScreen, cleared_body,
 };
 use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
@@ -966,42 +968,39 @@ fn serve_op(
             local_default,
             local,
         } => write(store, purger, acks, run, "turn", |store| {
-            // A local task's turn is kept only bound to the server it arrived under; one that
-            // inherits a local default, or a default that can't be read and may name it, never.
-            let refused = match (store.saved_route(thread)?, local_default) {
-                (Some(ConnectionKind::LocalChat), _) => {
-                    let Some(tag) = local else {
-                        return Ok(Input::TurnRefused {
-                            run,
-                            reason: ErrorKey::LocalOff.into(),
-                        });
-                    };
-                    if screen.is_some() {
-                        return Ok(Input::TurnRefused {
-                            run,
-                            reason: ErrorKey::ScreenUnavailable.into(),
-                        });
-                    }
-                    let tag = crate::context::ConnectionTag(tag);
-                    return Ok(if store.begin_local_turn(thread, tag, run, &text)? {
-                        Input::TurnStored { run }
-                    } else {
+            Ok(
+                match turn_route(store, thread, local_default, local, screen)? {
+                    Err(reason) => Input::TurnRefused { run, reason },
+                    Ok(Some(tag)) if !store.begin_local_turn(thread, tag, run, &text)? => {
                         Input::TurnRefused {
                             run,
                             reason: crate::coordinator::model_unavailable(),
                         }
-                    });
-                }
-                (None, DefaultIntent::Local) => Some(ErrorKey::LocalOff.into()),
-                (None, DefaultIntent::Unknown) => Some(ErrorKey::ConfigUnreadable.into()),
-                _ => None,
+                    }
+                    Ok(Some(_)) => Input::TurnStored { run },
+                    Ok(None) => {
+                        store.begin_held_turn(thread, title.as_deref(), run, &text, screen)?;
+                        Input::TurnStored { run }
+                    }
+                },
+            )
+        }),
+        StoreOp::BeginRepeat {
+            thread,
+            run,
+            repeats: (event, how),
+            local_default,
+            local,
+        } => write(store, purger, acks, run, "repeat", |store| {
+            let reason = match turn_route(store, thread, local_default, local, None)? {
+                Err(reason) => reason,
+                Ok(tag) => match store.begin_repeat(thread, run, event, how, tag)? {
+                    Begun::Stored => return Ok(Input::TurnStored { run }),
+                    Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                    Begun::LocalRefused => crate::coordinator::model_unavailable(),
+                },
             };
-            if let Some(reason) = refused {
-                return Ok(Input::TurnRefused { run, reason });
-            }
-            store
-                .begin_held_turn(thread, title.as_deref(), run, &text, screen)
-                .map(|()| Input::TurnStored { run })
+            Ok(Input::TurnRefused { run, reason })
         }),
         StoreOp::CommitStep {
             thread,
@@ -1127,6 +1126,28 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
         }
     };
     Input::ScenesCleared { scenes, ok }
+}
+
+/// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
+/// route, or refused. A local task's turn is kept only bound to the server it arrived under; one
+/// that inherits a local default, or a default that can't be read and may name it, never.
+fn turn_route(
+    store: &Store,
+    thread: ThreadId,
+    local_default: DefaultIntent,
+    local: Option<u64>,
+    screen: Option<HeldScreen>,
+) -> Result<Result<Option<ConnectionTag>, UserError>, StoreError> {
+    Ok(match (store.saved_route(thread)?, local_default) {
+        (Some(ConnectionKind::LocalChat), _) => match local {
+            None => Err(ErrorKey::LocalOff.into()),
+            Some(_) if screen.is_some() => Err(ErrorKey::ScreenUnavailable.into()),
+            Some(tag) => Ok(Some(ConnectionTag(tag))),
+        },
+        (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
+        (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),
+        _ => Ok(None),
+    })
 }
 
 /// Runs one write in one transaction and answers it, holding off the purge meanwhile. Errors are

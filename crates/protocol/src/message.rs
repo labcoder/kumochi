@@ -53,8 +53,8 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor,
-    ThreadRow, WorkingTask,
+    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState,
+    ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -1133,6 +1133,22 @@ pub enum DataToBrain {
         working: WorkingTask,
         /// The new turn, never a replay of the old one.
         text: Content,
+    },
+    /// A stored message sent again as a new turn that names it. The brain reads its words from
+    /// `event`, and no screenshot goes. Answered like a [`DataToBrain::TextSubmit`] by one run
+    /// state or one refusal; a run whose turn the store can't repeat fails with
+    /// [`ErrorKey::NotRepeatable`]. Appended.
+    Repeat {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread holding `event`.
+        thread: ThreadId,
+        /// The user turn to repeat: the thread's newest, failed and not repeated before.
+        event: EventId,
+        /// How its recorded failure lets it be repeated.
+        how: RepeatHow,
+        /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
+        working: Option<WorkingTask>,
     },
 }
 

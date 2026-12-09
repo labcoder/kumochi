@@ -318,6 +318,57 @@ async fn reply(replies: &mut mpsc::UnboundedReceiver<Input>) -> Input {
         .expect("the thread is alive")
 }
 
+/// A repeat's turn is stored once; the second is refused as one that can't be repeated, with
+/// nothing written.
+#[tokio::test]
+async fn a_repeat_is_stored_once_and_then_refused() {
+    use kumochi_protocol::message::{
+        DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause, RepeatHow,
+    };
+
+    let scratch = Scratch::new("repeat-turn");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store
+        .begin_turn(ThreadId(2), Some("t"), RunId(1), "words")
+        .expect("turn");
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotSent,
+    };
+    store
+        .end_run_with_connection_failure(ThreadId(2), RunId(1), &[], failure)
+        .expect("failed");
+    let (events, _) = store
+        .pages()
+        .events_page(ThreadId(2), None, 1)
+        .expect("page");
+    let event = events[0].id;
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let custody = crate::test_support::custody(&store);
+    let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    let op = |run| StoreOp::BeginRepeat {
+        thread: ThreadId(2),
+        run,
+        repeats: (event, RepeatHow::TryAgain),
+        local_default: crate::config::DefaultIntent::Other,
+        local: None,
+    };
+    assert!(thread.send(op(RunId(2))));
+    assert_eq!(
+        reply(&mut replies).await,
+        Input::TurnStored { run: RunId(2) }
+    );
+    assert!(thread.send(op(RunId(3))));
+    assert_eq!(
+        reply(&mut replies).await,
+        Input::TurnRefused {
+            run: RunId(3),
+            reason: ErrorKey::NotRepeatable.into(),
+        }
+    );
+    thread.close().await.expect("closed");
+}
+
 /// No build serves a local server yet: a turn whose route is local, by the thread's own choice or
 /// by the default for a thread with none, keeps no text, title or thread. A cloud thread's turn
 /// under a local default is stored.

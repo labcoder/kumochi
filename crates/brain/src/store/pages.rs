@@ -1,8 +1,9 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_LAST_LINE_BYTES, MAX_PAGE_BYTES,
-    MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
+    MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
+    SceneId, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId,
+    ThreadKind, ThreadRow,
 };
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -592,7 +593,8 @@ impl Pages<'_> {
                        WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
                  END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
-                 CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END
+                 CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END,
+                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id)
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
@@ -682,22 +684,41 @@ fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     })
 }
 
+/// A user turn's screen and recorded failure as a page shows them: a `NotSent` failure that a
+/// sent picture contradicts is dropped.
+pub(super) fn user_facts(
+    screen: Option<&str>,
+    active: Option<bool>,
+    reason: Option<&[u8]>,
+) -> (Option<HeldScreen>, Option<HistoryFailure>) {
+    let screen = screen.and_then(|screen| super::held::shown(screen, active));
+    let failure = reason
+        .and_then(super::history_failure::decode)
+        .filter(|failure| {
+            failure.delivery != DeliveryProof::NotSent
+                || !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
+        });
+    (screen, failure)
+}
+
 fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
-    let active: Option<bool> = row.get(7)?;
     let failed = row.get::<_, Option<bool>>(8)? == Some(true);
-    let screen = row
-        .get::<_, Option<String>>(6)?
-        .as_deref()
-        .and_then(|screen| super::held::shown(screen, active));
-    let failure = match row.get_ref(10)? {
-        rusqlite::types::ValueRef::Text(reason) => {
-            super::history_failure::decode(reason).filter(|failure| {
-                failure.delivery != DeliveryProof::NotSent
-                    || !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
-            })
-        }
+    let reason = match row.get_ref(10)? {
+        rusqlite::types::ValueRef::Text(reason) => Some(reason),
         _ => None,
     };
+    let (screen, failure) = user_facts(row.get_ref(6)?.as_str_or_null()?, row.get(7)?, reason);
+    let repeated = row
+        .get_ref(11)?
+        .as_str_or_null()?
+        .and_then(super::repeat::how);
+    if failed && let Some(how) = repeated {
+        return Ok(PageEventKind::Repeated {
+            how,
+            failure,
+            screen,
+        });
+    }
     Ok(match (failed, failure, screen) {
         (false, _, None) => PageEventKind::User,
         (false, _, Some(screen)) => PageEventKind::HeldTurn { screen },
