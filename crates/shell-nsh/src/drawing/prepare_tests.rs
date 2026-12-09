@@ -153,7 +153,8 @@ fn the_profile_is_sampled_in_segoe_ui() {
 fn the_profile_is_sampled_in_the_mac_ui_font() {
     let profile = probe(FAMILY, Instant::now() + Duration::from_secs(30)).expect("a profile");
     // San Francisco's `hhea` ascent and descent, 1,980 and 432 over 2,048 units per em, padded up
-    // by a tenth in 1/1024 em.
+    // by a tenth in 1/1024 em. Measured on macOS 26: a failure after a system upgrade is first a
+    // sign the system's fonts changed.
     let line = (f64::from(1980 + 432) / 2048.0 * 1024.0 * 1.1).ceil();
     assert_eq!(
         (profile.valid(), f64::from(profile.line_height)),
