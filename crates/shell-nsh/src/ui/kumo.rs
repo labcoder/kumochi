@@ -24,11 +24,12 @@ mod mounted_tests;
 mod tests;
 pub(crate) mod view;
 
-/// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
-/// this is the points in one unit.
-/// Whether a Ready Kumo blinks at rest in the panel's header. Off for now; the peek still blinks.
+/// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
+/// the peek still blinks.
 const HEADER_BLINKS: bool = false;
 
+/// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
+/// this is the points in one unit.
 const BODY: f32 = 1.82;
 
 /// The drawn body's width over the presenter's cloud's, 1.82 to about 1.6: an offset in the
@@ -386,8 +387,6 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
-    /// Whether Kumo sits in the panel's header rather than on the peek.
-    pub(crate) header: bool,
 }
 
 impl Input {
@@ -403,7 +402,6 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
-            header: false,
         }
     }
 }
@@ -442,7 +440,7 @@ impl Stage {
         };
         // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
         // without following the voice; pass the level once the audio route lands here.
-        let idle_blink = (HEADER_BLINKS || !input.header).then_some(IDLE_BLINK);
+        let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
         self.presenter.set_idle_blink(idle_blink);
         let shown = self.presenter.present(input.told, now, motion, 0.0);
         Shown {
