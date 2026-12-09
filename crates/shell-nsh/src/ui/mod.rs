@@ -12,6 +12,7 @@ pub(crate) mod kumo;
     reason = "the panel and window motion tokens are reserved for their surfaces"
 )]
 pub(crate) mod motion;
+pub(crate) mod picker;
 pub(crate) mod question;
 pub(crate) mod radio;
 pub(crate) mod setting;

@@ -171,12 +171,16 @@ so a press queued before Esc went back, or for an earlier hold, is dropped. A pr
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
 each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`, and the drawing holds Esc whichever window is in front. The hot key is exclusive
-and takes Esc before the key window sees it, so while the typing panel has the keyboard its IME
-composition can't be cancelled with Esc, and the pump's Esc may stop the run or dismiss the panel
-mid-composition. Windows gives the hold back while its own window is in front
-(`Front::Ours`); the Mac owes the same, fed by the typing panel's key-window changes, before or
-with the change that flips render's `HOSTING`. A placed dock tells the
+pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
+Windows (OSC-1486), a drawing holds it only while no window of ours that takes the keyboard is
+key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWindowDidResignKey`
+notifications, and `dock::front` keeps the key window's number: a window that becomes key is
+kept, and a resign clears only the window still kept, so the order `AppKit` tells them in doesn't
+matter. The kept window is `Front::Ours` unless it is the dock's own (its window number, kept as
+it is anchored), or no dock is placed yet; none is `Front::Other`. The pointer's and the
+drawings' panels are borderless and never become key. While ours is
+key, the typing panel and its IME composition see Esc; a drag holds it whichever window is key.
+A press that beats the notice still takes the panel's route. A placed dock tells the
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
@@ -1490,8 +1494,12 @@ sequenceDiagram
   popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
   watch's foreground event tells the keys which window is in front (`escape::Front`); the dock,
   the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
-  window is in front. A press that beats the foreground event still takes the panel route above;
-  one queued behind it is lost, as a press queued behind a drawing's release already is. Every
+  window is in front. A press that beats the foreground event still takes the panel route above,
+  and one queued behind it, or behind a drawing's release, still reaches the pump: plain Esc takes
+  the same hotkey id for its keys' life, so each re-register after a foreground change spends no
+  new id, and a press Windows queued before a give-back still matches. A press queued behind a
+  drag's give-back was the drag's: the lease remembers that a drag gave Esc back last, until
+  something holds it again, and the pointer swallows that press instead of stopping a run. Every
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
   to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
   apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
@@ -1523,12 +1531,27 @@ sequenceDiagram
   sample would take the press first, so a pick never cancels a hold in its place. The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
   ([the tray](#the-tray)).
-- **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
-  visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
+- **Projection.** The pump tells the box `Composer { online, working, asking, model, picker }`
+  only while a visit shows it, and again on each visit, so a box never shows what was true before
+  it was hidden.
+- **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
+  default model and its level as the catalogs name them (`picker::chip`), "Pick another" once no
+  catalog offers it. In Kumo's chat the chip is the global default, the value Settings › Models ›
+  Chat shows, so a pick sends `SetDefaultModel` through `Settings::send_model_choice`'s pending
+  slot; the chip shows the newest queued or saved choice, so a refused save puts the old one back.
+  The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
+  Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
+  under their connections' headings in a list that alone scrolls, and the picked model's levels.
+  shell-core's `Picker` decides each press and key; the pump keeps it and projects
+  `PickerShown`. While it's open, Up, Down, Left, Right, Tab and Esc are app key bindings
+  (`on_key_with`, `When::Always`), since a focused text field never hands those to a view's key
+  listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
+  panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
+  closes it, and a pick that couldn't be sent puts it back on the chip's model.
 
-shortcut: no model chip or + menu yet. The chip waits for the model picker (N-5), which needs
-the chat's committed choice; + has nothing to offer before "Include my screen" (N-8.4) and
-"Screen settings…" (N-6.6).
+shortcut: a pick leaves no line in the conversation until the brain records the change (OSC-878's
+third pull request); no + menu yet, since + has nothing to offer before "Include my screen"
+(N-8.4) and "Screen settings…" (N-6.6).
 
 ### Tasks
 
