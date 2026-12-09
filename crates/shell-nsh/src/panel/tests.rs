@@ -1768,3 +1768,100 @@ fn the_theme_says_match_system_follows_your_system() {
         "the help sits in Theme's group, under its label"
     );
 }
+
+/// An active panel on Settings › Voice, with both voice models installed or neither.
+struct VoicePanel<const INSTALLED: bool>;
+
+impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        const BYTES: [u64; 2] = [670_478_772, 65_051_089];
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::VoiceDisplay;
+        let (send, _reports) = async_channel::unbounded();
+        let settings = Settings {
+            screen: signal(Screen {
+                appearance_generation: Some(1),
+                voice: Some(std::sync::Arc::new(if INSTALLED {
+                    VoiceDisplay::installed(BYTES)
+                } else {
+                    VoiceDisplay::not_installed(BYTES)
+                })),
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(settings),
+            ViewState::new(),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        let header = panel.header.get().expect("the mounted header");
+        header.navigate(None, panel.view, |n| {
+            n.settings(Some(SettingsTarget::Section(Section::Voice)))
+        });
+        bodies
+    }
+}
+
+#[test]
+fn the_voice_page_fits_the_panel_without_scrolling() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    for (models, (_core, items)) in [
+        ("both models installed", mount::<VoicePanel<true>>()),
+        ("neither model installed", mount::<VoicePanel<false>>()),
+    ] {
+        let label = items_text(&items, &Strings::english().get(Text::VoiceHearingYou));
+        let scrolls: Vec<NodeId> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Scroll,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let parent = |of: NodeId| {
+            items.iter().find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+                _ => None,
+            })
+        };
+        let page = std::iter::successors(Some(label), |&id| parent(id))
+            .find(|id| scrolls.contains(id))
+            .expect("the Voice page scrolls inside the panel");
+        let viewport = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == page => Some(frame.size.height),
+                _ => None,
+            })
+            .expect("the page's scroll view has a frame");
+        let content = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == page => Some(size.height),
+                _ => None,
+            })
+            .expect("the page's content has a size");
+        assert!(
+            content <= viewport,
+            "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
+        );
+    }
+}

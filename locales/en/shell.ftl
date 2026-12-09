@@ -443,6 +443,10 @@ voice-use-help = Off sticks to text. Downloads stay.
 voice-hearing-you = Hearing you
 voice-talking-back = Talking back
 voice-remove-model = Remove model
+# A model row's install and remove buttons in NativeShell Settings.
+# The row's model name is their accessibility hint.
+voice-install = Install
+voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
 voice-microphone-default = System default
@@ -530,6 +534,8 @@ voice-installed-failed = Installed · speech input unavailable
 voice-not-installed-failed = Not installed · speech input unavailable
 voice-default-model = Parakeet TDT 0.6B v3 · int8
 voice-speech-to-text = Speech to text
+# A ready model's status in its one-line Settings row.
+voice-installed = Installed
 voice-juniper-voice = Juniper’s voice
 # The spoken replies model's name for screen readers, beside its line that gives the size.
 voice-spoken-replies-name = Phonon 31M (Q8) · Juniper
