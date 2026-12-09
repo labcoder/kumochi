@@ -246,7 +246,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 18
+            known: 19
         })
     ));
 }

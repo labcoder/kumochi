@@ -839,6 +839,7 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one table of every user kind a page reads")]
 fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it() {
     let mut threads = open();
     let mut chat = ChatRows::default();
