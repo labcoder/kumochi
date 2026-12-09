@@ -188,6 +188,7 @@ impl Rig {
     }
 
     /// A frame lease of this rig's renderer.
+    #[cfg(windows)]
     pub(super) fn lease(&self) -> FrameLease {
         FrameLease::new(self.renderer)
     }
