@@ -69,10 +69,10 @@ pub struct Tick {
 }
 
 /// The host shell's route for events. It is called on the stage thread, must not block, must not
-/// allocate once warm and must keep the order it is given, and it must hold thirteen events at
+/// allocate once warm and must keep the order it is given, and it must hold fourteen events at
 /// once ([`SINK_EVENTS`](crate::limits::SINK_EVENTS)): three frames, one each of barrier, open,
-/// retire, restack and tick, an `Ended`, a `Stopped`, a `Warmed`, and two kept for the capture
-/// cover's receipts.
+/// retire, restack and tick, an `Ended`, a `Stopped`, a `Warmed`, a `Visibility`, and two kept
+/// for the capture cover's receipts.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
     ///
@@ -183,9 +183,11 @@ pub enum Report {
     Barrier {
         /// The barrier's request.
         request: RequestId,
-        /// True only when the cut list was presented: the present returned with nothing caught
-        /// and no loss seen after it. False means the cut may not be on screen, as after a cut
-        /// that a loss followed, and with no host to draw to, when nothing was presented.
+        /// True only when the cut list was presented, the present returning with nothing caught
+        /// and no loss seen after it, or when the host is hidden, so nothing of it can be seen
+        /// or captured; it presents the cut once it reads visible. False means the cut may not
+        /// be on screen, as after a cut that a loss followed, and with no host to draw to, when
+        /// nothing was presented.
         cleared: bool,
     },
     /// An open was taken.
@@ -253,6 +255,12 @@ pub enum Report {
     },
     /// A refresh the owner asked for.
     Tick(Tick),
+    /// The held host was read hidden or visible again. The state itself is shared, read when the
+    /// report is settled, and no other report of it is posted until then.
+    Visibility {
+        /// The host.
+        host: HostId,
+    },
     /// The stage has made the device and the label raster the owner's warm asked for, once:
     /// a first frame from here waits for neither. A device it couldn't make is left to the next
     /// open, as after a loss.
@@ -458,14 +466,54 @@ pub(crate) enum Control {
 }
 
 /// The stage thread's end of the owner's two queues, frames and control requests, the owner's
-/// standing wish for a warm stage, and the id of the renderer that sends on them, which every
-/// event it makes carries. The wish is a flag, not a request, so it takes no control slot.
+/// standing wish for a warm stage, the held host's visibility, and the id of the renderer that
+/// sends on them, which every event it makes carries. The wish is a flag, not a request, so it
+/// takes no control slot.
 #[derive(Debug)]
 pub(crate) struct Inbox {
     renderer: u64,
     frames: Receiver<Submission>,
     controls: Receiver<Control>,
     warm: Arc<AtomicBool>,
+    sight: Arc<Sight>,
+}
+
+/// Whether the held host can be seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Visible,
+    Hidden,
+}
+
+/// The held host's visibility as the stage last read it, and whether a `Visibility` report is
+/// unsettled. The stage posts one only when none is, so however often the host flips, the route
+/// holds at most one, and the owner's settle reads the latest state.
+#[derive(Debug, Default)]
+pub(crate) struct Sight {
+    hidden: AtomicBool,
+    pending: AtomicBool,
+}
+
+// Sequentially consistent: a settle that clears `pending` before a write's swap is answered by a
+// new report, and one after it reads that write.
+impl Sight {
+    /// The stage's read of its host; true when no report is unsettled, so one must be posted.
+    pub(crate) fn write(&self, seen: Visibility) -> bool {
+        self.hidden
+            .store(seen == Visibility::Hidden, Ordering::SeqCst);
+        !self.pending.swap(true, Ordering::SeqCst)
+    }
+
+    /// The owner settled the report, so the next write posts again; what the host read as at
+    /// the last write, read only after the clear.
+    pub(crate) fn settle(&self) -> Visibility {
+        self.pending.store(false, Ordering::SeqCst);
+        if self.hidden.load(Ordering::SeqCst) {
+            Visibility::Hidden
+        } else {
+            Visibility::Visible
+        }
+    }
 }
 
 /// Both queues at their bounds, [`FRAME_BUFFERS`] frames and [`CONTROL_SLOTS`] requests, and the
@@ -478,6 +526,7 @@ pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Contr
         frames: frames_in,
         controls: controls_in,
         warm: Arc::new(AtomicBool::new(false)),
+        sight: Arc::default(),
     };
     (frames, controls, inbox)
 }
@@ -501,5 +550,15 @@ impl Inbox {
     /// The owner's end of the warm wish.
     pub(crate) fn warmth(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.warm)
+    }
+
+    /// Writes the held host's visibility; true when a `Visibility` report must be posted.
+    pub(crate) fn sighted(&self, seen: Visibility) -> bool {
+        self.sight.write(seen)
+    }
+
+    /// The owner's end of the host's visibility.
+    pub(crate) fn sight(&self) -> Arc<Sight> {
+        Arc::clone(&self.sight)
     }
 }

@@ -262,10 +262,6 @@ impl Window {
 
     /// Whether the system shows the panel now, as main last read it.
     #[expect(clippy::unused_self, reason = "the shared window's signature")]
-    #[expect(
-        dead_code,
-        reason = "the stage reads it once hidden hosts are kept (D4c)"
-    )]
     pub(crate) fn visible(&self) -> bool {
         STAGE.with_borrow(Remote::visible)
     }
