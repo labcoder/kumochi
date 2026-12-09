@@ -1,0 +1,118 @@
+//! A failed user turn sent again as a new turn that names it (docs/development/store.md,
+//! "Repeats"): which recorded failures allow it, and the turn that repeats one.
+
+use kumochi_protocol::message::{
+    DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId,
+};
+use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+
+use super::{Store, StoreError, insert_turn, now_ms, sql_id};
+use crate::context::ConnectionTag;
+
+/// What [`Store::begin_repeat`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Begun {
+    /// The repeating turn and its run are stored.
+    Stored,
+    /// The event can't be repeated that way now; nothing was written.
+    Unrepeatable,
+    /// The local task wouldn't take the turn under that server; nothing was written.
+    LocalRefused,
+}
+
+/// How a failed turn may be repeated, from the failure its page shows: one that never left is
+/// tried again, and one that may have been read (a partial answer, or no recorded delivery) is
+/// asked again. One the provider turned down waits for its cause's fix.
+pub(super) fn offered(failure: Option<HistoryFailure>) -> Option<RepeatHow> {
+    match failure.map(|failure| failure.delivery) {
+        Some(DeliveryProof::NotSent) => Some(RepeatHow::TryAgain),
+        Some(DeliveryProof::PartialAnswer) | None => Some(RepeatHow::AskAgain),
+        Some(DeliveryProof::NotAccepted) => None,
+    }
+}
+
+pub(super) fn column(how: RepeatHow) -> &'static str {
+    match how {
+        RepeatHow::TryAgain => "try_again",
+        RepeatHow::AskAgain => "ask_again",
+    }
+}
+
+pub(super) fn how(column: &str) -> Option<RepeatHow> {
+    [RepeatHow::TryAgain, RepeatHow::AskAgain]
+        .into_iter()
+        .find(|&how| self::column(how) == column)
+}
+
+impl Store {
+    /// Stores the turn that repeats `event` with `event`'s words and no screen, in one
+    /// transaction, bound to the local server `local` names when there is one. `event` must be
+    /// the live thread's newest user turn and its run failed in a way that [`offered`] `how`.
+    /// A repeat's own turn is newer, so an event is repeated once.
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_repeat(
+        &mut self,
+        thread: ThreadId,
+        run: RunId,
+        event: EventId,
+        how: RepeatHow,
+        local: Option<ConnectionTag>,
+    ) -> Result<Begun, StoreError> {
+        let (thread, run, event) = (
+            sql_id(thread.0, StoreError::NoThread)?,
+            sql_id(run.0, StoreError::NoRun)?,
+            sql_id(event.0, StoreError::Read)?,
+        );
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(text) = repeatable(&tx, thread, event, how)? else {
+            return Ok(Begun::Unrepeatable);
+        };
+        if let Some(tag) = local
+            && !super::threads::bind_local(&tx, thread, tag)?
+        {
+            return Ok(Begun::LocalRefused);
+        }
+        insert_turn(&tx, thread, run, &text, None, now_ms())?;
+        tx.execute(
+            "UPDATE runs SET repeats = ?2, repeat = ?3 WHERE id = ?1",
+            params![run, event, column(how)],
+        )?;
+        tx.commit()?;
+        Ok(Begun::Stored)
+    }
+}
+
+/// `event`'s words when it may be repeated as `how`.
+fn repeatable(
+    conn: &Connection,
+    thread: i64,
+    event: i64,
+    how: RepeatHow,
+) -> Result<Option<String>, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT e.text, r.screen, r.state = 'active', r.state = 'failed',
+             CASE WHEN r.state = 'failed' THEN r.reason END
+             FROM events e
+             JOIN threads t ON t.id = e.thread AND t.state = 'live'
+             JOIN runs r ON r.id = e.run AND r.thread = e.thread
+             WHERE e.id = ?2
+             AND e.id = (SELECT max(id) FROM events WHERE thread = ?1 AND kind = 'user')",
+            params![thread, event],
+            |row| {
+                let (_, failure) = super::pages::user_facts(
+                    row.get_ref(1)?.as_str_or_null()?,
+                    row.get(2)?,
+                    row.get_ref(4)?.as_bytes_or_null()?,
+                );
+                let failed: bool = row.get(3)?;
+                Ok((failed && offered(failure) == Some(how)).then_some(row.get::<_, String>(0)?))
+            },
+        )
+        .optional()?;
+    Ok(row.flatten())
+}

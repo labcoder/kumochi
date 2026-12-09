@@ -1611,7 +1611,10 @@ impl Brain {
             self.control_taken(&input);
             let direct_turn = matches!(
                 input,
-                Input::Turn { .. } | Input::ReplaceTask { .. } | Input::Ask { .. }
+                Input::Turn { .. }
+                    | Input::ReplaceTask { .. }
+                    | Input::Repeat { .. }
+                    | Input::Ask { .. }
             );
             let Some(effects) = self.handle(input) else {
                 continue;
@@ -2373,12 +2376,14 @@ async fn read_data<const WATCH_FATAL: bool>(
             Ok(Some(
                 DataToBrain::TextSubmit { .. }
                 | DataToBrain::ReplaceTask { .. }
+                | DataToBrain::Repeat { .. }
                 | DataToBrain::AskAbout { .. },
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
             Ok(Some(
                 DataToBrain::AskAbout { .. }
+                | DataToBrain::Repeat { .. }
                 | DataToBrain::TextSubmit {
                     screen: kumochi_protocol::message::ScreenChoice::Include { .. },
                     ..
@@ -2404,6 +2409,26 @@ async fn read_data<const WATCH_FATAL: bool>(
                         target,
                         working,
                         text,
+                    },
+                ) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::Repeat {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+            })) => {
+                if let Some(ended) = take(
+                    turns,
+                    Input::Repeat {
+                        turn,
+                        thread,
+                        event,
+                        how,
+                        working,
                     },
                 ) {
                     return ended;

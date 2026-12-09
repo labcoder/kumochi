@@ -249,6 +249,7 @@ impl Tapped for DataToBrain {
             Self::IssueCards { .. } => "IssueCards",
             Self::IssueCardsRequest { .. } => "IssueCardsRequest",
             Self::AskAbout { .. } => "AskAbout",
+            Self::Repeat { .. } => "Repeat",
         }
     }
 

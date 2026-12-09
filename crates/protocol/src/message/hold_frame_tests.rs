@@ -75,6 +75,47 @@ fn confirmed_replacement_appends_a_data_tag() {
 }
 
 #[test]
+fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
+    use super::{
+        DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
+        PageEventKind, RepeatHow, WorkingTask,
+    };
+    let repeat = DataToBrain::Repeat {
+        turn: 4,
+        thread: ThreadId(7),
+        event: EventId(9),
+        how: RepeatHow::AskAgain,
+        working: Some(WorkingTask {
+            thread: ThreadId(2),
+            run: RunId(3),
+        }),
+    };
+    let bytes = [12, 4, 7, 9, 1, 1, 2, 3];
+    assert_eq!(postcard::to_allocvec(&repeat).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), repeat);
+
+    let repeated = PageEventKind::Repeated {
+        how: RepeatHow::TryAgain,
+        failure: Some(HistoryFailure {
+            cause: HistoryFailureCause::ChatGptSignIn,
+            delivery: DeliveryProof::NotSent,
+        }),
+        screen: Some(HeldScreen::Screen),
+    };
+    let bytes = [12, 0, 1, 0, 0, 1, 3];
+    assert_eq!(postcard::to_allocvec(&repeated).unwrap(), bytes);
+    assert_eq!(
+        postcard::from_bytes::<PageEventKind>(&bytes).unwrap(),
+        repeated
+    );
+    assert_eq!(
+        postcard::to_allocvec(&ErrorKey::NotRepeatable).unwrap(),
+        [59]
+    );
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::NotRepeatable));
+}
+
+#[test]
 fn done_ack_and_attention_append_their_wire_tags() {
     let op = ControlToBrain::ThreadOp(super::ThreadOp::AcknowledgeDone {
         thread: ThreadId(2),

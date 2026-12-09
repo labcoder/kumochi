@@ -126,6 +126,7 @@ impl Accounts {
             | ErrorKey::ClaudeCodeUnavailable
             | ErrorKey::ClaudeCodeBusy
             | ErrorKey::ClaudeCodeDrawAsText
+            | ErrorKey::NotRepeatable
             // shortcut: voice errors have no Settings row until the voice settings show them.
             | ErrorKey::VoiceNoSpace
             | ErrorKey::VoiceDownload

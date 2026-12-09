@@ -852,6 +852,7 @@ error-local-unfinished = The request to the model on this computer didn't finish
 error-local-refused = The model on this computer didn't accept that request.
 error-local-incomplete = The answer stopped at the model's length limit.
 error-local-unreadable = The answer from the model on this computer couldn't be read.
+error-not-repeatable = That message can't be sent again.
 
 # Anthropic
 

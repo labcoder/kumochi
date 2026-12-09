@@ -263,6 +263,24 @@ pub enum PageEventKind {
         /// What the caller was told.
         outcome: super::CallOutcome,
     },
+    /// A failed user turn that a later turn repeated, with what it was stored with. Appended.
+    Repeated {
+        /// How the later turn repeated it.
+        how: RepeatHow,
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
+        /// What a hold carried into it, as the page reads it; `None` for a typed turn.
+        screen: Option<super::HeldScreen>,
+    },
+}
+
+/// How a failed user turn may be sent again, from the delivery its run recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatHow {
+    /// It never left the machine: the same words go again.
+    TryAgain,
+    /// It may have been read: the same words go as a new question.
+    AskAgain,
 }
 
 /// An event as the thread panel reads it.

@@ -294,6 +294,19 @@ pub enum StoreOp {
         /// bound to; `None` while none was ready.
         local: Option<u64>,
     },
+    /// A turn repeating `repeats`' stored words, and its run, in an existing thread.
+    BeginRepeat {
+        /// The thread.
+        thread: ThreadId,
+        /// The run.
+        run: RunId,
+        /// The user turn it repeats, and how.
+        repeats: (EventId, kumochi_protocol::message::RepeatHow),
+        /// As [`StoreOp::BeginTurn`]'s.
+        local_default: crate::config::DefaultIntent,
+        /// As [`StoreOp::BeginTurn`]'s.
+        local: Option<u64>,
+    },
     /// The text streamed since the last write, then one step.
     CommitStep {
         /// The thread.
@@ -477,6 +490,7 @@ impl StoreOp {
                 ..
             }
             | Self::BeginTurn { run, .. }
+            | Self::BeginRepeat { run, .. }
             | Self::CommitStep { run, .. }
             | Self::EndRun { run, .. } => Some(*run),
             Self::CommitCall(call) => Some(call.key.run),
@@ -567,6 +581,7 @@ impl StoreOp {
                 applied: false,
             },
             Self::BeginTurn { run, .. }
+            | Self::BeginRepeat { run, .. }
             | Self::CommitStep { run, .. }
             | Self::EndRun { run, .. } => Input::StoreFailed { run: *run },
             Self::RoundItems(round) => Input::StoreFailed { run: round.run },
