@@ -107,8 +107,8 @@ impl Shaper {
             .map(|shaped| shaped.size)
     }
 
-    /// `text` laid out as `measure` sizes it, aligned by `align` in a box as wide as the wrap
-    /// or, unwrapped, as the text. Each line's baseline is the face's ascent below its top and
+    /// `text` laid out as `measure` sizes it, aligned by `align` in a box as wide as [`Fit`]'s
+    /// room: the wrap, the text unwrapped, or a cut label's cell. Each line's baseline is the face's ascent below its top and
     /// lines are spaced at the face's line, as the measure counts them. A cut label's last kept
     /// line runs on to its paragraph's end, cut to leave room for the ellipsis drawn after it.
     pub(crate) fn shaped(
@@ -139,7 +139,7 @@ impl Shaper {
             broken(&typesetter, paragraph, fit.wrap, &mut rows);
         }
         let kept = fit.kept(u32::try_from(rows.len()).ok()?)?;
-        let room = fit.wrap.unwrap_or(width);
+        let room = kept.room;
         let flush = match align {
             Align::Left => 0.0,
             Align::Center => 0.5,

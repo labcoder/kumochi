@@ -453,14 +453,35 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
         );
         assert_eq!(drawn, Ok(()), "{what}");
         assert_eq!(only(&sheet)[2..], [202, rows(f32::from(KEPT))], "{what}");
-        trimmed(&page, &sheet, what);
+        trimmed(&page, &sheet, (KEPT, 14.0), what);
     }
 }
 
-/// Checks that the label on `sheet`'s last kept line but one ends in a W and its last in the
-/// ellipsis.
-fn trimmed(page: &Raster, sheet: &Sheet, what: &str) {
-    let line = LINE;
+/// A cut label whose last kept line is its widest, under a wrap wider than its text, still ends
+/// in an ellipsis inside its cell: the line is shortened to the cell, not to the wrap. At 100 px,
+/// two lines fit the page on both systems.
+#[test]
+fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell() {
+    for align in [Align::Left, Align::Center, Align::Right] {
+        let what = format!("{align:?}");
+        let mut page = raster();
+        let (sheet, drawn) = rastered(&mut page, &[sized("W\nWW\nW", 100.0, Some(1_000.0), align)]);
+        assert_eq!(drawn, Ok(()), "{what}");
+        let cell = only(&sheet);
+        assert!(cell[2] < 1_000, "{what}: the cell is the text's width");
+        assert!(
+            ring_empty(&pixels(&page.read().expect("the page"), cell)),
+            "{what}: nothing on the margin ring"
+        );
+        trimmed(&page, &sheet, (2, 100.0), &what);
+    }
+}
+
+/// Checks that the label on `sheet`, `kept` lines of `size` px, ends its last kept line but one
+/// in a W and its last in the ellipsis.
+fn trimmed(page: &Raster, sheet: &Sheet, (kept, size): (u16, f32), what: &str) {
+    let scale = size / 14.0;
+    let line = LINE * scale;
     let cell = pixels(&page.read().expect("the page"), only(sheet));
     let row = |index: usize| f32::from(u16::try_from(index).expect("a cell row"));
     let first = f32::from(sheet.placed()[0].label.baseline);
@@ -480,11 +501,11 @@ fn trimmed(page: &Raster, sheet: &Sheet, what: &str) {
             .fold(0.0_f32, f32::max)
     };
     assert!(
-        reach(f32::from(KEPT - 1)) > 6.0,
+        reach(f32::from(kept - 1)) > 6.0 * scale,
         "{what}: a W's right edge is its top"
     );
     assert!(
-        reach(f32::from(KEPT)) <= 4.0,
+        reach(f32::from(kept)) <= 4.0 * scale,
         "{what}: the last line ends in the ellipsis's dots"
     );
 }
@@ -657,7 +678,7 @@ fn a_label_the_measure_cuts_fits_its_cell() {
             (0..KEPT).all(|at| inked(&line_rows(&pixels, at))),
             "{what}: every kept line is drawn"
         );
-        trimmed(&page, &sheet, &what);
+        trimmed(&page, &sheet, (KEPT, 14.0), &what);
     }
     let mut page = raster();
     let (sheet, drawn) = rastered(&mut page, &[text(&"x".repeat(400), None, Align::Left)]);

@@ -740,6 +740,8 @@ instead.
   systems can't drift: a line past `LABEL_LINE` is refused, text wider than
   `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
   `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
+  A cut label's lines are set in its cell, not the wrap, so a last line that is the widest is
+  still shortened and its ellipsis lands inside the cell.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
@@ -769,7 +771,8 @@ instead.
   fallback font whose line is taller. It costs the measure a `SetLineSpacing` and a
   `SetTextAlignment` call a label and, with no wrap, a `SetMaxWidth` and a second
   `GetMetrics`; the measure isn't on a live path yet. The kept
-  layout's box is the wrap, or the text's own width when nothing wraps it, and the label's
+  layout's box is the wrap, or the text's own width when nothing wraps it (a cut label's is its
+  cell, given by a second `SetMaxWidth`, so the trimming sign lands inside it), and the label's
   alignment moves its lines inside that box, as the scene defines it; `left` is where its
   leftmost ink starts in the box.
 - **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
@@ -810,7 +813,7 @@ counterpart:
   `CTLine` for each kept row that isn't empty, with its pen's place in the box: aligned by the
   line's width without its trailing spaces, and its baseline the face's ascent plus a line per
   row, so a taller fallback font never moves the next line. The measure is its size, as on
-  Windows. A cut label's last kept line runs on to its paragraph's end, is cut by
+  Windows. A cut label's box is its cell, and its last kept line runs on to its paragraph's end, is cut by
   `CTLineCreateTruncatedLine` with no token to leave room for an ellipsis line drawn after it, so
   it ends in the ellipsis whether the cut falls inside a paragraph or at its end.
 - **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji

@@ -100,10 +100,11 @@ impl Shaper {
 
     /// `text` laid out as `measure` sizes it, aligned by `align`. The unwrapped layout gives the
     /// width and is let go before the kept one is made, so only one holds the text at a time.
-    /// The kept one's box is the wrap, or the text's own width when nothing wraps it, so an
-    /// alignment moves lines only inside it. It spaces every line at the face's line with its
-    /// baseline at the face's ascent, as the measure counts, so a line that falls back to a
-    /// taller font doesn't push the next one down. It fits the page as [`Fit`] has it, the last
+    /// The kept one's box is [`Fit`]'s room: the wrap, the text's own width when nothing wraps
+    /// it, or a cut label's cell, so the trimming sign lands inside it. An alignment moves lines
+    /// only inside it. It spaces every line at the face's line with its baseline at the face's
+    /// ascent, as the measure counts, so a line that falls back to a taller font doesn't push the
+    /// next one down. It fits the page as [`Fit`] has it, the last
     /// kept line ending in an ellipsis.
     pub(crate) fn shaped(
         &mut self,
@@ -163,6 +164,8 @@ impl Shaper {
         unsafe { layout.SetTextAlignment(align) }.ok()?;
         let kept = fit.kept(metrics(&layout)?.lineCount)?;
         if kept.cut {
+            // SAFETY: a value.
+            unsafe { layout.SetMaxWidth(kept.room) }.ok()?;
             // SAFETY: a value.
             unsafe { layout.SetMaxHeight(kept.lines * line) }.ok()?;
             // SAFETY: the format outlives the call.

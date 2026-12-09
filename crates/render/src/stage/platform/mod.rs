@@ -132,6 +132,9 @@ pub(crate) struct Kept {
     pub(crate) cut: bool,
     /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
     pub(crate) size: [f32; 2],
+    /// The width the lines are set and aligned in: the wrap, or the text's when nothing wraps
+    /// it. A cut label's is its cell, so the ellipsis ending its last line lands inside it.
+    pub(crate) room: f32,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -155,13 +158,17 @@ impl Fit {
     pub(crate) fn kept(&self, lines: u32) -> Option<Kept> {
         let lines = f32::from(u16::try_from(lines).ok()?);
         let kept = lines.min((LABEL_HEIGHT / self.line).floor()).max(1.0);
+        let cut = kept < lines;
+        let cell = self.wrap.map_or(self.width, |wrap| wrap.min(self.width));
         Some(Kept {
             lines: kept,
-            cut: kept < lines,
-            size: [
-                self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
-                (self.line * kept).min(LABEL_HEIGHT),
-            ],
+            cut,
+            size: [cell, (self.line * kept).min(LABEL_HEIGHT)],
+            room: if cut {
+                cell
+            } else {
+                self.wrap.unwrap_or(self.width)
+            },
         })
     }
 }
