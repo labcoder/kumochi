@@ -112,13 +112,13 @@ impl Messages {
         let Some(pending) = self.pending_issue.take() else {
             return false;
         };
-        let Some((review, op)) = pending.consent(confirmed, &shown(window), &self.facts(cx)) else {
+        let Some(confirmed) = pending.consent(confirmed, &shown(window), &self.facts(cx)) else {
             self.pending_issue = Some(pending);
             self.retire_issue(window, cx);
             return false;
         };
         self.owner
-            .update(cx, |owner, cx| owner.confirm_issue_review(review, op, cx))
+            .update(cx, |owner, cx| owner.confirm_issue_review(confirmed, cx))
             .unwrap_or(false)
     }
 

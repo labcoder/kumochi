@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, DraftId, IssueOp, ModelInfo, Phase, RunId, SettingsView, ThreadId,
+    ConnectionKind, DataToShell, DraftId, ModelInfo, Phase, RunId, SettingsView, ThreadId,
 };
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
@@ -83,6 +83,14 @@ pub(crate) enum Input {
     IssueDismiss(DraftId),
     /// A saved issue's Check again, for an outcome it couldn't confirm.
     IssueCheckAgain(DraftId),
+    /// A saved issue's Review to file…, which asks the brain for a fresh review.
+    IssueReview(DraftId),
+    /// Cancel while that review is being saved.
+    IssueCancelReview(DraftId),
+    /// The File issue question's File issue.
+    IssueFile(issues::Ticket),
+    /// The File issue question's Cancel or Esc.
+    IssueCancel(issues::Ticket),
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -485,7 +493,11 @@ impl Chat {
             Input::Repeat(..)
             | Input::PickModel
             | Input::IssueDismiss(_)
-            | Input::IssueCheckAgain(_) => return,
+            | Input::IssueCheckAgain(_)
+            | Input::IssueReview(_)
+            | Input::IssueCancelReview(_)
+            | Input::IssueFile(_)
+            | Input::IssueCancel(_) => return,
         }
         m.refresh();
     }
@@ -623,6 +635,7 @@ pub(super) fn takes(message: &DataToShell) -> bool {
             | DataToShell::PageFailed { .. }
             | DataToShell::IssueCardRead { .. }
             | DataToShell::IssueCardsDone { .. }
+            | DataToShell::IssueReview { .. }
             | DataToShell::EventsChanged { .. }
     )
 }
@@ -665,12 +678,11 @@ impl Shell {
     }
 
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
+        if self.issue_input(&visit, input) {
+            return;
+        }
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
-        } else if let Input::IssueDismiss(draft) = input {
-            self.issue_action(&visit, IssueOp::Discard { draft });
-        } else if let Input::IssueCheckAgain(draft) = input {
-            self.issue_action(&visit, IssueOp::CheckAgain { draft });
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
@@ -700,6 +712,7 @@ impl Shell {
         self.pace(now);
         self.compose_settle(now);
         self.tasks_settle(now);
+        self.issues_settle();
         let hosts = {
             let m = self.chat.0.borrow();
             [&m.visit, &m.tasks].map(|visit| visit.as_ref().map(Visit::host))
@@ -747,6 +760,9 @@ impl Shell {
 
     /// Follows `event` into the chat; a run state returns what the runs applied.
     pub(super) fn chat_heard(&self, event: &LinkEvent) -> Option<Applied> {
+        if matches!(event, LinkEvent::Connected(_) | LinkEvent::State(_)) {
+            self.issue_heard(event);
+        }
         let mut m = self.chat.0.borrow_mut();
         let mut ran = None;
         match event {
@@ -908,6 +924,11 @@ impl Shell {
                     m.refresh();
                 }
                 credit
+            }
+            DataToShell::IssueReview { request, card } => {
+                drop(m);
+                self.issue_review_data(request, card);
+                bytes
             }
             _ => bytes,
         };
