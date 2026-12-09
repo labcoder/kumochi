@@ -390,7 +390,9 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
         .filter(|event| {
             !matches!(
                 event.kind,
-                PageEventKind::Note | PageEventKind::ToolCall { .. }
+                PageEventKind::Note
+                    | PageEventKind::ToolCall { .. }
+                    | PageEventKind::ModelChanged { .. }
             )
         })
         .map(|event| {

@@ -239,9 +239,12 @@ fn each_committed_choice_leaves_its_line_in_its_own_chat_and_a_refusal_none() {
     let task = task(&mut store);
     let (pinned, other) = (choice("pinned", Effort::High), choice("other", Effort::Low));
     store.set_model(task, Some(&pinned)).expect("set");
+    store.set_model(task, Some(&pinned)).expect("same again");
     store.set_model(task, None).expect("clear");
+    store.set_model(task, None).expect("cleared again");
     store.set_model(main, Some(&other)).expect("set main");
     assert_eq!(lines(&store, task), [Some(pinned.clone()), None]);
+    assert_eq!(columns(&store, task).3, 4, "every write still advances");
     assert_eq!(lines(&store, main), [Some(other)]);
 
     let local = task_on(

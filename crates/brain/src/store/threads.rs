@@ -105,7 +105,8 @@ impl Store {
 
     /// Stores a live thread's model and effort, or clears them with `None` so each later run
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
-    /// chat takes this write like any task. Answers what was committed: `Missing` for a missing,
+    /// chat takes this write like any task, and a change leaves a line in it. Answers what was
+    /// committed: `Missing` for a missing,
     /// hidden or unrepresentable thread, and `Failed` with nothing written once the revision
     /// can't advance, or for a thread whose saved route is the local server: no build serves it
     /// yet, so it stays, and a turn typed under it never meets another route at the store.
@@ -123,14 +124,15 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(i64, Option<String>)> = tx
+        let row: Option<(i64, Option<String>, Option<String>, Option<String>)> = tx
             .query_row(
-                "SELECT model_choice_rev, connection FROM threads WHERE id = ?1 AND state = 'live'",
+                "SELECT model_choice_rev, connection, model, effort FROM threads
+                 WHERE id = ?1 AND state = 'live'",
                 params![thread],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((revision, connection)) = row else {
+        let Some((revision, connection, model, effort)) = row else {
             return Ok(ChoiceRead::Missing);
         };
         if connection.as_deref() == Some(connection_text(ConnectionKind::LocalChat)) {
@@ -143,22 +145,24 @@ impl Store {
             tracing::warn!("a model choice's revision can't advance");
             return Ok(ChoiceRead::Failed);
         };
+        let spelled = (
+            choice.map(|choice| choice.model.as_str()),
+            choice.map(|choice| effort_text(choice.effort)),
+            choice.map(|choice| connection_text(choice.connection)),
+        );
         tx.execute(
             "UPDATE threads SET model = ?2, effort = ?3, connection = ?4, model_choice_rev = ?5
              WHERE id = ?1",
-            params![
-                thread,
-                choice.map(|choice| choice.model.as_str()),
-                choice.map(|choice| effort_text(choice.effort)),
-                choice.map(|choice| connection_text(choice.connection)),
-                next
-            ],
+            params![thread, spelled.0, spelled.1, spelled.2, next],
         )?;
-        tx.execute(
-            "INSERT INTO events (thread, run, kind, body, created_ms)
-             VALUES (?1, NULL, 'model_changed', ?2, ?3)",
-            params![thread, change_body(choice), now_ms()],
-        )?;
+        // A line marks a change; the same choice again leaves none.
+        if (model.as_deref(), effort.as_deref(), connection.as_deref()) != spelled {
+            tx.execute(
+                "INSERT INTO events (thread, run, kind, body, created_ms)
+                 VALUES (?1, NULL, 'model_changed', ?2, ?3)",
+                params![thread, change_body(choice), now_ms()],
+            )?;
+        }
         tx.commit()?;
         Ok(ChoiceRead::Found {
             choice: choice.map_or(SavedChoice::Inherit, |choice| {
@@ -193,7 +197,8 @@ impl Store {
     }
 
     /// Stores a local task's turn bound to the local server `tag` names, in one transaction:
-    /// a task with no binding takes `tag` only while it has no runs or events, and a bound one
+    /// a task with no binding takes `tag` only while it has no runs or events beyond model-change
+    /// lines, and a bound one
     /// only under the same tag. Answers false, with nothing written, for anything else: a thread
     /// that isn't a live task with a valid saved local choice, an unbound task with history, or
     /// another server's tag.
@@ -218,7 +223,7 @@ impl Store {
             .query_row(
                 "SELECT model, effort, connection, local_tag,
                  EXISTS(SELECT 1 FROM runs WHERE thread = ?1)
-                 OR EXISTS(SELECT 1 FROM events WHERE thread = ?1)
+                 OR EXISTS(SELECT 1 FROM events WHERE thread = ?1 AND kind <> 'model_changed')
                  FROM threads WHERE id = ?1 AND state = 'live' AND kind = 'thread'",
                 params![thread],
                 |row| {

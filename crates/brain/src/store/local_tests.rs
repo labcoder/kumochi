@@ -232,3 +232,32 @@ fn a_local_task_whose_effort_cannot_run_never_binds() {
     assert_eq!(count(conn, "SELECT count(*) FROM runs"), 0);
     assert_eq!(count(conn, "SELECT count(*) FROM events"), 0);
 }
+
+/// A model-change line is not history: a task whose choice was set and cleared still binds.
+#[test]
+fn a_model_change_line_leaves_a_task_free_to_bind() {
+    let scratch = Scratch::new("local-bind-model-line");
+    let mut store = opened(&scratch);
+    for (id, kind, binds) in [(2, "model_changed", true), (3, "note", false)] {
+        fresh(store.conn_for_tests(), id, "local_chat");
+        store
+            .conn_for_tests()
+            .execute(
+                "INSERT INTO events (thread, kind, created_ms) VALUES (?1, ?2, 1)",
+                params![id, kind],
+            )
+            .expect("an event");
+        assert_eq!(
+            store
+                .begin_local_turn(
+                    ThreadId(u64::try_from(id).expect("small")),
+                    ConnectionTag(7),
+                    RunId(u64::try_from(id).expect("small")),
+                    "first"
+                )
+                .expect("answered"),
+            binds,
+            "{kind}"
+        );
+    }
+}
