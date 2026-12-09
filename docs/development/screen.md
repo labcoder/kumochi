@@ -76,7 +76,8 @@ still run, and ends; held requests and every request from then on get `ExitUncon
 The first
 two losses respawn immediately; a third within 60 s waits 0.2 s, then 1 s and 5 s for later losses
 [guess]. Requests during backoff fail fast. During an in-flight respawn, requests wait for the new
-worker under their original absolute deadline; a failed spawn immediately fails its queued callers.
+worker under their original absolute deadline. A failed spawn is retried under the same backoff,
+and the requests it held wait for the retry unless that backoff refuses them.
 Respawns are serialized and run off the async thread, so process creation cannot delay delivery
 of `WorkerLost`; only the first spawn, at startup, runs on it, before anything is served. A loss
 after the last handle has closed doesn't respawn, so shutdown can't start a worker in a closing job. Loss history expires at exactly 60 s.
