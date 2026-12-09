@@ -88,6 +88,16 @@ pub(in crate::startup) struct FirstLight {
 }
 
 impl FirstLight {
+    /// Opens the profile custody lent, once its root passed the checks, with this start's replay.
+    fn open_lent(
+        &self,
+        profile: Arc<SessionLock>,
+        acquired: &mut bool,
+    ) -> Result<OpenedState, BrainError> {
+        let replay = replay(self.mode)?;
+        super::open_state_held(profile, replay, self.budget.clone(), acquired)
+    }
+
     pub(in crate::startup) fn new() -> Self {
         Self {
             budget: Budget::limited(Some(1)),
@@ -142,8 +152,7 @@ impl Prerequisites for FirstLight {
         if !custody.fresh_root() || !untouched(profile.data_dir()) {
             return Err(refused());
         }
-        let replay = replay(self.mode)?;
-        super::open_state_held(profile, replay, self.budget.clone(), acquired)
+        self.open_lent(profile, acquired)
     }
 
     fn accounts(

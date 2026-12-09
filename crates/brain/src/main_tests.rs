@@ -65,11 +65,7 @@ fn only_the_first_flag_selects_a_route() {
 
 #[test]
 fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
-    let draw = if cfg!(all(
-        target_os = "macos",
-        feature = "first-light",
-        debug_assertions
-    )) {
+    let draw = if cfg!(all(target_os = "macos", draw_replay)) {
         Route::ParentBound(StartMode::Draw)
     } else {
         Route::BadArguments

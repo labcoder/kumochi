@@ -299,3 +299,35 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
         })
         .collect()
 }
+
+/// Runs the test `name` again alone in a child process, for the drawing receipt's process-wide
+/// observation; true in the parent, once the child passed.
+#[cfg(all(draw_replay, debug_assertions))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the isolated fixture child is spawned under the shared spawn lock"
+)]
+pub(crate) fn ran_in_child(name: &str) -> bool {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "OFFLINE_DRAW_RECEIPT_CHILD";
+    if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return false;
+    }
+    let spawn = crate::platform::spawn_lock();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("isolated draw receipt fixture");
+    drop(spawn);
+    let output = child.wait_with_output().expect("draw receipt output");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed; 0 failed"),
+        "{stdout}"
+    );
+    true
+}

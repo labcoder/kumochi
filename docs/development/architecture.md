@@ -256,6 +256,9 @@ support table refuses before that anyway. On first light:
   A same-user rename between the check and SQLite's pathname open stays possible; this isn't a
   held store. Only after those checks does a `--draw-replay` start open the drawing replay, with
   a receipt of its own: one model request, stamped on the brain's clock and written nowhere.
+  The root holds no settings file, so no model is chosen at open: the shell chooses the replay's
+  model (`draw-replay`, Low, ChatGPT) with its `SetDefaultModel` settings op before the first
+  turn; until it does, a turn finds no model and starts no run.
   The replay is compiled in where the brain's build script sets `cfg(draw_replay)`: a Windows
   debug or `gate-draw-replay` build, or the macOS `first-light` debug build; a const assert in
   the crate pins the alias to that rule.

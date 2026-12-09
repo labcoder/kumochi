@@ -1335,8 +1335,7 @@ mod first_light {
         assert!(!acquired);
     }
 
-    /// The fresh-root rule comes before the draw mode: a custody that lends nothing opens no
-    /// replay and no receipt.
+    /// A draw start on a custody that lends nothing opens no replay and no receipt.
     #[test]
     fn a_draw_start_on_a_token_custody_opens_no_replay() {
         use crate::connections::model::text_observation::Observation;
@@ -1353,6 +1352,47 @@ mod first_light {
         ));
         assert!(!acquired);
         assert!(Observation::current().is_none());
+    }
+
+    /// A lent profile serves the drawing replay in draw mode and nothing extra otherwise. Run
+    /// alone in a child, since the draw receipt is process-wide.
+    #[cfg(draw_replay)]
+    #[test]
+    fn a_lent_profile_opens_the_replay_only_in_draw_mode() {
+        use crate::runtime::Selected;
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_lent_profile_opens_the_replay_only_in_draw_mode",
+        ) {
+            return;
+        }
+        for (mode, draws) in [(StartMode::Normal, false), (StartMode::Draw, true)] {
+            let scratch = Scratch::new("fl-lent");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(scratch.dir())
+                .expect("a private scratch folder");
+            let dir = scratch
+                .dir()
+                .canonicalize()
+                .expect("the scratch folder resolves");
+            let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
+            let mut acquired = false;
+            let opened = FirstLight {
+                mode,
+                ..FirstLight::new()
+            }
+            .open_lent(profile, &mut acquired)
+            .expect("a lent profile opens");
+            assert!(acquired, "{mode:?}");
+            assert_eq!(opened.replay.is_some(), draws, "{mode:?}");
+            assert_eq!(
+                matches!(opened.replay, Some(Selected::DrawReplay(_))),
+                draws,
+                "{mode:?}"
+            );
+        }
     }
 
     const INIT_CHILD: &str = "KUMOCHI_TEST_FIRST_LIGHT_INIT_CHILD";

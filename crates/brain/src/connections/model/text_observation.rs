@@ -154,9 +154,15 @@ impl Observation {
 
     /// The macOS first-light drawing receipt, asked for by the draw mode, not the environment:
     /// one model request, stamped on the brain's own clock and written nowhere, since nothing
-    /// reads a Mac receipt yet. The draw timing reaches the shell in the existing reports.
-    #[cfg(all(target_os = "macos", feature = "first-light"))]
+    /// reads a Mac receipt yet. The draw timing reaches the shell in the existing reports. Only
+    /// the Dev edition gets here: `platform::admits_parent_bound` owns that rule.
+    #[cfg(all(target_os = "macos", draw_replay))]
     pub(crate) fn prepare_draw() {
+        debug_assert_eq!(
+            ProductIdentity::ACTIVE,
+            ProductIdentity::DEV,
+            "only the Dev edition starts parent-bound"
+        );
         OBSERVATION
             .get_or_init(|| Self::start_mode(io::sink(), 1, Some(drawing::DrawReceipt::default())));
     }
@@ -238,6 +244,7 @@ impl Observation {
         });
     }
 
+    // Two attributes: clippy's allow-unwrap-in-tests only sees a bare `cfg(test)`.
     #[cfg(test)]
     #[cfg(windows)]
     pub(crate) fn buffered_for_tests(&self) -> usize {
@@ -413,8 +420,7 @@ impl Stamp {
     }
 }
 
-#[cfg(test)]
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 pub(crate) fn fixture(
     ceiling: u32,
     receive: impl FnMut(&str) + Send + 'static,
@@ -461,8 +467,7 @@ fn fixture_mode(
         .expect("the memory recorder opens")
 }
 
-#[cfg(test)]
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 pub(crate) fn stalled_fixture(
     ceiling: u32,
     mut receive: impl FnMut(&str) + Send + 'static,
