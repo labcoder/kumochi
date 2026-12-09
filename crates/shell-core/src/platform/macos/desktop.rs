@@ -115,16 +115,22 @@ impl DisplayWatch {
     }
 }
 
-/// Runs `keyed` on the main thread with the window number of each of this app's windows that
-/// becomes key, and with none as one stops being key, until the watch drops. `AppKit` resigns the
-/// old key window before the new one becomes key.
+/// One of this app's windows, by its number, became key or stopped being key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    Became(isize),
+    Resigned(isize),
+}
+
+/// Runs `keyed` on the main thread as each of this app's windows becomes key or stops being key,
+/// until the watch drops.
 pub struct KeyWatch {
     _observers: [Observer; 2],
 }
 
 impl KeyWatch {
     #[must_use]
-    pub fn new(keyed: impl Fn(Option<isize>) + 'static, _mtm: MainThreadMarker) -> Self {
+    pub fn new(keyed: impl Fn(Keyed) + 'static, _mtm: MainThreadMarker) -> Self {
         let keyed = Rc::new(keyed);
         let resigned = Rc::clone(&keyed);
         // SAFETY: constants AppKit exports.
@@ -137,17 +143,24 @@ impl KeyWatch {
         Self {
             _observers: [
                 Observer::new(became, move |note| {
-                    if let Some(window) = note
-                        .object()
-                        .and_then(|object| object.downcast::<NSWindow>().ok())
-                    {
-                        keyed(Some(window.windowNumber()));
+                    if let Some(number) = number(note) {
+                        keyed(Keyed::Became(number));
                     }
                 }),
-                Observer::new(resign, move |_| resigned(None)),
+                Observer::new(resign, move |note| {
+                    if let Some(number) = number(note) {
+                        resigned(Keyed::Resigned(number));
+                    }
+                }),
             ],
         }
     }
+}
+
+/// The number of the window `note` is about.
+fn number(note: &NSNotification) -> Option<isize> {
+    let window = note.object()?.downcast::<NSWindow>().ok()?;
+    Some(window.windowNumber())
 }
 
 /// One observer of the default center on the main queue, removed as it drops.

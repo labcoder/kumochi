@@ -38,15 +38,8 @@ const WINDOW: OpenFailure = OpenFailure {
 thread_local! {
     /// The stage thread's end of its host on main. The stage thread is the stage, so this is the
     /// stage's one remote.
-    static STAGE: RefCell<Remote<fn(Posted)>> = RefCell::new(Remote::new(POST));
+    static STAGE: RefCell<Remote<fn(Posted)>> = RefCell::new(Remote::new(hosts::post));
 }
-
-/// Where the stage's ops go: main's queue, or in a test, with no window server, this thread's
-/// registry, which makes no panel.
-#[cfg(not(test))]
-const POST: fn(Posted) = hosts::post;
-#[cfg(test)]
-const POST: fn(Posted) = hosts::post_headless;
 
 /// Hands the stage thread's `semaphore` to its remote, so main's occlusion notes wake its wait.
 pub(super) fn wake(semaphore: &DispatchRetained<DispatchSemaphore>) {
@@ -198,7 +191,8 @@ impl Window {
     /// # Errors
     /// `Window`, and whether a panel is left of it.
     pub(crate) fn open() -> Result<Self, OpenFailure> {
-        if !HOSTING {
+        // A test has no window server, so it opens nothing, `HOSTING` or not.
+        if !HOSTING || cfg!(test) {
             return Err(WINDOW);
         }
         let opened = display().ok_or(WINDOW)?;

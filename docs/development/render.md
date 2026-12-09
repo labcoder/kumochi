@@ -1133,10 +1133,9 @@ and one main never answers is not; and each note wakes a sleeping wait before it
 the display once after the open and then only after a real screen-change notification on the default
 center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
 through `Gpu::surface` lets its acquire time out and isn't opaque. A test build has no window
-server, so its stage posts to `hosts::post_headless`, which runs each op at once on the thread's own
-registry with an opener that makes no panel in place of the real one, unrun: an open answers
-`Window` with nothing left whether or not `HOSTING` lets the stage ask, and the turn tests that
-open a host pass either way. Beside the registry's tests: a
+server, so `Window::open` answers `Window` with nothing made or posted in it whether or not
+`HOSTING` lets the stage ask, and the turn tests that open a host pass either way. Beside the
+registry's tests: a
 note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
 takes the panel's observer off its center, on a real notification center.
 
