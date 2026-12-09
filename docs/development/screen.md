@@ -74,13 +74,15 @@ marks every handle refused before it broadcasts that loss, starts no worker besi
 still run, and ends; held requests and every request from then on get `ExitUnconfirmed`
 (`WorkerLost::ExitUnconfirmed`, `SpeechError::ExitUnconfirmed`).
 The first
-two losses respawn immediately; a third within 60 s waits 0.2 s, then 1 s and 5 s for later losses
-[guess]. Requests during backoff fail fast. During an in-flight respawn, requests wait for the new
+two losses and failed starts respawn immediately; a third within 60 s waits 0.2 s, then 1 s and 5 s
+for later ones [guess]. Requests during backoff fail fast. During an in-flight respawn, requests wait for the new
 worker under their original absolute deadline. A failed spawn is retried under the same backoff,
 and the requests it held wait for the retry unless that backoff refuses them.
 Respawns are serialized and run off the async thread, so process creation cannot delay delivery
 of `WorkerLost`; only the first spawn, at startup, runs on it, before anything is served. A loss
-after the last handle has closed doesn't respawn, so shutdown can't start a worker in a closing job. Loss history expires at exactly 60 s.
+after the last handle has closed doesn't respawn, and a backoff wait ends when the last handle
+closes. A retry that starts with no backoff still starts one worker after that, which ends at once.
+Loss history expires at exactly 60 s.
 
 Debug builds accept one-request fault fixtures and `KUMOCHI_SCREEN_FAULT=hang|crash|garbage|panic|exit`.
 The environment switch applies on the first request of every respawn, and `exit` before serving; neither path exists in a
