@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::panic::{self, AssertUnwindSafe};
 
-use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, SHELL_LOCK};
+use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_SIGN_IN, SHELL_LOCK};
 
 use super::*;
 use crate::connections::authority;
@@ -678,6 +678,23 @@ fn a_claude_lock_with_something_in_it_is_claudes_data() {
 
     assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
     assert_eq!(fs::read(&lock).expect("still there"), b"x");
+}
+
+/// The record that the profile asked for a Claude Code sign-in goes only with Claude Code's data.
+#[test]
+fn claude_codes_sign_in_marker_is_claudes_data() {
+    let fixture = profile_in_use("erase-claude-sign-in-marker");
+    let marker = fixture.local.join(CLAUDE_CODE_SIGN_IN);
+    fs::write(&marker, b"").expect("the marker");
+    let lane =
+        SessionLock::try_acquire(&fixture.local.join(CLAUDE_CODE_LOCK)).expect("a live lane");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
+    assert!(marker.exists(), "kept with Claude Code's sign-in");
+    drop(lane);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(!marker.exists());
 }
 
 #[test]
