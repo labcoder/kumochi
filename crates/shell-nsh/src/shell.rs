@@ -48,6 +48,7 @@ use kumochi_shell_core::presence::wanted::{
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
@@ -1886,6 +1887,15 @@ impl Shell {
             } => self.hold_status(generation, gesture, status, Instant::now()),
             _ => {}
         }
+        // shortcut: local chat has no Connections state, so a local-only setup shows No model yet
+        // until its catalog arrives; give it one if that's seen.
+        self.chat.set_connected(
+            if self.no_engine() && self.prefs.model_choices().next().is_none() {
+                Connected::Nothing
+            } else {
+                Connected::Something
+            },
+        );
         if let Some(applied) = self.chat_heard(&event)
             && let LinkEvent::RunState {
                 run, thread, phase, ..

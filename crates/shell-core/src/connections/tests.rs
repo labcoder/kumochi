@@ -60,6 +60,36 @@ fn claude(generation: u64, claude_code: ClaudeCodeView, anthropic: KeyView) -> L
     }
 }
 
+#[test]
+fn no_engine_waits_for_every_engine_and_holds_only_while_none_is_set_up() {
+    let now = Instant::now();
+    let mut model = opened();
+    assert!(!model.no_engine(now), "nothing heard yet");
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    assert!(
+        !model.no_engine(now),
+        "Claude Code and the key not heard yet"
+    );
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert!(model.no_engine(now));
+    for (chatgpt, claude_code, key) in [
+        (CHAT_READY, CLAUDE_OUT, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_READY, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_OUT, KeyView::Ready),
+        (CHAT_OUT, ClaudeCodeView::Finding, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_OUT, KeyView::Checking),
+    ] {
+        let mut model = opened();
+        model.receive(&account(CURRENT, chatgpt.clone()), now, unexpected);
+        model.receive(&claude(CURRENT, claude_code, key), now, unexpected);
+        assert!(!model.no_engine(now), "{chatgpt:?} {claude_code:?} {key:?}");
+    }
+}
+
 fn github(generation: u64, view: GitHubView) -> LinkEvent {
     github_at(generation, view, Instant::now())
 }

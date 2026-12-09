@@ -563,6 +563,29 @@ fn only_the_mac_acceptance_build_offers_paste_by_default() {
 }
 
 #[test]
+fn the_chat_asks_for_a_model_only_once_every_engine_reads_not_set_up() {
+    use kumochi_protocol::message::AccountView;
+    use kumochi_shell_core::threads::chat::Card;
+
+    let (mut shell, _controls) = with_panel(Instant::now());
+    shell.apply(LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedOut {
+            revocation_unconfirmed: false,
+        },
+    });
+    assert_eq!(
+        shell.chat.card(),
+        None,
+        "Claude Code and the key not heard yet"
+    );
+    shell.apply(key_row(KeyView::Missing));
+    assert_eq!(shell.chat.card(), Some(Card::NoModel));
+    shell.apply(key_row(KeyView::Ready));
+    assert_eq!(shell.chat.card(), None, "a key that works can answer");
+}
+
+#[test]
 fn a_paste_press_owes_a_read_and_wake_then_each_reply_sends_its_op() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);
