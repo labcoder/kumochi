@@ -2228,7 +2228,7 @@ fn stored(events: &[(PageEventKind, &str)]) -> Mounted {
                 id: EventId(id),
                 created_ms: 0,
                 run: None,
-                kind: kind.clone(),
+                kind: *kind,
                 text: (*text).into(),
                 cut: false,
             })

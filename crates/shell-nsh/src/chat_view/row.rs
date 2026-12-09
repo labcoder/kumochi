@@ -7,6 +7,7 @@ use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
+use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::LiveRegion;
 use nsh_core::element::{
@@ -134,37 +135,8 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     let body = writing.is_none().then(|| words(c, key));
     let current = computed(move || list.cursor.get() == Some(key));
     let rich = body.filter(|_| !mine).map(answer::document);
-    let said = {
-        let strings = Rc::clone(&strings);
-        let speaker = speaker.clone();
-        move || {
-            if let Some(document) = rich {
-                document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
-            } else {
-                body.map_or_else(String::new, |body| {
-                    body.with(|(s, _)| strings.chat_message(&speaker, s))
-                })
-            }
-        }
-    };
     let focus = signal(0_u64);
-    let name = {
-        let (strings, said) = (Rc::clone(&strings), said.clone());
-        move || {
-            let Some(live) = writing else {
-                return said();
-            };
-            live.c.life.get();
-            live.c.spoken.get();
-            focus.get();
-            current.get();
-            live.read(|shown| {
-                shown.map_or_else(String::new, |s| {
-                    strings.chat_message(&speaker, s.part(live.part).0)
-                })
-            })
-        }
-    };
+    let (said, name) = names(&strings, speaker, writing, rich, body, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -190,33 +162,6 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     } else {
         message_text(writing, body, name, focus, current, target, row)
     };
-    let failed = matches!(row, Row::Mine(mine) if mine.delivery != Delivery::Sent);
-    let mut bubble = view().style_with(move |style| {
-        if current.get() {
-            style
-                .ring(px(2.0))
-                .ring_color(|| theme().ring)
-                .ring_offset(px(2.0))
-        } else {
-            style
-        }
-    });
-    if mine {
-        bubble = bubble
-            .px(px(14.0))
-            .py(px(8.0))
-            .rounded(|| px(length(Size::RadiusBox, 16.0)))
-            .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
-            .bg(move || {
-                let t = theme();
-                let fill = t.color(Tone::Bubble.token()).unwrap_or(t.secondary);
-                if failed {
-                    fill.opacity(FAILED_FILL)
-                } else {
-                    fill
-                }
-            });
-    }
     // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
     let settled_answer = !mine && writing.is_none();
     let mut content = if settled_answer {
@@ -230,7 +175,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         view().self_start().max_w(relative(answer::READING_WIDTH))
     }
     .gap(|| px(length(Size::GapCard, 6.0)))
-    .child(bubble.child(words))
+    .child(bubble(row, current).child(words))
     .child(cut_caption(
         move || {
             writing.map_or_else(
@@ -259,6 +204,85 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         content = content.child(copy(&strings, body, said, current));
     }
     view().group_named(MESSAGE).child(content)
+}
+
+/// The message's name as stored (an answer by its drawn words), and its name now, which a live
+/// answer takes from its shown text on the accessibility clock.
+fn names(
+    strings: &Rc<Strings>,
+    speaker: String,
+    writing: Option<LiveText>,
+    rich: Option<Memo<Document>>,
+    body: Option<Memo<(SharedString, bool)>>,
+    focus: Signal<u64>,
+    current: Memo<bool>,
+) -> (
+    impl Fn() -> String + Clone + 'static,
+    impl Fn() -> String + 'static,
+) {
+    let said = {
+        let (strings, speaker) = (Rc::clone(strings), speaker.clone());
+        move || {
+            if let Some(document) = rich {
+                document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
+            } else {
+                body.map_or_else(String::new, |body| {
+                    body.with(|(s, _)| strings.chat_message(&speaker, s))
+                })
+            }
+        }
+    };
+    let name = {
+        let (strings, said) = (Rc::clone(strings), said.clone());
+        move || {
+            let Some(live) = writing else {
+                return said();
+            };
+            live.c.life.get();
+            live.c.spoken.get();
+            focus.get();
+            current.get();
+            live.read(|shown| {
+                shown.map_or_else(String::new, |s| {
+                    strings.chat_message(&speaker, s.part(live.part).0)
+                })
+            })
+        }
+    };
+    (said, name)
+}
+
+/// The ground behind a message's words: the cursor's ring, and for the person's own message the
+/// bubble, its fill dimmed when the message failed.
+fn bubble(row: Row, current: Memo<bool>) -> View {
+    let bubble = view().style_with(move |style| {
+        if current.get() {
+            style
+                .ring(px(2.0))
+                .ring_color(|| theme().ring)
+                .ring_offset(px(2.0))
+        } else {
+            style
+        }
+    });
+    let Row::Mine(mine) = row else {
+        return bubble;
+    };
+    let failed = mine.delivery != Delivery::Sent;
+    bubble
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(|| px(length(Size::RadiusBox, 16.0)))
+        .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
+        .bg(move || {
+            let t = theme();
+            let fill = t.color(Tone::Bubble.token()).unwrap_or(t.secondary);
+            if failed {
+                fill.opacity(FAILED_FILL)
+            } else {
+                fill
+            }
+        })
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
