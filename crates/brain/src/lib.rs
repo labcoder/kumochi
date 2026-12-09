@@ -493,7 +493,7 @@ fn draw_opt_in_refuses_a_different_model() {
 fn draw_engine() -> Result<Selected, BrainError> {
     let observation = Observation::drawing().ok_or_else(|| {
         BrainError::Fixture(io::Error::other(
-            "drawing replay needs a fresh gate receipt",
+            "drawing replay needs a fresh drawing receipt",
         ))
     })?;
     let spoken = match std::env::var(kumochi_protocol::constants::DRAW_NARRATED_ENV) {
