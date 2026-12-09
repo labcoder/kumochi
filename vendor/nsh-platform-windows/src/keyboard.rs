@@ -46,9 +46,8 @@
 use std::cell::RefCell;
 
 use nsh_core::{
-    EventKind, EventPayload, NodeId, PointerEvents, TextLink, ViewKind,
-    element::SharedString,
-    keymap::{Key, Keystroke},
+    EventKind, EventPayload, NodeId, PointerEvents, ViewKind, element::SharedString,
+    keymap::Keystroke,
 };
 use rustc_hash::FxHashMap;
 #[cfg(test)]
@@ -74,15 +73,11 @@ pub(crate) struct Keyboard {
     /// The focused custom view of each native window, by the window's root
     /// node ([`ROOT_ID`](nsh_core::ROOT_ID) for the main window).
     focus: RefCell<FxHashMap<NodeId, NshView>>,
-    /// The link span inside the focused text view that has the focus, by
-    /// the same window ([`nsh_core::TextLink::focus_stop`]): its node.
-    link: RefCell<FxHashMap<NodeId, NodeId>>,
 }
 
 /// The app stopped: its views are gone with it.
 pub(crate) fn reset(surface: &Surface) {
     surface.keyboard.focus.borrow_mut().clear();
-    surface.keyboard.link.borrow_mut().clear();
 }
 
 /// Whether Tab stops at `view`: it takes presses or is `focusable`, it has
@@ -102,35 +97,6 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
     has_area(view) && targetable(view)
 }
 
-/// The links of `view`'s text that Tab stops at after the view, in text
-/// order ([`nsh_core::TextLink::focus_stop`]), while the view has an area
-/// and the pointer could reach it.
-pub(crate) fn link_stops(view: &NshView) -> Vec<TextLink> {
-    let mut links: Vec<TextLink> = {
-        let state = view.state();
-        match &state.text {
-            Some(drawn) if !state.props.accessibility.state.disabled => drawn
-                .text
-                .links
-                .iter()
-                .filter(|link| link.focus_stop && link.start < link.end)
-                .copied()
-                .collect(),
-            _ => return Vec::new(),
-        }
-    };
-    if links.is_empty() || !has_area(view) || !targetable(view) {
-        return Vec::new();
-    }
-    links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
-    links
-}
-
-/// The link of `view`'s text with span `node`, while Tab stops at it.
-pub(crate) fn link_stop(view: &NshView, node: NodeId) -> Option<TextLink> {
-    link_stops(view).into_iter().find(|link| link.node == node)
-}
-
 /// Whether `view` has an area. `display: none` lays out each view it holds
 /// at no size and hides none of them, so without this Tab would stop at
 /// them and a focused one that hides would keep taking keys (as on macOS,
@@ -141,16 +107,19 @@ pub(crate) fn has_area(view: &NshView) -> bool {
 }
 
 /// Whether the keyboard may act on `view`: it has an area and neither it
-/// nor a view around it is `visibility: hidden` (macOS's `seen_by_keys`).
+/// nor a view around it is `visibility: hidden` (macOS's `seen_by_keys`)
+/// or disabled: a region that is disabled gives the focus up (#4612).
 pub(crate) fn seen(view: &NshView) -> bool {
     if !has_area(view) {
         return false;
     }
     let mut current = Some(view.clone());
     while let Some(view) = current {
-        if view.state().style.hidden {
+        let state = view.state();
+        if state.style.hidden || state.props.accessibility.state.disabled {
             return false;
         }
+        drop(state);
         current = view.parent_view();
     }
     true
@@ -160,34 +129,21 @@ pub(crate) fn seen(view: &NshView) -> bool {
 /// field, that the batch hid (`display: none` around it lays it out at no
 /// size, or `visibility: hidden`), and its blur is reported, as on macOS
 /// (`release_hidden_focus`). Neither hides a window, so the keys would
-/// still act on what the user cannot see. A focus the batch made no stop
-/// (a view or a link removed, disabled or made `focusable={false}`, as
-/// [`valid`] judges it) leaves too, so its `FOCUSED` state and blur don't
-/// wait for the next read of the focus (which may be a UI Automation query).
+/// still act on what the user cannot see.
 pub(crate) fn release_hidden_focus(surface: &Surface) {
     if let Some(field) = crate::text_input::focused(surface)
         && !seen(&field)
     {
         crate::text_input::blur(&field);
     }
-    let hidden: Vec<NodeId> = {
-        let links = surface.keyboard.link.borrow();
-        surface
-            .keyboard
-            .focus
-            .borrow()
-            .iter()
-            .filter(|(window, view)| {
-                view.attached()
-                    && (!seen(view)
-                        || match links.get(window) {
-                            Some(&node) => link_stop(view, node).is_none(),
-                            None => !is_stop(view),
-                        })
-            })
-            .map(|(window, _)| *window)
-            .collect()
-    };
+    let hidden: Vec<NodeId> = surface
+        .keyboard
+        .focus
+        .borrow()
+        .iter()
+        .filter(|(_, view)| view.attached() && !seen(view))
+        .map(|(window, _)| *window)
+        .collect();
     for window in hidden {
         clear(surface, window);
     }
@@ -334,22 +290,11 @@ pub(crate) fn key_target(surface: &Surface, window: NodeId) -> Option<NshView> {
     }
 }
 
-/// Whether the focus held for `view` is still valid: a stop (or, for a
-/// focused link, still one of its link stops), and not given to a text
-/// field of the same window (a field and a custom view never both have the
-/// keyboard of one window).
+/// Whether the focus held for `view` is still valid: a stop, and not
+/// given to a text field of the same window (a field and a custom view
+/// never both have the keyboard of one window).
 fn valid(surface: &Surface, view: &NshView) -> bool {
-    let link = surface
-        .keyboard
-        .link
-        .borrow()
-        .get(&window_of(surface, view))
-        .copied();
-    let stop = match link {
-        Some(node) => link_stop(view, node).is_some(),
-        None => is_stop(view),
-    };
-    if !stop {
+    if !is_stop(view) {
         return false;
     }
     let Some(field) = crate::text_input::focused(surface) else {
@@ -403,7 +348,6 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
         .borrow()
         .get(&window)
         .is_some_and(|held| held == view)
-        && !surface.keyboard.link.borrow().contains_key(&window)
     {
         return;
     }
@@ -429,63 +373,6 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
         crate::scroll::reveal(surface, view);
     }
     view.changed();
-}
-
-/// The focused link of window `window`: its text view and the link, while
-/// it is still one of the view's link stops.
-pub(crate) fn focused_link(surface: &Surface, window: NodeId) -> Option<(NshView, TextLink)> {
-    let node = *surface.keyboard.link.borrow().get(&window)?;
-    let view = focused_in(surface, window)?;
-    let link = link_stop(&view, node)?;
-    Some((view, link))
-}
-
-/// Tab moved the keyboard focus to link `node` of text view `view`
-/// ([`link_stops`]): the blur of what had it, then the link's `focus:`
-/// state, its `Focus` and assistive technologies told, as for a view. Its
-/// characters scroll into view. False when it is no link stop of the view.
-pub(crate) fn focus_link(surface: &std::rc::Rc<Surface>, view: &NshView, node: NodeId) -> bool {
-    let Some(link) = link_stop(view, node) else {
-        return false;
-    };
-    let window = window_of(surface, view);
-    if focused_link(surface, window).is_some_and(|(held, l)| held == *view && l.node == node) {
-        return true;
-    }
-    if let Some(field) = crate::text_input::focused(surface)
-        && window_of(surface, &field) == window
-    {
-        crate::text_input::blur(&field);
-    }
-    clear(surface, window);
-    take_keyboard(surface, view);
-    surface
-        .keyboard
-        .focus
-        .borrow_mut()
-        .insert(window, view.clone());
-    surface.keyboard.link.borrow_mut().insert(window, node);
-    surface.control(|c| c.set_states(node, nsh_core::tailwind::state::FOCUSED));
-    surface.event(node, EventKind::Focus, EventPayload::None);
-    crate::access::link_focus_changed(surface, view, node);
-    let area = {
-        let state = view.state();
-        crate::text::range_bounds(&state, link.start, link.end)
-    };
-    if let Some(area) = area {
-        crate::scroll::reveal_area(
-            surface,
-            view,
-            (
-                area.origin.x.0,
-                area.origin.y.0,
-                area.size.width.0,
-                area.size.height.0,
-            ),
-        );
-    }
-    view.changed();
-    true
 }
 
 /// Gives the window showing `view` the keyboard focus, so the next
@@ -514,7 +401,8 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
         .get(&window)
         .is_some_and(|held| held == view);
     if holds {
-        clear(surface, window);
+        surface.keyboard.focus.borrow_mut().remove(&window);
+        blur_view(surface, view);
     }
 }
 
@@ -534,8 +422,9 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
             .map(|(window, view)| (*window, view.clone()))
             .collect()
     };
-    for (window, _) in affected {
-        clear(surface, window);
+    for (window, view) in affected {
+        surface.keyboard.focus.borrow_mut().remove(&window);
+        blur_view(surface, &view);
     }
 }
 
@@ -547,18 +436,11 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
         .focus
         .borrow_mut()
         .retain(|_, focused| &*focused != view && !within(focused, view));
-    let focus = surface.keyboard.focus.borrow();
-    surface
-        .keyboard
-        .link
-        .borrow_mut()
-        .retain(|window, _| focus.contains_key(window));
 }
 
 /// The window showing dialog root `window` was destroyed.
 pub(crate) fn forget_window(surface: &Surface, window: NodeId) {
     surface.keyboard.focus.borrow_mut().remove(&window);
-    surface.keyboard.link.borrow_mut().remove(&window);
 }
 
 /// Whether `view` is `ancestor` or inside it.
@@ -581,20 +463,11 @@ fn blur_view(surface: &Surface, view: &NshView) {
     view.changed();
 }
 
-/// Clears the focus held in `window`, reporting the blur: of the focused
-/// link's node when a link of the view had it.
+/// Clears the focus held in `window`, reporting the blur.
 fn clear(surface: &Surface, window: NodeId) {
     let view = surface.keyboard.focus.borrow_mut().remove(&window);
-    let link = surface.keyboard.link.borrow_mut().remove(&window);
-    match (view, link) {
-        (Some(view), Some(node)) => {
-            // shortcut: this also drops a hover core holds for the span, until the pointer next enters it.
-            surface.control(|c| c.set_states(node, 0));
-            surface.event(node, EventKind::Blur, EventPayload::None);
-            view.changed();
-        }
-        (Some(view), None) => blur_view(surface, &view),
-        (None, _) => {}
+    if let Some(view) = view {
+        blur_view(surface, &view);
     }
 }
 
@@ -639,12 +512,10 @@ fn key_name(event: &KeyEvent) -> SharedString {
         0x2F => Some("Help"),
         0x5D => Some("ContextMenu"),
         0x5F => Some("Sleep"),
-        0x6A => Some("Multiply"),
-        0x6B => Some("Add"),
+        // The keypad's operators and decimal point are named by the
+        // character they type (`+`, `.` or the locale's `,`), as in DOM and
+        // on the other backends; only the separator has no character.
         0x6C => Some("Separator"),
-        0x6D => Some("Subtract"),
-        0x6E => Some("Decimal"),
-        0x6F => Some("Divide"),
         // The Windows, Command/Super key.
         0x5B | 0x5C => Some("Meta"),
         // The modifier keys themselves (the left and right ones too).
@@ -1013,10 +884,7 @@ fn dom_code(event: &KeyEvent) -> &'static str {
 /// for a key no shortcut names (a modifier key, an unidentified one) —
 /// only [`nsh_core::KeyCapture::All`] takes those.
 fn capture_keystroke(event: &KeyEvent) -> Option<Keystroke> {
-    Some(Keystroke {
-        modifiers: event.modifiers.core(),
-        key: Key::from_virtual_key(event.vk)?,
-    })
+    crate::keymap::virtual_keystroke(event.vk, event.modifiers.core())
 }
 
 /// The core event of `event`, with the transition's capture decision.
@@ -1047,7 +915,8 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     }
     let stroke = capture_keystroke(event);
     let captured = captures(surface, &view, stroke.as_ref());
-    let key = core_event(event, true, captured);
+    let mut key = core_event(event, true, captured);
+    key.timestamp = surface.event_time(event.time);
     surface.event(view.id(), EventKind::KeyDown, EventPayload::Key(key));
     // A captured key was never translated into characters
     // (`suppress_translation`), so no text follows it; no queue is
@@ -1056,29 +925,15 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
     captured
 }
 
-/// What Return presses in the input window ([`activate`]): its focused
-/// link's node, or its focused custom view when that takes presses (Space
-/// presses that one too).
-pub(crate) fn focused_control(surface: &Surface) -> Option<Pressed> {
-    let window = surface.input_root().id();
-    if let Some((_, link)) = focused_link(surface, window) {
-        return Some(Pressed::Link(link.node));
-    }
-    let view = focused_in(surface, window)?;
+/// The focused custom view of the input window when it takes presses: a
+/// control Return and Space press ([`activate`]).
+pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
+    let view = focused_in(surface, surface.input_root().id())?;
     let takes_presses = {
         let state = view.state();
         state.events.contains(EventKind::Press) && !state.props.accessibility.state.disabled
     };
-    takes_presses.then(|| Pressed::Control(view.id()))
-}
-
-/// The focus a key presses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pressed {
-    /// A view that takes presses: Return and Space.
-    Control(NodeId),
-    /// A link span: Return only, as browsers do (Space scrolls).
-    Link(NodeId),
+    takes_presses.then_some(view)
 }
 
 /// Return or Space press the focused control
@@ -1103,15 +958,13 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     if !event.down || !nsh_core::input::presses_focused_control(key, held) {
         return false;
     }
-    let node = match focused_control(surface) {
-        Some(Pressed::Control(node)) => node,
-        Some(Pressed::Link(node)) if key == Key::Enter => node,
-        _ => return false,
+    let Some(view) = focused_control(surface) else {
+        return false;
     };
     // A held key presses once: its auto-repeats stay the control's without
     // pressing it again, as on macOS and Linux.
     if !event.repeat {
-        surface.event(node, EventKind::Press, EventPayload::None);
+        surface.event(view.id(), EventKind::Press, EventPayload::None);
     }
     true
 }
@@ -1151,7 +1004,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
 /// `at`, a point in the window `view` shows in (the window's points), in
 /// the main window's points, where the platform's menus are placed from:
 /// the app's own windows are top-level windows of their own.
-fn in_main_window(surface: &Surface, view: &NshView, (x, y): (f32, f32)) -> (f32, f32) {
+pub(crate) fn in_main_window(surface: &Surface, view: &NshView, (x, y): (f32, f32)) -> (f32, f32) {
     use windows::Win32::{
         Foundation::POINT,
         Graphics::Gdi::{ClientToScreen, ScreenToClient},
@@ -1212,7 +1065,8 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
     }
     let stroke = capture_keystroke(event);
     let captured = captures(surface, &view, stroke.as_ref());
-    let key = core_event(event, false, captured);
+    let mut key = core_event(event, false, captured);
+    key.timestamp = surface.event_time(event.time);
     surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
 }
 
@@ -1246,6 +1100,7 @@ pub(crate) fn suppress_translation(msg: &mut MSG) -> bool {
         extended: (bits >> 24) & 1 == 1,
         sys,
         translated: false,
+        time: None,
     };
     let window = crate::window::app_window_root(msg.hwnd).unwrap_or(nsh_core::ROOT_ID);
     if !captured_now(&surface, window, &event) {
@@ -1277,7 +1132,7 @@ fn captured_now(surface: &Surface, window: NodeId, event: &KeyEvent) -> bool {
 mod tests {
     use nsh_core::{
         EventMask, MountItem, ROOT_ID, ViewProps,
-        keymap::{Keystroke, Modifiers as CoreModifiers},
+        keymap::{Key, Keystroke, Modifiers as CoreModifiers},
     };
 
     use super::*;
@@ -1338,6 +1193,7 @@ mod tests {
             extended: false,
             sys: false,
             translated: false,
+            time: None,
         }
     }
 
@@ -1404,6 +1260,11 @@ mod tests {
             (0x74, "F5"),
             (0x87, "F24"),
         ] {
+            assert_eq!(key_name(&key(vk)).as_str(), name, "{vk:#x}");
+        }
+        // The keypad's operators are the characters they type, not
+        // `Add` / `Multiply`.
+        for (vk, name) in [(0x6A, "*"), (0x6B, "+"), (0x6D, "-"), (0x6F, "/")] {
             assert_eq!(key_name(&key(vk)).as_str(), name, "{vk:#x}");
         }
         // A key the system means to a text service has no name of its own.
@@ -1897,6 +1758,47 @@ mod tests {
         );
     }
 
+    /// A disabled region (#4612): Tab passes every stop in it, and a stop
+    /// in it that has the focus gives the focus up once the batch that
+    /// disabled the region is applied.
+    #[test]
+    fn tab_passes_a_disabled_region_and_its_focus_is_given_up() {
+        let surface = surface();
+        let first = focusable(&surface, 2);
+        let panel = focusable(&surface, 3);
+        let inner = focusable(&surface, 4);
+        apply(
+            &surface,
+            &[
+                MountItem::Remove { id: 4 },
+                MountItem::Insert {
+                    parent: 3,
+                    child: 4,
+                    before: None,
+                },
+            ],
+        );
+        assert!(focus_control(&surface, &inner));
+        let mut props: ViewProps = (*panel.state().props).clone();
+        props.focusable = None;
+        props.accessibility.state.disabled = true;
+        apply(
+            &surface,
+            &[MountItem::ViewProps {
+                id: 3,
+                props: Box::new(props),
+            }],
+        );
+        release_hidden_focus(&surface);
+        assert!(surface.keyboard.focus.borrow().is_empty());
+        assert!(focus_control(&surface, &first));
+        // Only `first` is left: Tab stays on it.
+        crate::input::tab(&surface, &key(0x09));
+        assert_eq!(focused_in(&surface, ROOT_ID).as_ref(), Some(&first));
+        crate::input::tab(&surface, &key(0x09));
+        assert_eq!(focused_in(&surface, ROOT_ID).as_ref(), Some(&first));
+    }
+
     /// A stop `display: none` holds (laid out at no size) is passed by Tab,
     /// and a focused stop that hides so gives up the focus once the batch
     /// that hid it is applied, as on macOS.
@@ -1982,201 +1884,5 @@ mod tests {
         // Removed: the focus goes with the view.
         apply(&surface, &[MountItem::Delete { id: 4 }]);
         assert!(focused_in(&surface, ROOT_ID).is_none());
-    }
-
-    /// Text view `id` under the root reading `words`, with a link over each
-    /// `(start, end, node, focus stop)`, laid out by DirectWrite.
-    fn linked_text(
-        surface: &std::rc::Rc<Surface>,
-        id: NodeId,
-        words: &str,
-        links: &[(u32, u32, NodeId, bool)],
-    ) -> NshView {
-        apply(
-            surface,
-            &[
-                MountItem::Create {
-                    id,
-                    kind: ViewKind::Text,
-                },
-                MountItem::Insert {
-                    parent: ROOT_ID,
-                    child: id,
-                    before: None,
-                },
-                MountItem::Frame {
-                    id,
-                    frame: rect(0.0, 50.0, 300.0, 40.0),
-                },
-            ],
-        );
-        let view = surface.view(id).expect("the text view");
-        set_words(&view, words, links);
-        view
-    }
-
-    fn set_words(view: &NshView, words: &str, links: &[(u32, u32, NodeId, bool)]) {
-        use nsh_core::TextEngine as _;
-        let mut text = nsh_core::AttributedText::default();
-        text.push(
-            words,
-            nsh_core::ResolvedTextStyle {
-                font_size: nsh_core::Points(15.0),
-                ..Default::default()
-            },
-        );
-        let mut press = EventMask::default();
-        press.set(EventKind::Press, true);
-        text.links = links
-            .iter()
-            .map(|&(start, end, node, focus_stop)| TextLink {
-                start,
-                end,
-                node,
-                events: press,
-                focus_stop,
-            })
-            .collect();
-        let engine = crate::text::DWriteTextEngine::new(crate::text::ui_family());
-        let prepared = engine.prepare(&text);
-        let size = engine.measure(&prepared, None);
-        let layout = engine.layout(&prepared, size);
-        crate::text::set(
-            view,
-            &std::sync::Arc::new(text),
-            &layout,
-            nsh_core::Bounds::new(nsh_core::Point::default(), size),
-        );
-    }
-
-    #[test]
-    fn tab_stops_at_a_texts_links_after_it_in_text_order_and_return_presses_one() {
-        let surface = surface();
-        let first = focusable(&surface, 2);
-        let words = "Read one, two and three.";
-        // Listed out of order; "two" is `focusable={false}`.
-        let text = linked_text(
-            &surface,
-            3,
-            words,
-            &[(18, 23, 12, true), (5, 8, 10, true), (10, 13, 11, false)],
-        );
-        let last = focusable(&surface, 4);
-        let link = |s: &Surface| focused_link(s, ROOT_ID).map(|(v, l)| (v.id(), l.node));
-        surface.record_events();
-        assert!(focus_control(&surface, &first));
-        surface.take_events();
-        let tab = key(0x09);
-        assert!(crate::input::tab(&surface, &tab));
-        assert_eq!(
-            link(&surface),
-            Some((3, 10)),
-            "the first link, after its text"
-        );
-        assert_eq!(
-            surface.take_events(),
-            [
-                (2, EventKind::Blur, EventPayload::None),
-                (10, EventKind::Focus, EventPayload::None)
-            ]
-        );
-        assert!(crate::input::tab(&surface, &tab));
-        assert_eq!(
-            link(&surface),
-            Some((3, 12)),
-            "past the link that is no stop"
-        );
-        assert!(crate::input::tab(&surface, &tab));
-        assert_eq!(link(&surface), None);
-        assert_eq!(focused_in(&surface, ROOT_ID).as_ref(), Some(&last));
-        let back = KeyEvent {
-            modifiers: Modifiers {
-                shift: true,
-                ..Default::default()
-            },
-            ..tab
-        };
-        assert!(crate::input::tab(&surface, &back));
-        assert_eq!(link(&surface), Some((3, 12)));
-        surface.take_events();
-        // Space is the page's on a link; Return presses it, once.
-        assert!(!activate(&surface, &key(0x20)));
-        assert!(activate(&surface, &key(0x0D)));
-        assert!(activate(
-            &surface,
-            &KeyEvent {
-                repeat: true,
-                ..key(0x0D)
-            }
-        ));
-        assert_eq!(
-            surface.take_events(),
-            [(12, EventKind::Press, EventPayload::None)]
-        );
-        // Its text changes and the link goes: the focus goes with it.
-        set_words(&text, words, &[(5, 8, 10, true)]);
-        assert!(focused_in(&surface, ROOT_ID).is_none());
-        assert_eq!(
-            surface.take_events(),
-            [(12, EventKind::Blur, EventPayload::None)]
-        );
-        assert!(!activate(&surface, &key(0x0D)), "nothing is left to press");
-    }
-
-    /// The batch that makes the focused link or view no stop reports its blur,
-    /// before anything reads the focus; one that leaves it a stop keeps it.
-    #[test]
-    fn a_batch_releases_a_focus_that_is_no_stop_any_more() {
-        let surface = surface();
-        let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
-        assert!(focus_link(&surface, &text, 10));
-        surface.record_events();
-        release_hidden_focus(&surface);
-        assert_eq!(surface.take_events(), []);
-        assert_eq!(
-            focused_link(&surface, ROOT_ID).map(|(v, l)| (v.id(), l.node)),
-            Some((3, 10))
-        );
-        set_words(&text, "Read one.", &[(5, 8, 10, false)]);
-        release_hidden_focus(&surface);
-        assert_eq!(
-            surface.take_events(),
-            [(10, EventKind::Blur, EventPayload::None)]
-        );
-        assert!(surface.keyboard.link.borrow().is_empty());
-        assert!(surface.keyboard.focus.borrow().is_empty());
-        let view = focusable(&surface, 2);
-        assert!(focus_control(&surface, &view));
-        surface.take_events();
-        release_hidden_focus(&surface);
-        assert_eq!(surface.take_events(), []);
-        let mut props: ViewProps = (*view.state().props).clone();
-        props.accessibility.state.disabled = true;
-        apply(
-            &surface,
-            &[MountItem::ViewProps {
-                id: 2,
-                props: Box::new(props),
-            }],
-        );
-        release_hidden_focus(&surface);
-        assert_eq!(
-            surface.take_events(),
-            [(2, EventKind::Blur, EventPayload::None)]
-        );
-        assert!(surface.keyboard.focus.borrow().is_empty());
-    }
-
-    #[test]
-    fn a_modal_gives_the_focus_back_to_the_link_it_took_it_from() {
-        let surface = surface();
-        let text = linked_text(&surface, 3, "Read one.", &[(5, 8, 10, true)]);
-        let link = |s: &Surface| focused_link(s, ROOT_ID).map(|(v, l)| (v.id(), l.node));
-        assert!(focus_link(&surface, &text, 10));
-        let dialog = modal(&surface, 6);
-        crate::navigation::present(&surface, &dialog);
-        assert_eq!(link(&surface), None);
-        crate::navigation::dismiss(&surface, &dialog);
-        assert_eq!(link(&surface), Some((3, 10)));
     }
 }

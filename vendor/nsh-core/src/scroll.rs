@@ -1,4 +1,3 @@
-// Modified for Kumochi: reader scroll provenance (docs/development/shell-nsh.md).
 //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
 //! keyboard scrolling with momentum, snapping, paging, rubber banding,
 //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -137,12 +136,6 @@ impl From<Point<Points>> for Offset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Motion {
-    Reader,
-    Other,
-}
-
 /// What a scroll view is doing.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Phase {
@@ -152,8 +145,11 @@ enum Phase {
     /// A touch-style drag: `start` is the offset it began at, `moved` how
     /// far the pointer went since (content follows it).
     Drag { start: Offset, moved: Offset },
-    /// The mouse drags the indicator as a scroll bar's thumb, from offset
-    /// `start`.
+    /// The mouse drags the indicator as a scroll bar's thumb, grabbed
+    /// `start` points along its travel ([`thumb_place`]). The place, not
+    /// the offset: a list measuring the rows the drag reaches changes the
+    /// content's length mid-drag, and the thumb stays under the pointer
+    /// only if each move maps the pointer's place to the range of now.
     Thumb { start: f32 },
     /// Wheel or touchpad input: the last at `last` (ms), `total` points
     /// so far; `gesture` for touchpads (begin / end), not mouse wheels.
@@ -176,7 +172,6 @@ enum Phase {
         to: Offset,
         start: f64,
         duration: f64,
-        motion: Motion,
         momentum: bool,
         end: bool,
     },
@@ -207,6 +202,8 @@ pub struct Live {
     report: bool,
     /// When the indicator was last shown (ms).
     shown: f64,
+    /// [`ScrollHost::wake_after`] was asked and has not called back.
+    hold_timer: bool,
     /// The indicator's opacity.
     pub alpha: f32,
     /// The refresh spinner shows.
@@ -316,8 +313,6 @@ pub trait ScrollHost {
     /// children move, the sticky cells pin to it, native scroll values
     /// follow.
     fn moved(&self, offset: Point<Points>);
-    /// Actual movement caused by reader input, including its continuation on frames.
-    fn reader_moved(&self, _offset: Point<Points>, _delta: Point<Points>) {}
     /// A vertical view is pulled `distance` past its top (0 once it is
     /// back): its native pull value follows.
     fn pulled(&self, distance: Points);
@@ -329,6 +324,15 @@ pub trait ScrollHost {
     fn attached(&self) -> bool;
     /// Runs [`frame`] on every frame from now until it returns false.
     fn start_ticking(&self);
+    /// Schedules [`hold_ended`] on the view's thread after `ms` milliseconds.
+    /// Returns `false` if the platform does not override this method or could
+    /// not arm a timer; the core then stays on the frame callback path to
+    /// finish fading the indicator.
+    #[doc(hidden)]
+    fn wake_after(&self, ms: u64) -> bool {
+        let _ = ms;
+        false
+    }
     /// The scroll view came to rest (its drag and momentum ended, as it
     /// sends `onScrollEnd`): the snapping animated values that follow it
     /// settle ([`crate::animation::Animator::scroll_ended`]).
@@ -426,6 +430,13 @@ pub fn snap_duration(distance: Points, velocity: f32) -> f64 {
     }
 }
 
+/// How many ms the indicator still holds `since` ms after it was shown;
+/// `None` once it fades.
+#[doc(hidden)]
+pub fn indicator_hold_left(since: f64) -> Option<u64> {
+    (since < INDICATOR_HOLD).then(|| (INDICATOR_HOLD - since).ceil() as u64)
+}
+
 /// The indicator's opacity `since` ms after it was shown.
 pub fn indicator_alpha(since: f64) -> f32 {
     if since < INDICATOR_HOLD {
@@ -479,6 +490,17 @@ fn span(viewport: f32, total: f32, offset: f32, before: f32, after: f32) -> Opti
     Some((before + INDICATOR_MARGIN + (track - len) * t, len))
 }
 
+/// Where along its `travel` the thumb of a view scrolled to `offset` of
+/// `range` is: the inverse of [`thumb_scroll`], held to the travel (an
+/// overscroll leaves it at an end).
+pub fn thumb_place(offset: Points, range: Points, travel: Points) -> Points {
+    if range.0 > 0.0 {
+        Points((offset.0 / range.0).clamp(0.0, 1.0) * travel.0)
+    } else {
+        Points(0.0)
+    }
+}
+
 /// How far the offset moves when the thumb moves by `d`: the thumb's
 /// `travel` (`track - length`) spans the whole scroll `range`.
 pub fn thumb_scroll(d: Points, range: Points, travel: Points) -> Points {
@@ -492,21 +514,19 @@ pub fn thumb_scroll(d: Points, range: Points, travel: Points) -> Points {
 /// A gesture or animation in flight when the core moves the content by
 /// `d` (`ScrollBy`) moves along, so that it continues from the content it
 /// was on.
-fn shifted(phase: Phase, d: Offset, horizontal: bool) -> Phase {
+fn shifted(phase: Phase, d: Offset) -> Phase {
     match phase {
         Phase::Drag { start, moved } => Phase::Drag {
             start: start + d,
             moved,
         },
-        Phase::Thumb { start } => Phase::Thumb {
-            start: start + d.along(horizontal),
-        },
+        // The thumb stays under the pointer: the next move scrolls to
+        // where it points, past the shift.
         Phase::Animate {
             from,
             to,
             start,
             duration,
-            motion,
             momentum,
             end,
         } => Phase::Animate {
@@ -514,7 +534,6 @@ fn shifted(phase: Phase, d: Offset, horizontal: bool) -> Phase {
             to: to + d,
             start,
             duration,
-            motion,
             momentum,
             end,
         },
@@ -1050,7 +1069,7 @@ fn interrupt(host: &impl ScrollHost) {
 
 /// Moves the offset to `to` (not clamped: drags rubber band) and updates
 /// everything that follows it (and a zoom changed since the last move).
-fn moved_to(host: &impl ScrollHost, to: Offset, motion: Motion) {
+fn moved_to(host: &impl ScrollHost, to: Offset) {
     let moved = host.scroll_mut(|s, size| {
         let rezoomed = std::mem::take(&mut s.live.rezoomed);
         if s.pos() == to && !rezoomed {
@@ -1059,7 +1078,6 @@ fn moved_to(host: &impl ScrollHost, to: Offset, motion: Motion) {
         // How far it is pulled past its top, when that changes.
         let pulled =
             (!s.horizontal && (s.y.0 < 0.0 || to.y < 0.0)).then(|| Points((-to.y).max(0.0)));
-        let before = (motion == Motion::Reader).then(|| s.reported(size));
         (s.x, s.y) = (Points(to.x), Points(to.y));
         if !s.horizontal && to.y >= 0.0 {
             s.live.dismissing = false;
@@ -1074,17 +1092,12 @@ fn moved_to(host: &impl ScrollHost, to: Offset, motion: Motion) {
             s.live.dark = host.dark();
         }
         s.live.report = true;
-        Some((s.reported(size), pulled, before))
+        Some((s.reported(size), pulled))
     });
-    let Some(Some((offset, pulled, before))) = moved else {
+    let Some(Some((offset, pulled))) = moved else {
         return;
     };
     host.moved(offset);
-    if let Some(before) = before
-        && before != offset
-    {
-        host.reader_moved(offset, point(offset.x - before.x, offset.y - before.y));
-    }
     if let Some(distance) = pulled {
         host.pulled(distance);
     }
@@ -1097,9 +1110,9 @@ fn moved_to(host: &impl ScrollHost, to: Offset, motion: Motion) {
 }
 
 /// [`moved_to`] `pos` along the main axis.
-fn moved_along(host: &impl ScrollHost, pos: f32, motion: Motion) {
+fn moved_along(host: &impl ScrollHost, pos: f32) {
     if let Some(to) = host.scroll(|s, _| s.pos().with(s.horizontal, pos)) {
-        moved_to(host, to, motion);
+        moved_to(host, to);
     }
 }
 
@@ -1126,20 +1139,13 @@ fn report(host: &impl ScrollHost) {
 }
 
 /// Eases to `to` (clamped to the rest limits).
-fn animate_to(
-    host: &impl ScrollHost,
-    to: Offset,
-    duration: f64,
-    motion: Motion,
-    momentum: bool,
-    end: bool,
-) {
+fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool, end: bool) {
     let Some((from, to)) = host.scroll(|s, size| (s.pos(), to.clamp(s.range(size)))) else {
         return;
     };
     if from.distance(to) < 0.5 || duration <= 0.0 {
         set_phase(host, Phase::Idle);
-        moved_to(host, to, motion);
+        moved_to(host, to);
         if momentum {
             emit(host, EventKind::MomentumEnd);
         }
@@ -1155,7 +1161,6 @@ fn animate_to(
             to,
             start: host.now(),
             duration,
-            motion,
             momentum,
             end,
         },
@@ -1164,16 +1169,9 @@ fn animate_to(
 }
 
 /// [`animate_to`] `to` along the main axis, the other where it is.
-fn animate_along(
-    host: &impl ScrollHost,
-    to: f32,
-    duration: f64,
-    motion: Motion,
-    momentum: bool,
-    end: bool,
-) {
+fn animate_along(host: &impl ScrollHost, to: f32, duration: f64, momentum: bool, end: bool) {
     if let Some(to) = host.scroll(|s, _| s.pos().with(s.horizontal, to)) {
-        animate_to(host, to, duration, motion, momentum, end);
+        animate_to(host, to, duration, momentum, end);
     }
 }
 
@@ -1213,20 +1211,13 @@ fn release(host: &impl ScrollHost, v: Offset, snap_velocity: f32) {
     let past = |p: f32, min: f32, max: f32| p < min - 0.5 || p > max + 0.5;
     let room = |v: f32, p: f32, min: f32, max: f32| v > 0.0 && p < max || v < 0.0 && p > min;
     if past(pos.x, min.x, max.x) || past(pos.y, min.y, max.y) || (min.y == 0.0 && pos.y < 0.0) {
-        animate_to(
-            host,
-            pos.clamp((min, max)),
-            ANIMATION,
-            Motion::Reader,
-            false,
-            true,
-        );
+        animate_to(host, pos.clamp((min, max)), ANIMATION, false, true);
     } else if let Some((target, distance)) = target {
         let duration = snap_duration(Points(distance), main);
         if duration > 0.0 {
             emit(host, EventKind::MomentumStart);
         }
-        animate_to(host, target, duration, Motion::Reader, duration > 0.0, true);
+        animate_to(host, target, duration, duration > 0.0, true);
     } else if v.x.abs().max(v.y.abs()) > MIN_GLIDE
         && (room(v.x, pos.x, min.x, max.x) || room(v.y, pos.y, min.y, max.y))
     {
@@ -1257,11 +1248,99 @@ fn ensure_ticking(host: &impl ScrollHost) {
 /// One frame of the view's motion at `now` (ms); false when there is
 /// nothing left to do, and the frame callback stops.
 pub fn frame(host: &impl ScrollHost, now: f64) -> bool {
-    let busy = tick(host, now);
-    if !busy {
-        host.scroll_mut(|s, _| s.live.ticking = false);
+    let left = tick(host, now);
+    if left == Left::Busy {
+        return true;
     }
-    busy
+    let now_for_timer = (left == Left::Hold).then(|| host.now());
+    let wake = host.scroll_mut(|s, _| {
+        s.live.ticking = false;
+        match (left, now_for_timer) {
+            // Nothing changes on screen until the hold ends: no frames until
+            // then, or following the end of a stream would draw every frame.
+            // Measure remaining hold from the current clock, not the frame
+            // timestamp, because `shown` was recorded from `host.now()`.
+            (Left::Hold, Some(current)) if !std::mem::replace(&mut s.live.hold_timer, true) => {
+                Some(indicator_hold_left(current - s.live.shown))
+            }
+            _ => None,
+        }
+    });
+    match wake {
+        Some(Some(Some(ms))) => {
+            if host.wake_after(ms) {
+                return false;
+            }
+            // Timer creation failed: clear the flag and stay on the frame
+            // callback path so the indicator still fades and future holds work.
+            host.scroll_mut(|s, _| {
+                s.live.hold_timer = false;
+                s.live.ticking = true;
+            });
+            true
+        }
+        Some(Some(None)) => {
+            // The hold already elapsed by `host.now()`: keep ticking to fade.
+            host.scroll_mut(|s, _| {
+                s.live.hold_timer = false;
+                s.live.ticking = true;
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// What [`hold_ended`] should do once the previous hold timer fires.
+enum HoldAction {
+    Done,
+    Rearm(u64),
+    Fade,
+}
+
+/// The wait [`frame`] asked of [`ScrollHost::wake_after`] is over: the frames
+/// that fade the indicator start, or the timer re-arms directly for the
+/// remaining hold if it was shown again since. A view out of the window gets
+/// no frames: its indicator is gone when it returns.
+#[doc(hidden)]
+pub fn hold_ended(host: &impl ScrollHost) {
+    let attached = host.attached();
+    let current = attached.then(|| host.now());
+    let action = host.scroll_mut(|s, _| {
+        s.live.hold_timer = false;
+        if !attached {
+            s.live.alpha = 0.0;
+            return HoldAction::Done;
+        }
+        if s.live.alpha <= 0.0 || s.live.ticking || matches!(s.live.phase, Phase::Thumb { .. }) {
+            return HoldAction::Done;
+        }
+        if let Some(ms) = indicator_hold_left(current.unwrap_or(0.0) - s.live.shown) {
+            s.live.hold_timer = true;
+            HoldAction::Rearm(ms)
+        } else {
+            HoldAction::Fade
+        }
+    });
+    match action {
+        Some(HoldAction::Rearm(ms)) => {
+            if !host.wake_after(ms) {
+                host.scroll_mut(|s, _| s.live.hold_timer = false);
+                ensure_ticking(host);
+            }
+        }
+        Some(HoldAction::Fade) => ensure_ticking(host),
+        _ => {}
+    }
+}
+
+/// What a scroll view has left to do after a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Done,
+    Busy,
+    /// Only the indicator's hold remains.
+    Hold,
 }
 
 /// When the view's motion next comes to something (ms, the clock
@@ -1316,11 +1395,50 @@ pub fn detached(host: &impl ScrollHost) {
     });
 }
 
-fn tick(host: &impl ScrollHost, now: f64) -> bool {
+/// Cancels an active input gesture (drag, thumb, wheel, or pinch) when its
+/// scroll view leaves the tree: returns to idle without firing release actions
+/// such as pull-to-refresh or starting a glide or zoom spring, and clamps any
+/// rubber-banded zoom or offset back within rest limits.
+///
+/// Unlike [`detached`], this leaves `live.ticking` untouched so an already
+/// registered frame callback is not duplicated if the view is re-inserted.
+pub fn cancel_input(host: &impl ScrollHost) {
+    set_phase(host, Phase::Idle);
+    let clamped = host.scroll(|s, size| {
+        let zoom = if s.zooms() {
+            limit_zoom(&s.behavior, s.zoom, false)
+        } else {
+            s.zoom
+        };
+        if zoom != s.zoom {
+            let center = Offset::new(size.width.0 / 2.0, size.height.0 / 2.0);
+            (Some((zoom, s.content_at(size, center), center)), None)
+        } else {
+            let pos = s.pos();
+            let rest = pos.clamp(s.range(size));
+            (None, (rest != pos).then_some(rest))
+        }
+    });
+    if let Some((Some((zoom, c, center)), _)) = clamped {
+        zoom_at(host, zoom, c, center);
+    } else if let Some((None, Some(rest))) = clamped {
+        moved_to(host, rest);
+    }
+    host.scroll_mut(|s, _| {
+        s.live.dismissing = false;
+        if !s.live.refreshing {
+            s.live.spin_start = None;
+            s.live.spin = Radians(0.0);
+        }
+    });
+    report(host);
+}
+
+fn tick(host: &impl ScrollHost, now: f64) -> Left {
     let Some((phase, pos, rate, (min, max))) =
         host.scroll(|s, size| (s.live.phase, s.pos(), rate(&s.behavior), s.range(size)))
     else {
-        return false;
+        return Left::Done;
     };
     match phase {
         Phase::Glide { velocity, last } => {
@@ -1335,7 +1453,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             };
             let (x, vx, stop_x) = axis(velocity.x, pos.x, min.x, max.x);
             let (y, vy, stop_y) = axis(velocity.y, pos.y, min.y, max.y);
-            moved_to(host, Offset::new(x, y).clamp((min, max)), Motion::Reader);
+            moved_to(host, Offset::new(x, y).clamp((min, max)));
             if stop_x && stop_y {
                 set_phase(host, Phase::Idle);
                 emit(host, EventKind::MomentumEnd);
@@ -1355,12 +1473,11 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             to,
             start,
             duration,
-            motion,
             momentum,
             end,
         } => {
             let t = (now - start) / duration;
-            moved_to(host, from.lerp(to, ease_out(t)), motion);
+            moved_to(host, from.lerp(to, ease_out(t)));
             if t >= 1.0 {
                 set_phase(host, Phase::Idle);
                 if momentum {
@@ -1393,7 +1510,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             glide,
             ..
         } if now < glide.end() => {
-            moved_to(host, glide.value(raw.into(), now).into(), Motion::Reader);
+            moved_to(host, glide.value(raw.into(), now).into());
         }
         Phase::Wheel {
             last,
@@ -1406,7 +1523,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             // snapping views move on to the next snap point in the wheel's
             // direction, and a view pulled past an edge bounces back.
             if glide != wheel_glide::Glide::default() {
-                moved_to(host, raw, Motion::Reader);
+                moved_to(host, raw);
             }
             set_phase(host, Phase::Idle);
             let snaps = host
@@ -1426,13 +1543,14 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
                 || pos.y > max.y.max(min.y) + 0.5
                 || (min.y == 0.0 && pos.y < 0.0) =>
         {
-            moved_to(host, pos.clamp((min, max)), Motion::Other)
+            moved_to(host, pos.clamp((min, max)))
         }
         _ => {}
     }
     report(host);
-    let Some((busy, redraw)) = host.scroll_mut(|s, _| {
+    let Some((left, redraw)) = host.scroll_mut(|s, _| {
         let mut redraw = false;
+        let mut hold = None;
         let mut busy = !matches!(
             s.live.phase,
             Phase::Idle
@@ -1444,12 +1562,14 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             // A held thumb stays until it is let go (`thumb_end`).
             s.live.shown = now;
         } else if s.live.alpha > 0.0 {
-            let alpha = indicator_alpha(now - s.live.shown);
+            let since = now - s.live.shown;
+            let alpha = indicator_alpha(since);
             if alpha != s.live.alpha {
                 s.live.alpha = alpha;
                 redraw = true;
             }
-            busy |= alpha > 0.0;
+            hold = indicator_hold_left(since);
+            busy |= alpha > 0.0 && hold.is_none();
         }
         if matches!(s.live.phase, Phase::Idle) && s.live.dismissing {
             s.live.dismissing = false;
@@ -1469,14 +1589,19 @@ fn tick(host: &impl ScrollHost, now: f64) -> bool {
             redraw = true;
             busy = true;
         }
-        (busy, redraw)
+        let left = match hold {
+            _ if busy => Left::Busy,
+            Some(_) => Left::Hold,
+            None => Left::Done,
+        };
+        (left, redraw)
     }) else {
-        return false;
+        return Left::Done;
     };
     if redraw {
         host.redraw();
     }
-    busy
+    left
 }
 
 // Mount items.
@@ -1545,14 +1670,14 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
         } else {
             Offset::default().with(s.horizontal, if s.horizontal { dx } else { dy })
         };
-        s.live.phase = shifted(s.live.phase, d, s.horizontal);
+        s.live.phase = shifted(s.live.phase, d);
         s.live.report = true;
         (s.pos(), d)
     }) else {
         return;
     };
     if d != Offset::default() {
-        moved_to(host, pos + d, Motion::Other);
+        moved_to(host, pos + d);
     }
     report(host);
 }
@@ -1602,7 +1727,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
         host.redraw();
     }
     if let Some(room) = held {
-        animate_along(host, -room, ANIMATION, Motion::Other, false, false);
+        animate_along(host, -room, ANIMATION, false, false);
     }
 }
 
@@ -1636,9 +1761,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
         return;
     }
     if refreshing && pos <= 0.5 {
-        animate_along(host, -inset, ANIMATION, Motion::Other, false, false);
+        animate_along(host, -inset, ANIMATION, false, false);
     } else if !refreshing && pos < 0.0 {
-        animate_along(host, 0.0, ANIMATION, Motion::Other, false, false);
+        animate_along(host, 0.0, ANIMATION, false, false);
     }
 }
 
@@ -1687,9 +1812,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
     };
     interrupt(host);
     if animated {
-        animate_to(host, target, ANIMATION, Motion::Other, false, true);
+        animate_to(host, target, ANIMATION, false, true);
     } else {
-        moved_to(host, target, Motion::Other);
+        moved_to(host, target);
     }
     report(host);
 }
@@ -1729,7 +1854,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
         s.showing(size, c, at)
     });
     if let Some(to) = to {
-        moved_to(host, to, Motion::Other);
+        moved_to(host, to);
     }
 }
 
@@ -1904,7 +2029,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
         return;
     };
     set_phase(host, Phase::Drag { start, moved });
-    moved_to(host, pos, Motion::Reader);
+    moved_to(host, pos);
 }
 
 /// The drag ended with a velocity of `(vx, vy)` points per second: a
@@ -1976,8 +2101,11 @@ pub fn hovered(host: &impl ScrollHost) {
 /// The mouse grabbed the view's indicator ([`ScrollState::grabs_thumb`]).
 pub fn thumb_begin(host: &impl ScrollHost) {
     interrupt(host);
-    let grabbed = host.scroll_mut(|s, _| {
-        s.live.phase = Phase::Thumb { start: s.offset() };
+    let grabbed = host.scroll_mut(|s, size| {
+        let travel = s.thumb(size).map_or(Points(0.0), |(_, travel)| travel);
+        let (_, max) = s.limits(size);
+        let start = thumb_place(Points(s.offset()), Points(max), travel).0;
+        s.live.phase = Phase::Thumb { start };
         s.live.shown = host.now();
         s.live.alpha = 1.0;
         s.live.dark = host.dark();
@@ -1991,7 +2119,9 @@ pub fn thumb_begin(host: &impl ScrollHost) {
 
 /// The grabbed indicator was dragged by `moved` since it was grabbed: the
 /// content moves the other way, so the thumb follows the pointer (a
-/// content drag moves the content with it).
+/// content drag moves the content with it). It goes to the offset of the
+/// thumb's place in the range and travel of now, which a list measuring
+/// its rows changes mid-drag.
 pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
     let (dx, dy) = (moved.x.0, moved.y.0);
     let Phase::Thumb { start } = phase(host) else {
@@ -2007,12 +2137,12 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
         } else {
             dx
         };
-        let d = thumb_scroll(Points(d), Points(max), travel).0;
-        Some((start + d).clamp(min, max.max(min)))
+        let to = thumb_scroll(Points(start + d), Points(max), travel).0;
+        Some(to.clamp(min, max.max(min)))
     }) else {
         return;
     };
-    moved_along(host, pos, Motion::Reader);
+    moved_along(host, pos);
 }
 
 /// The grabbed indicator was let go: it fades from now, snapping views
@@ -2168,7 +2298,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
         },
     );
     if !smooth {
-        moved_to(host, to, Motion::Reader);
+        moved_to(host, to);
     }
     ensure_ticking(host);
 }
@@ -2268,7 +2398,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
         return;
     }
     interrupt(host);
-    animate_along(host, to, WHEEL_STEP_ANIMATION, Motion::Reader, false, true);
+    animate_along(host, to, WHEEL_STEP_ANIMATION, false, true);
 }
 
 // The keyboard.
@@ -2371,7 +2501,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
     };
     let to = key_target(moved, base, viewport, min, max);
     interrupt(host);
-    animate_along(host, to, KEY_ANIMATION, Motion::Reader, false, true);
+    animate_along(host, to, KEY_ANIMATION, false, true);
     // A list follows its real end from here on (rows never rendered are
     // only estimated), and the other keys leave it. The key's own move,
     // as the backends with a key scroll of their own report it.
@@ -2421,7 +2551,14 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
 /// shows, as iOS and Android do for the focused field; how far it moves
 /// (0 when it shows already). Backends call it on each scroll view around
 /// the field, innermost first, less what the inner ones moved.
+///
+/// A view the user is holding (a content drag or a grabbed indicator)
+/// stays where they put it: a reveal then would end their gesture, and
+/// what they point at is in view anyway.
 pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
+    if matches!(phase(host), Phase::Drag { .. } | Phase::Thumb { .. }) {
+        return Points(0.0);
+    }
     let (start, len) = (start.0, len.0);
     let Some((base, pos, dim, min, max)) = host.scroll(|s, size| {
         let (min, max) = s.limits(size);
@@ -2437,7 +2574,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     interrupt(host);
-    animate_along(host, to, ANIMATION, Motion::Other, false, true);
+    animate_along(host, to, ANIMATION, false, true);
     Points(to - base)
 }
 
@@ -2704,7 +2841,6 @@ mod tests {
                 moved: y(5.0),
             },
             y(30.0),
-            false,
         );
         assert_eq!(
             drag,
@@ -2718,18 +2854,18 @@ mod tests {
             to: y(100.0),
             start: 1.0,
             duration: 300.0,
-            motion: Motion::Reader,
             momentum: false,
             end: true,
         };
-        let Phase::Animate { from, to, .. } = shifted(anim, y(-20.0), false) else {
+        let Phase::Animate { from, to, .. } = shifted(anim, y(-20.0)) else {
             panic!()
         };
         assert_eq!((from, to), (y(-20.0), y(80.0)));
-        assert_eq!(shifted(Phase::Idle, y(5.0), false), Phase::Idle);
+        assert_eq!(shifted(Phase::Idle, y(5.0)), Phase::Idle);
+        // The thumb stays where the pointer holds it.
         assert_eq!(
-            shifted(Phase::Thumb { start: 10.0 }, y(30.0), false),
-            Phase::Thumb { start: 40.0 }
+            shifted(Phase::Thumb { start: 10.0 }, y(30.0)),
+            Phase::Thumb { start: 10.0 }
         );
     }
 
@@ -3132,12 +3268,17 @@ mod tests {
     struct TestHost {
         state: std::cell::RefCell<ScrollState>,
         clock: std::cell::Cell<f64>,
+        attached: std::cell::Cell<bool>,
+        fail_wake: std::cell::Cell<bool>,
         redraws: std::cell::Cell<u32>,
+        ticks_started: std::cell::Cell<u32>,
+        /// Delays asked of [`ScrollHost::wake_after`], in order.
+        wakes: std::cell::RefCell<Vec<u64>>,
         /// What it reported, in order: `zoom <scale>` and `scroll <x> <y>`.
         reports: std::cell::RefCell<Vec<String>>,
         /// The key moves it was told of, in order.
         key_moves: std::cell::RefCell<Vec<KeyMove>>,
-        reader: std::cell::RefCell<Vec<(Point<Points>, Point<Points>)>>,
+        events: std::cell::RefCell<Vec<EventKind>>,
     }
 
     impl TestHost {
@@ -3145,10 +3286,14 @@ mod tests {
             Self {
                 state: std::cell::RefCell::new(state),
                 clock: std::cell::Cell::new(0.0),
+                attached: std::cell::Cell::new(true),
+                fail_wake: std::cell::Cell::new(false),
                 redraws: std::cell::Cell::new(0),
+                ticks_started: std::cell::Cell::new(0),
+                wakes: Default::default(),
                 reports: Default::default(),
                 key_moves: Default::default(),
-                reader: Default::default(),
+                events: Default::default(),
             }
         }
 
@@ -3171,7 +3316,9 @@ mod tests {
         fn listens(&self, _: EventKind) -> bool {
             true
         }
-        fn event(&self, _: EventKind, _: EventPayload) {}
+        fn event(&self, kind: EventKind, _: EventPayload) {
+            self.events.borrow_mut().push(kind);
+        }
         fn report(&self, offset: Point<Points>, _: u32) {
             let line = format!("scroll {} {}", offset.x.0, offset.y.0);
             self.reports.borrow_mut().push(line);
@@ -3183,34 +3330,178 @@ mod tests {
             self.key_moves.borrow_mut().push(key_move);
         }
         fn moved(&self, _: Point<Points>) {}
-        fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
-            self.reader.borrow_mut().push((offset, delta));
-        }
         fn pulled(&self, _: Points) {}
         fn relayout(&self) {}
         fn redraw(&self) {
             self.redraws.set(self.redraws.get() + 1);
         }
         fn attached(&self) -> bool {
+            self.attached.get()
+        }
+        fn start_ticking(&self) {
+            self.ticks_started.set(self.ticks_started.get() + 1);
+        }
+        fn wake_after(&self, ms: u64) -> bool {
+            if self.fail_wake.get() {
+                return false;
+            }
+            self.wakes.borrow_mut().push(ms);
             true
         }
-        fn start_ticking(&self) {}
     }
 
     #[test]
-    fn reader_motion_excludes_a_command_a_wheel_did_not_interrupt_and_an_idle_clamp() {
-        let host = TestHost::new(scroll_state((300.0, 1000.0), false));
-        command(&host, &Command::ScrollToEnd { animated: true });
-        wheel_step(&host, pt(0.0, 40.0));
-        host.tick(600.0);
-        assert_eq!(host.state.borrow().y, Points(500.0));
-        wheel_step(&host, pt(0.0, -40.0));
-        host.tick(1200.0);
-        scroll_by(&host, pt(0.0, -30.0));
-        content(&host, sz(300.0, 600.0));
-        host.tick(1250.0);
-        assert_eq!(host.state.borrow().y, Points(100.0));
-        assert_eq!(*host.reader.borrow(), [(pt(0.0, 460.0), pt(0.0, -40.0))]);
+    fn indicator_hold_pauses_the_frame_clock_until_fade() {
+        let mut s = scroll_state((300.0, 2000.0), false);
+        s.indicator = true;
+        let host = TestHost::new(s);
+        scroll_by(&host, pt(0.0, 100.0));
+        assert_eq!(host.ticks_started.get(), 1);
+        assert_eq!(host.state.borrow().live.alpha, 1.0);
+
+        // On the first idle frame during the hold, the frame callback stops
+        // and schedules one wake-up for the remaining hold duration.
+        assert!(!host.tick(100.0));
+        assert_eq!(*host.wakes.borrow(), [(INDICATOR_HOLD - 100.0) as u64]);
+
+        // Another scroll while the wake-up is already armed restarts ticking
+        // without scheduling a duplicate wake-up when it pauses again.
+        host.clock.set(300.0);
+        scroll_by(&host, pt(0.0, 50.0));
+        assert_eq!(host.ticks_started.get(), 2);
+        assert!(!host.tick(300.0));
+        assert_eq!(*host.wakes.borrow(), [(INDICATOR_HOLD - 100.0) as u64]);
+
+        // When the original wake-up fires before the refreshed hold expires,
+        // it re-arms directly for the remaining hold without waking a frame.
+        host.clock.set(INDICATOR_HOLD);
+        hold_ended(&host);
+        assert_eq!(host.ticks_started.get(), 2);
+        assert_eq!(*host.wakes.borrow(), [(INDICATOR_HOLD - 100.0) as u64, 300]);
+
+        // Once the hold has elapsed, hold_ended resumes ticking for the fade
+        // until alpha reaches 0.
+        host.clock.set(300.0 + INDICATOR_HOLD);
+        hold_ended(&host);
+        assert_eq!(host.ticks_started.get(), 3);
+        assert!(host.tick(300.0 + INDICATOR_HOLD + INDICATOR_FADE / 2.0));
+        assert!(host.state.borrow().live.alpha > 0.0 && host.state.borrow().live.alpha < 1.0);
+        assert!(!host.tick(300.0 + INDICATOR_HOLD + INDICATOR_FADE));
+        assert_eq!(host.state.borrow().live.alpha, 0.0);
+    }
+
+    #[test]
+    fn failed_wake_timer_keeps_ticking_and_does_not_wedge_future_holds() {
+        let mut s = scroll_state((300.0, 2000.0), false);
+        s.indicator = true;
+        let host = TestHost::new(s);
+        host.fail_wake.set(true);
+        scroll_by(&host, pt(0.0, 100.0));
+
+        // When timer creation fails, frame() stays on the frame callback path
+        // instead of dropping ticking with hold_timer stuck true.
+        assert!(host.tick(100.0));
+        assert!(host.wakes.borrow().is_empty());
+        assert!(host.tick(INDICATOR_HOLD + INDICATOR_FADE / 2.0));
+        assert!(!host.tick(INDICATOR_HOLD + INDICATOR_FADE));
+        assert_eq!(host.state.borrow().live.alpha, 0.0);
+
+        // Once timer scheduling works again, a subsequent scroll pauses normally.
+        host.fail_wake.set(false);
+        host.clock.set(2000.0);
+        scroll_by(&host, pt(0.0, 100.0));
+        assert!(!host.tick(2000.0));
+        assert_eq!(*host.wakes.borrow(), [INDICATOR_HOLD as u64]);
+    }
+
+    #[test]
+    fn hold_timer_uses_current_clock_when_frame_timestamp_lags_shown() {
+        let mut s = scroll_state((300.0, 2000.0), false);
+        s.indicator = true;
+        let host = TestHost::new(s);
+        host.clock.set(200.0);
+        scroll_by(&host, pt(0.0, 100.0));
+        // Even if the frame callback carries an earlier timestamp (100 ms),
+        // the timer delay is measured from host.now() (200 ms), not 100 ms.
+        assert!(!frame(&host, 100.0));
+        assert_eq!(*host.wakes.borrow(), [INDICATOR_HOLD as u64]);
+    }
+
+    #[test]
+    fn hold_ended_clears_indicator_when_detached_and_skips_tick_when_hidden() {
+        let mut s = scroll_state((300.0, 2000.0), false);
+        s.indicator = true;
+        let host = TestHost::new(s);
+        scroll_by(&host, pt(0.0, 100.0));
+        assert_eq!(host.state.borrow().live.alpha, 1.0);
+        assert!(!host.tick(0.0));
+        let starts = host.ticks_started.get();
+        host.attached.set(false);
+        hold_ended(&host);
+        assert_eq!(host.state.borrow().live.alpha, 0.0);
+        assert_eq!(host.ticks_started.get(), starts);
+
+        // If indicators were turned off before the timer fired, hold_ended
+        // does not wake the frame clock unnecessarily.
+        let mut s = scroll_state((300.0, 2000.0), false);
+        s.indicator = true;
+        let host = TestHost::new(s);
+        scroll_by(&host, pt(0.0, 100.0));
+        assert_eq!(host.state.borrow().live.alpha, 1.0);
+        assert!(!host.tick(0.0));
+        let starts = host.ticks_started.get();
+        config(&host, false, false, false, false);
+        assert_eq!(host.state.borrow().live.alpha, 0.0);
+        hold_ended(&host);
+        assert_eq!(host.ticks_started.get(), starts);
+    }
+
+    #[test]
+    fn a_reveal_leaves_a_grabbed_indicator_alone() {
+        // nsh#3976: pointing at a menu row beside the thumb focuses it;
+        // its reveal must not end the thumb drag.
+        let host = TestHost::new(scroll_state((300.0, 10_000.0), false));
+        thumb_begin(&host);
+        assert_eq!(reveal(&host, Points(490.0), Points(32.0)), Points(0.0));
+        assert!(matches!(
+            host.state.borrow().live.phase,
+            Phase::Thumb { .. }
+        ));
+        thumb_move(&host, pt(0.0, 100.0));
+        assert!(host.state.borrow().y.0 > 100.0);
+
+        // Once released, a reveal scrolls again.
+        thumb_end(&host);
+        let y = host.state.borrow().y.0;
+        assert!(reveal(&host, Points(490.0), Points(32.0)).0 > 0.0);
+        assert!(host.state.borrow().goal() > y);
+    }
+
+    #[test]
+    fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
+        // A list measures the rows a thumb drag reaches taller than it
+        // guessed: its content doubles mid-drag. The thumb, grabbed half
+        // way down, stays where the pointer holds it (10 points further),
+        // not where the old offset plus the move would put it in the
+        // longer range (near a quarter of the way).
+        let mut s = scroll_state((300.0, 10_000.0), false);
+        s.y = Points(5000.0);
+        let host = TestHost::new(s);
+        let place = |host: &TestHost| {
+            host.scroll(|s, size| {
+                let (_, travel) = s.thumb(size).unwrap();
+                let (_, max) = s.limits(size);
+                thumb_place(s.y, Points(max), travel).0
+            })
+            .unwrap()
+        };
+        let grabbed = place(&host);
+        thumb_begin(&host);
+        host.state.borrow_mut().content = sz(300.0, 20_000.0);
+        thumb_move(&host, pt(0.0, 10.0));
+        let now = place(&host);
+        assert!((now - (grabbed + 10.0)).abs() < 0.5, "{grabbed} -> {now}");
+        thumb_end(&host);
     }
 
     #[test]
@@ -3377,7 +3668,6 @@ mod tests {
                 to: Offset::new(0.0, 400.0),
                 start: 0.0,
                 duration: ANIMATION,
-                motion: Motion::Other,
                 momentum: false,
                 end: true,
             },
@@ -3578,5 +3868,35 @@ mod tests {
         frame(&host, 0.0);
         let reports = host.reports.borrow();
         assert_eq!(reports[reports.len() - 2..], ["zoom 1", "scroll 0 0"]);
+    }
+
+    #[test]
+    fn cancel_input_clamps_overzoom_and_overscroll_without_refresh_or_duplicate_ticker() {
+        let host = zooming((300.0, 500.0));
+        host.state.borrow_mut().behavior.max_zoom = 2.0;
+        host.state.borrow_mut().behavior.bounces_zoom = true;
+        pinch_begin(&host);
+        pinch(&host, 3.0, pt(150.0, 250.0));
+        assert!(host.state.borrow().zoom > 2.0);
+        assert_eq!(host.ticks_started.get(), 1);
+
+        cancel_input(&host);
+        assert_eq!(host.state.borrow().zoom, 2.0);
+        assert!(matches!(host.state.borrow().live.phase, Phase::Idle));
+        assert!(host.state.borrow().live.ticking);
+        assert_eq!(host.ticks_started.get(), 1);
+
+        let pull = TestHost::new(scroll_state((300.0, 1000.0), false));
+        drag_begin(&pull);
+        drag_move(&pull, pt(0.0, 250.0));
+        assert!(pull.state.borrow().y.0 < 0.0);
+        assert_eq!(pull.ticks_started.get(), 1);
+
+        cancel_input(&pull);
+        assert_eq!(pull.state.borrow().y.0, 0.0);
+        assert!(matches!(pull.state.borrow().live.phase, Phase::Idle));
+        assert!(!pull.state.borrow().live.refreshing);
+        assert!(!pull.events.borrow().contains(&EventKind::Refresh));
+        assert_eq!(pull.ticks_started.get(), 1);
     }
 }

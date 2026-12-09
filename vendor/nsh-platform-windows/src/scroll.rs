@@ -1,4 +1,3 @@
-// Modified for Kumochi: committed reader scroll samples (docs/development/shell-nsh.md).
 //! Scroll views: the Windows side of [`nsh_core::scroll`], which holds
 //! their offsets, wheel / touchpad / touch / keyboard scrolling with
 //! momentum, snapping, the core's scroll requests and scroll events.
@@ -103,48 +102,6 @@ impl ScrollHost for Host<'_> {
         }
     }
 
-    fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
-        let state = self.view.state();
-        let (Some(host), Some(scroll)) = (&state.props.native_id, &state.scroll) else {
-            return;
-        };
-        let Some(scope) = scroll.behavior.reader_scope else {
-            return;
-        };
-        let applied = scroll.applied;
-        // Input pumped inside a mount item is real, but the geometry is not yet committed.
-        let geometry_available = self.surface.mounter.try_borrow().is_ok();
-        let (row, inset, row_size) = geometry_available
-            .then(|| first_marked_row(self.view, &state, scroll))
-            .flatten()
-            .map_or_else(Default::default, |(id, inset, size)| {
-                (Some(id), inset, size)
-            });
-        let event = nsh_core::element::ReaderScrollEvent {
-            scope,
-            offset_installed: false,
-            geometry_available,
-            host: host.to_string(),
-            row,
-            inset,
-            row_size,
-            size: if geometry_available {
-                state.frame.size
-            } else {
-                Size::default()
-            },
-            content_size: if geometry_available {
-                scroll.content
-            } else {
-                Size::default()
-            },
-            offset,
-            delta,
-        };
-        drop(state);
-        self.surface.reader_scrolled(self.view.id(), applied, event);
-    }
-
     fn pulled(&self, distance: Points) {
         let pulled = self
             .surface
@@ -187,80 +144,21 @@ impl ScrollHost for Host<'_> {
         });
     }
 
+    fn wake_after(&self, ms: u64) -> bool {
+        let weak = Rc::downgrade(self.surface);
+        let view = self.view.clone();
+        crate::input::after_ms(ms, move || {
+            if let Some(surface) = weak.upgrade() {
+                shared::hold_ended(&Host::new(&surface, &view));
+            }
+        })
+    }
+
     fn settled(&self) {
         let id = self.view.id();
         if self.surface.anim.borrow_mut().scroll_ended(id) {
             self.surface.ensure_ticking();
         }
-    }
-}
-
-/// The first visible native cell and its marked row, never the core's newer layout.
-fn first_marked_row(
-    view: &NshView,
-    state: &ViewState,
-    scroll: &ScrollState,
-) -> Option<(String, Points, Size<Points>)> {
-    if scroll.zoom != 1.0 || scroll.mirrored {
-        return None;
-    }
-    let size = state.frame.size;
-    let along = |x, y| if scroll.horizontal { x } else { y };
-    let visible = |x, y, s: Size<Points>| {
-        s.width.0 > 0.0
-            && s.height.0 > 0.0
-            && x < size.width.0
-            && y < size.height.0
-            && x + s.width.0 > 0.0
-            && y + s.height.0 > 0.0
-    };
-    let (mut cell, mut x, mut y) = view.with_children(|cells| {
-        let mut first = None;
-        for cell in cells {
-            let c = cell.state();
-            if c.concealed || c.style.hidden || c.opacity() <= 0.0 {
-                continue;
-            }
-            if c.transform().is_some() {
-                return None;
-            }
-            let (x, y) = state.child_origin(c.frame, c.shift);
-            if visible(x, y, c.frame.size)
-                && first
-                    .as_ref()
-                    .is_none_or(|&(_, fx, fy)| along(x, y) < along(fx, fy))
-            {
-                first = Some((cell.clone(), x, y));
-            }
-        }
-        first
-    })?;
-    loop {
-        let c = cell.state();
-        if c.concealed
-            || c.style.hidden
-            || c.opacity() <= 0.0
-            || c.transform().is_some()
-            || !visible(x, y, c.frame.size)
-        {
-            return None;
-        }
-        if let Some(id) = &c.props.native_id {
-            return Some((id.to_string(), Points(-along(x, y)), c.frame.size));
-        }
-        // A recycled cell can wrap the marked row. Never pick an arbitrary descendant's id.
-        let child = cell.with_children(|children| match children {
-            [row] if c.scroll.is_none() => Some(row.clone()),
-            _ => None,
-        })?;
-        let (dx, dy) = {
-            let row = child.state();
-            c.child_origin(row.frame, row.shift)
-        };
-        drop(c);
-        cell = child;
-        x += dx;
-        y += dy;
     }
 }
 
@@ -491,6 +389,13 @@ pub(crate) fn drag_end(surface: &Rc<Surface>, view: &NshView, vx: f32, vy: f32) 
     shared::drag_end(&Host::new(surface, view), vx, vy);
 }
 
+/// The scroll view left the tree: cancel any active drag, thumb, wheel, or
+/// zoom gesture without firing release actions or duplicating frame callbacks,
+/// clamping rubber-banded zoom and offset back to rest limits.
+pub(crate) fn cancel_input(surface: &Rc<Surface>, view: &NshView) {
+    shared::cancel_input(&Host::new(surface, view));
+}
+
 /// True when [`draw_indicator`] may draw something for `state` (its
 /// indicator shows, or it is pulled down).
 pub(crate) fn indicates(state: &ViewState) -> bool {
@@ -709,18 +614,10 @@ fn key_move(event: &KeyEvent) -> Option<(bool, KeyMove)> {
 /// as iOS and Android do for the focused field: text inputs call it when
 /// they get the focus.
 pub(crate) fn reveal(surface: &Rc<Surface>, target: &NshView) {
-    let size = target.state().frame.size;
-    reveal_area(surface, target, (0.0, 0.0, size.width.0, size.height.0));
-}
-
-/// As [`reveal`], for `(x, y, width, height)` of `target` (its coordinates):
-/// a focused link's characters.
-pub(crate) fn reveal_area(
-    surface: &Rc<Surface>,
-    target: &NshView,
-    (x, y, w, h): (f32, f32, f32, f32),
-) {
-    let Some(bounds) = target.to_root().and_then(|m| m.bounds(x, y, w, h)) else {
+    let Some(bounds) = target.to_root().and_then(|m| {
+        let s = target.state();
+        m.bounds(0.0, 0.0, s.frame.size.width.0, s.frame.size.height.0)
+    }) else {
         return;
     };
     // Content moved by the scroll views inside, which bounds measured now
@@ -883,90 +780,6 @@ mod tests {
     }
 
     #[test]
-    fn reader_sample_uses_the_mounted_row_or_reports_movement_without_one() {
-        use nsh_core::element::ReaderScrollEvent;
-        use nsh_core::geometry::size;
-        let surface = Surface::new(Default::default());
-        surface.record_events();
-        let view = scroll_view(300.0, 100.0, (300.0, 2000.0), false);
-        view.state_mut().props.native_id = Some("pages".into());
-        let cell = NshView::new(4, ViewKind::View);
-        cell.state_mut().frame = Bounds {
-            origin: point(Points(5.0), Points(100.0)),
-            size: size(Points(290.0), Points(50.0)),
-        };
-        cell.insert_before(&view, None);
-        let row = NshView::new(3, ViewKind::View);
-        row.state_mut().frame = Bounds {
-            origin: point(Points(0.0), Points(2.0)),
-            size: size(Points(290.0), Points(48.0)),
-        };
-        row.state_mut().props.native_id = Some("row-A".into());
-        row.insert_before(&cell, None);
-        view.state_mut().events.set(EventKind::NativeEvent, true);
-        wheel(&surface, &view, 0.0, 10.0);
-        assert!(
-            surface.take_events().is_empty(),
-            "ordinary native events do not opt in"
-        );
-        view.state_mut()
-            .scroll
-            .as_mut()
-            .unwrap()
-            .behavior
-            .reader_scope = Some(37);
-        wheel(&surface, &view, 0.0, 100.0);
-        {
-            let _mounting = surface.mounter.borrow_mut();
-            wheel(&surface, &view, 0.0, -2.0);
-        }
-        wheel(&surface, &view, 0.0, 500.0);
-        let sample = |geometry_available, tag: Option<&str>, inset, row_size, y, dy| {
-            (
-                view.id(),
-                EventKind::NativeEvent,
-                ReaderScrollEvent {
-                    scope: 37,
-                    offset_installed: false,
-                    geometry_available,
-                    host: "pages".into(),
-                    row: tag.map(str::to_owned),
-                    inset: Points(inset),
-                    row_size,
-                    size: if geometry_available {
-                        size(Points(300.0), Points(100.0))
-                    } else {
-                        Size::default()
-                    },
-                    content_size: if geometry_available {
-                        size(Points(300.0), Points(2000.0))
-                    } else {
-                        Size::default()
-                    },
-                    offset: point(Points(0.0), Points(y)),
-                    delta: point(Points(0.0), Points(dy)),
-                }
-                .into_payload(),
-            )
-        };
-        assert_eq!(
-            surface.take_events(),
-            [
-                sample(
-                    true,
-                    Some("row-A"),
-                    8.0,
-                    size(Points(290.0), Points(48.0)),
-                    110.0,
-                    100.0
-                ),
-                sample(false, None, 0.0, Size::default(), 108.0, -2.0),
-                sample(true, None, 0.0, Size::default(), 608.0, 500.0),
-            ]
-        );
-    }
-
-    #[test]
     fn can_scroll_follows_edges_and_mirroring() {
         let view = scroll_view(300.0, 400.0, (300.0, 1000.0), false);
         view.state_mut().scroll.as_mut().unwrap().behavior.enabled = true;
@@ -1003,6 +816,7 @@ mod tests {
             extended: false,
             sys: false,
             translated: false,
+            time: None,
         }
     }
 

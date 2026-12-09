@@ -1,4 +1,3 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -19,7 +18,9 @@
 //! with the content laid out below it; it is kept above the content. The
 //! other header items (the native header's slots on iOS and Android) stay
 //! concealed. Under the app's content each screen has an opaque backdrop in
-//! the window's color, so a screen sliding over another hides it.
+//! the window's color, so a screen sliding over another hides it; a page
+//! with `contentBackground={false}` has none (its backdrop is laid out empty), and
+//! what is under the stack shows through it.
 //!
 //! Going back (Escape, Alt+Left, the Browser Back key, the mouse's back
 //! button; Escape in a focused text field only leaves it) sends
@@ -169,7 +170,6 @@ fn set_concealed(surface: &Surface, view: &NshView, concealed: bool) {
         return;
     }
     if concealed {
-        crate::text::retire_selection_within(surface.key(), view);
         drop_focus(surface, view);
     }
     view.state_mut().concealed = concealed;
@@ -402,6 +402,12 @@ impl ScreenNav {
             let f = self.view.state().frame;
             (f.size.width.0, f.size.height.0)
         };
+        // `contentBackground={false}`: none, so what is under the stack shows through.
+        let (w, h) = if self.config.content_background {
+            (w, h)
+        } else {
+            (0.0, 0.0)
+        };
         let frame = rect(0.0, 0.0, w, h);
         // Hosted once, then again only when the size changes (hosting
         // redraws).
@@ -458,9 +464,6 @@ struct ModalNav {
     /// presented: it gets it back when the modal closes, if it is still a
     /// shown, enabled stop of that window.
     restore_focus: Option<NshView>,
-    /// The link of `restore_focus`'s text that had the focus: it gets it
-    /// back instead, while it is still one of the view's link stops.
-    restore_link: Option<NodeId>,
     /// The root view of the window of the app's own it is presented in
     /// (`ModalConfig::window`); `None`: the main window's.
     host: Option<NshView>,
@@ -595,9 +598,9 @@ impl Motion {
     /// upper side, the views at rest.
     fn add_overlay(&mut self, surface: &Surface, shader: &nsh_core::NavShader) {
         // Without a GPU device it keeps its own motion.
-        if surface.shader_renderer().is_none() {
+        let Some(renderer) = surface.shader_renderer() else {
             return;
-        }
+        };
         let rest = |v: &NshView| {
             set_shift(v, (0.0, 0.0));
             set_fade(v, 1.0);
@@ -654,16 +657,13 @@ impl Motion {
         ) else {
             return;
         };
-        let Some(item) = crate::shader::NavItem::new(
-            surface,
+        let item = Rc::new(crate::shader::NavItem::new(
+            renderer,
             &shader.layer,
             (lower, top),
             shader.duration,
             reverse,
-        ) else {
-            return;
-        };
-        let item = Rc::new(item);
+        ));
         let frame = host.state().frame;
         let layer = layer_view();
         set_frame(
@@ -1177,7 +1177,6 @@ impl Nav {
         let Some(view) = m.view.take() else { return };
         let restore = m.restore.take();
         let restore_focus = m.restore_focus.take();
-        let restore_link = m.restore_link.take();
         let host = m.host.take().unwrap_or_else(|| surface.root.clone());
         let own = modal_motion(m.config.animation, reduce_motion(surface));
         let shader = self.shader(surface, id);
@@ -1213,10 +1212,11 @@ impl Nav {
         if !restored
             && let Some(focus) = restore_focus
             && focus.attached()
+            && crate::keyboard::is_stop(&focus)
             && crate::text_input::focused(surface).is_none()
             && is_ancestor(&self.focus_scope(surface), &focus)
         {
-            restore_custom_focus(surface, &focus, restore_link);
+            crate::keyboard::focus_control(surface, &focus);
         }
         match image {
             Some(picture) => {
@@ -1254,13 +1254,17 @@ impl Nav {
         // A dialog's change through a shader that still runs ends first.
         self.finish(surface, Motion::modal_through_shader);
         let shader = self.shader(surface, id);
+        let fade = own.is_some_and(|(_, fade)| fade);
+        if !fade {
+            set_fade(&view, 1.0);
+        }
         if own.is_none() && shader.is_none() {
             surface.event(id, EventKind::Show, EventPayload::None);
             return;
         }
         let motion = Motion::ModalIn {
             view,
-            fade: own.is_some_and(|(_, fade)| fade),
+            fade,
             shader: None,
         };
         self.start(surface, own.map(|(d, _)| d), motion, shader.as_ref());
@@ -1587,7 +1591,7 @@ pub(crate) fn device_lost(surface: &Rc<Surface>) {
 /// `NavShader`: how page or dialog `id` comes and goes through a shader.
 pub(crate) fn nav_shader(surface: &Rc<Surface>, id: NodeId, shader: Option<nsh_core::NavShader>) {
     if shader.is_some() {
-        surface.shader_renderer();
+        let _ = surface.shader_renderer();
     }
     let mut nav = surface.nav.borrow_mut();
     // A new page or dialog may take a deleted one's id: its shader stays.
@@ -1632,11 +1636,9 @@ pub(crate) fn present(surface: &Rc<Surface>, view: &NshView) {
     // window keeps its own focus throughout.
     let window = m.config.window;
     let focus = crate::keyboard::focused_in(surface, window);
-    let link = crate::keyboard::focused_link(surface, window).map(|(_, link)| link.node);
     crate::keyboard::blur_window(surface, window);
     m.restore = field;
     m.restore_focus = focus;
-    m.restore_link = link;
     m.view = Some(view.clone());
     m.closed = false;
     m.reported = Reported::default();
@@ -1702,10 +1704,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
     let id = view.id();
     nav.order.retain(|&m| m != id);
     nav.presenting.retain(|&m| m != id);
-    let (restore, restore_focus, restore_link) =
-        nav.modals.remove(&id).map_or((None, None, None), |m| {
-            (m.restore, m.restore_focus, m.restore_link)
-        });
+    let (restore, restore_focus) = nav
+        .modals
+        .remove(&id)
+        .map_or((None, None), |m| (m.restore, m.restore_focus));
     drop(nav);
     view.unparent();
     set_fade(view, 1.0);
@@ -1720,23 +1722,10 @@ pub(crate) fn release(surface: &Rc<Surface>, view: &NshView) {
     // back when the modal leaves for its own window.
     if let Some(focus) = restore_focus
         && focus.attached()
+        && crate::keyboard::is_stop(&focus)
         && crate::text_input::focused(surface).is_none()
     {
-        restore_custom_focus(surface, &focus, restore_link);
-    }
-}
-
-/// A closing modal gives the keyboard focus back to custom view `focus`,
-/// or to its text's link `link`, while it is still a stop.
-fn restore_custom_focus(surface: &Rc<Surface>, focus: &NshView, link: Option<NodeId>) {
-    match link {
-        Some(node) => {
-            crate::keyboard::focus_link(surface, focus, node);
-        }
-        None if crate::keyboard::is_stop(focus) => {
-            crate::keyboard::focus_control(surface, focus);
-        }
-        None => {}
+        crate::keyboard::focus_control(surface, &focus);
     }
 }
 
@@ -1841,7 +1830,7 @@ mod tests {
     /// A root that counts as attached to a surface, and views under it.
     fn root() -> NshView {
         let root = NshView::new(ROOT_ID, ViewKind::View);
-        root.set_invalidate(Rc::new(|_, _| {}));
+        root.set_invalidate(Rc::new(|_| {}));
         root
     }
 
@@ -2066,5 +2055,50 @@ mod tests {
         assert!(layer.parent_view().is_none(), "its overlay is gone");
         let screens = stack.child_views();
         assert!(screens[0].state().concealed && !screens[1].state().concealed);
+    }
+
+    #[test]
+    fn non_fading_modal_is_visible_after_late_config() {
+        let surface = Surface::new(Default::default());
+        surface.without_shader_renderer();
+        // Present before ModalConfig arrives: default animation is Slide (non-None),
+        // so present() hides the view at fade = 0.0 until end_batch().
+        let modal = NshView::new(40, ViewKind::Modal);
+        present(&surface, &modal);
+        assert_eq!(modal.state().fade, 0.0);
+        // Late config switches to animation: None -> show_modal must restore fade = 1.0.
+        modal_config(
+            &surface,
+            &modal,
+            &ModalConfig {
+                animation: ModalAnimation::None,
+                ..ModalConfig::default()
+            },
+        );
+        end_batch(&surface);
+        assert_eq!(
+            modal.state().fade,
+            1.0,
+            "non-animated modal must not stay invisible after late ModalConfig"
+        );
+
+        // Slide animation (fade == false) must also start visible instead of at fade = 0.0.
+        let sliding = NshView::new(41, ViewKind::Modal);
+        present(&surface, &sliding);
+        assert_eq!(sliding.state().fade, 0.0);
+        modal_config(
+            &surface,
+            &sliding,
+            &ModalConfig {
+                animation: ModalAnimation::Slide,
+                ..ModalConfig::default()
+            },
+        );
+        end_batch(&surface);
+        assert_eq!(
+            sliding.state().fade,
+            1.0,
+            "sliding modal must not stay invisible after late ModalConfig"
+        );
     }
 }

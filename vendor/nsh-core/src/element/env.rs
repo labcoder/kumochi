@@ -36,9 +36,6 @@ pub struct Environment {
     pub reduce_motion: bool,
     /// A screen reader runs.
     pub screen_reader: bool,
-    /// The keyboard focus shows at all times
-    /// ([`crate::platform::Environment::focus_cues`]). Modified for Kumochi.
-    pub focus_cues: bool,
     /// The platform's screen readers follow active descendants
     /// ([`crate::platform::Environment::reads_active_descendants`]).
     pub reads_active_descendants: bool,
@@ -151,7 +148,6 @@ impl Default for Environment {
             font_scale: 1.0,
             reduce_motion: false,
             screen_reader: false,
-            focus_cues: false,
             reads_active_descendants: false,
             rtl: false,
             pixel_ratio: 1.0,

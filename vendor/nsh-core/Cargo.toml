@@ -14,7 +14,7 @@
 edition = "2024"
 rust-version = "1.97"
 name = "nsh-core"
-version = "0.8.0"
+version = "0.9.0"
 build = false
 autolib = false
 autobins = false
@@ -29,15 +29,21 @@ repository = "https://github.com/longbridge/nsh"
 
 [features]
 animation = [
-    "dep:image",
-    "image/gif",
+    "animation-gif",
     "image/webp",
 ]
+animation-gif = [
+    "dep:image",
+    "image/gif",
+]
+audio-gate = []
 declarations = []
+fs-gate = []
 glsl = [
     "shader",
     "naga/glsl-out",
 ]
+imagesize-gate = []
 loader = ["dep:ureq"]
 shader = ["dep:naga"]
 svg = [
@@ -47,12 +53,15 @@ svg = [
     "dep:simplecss",
 ]
 updater = ["dep:nsh-updater"]
+url-host = []
+web-page-layout = []
 websocket = [
     "dep:futures-util",
     "dep:tokio-tungstenite",
     "dep:rustls",
     "dep:rustls-platform-verifier",
 ]
+woff-gate = []
 
 [lib]
 name = "nsh_core"
@@ -61,6 +70,10 @@ path = "src/lib.rs"
 [[test]]
 name = "attachment_compat"
 path = "tests/attachment_compat.rs"
+
+[[test]]
+name = "scroll_compat"
+path = "tests/scroll_compat.rs"
 
 [dependencies.flate2]
 version = "1"
@@ -90,8 +103,8 @@ default-features = false
 
 [dependencies.nsh-macros]
 git = "https://github.com/longbridge/nsh"
-rev = "9a8afffa70042b74600217e0862ae7e364635e61"
-version = "0.8.0"
+rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+version = "0.9.0"
 
 [dependencies.ordered-float]
 version = "5"
@@ -136,9 +149,6 @@ version = "0.44"
 features = ["std"]
 default-features = false
 
-[dependencies.slab]
-version = "0.4"
-
 [dependencies.taffy]
 version = "0.16"
 features = [
@@ -176,6 +186,9 @@ version = "0.2.10"
 version = "0.3"
 features = ["sink"]
 
+[dev-dependencies.slab]
+version = "0.4"
+
 [dev-dependencies.syn]
 version = "2"
 features = [
@@ -211,8 +224,8 @@ version = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.nsh-updater]
 git = "https://github.com/longbridge/nsh"
-rev = "9a8afffa70042b74600217e0862ae7e364635e61"
-version = "0.8.0"
+rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0"
+version = "0.9.0"
 optional = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies.rustls]
@@ -260,6 +273,7 @@ optional = true
 version = "0.61"
 features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",

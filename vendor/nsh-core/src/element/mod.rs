@@ -1,4 +1,3 @@
-// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
 //! Elements and the components written in Rust: `nsh`'s primitives (the host
 //! elements) and the components of apps' own crates (their UI sets), run by
 //! the core on the engine thread.
@@ -109,16 +108,20 @@ pub use nsh_macros::{
 };
 
 // The core's parts of `nsh_base`'s navigation and dialogs.
-#[allow(deprecated)]
-pub use self::host::{Modal, Screen, Stack};
 #[doc(hidden)]
 pub use self::host::{modal, screen, stack};
+#[cfg(test)]
+pub(crate) use self::system::{listener_task, started_task};
+#[doc(hidden)]
+pub use self::tokens::resolve_color_vars;
+#[allow(deprecated)]
 pub(crate) use self::{
     ambient::act,
     animated::LiveNode,
     back::BackListener,
-    builder::{ElKind, PlaceFn},
+    builder::{ElKind, JsText, PlaceFn},
     component::{AnyInstance, caught, panic_message},
+    system::take_listens,
     task::{
         Action, AfterAnswer, AnswerSlot, AudioAction, ClipboardRead, Executor, FileAnswer,
         NotificationAction,
@@ -127,9 +130,9 @@ pub(crate) use self::{
 pub use self::{
     ambient::*,
     animated::{
-        Animated, AnimatedNode, AnimatedValue, Animation, AnimationEnd, AnimationOperand,
-        DiffClamp, Interpolation, Motion, Spring, Timing, sample_decay, sample_decay_within,
-        sample_spring,
+        Animated, AnimatedNode, AnimatedRef, AnimatedValue, Animation, AnimationEnd,
+        AnimationOperand, DiffClamp, Interpolation, Motion, Spring, Timing, sample_decay,
+        sample_decay_within, sample_spring,
     },
     asset::{AssetFile, AssetKind, FileAsset, FontAsset, ImageAsset, ImageSrc},
     audio::{
@@ -141,7 +144,7 @@ pub use self::{
         ComponentBuilder, ComponentElement, ElNode, Element, FluentBuilder, Image, InputPartStyle,
         Interactive, IntoChild, IntoElement, IntoListener, IntoTooltip, Items, ListConfig,
         ListElement, Listener, ParentElement, Position, Slot, SlotElement, Style, Text,
-        TextPartStyle, TextUpdate, View, append_text, image, text, view,
+        TextPartStyle, View, image, text, view,
     },
     call::{
         AnyValue, EventToJs, JsEvent, JsResult, MethodCall, OpCall, ParkedPost, Posts, RustCall,
@@ -161,15 +164,15 @@ pub use self::{
         Props, Registry, Root, ScrollbarSource, ScrollbarThemeValue, declarations,
     },
     element_ref::{
-        ComponentRef, ElementRef, ElementTarget, EvaluateOptions, Evaluation, FollowTarget,
-        ScrollEdgeTarget,
+        ComponentRef, ElementRef, ElementTarget, ElementTargets, EvaluateOptions, Evaluation,
+        FollowTarget, ScrollEdgeTarget,
     },
     engine_context::{EngineContext, EngineContextGuard, engine_context},
     env::Environment,
     events::{
         CaretEvent, Composition, FileDragEvent, FileDropEvent, GestureEvent, HintReason,
-        ImageProgress, NativeEvent, OverlayPosition, PanEvent, ReaderScrollEvent, ScrollEvent,
-        Selection, TextSelectionEndpoint, TextSelectionEvent, VideoInfo, VideoProgress,
+        ImageProgress, NativeEvent, OverlayPosition, PanEvent, ScrollEvent, Selection,
+        ShaderErrorEvent, TextSelectionEndpoint, TextSelectionEvent, VideoInfo, VideoProgress,
         WebNavigation,
     },
     flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
@@ -217,9 +220,11 @@ pub use self::{
         InContext, JsValue, NodeRef, PropEnum, PropError, SharedString, TsType, TsTypes,
         render_params_of, ts_of,
     },
-    virtual_list::{ListLayout, ViewableItems, VirtualList, virtual_list},
+    virtual_list::{List, ListLayout, ViewableItems, list},
     watch::OrderWatch,
 };
+#[doc(hidden)]
+pub use crate::app_dirs::AppDirs;
 /// The geometry Rust components style with (`crate::geometry`).
 pub use crate::geometry::{
     AbsoluteLength, Bounds, Corners, DefiniteLength, DevicePixels, Edges, Length, Percentage,
@@ -338,6 +343,13 @@ pub mod __private {
     /// is not at the crate's root (as [`no_native_module`]).
     pub fn native_module_not_at_root<R: NotAtRoot>() -> R {
         unreachable!("never compiles")
+    }
+
+    /// Stands in for the entry `#[native_module]` makes that lists the
+    /// parts of the set of an app's crate (`app::__nsh_native_module_split`)
+    /// when the crate has none: the set is not split.
+    pub fn native_module_unsplit() -> Option<super::description::Split> {
+        None
     }
 
     /// Stands in for the entry `#[native_components(…)]` makes for a

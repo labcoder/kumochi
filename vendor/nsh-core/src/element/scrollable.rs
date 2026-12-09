@@ -1,4 +1,3 @@
-// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
 //! How scroll views and lists scroll ([`Scrollable`]): the behavior props
 //! and scroll events `Scroll` and `List` share in TS
 //! (`ScrollingHostProps`).
@@ -13,7 +12,7 @@ use crate::{
     geometry::{Point, Points},
 };
 
-/// How an element scrolls: [`super::Scroll`], [`super::VirtualList`] and
+/// How an element scrolls: [`super::Scroll`], [`super::List`] and
 /// [`super::ListElement`] (the app's rows a component places). The
 /// direction and the indicator are [`super::Scroll::horizontal`] /
 /// [`super::ListLayout::horizontal`] and their `scrollbar`.
@@ -222,23 +221,6 @@ pub trait Scrollable: Element {
     /// Pulled down to refresh (enables pull to refresh).
     fn on_refresh<M>(self, listener: impl IntoListener<(), M>) -> Self {
         self.listen_scroll(EventKind::Refresh, listener.into_listener(), events::unit)
-    }
-
-    /// Opts a named viewport into native reader movement samples on supporting hosts.
-    /// Change `scope` when the same node starts a new reader session; `None` opts out.
-    /// Change the viewport's `native_id` when its row mapping changes. Mark each row's
-    /// outer view with a `native_id` to receive its committed identity.
-    fn on_reader_scroll<M>(
-        self,
-        scope: Option<u64>,
-        listener: impl IntoListener<super::ReaderScrollEvent, M>,
-    ) -> Self {
-        self.set_scroll_prop(Prop::Scroll(ScrollProp::ReaderScope(scope)))
-            .listen_scroll(
-                EventKind::NativeEvent,
-                listener.into_listener(),
-                events::reader_scroll,
-            )
     }
 
     /// It moved (at most once per frame, [`Self::event_throttle`]).

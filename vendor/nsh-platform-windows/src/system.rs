@@ -38,8 +38,6 @@
 //!   shell's own layout follows);
 //! - the screen reader: `SPI_GETSCREENREADER` (Narrator, NVDA and JAWS set
 //!   it);
-//! - focus cues: `SPI_GETKEYBOARDCUES`, Settings > Accessibility >
-//!   Keyboard > Underline access keys (Modified for Kumochi);
 //! - the pixel ratio: the window's DPI over 96;
 //! - the OS version: `RtlGetVersion`'s major and minor version (10.0 on
 //!   Windows 10 and 11 alike: Windows 11 kept the version number);
@@ -125,9 +123,9 @@ use windows::{
             Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW},
             WindowsAndMessaging::{
                 GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETKEYBOARDCUES,
-                SPI_GETSCREENREADER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION,
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE,
+                IsWindowVisible, PostMessageW, SPI_GETCLIENTAREAANIMATION, SPI_GETSCREENREADER,
+                SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+                SystemParametersInfoW, WM_CLOSE,
             },
         },
     },
@@ -181,7 +179,6 @@ struct Settings {
     reduce_motion: bool,
     rtl: bool,
     screen_reader: bool,
-    focus_cues: bool,
     locale: Locale,
     /// All but the time zone, which [`update`] reads ([`time_zone`]).
     locale_settings: LocaleSettings,
@@ -297,8 +294,6 @@ fn settings() -> Settings {
         reduce_motion: spi_bool(SPI_GETCLIENTAREAANIMATION) == Some(false),
         rtl: ui_language_rtl(),
         screen_reader: spi_bool(SPI_GETSCREENREADER) == Some(true),
-        // "Underline access keys" (Settings > Accessibility > Keyboard).
-        focus_cues: spi_bool(SPI_GETKEYBOARDCUES) == Some(true),
         locale,
         locale_settings: locale_settings(locale, name.as_deref()),
     }
@@ -498,7 +493,6 @@ fn update(surface: &Surface, settings: Settings) {
     env.reduce_motion = settings.reduce_motion;
     env.rtl = settings.rtl;
     env.screen_reader = settings.screen_reader;
-    env.focus_cues = settings.focus_cues;
     if !surface.hwnd().is_invalid() {
         env.pixel_ratio = surface.scale();
     }
@@ -816,7 +810,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
     match command {
         Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
         Command::SetClipboard(text) => {
-            let written = set_clipboard_text(surface.hwnd(), text);
+            let written = set_clipboard_text(text);
             if !written {
                 log::debug!("windows: cannot set the clipboard");
             }
@@ -924,6 +918,11 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
         // The app's address: this platform keeps none.
         | Command::SetAppUrl(_)
         | Command::PushAppUrl(_) => {}
+        // The app's design tokens, for the platform's own controls: here
+        // the menus are Win32's and the dialogs keep Windows 11's colors
+        // and the system's accent (`Palette`); the app's views already
+        // have the tokens resolved.
+        Command::Tokens(_) => {}
         other => nsh_core::platform::warn_unsupported("windows", &other),
     }
 }
@@ -2306,41 +2305,36 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
 }
 
 /// Puts `text` on the clipboard (Unicode text).
-pub(crate) fn set_clipboard_text(owner: HWND, text: &str) -> bool {
+pub(crate) fn set_clipboard_text(text: &str) -> bool {
     use windows::Win32::{
-        Foundation::HANDLE,
+        Foundation::{GlobalFree, HANDLE, HGLOBAL},
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::CF_UNICODETEXT,
         },
     };
-    use windows::core::Owned;
-    if owner.is_invalid() {
-        return false;
-    }
     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: the locked allocation fits `units`. `Owned` frees it unless
-    // SetClipboardData succeeds, and a successful open is always closed.
+    // SAFETY: the clipboard is opened and closed here; the global memory
+    // holds `units` and is owned by the clipboard once `SetClipboardData`
+    // succeeds (freed here otherwise).
     unsafe {
-        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) else {
-            return false;
-        };
-        let memory = Owned::new(memory);
-        let ptr = GlobalLock(*memory) as *mut u16;
-        if ptr.is_null() {
+        if OpenClipboard(None).is_err() {
             return false;
         }
-        std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
-        let _ = GlobalUnlock(*memory);
-        // EmptyClipboard needs a window to become the owner before SetClipboardData.
-        if OpenClipboard(Some(owner)).is_err() {
-            return false;
-        }
-        let ok = EmptyClipboard().is_ok()
-            && SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
-        if ok {
-            std::mem::forget(memory);
+        let mut ok = false;
+        if EmptyClipboard().is_ok()
+            && let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2)
+        {
+            let ptr = GlobalLock(memory) as *mut u16;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+                let _ = GlobalUnlock(memory);
+                ok = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
+            }
+            if !ok {
+                let _ = GlobalFree(Some(HGLOBAL(memory.0)));
+            }
         }
         let _ = CloseClipboard();
         ok
@@ -2479,21 +2473,56 @@ fn set_clipboard_formats(formats: &[(u32, &[u8])]) -> bool {
     }
 }
 
-/// True when the clipboard has an image (a PNG or a bitmap).
+/// Encoded clipboard image formats checked before falling back to `CF_DIB`.
+fn registered_image_formats() -> [u32; 6] {
+    use windows::{Win32::System::DataExchange::RegisterClipboardFormatW, core::w};
+    // SAFETY: plain registrations of constant format names.
+    unsafe {
+        [
+            png_format(),
+            RegisterClipboardFormatW(w!("image/png")),
+            RegisterClipboardFormatW(w!("JPEG")),
+            RegisterClipboardFormatW(w!("image/jpeg")),
+            RegisterClipboardFormatW(w!("image/gif")),
+            RegisterClipboardFormatW(w!("image/webp")),
+        ]
+    }
+}
+
+/// True when the clipboard has an image (an encoded image format or a bitmap).
 pub(crate) fn clipboard_has_image() -> bool {
     use windows::Win32::System::{DataExchange::IsClipboardFormatAvailable, Ole::CF_DIB};
     // SAFETY: plain queries.
     unsafe {
-        IsClipboardFormatAvailable(png_format()).is_ok()
+        registered_image_formats()
+            .into_iter()
+            .filter(|&format| format != 0)
+            .any(|format| IsClipboardFormatAvailable(format).is_ok())
             || IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok()
     }
 }
 
-/// The clipboard's image: its PNG, else its bitmap as a BMP file.
+/// Picks the first registered image format whose bytes decode as a recognized
+/// image (`PNG`, `JPEG`, `GIF`, `BMP`, `WebP`), else falls back to `CF_DIB` as BMP.
+fn select_clipboard_image(
+    formats: &[u32],
+    read: impl Fn(u32) -> Option<Vec<u8>>,
+    dib: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    formats
+        .iter()
+        .copied()
+        .filter(|&format| format != 0)
+        .find_map(|format| read(format).filter(|bytes| clipboard::Image::sniff(bytes).is_some()))
+        .or_else(|| dib().and_then(|dib| bmp_file(&dib)))
+}
+
+/// The clipboard's image: an encoded image format, else its bitmap as a BMP file.
 pub(crate) fn clipboard_image() -> Option<Vec<u8>> {
     use windows::Win32::System::Ole::CF_DIB;
-    clipboard_bytes(png_format())
-        .or_else(|| clipboard_bytes(u32::from(CF_DIB.0)).and_then(|dib| bmp_file(&dib)))
+    select_clipboard_image(&registered_image_formats(), clipboard_bytes, || {
+        clipboard_bytes(u32::from(CF_DIB.0))
+    })
 }
 
 /// A BMP file of a packed device-independent bitmap (`CF_DIB`): the file
@@ -2634,6 +2663,55 @@ mod tests {
         assert_eq!(u32::from_le_bytes(file[2..6].try_into().unwrap()), 62);
         assert_eq!(u32::from_le_bytes(file[10..14].try_into().unwrap()), 54);
         assert_eq!(clipboard::image_size(&file), Some((2, 1)));
+    }
+
+    #[test]
+    fn clipboard_image_skips_unrecognized_encoded_formats_and_falls_back_to_dib() {
+        let formats = registered_image_formats();
+        assert_eq!(formats[0], png_format());
+        assert!(formats.iter().all(|&f| f != 0), "formats: {formats:?}");
+
+        // Valid 2x1 32-bit DIB used as the CF_DIB fallback.
+        let mut dib = vec![0u8; 40];
+        dib[0] = 40;
+        dib[4] = 2;
+        dib[8] = 1;
+        dib[12] = 1;
+        dib[14] = 32;
+        dib.extend([0xFF; 8]);
+
+        // Minimal valid 1x1 GIF89a header (recognized by Image::sniff).
+        let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00".to_vec();
+
+        // Corrupt image/jpeg alongside a valid CF_DIB must fall back to BMP.
+        let jpeg_fmt = formats[3];
+        let gif_fmt = formats[4];
+        let picked = select_clipboard_image(
+            &formats,
+            |fmt| (fmt == jpeg_fmt).then(|| b"not a jpeg".to_vec()),
+            || Some(dib.clone()),
+        )
+        .expect("fallback to CF_DIB BMP");
+        assert_eq!(&picked[..2], b"BM");
+        assert_eq!(clipboard::image_size(&picked), Some((2, 1)));
+
+        // Corrupt image/jpeg alongside a valid later encoded format (image/gif)
+        // skips the corrupt format and returns the valid encoded image before DIB.
+        let picked = select_clipboard_image(
+            &formats,
+            |fmt| {
+                if fmt == jpeg_fmt {
+                    Some(b"not a jpeg".to_vec())
+                } else if fmt == gif_fmt {
+                    Some(gif.clone())
+                } else {
+                    None
+                }
+            },
+            || Some(dib.clone()),
+        )
+        .expect("select valid encoded image");
+        assert_eq!(picked, gif);
     }
 
     #[test]
