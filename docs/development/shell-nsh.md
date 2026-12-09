@@ -1504,7 +1504,12 @@ sequenceDiagram
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
   the window in front (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line
   and lose the bound proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold
-  Esc again.
+  Esc again. Every such loss of the proxy, a drag's refused cleanup included, waits while a hold
+  is current, since the old keys' disarm resets it: while the chord is down or the hold's input is
+  still tracked (`keys::defer_rebuild`). The first key delivery that finds the hold done posts the
+  rebuild to the proxy, outside the dispatcher it disarms. shortcut: input that clears with no
+  later key delivery, or never clears, keeps the old keys until the next delivery, ask, front
+  change or drag end.
 - **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
