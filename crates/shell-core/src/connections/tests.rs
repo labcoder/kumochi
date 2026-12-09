@@ -3,7 +3,7 @@ use std::time::Duration;
 use kumochi_protocol::message::{
     AccountRecovery, Action as ErrorAction, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin,
     KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan,
-    SavedSignInFailure, UserError,
+    RepoName, SavedSignInFailure, UserCode, UserError,
 };
 use kumochi_scene::text::Bounded;
 use zeroize::Zeroizing;
@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{
     AccountOp, AccountView, Action, ActionKind, ClaudeCodeView, Cleanup, ConnectionOp, Connections,
     ControlToBrain, ControlToShell, GitHubOp, GitHubView, Instant, KeyView, Line, LinkEvent,
-    PlanState, Provider, RepoName, Status, Surface, Text, UserCode,
+    PlanState, Provider, Status, Surface, Text,
 };
 use crate::platform::clipboard::ClipboardRefusal;
 
