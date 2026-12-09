@@ -133,6 +133,7 @@ fn pointer() -> Option<ReleasePointer> {
 
 /// The tests' pointer, fixed: a locked or secure desktop refuses the real one.
 #[cfg(test)]
+#[expect(clippy::unnecessary_wraps, reason = "the real pointer can be unreadable")]
 fn pointer() -> Option<ReleasePointer> {
     Some(ReleasePointer(tests::POINTER))
 }
