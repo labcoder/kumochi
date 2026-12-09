@@ -108,7 +108,7 @@ impl Build<'_> {
             Op::Line(value) => self.line(value, Head::None, state, parent, cached)?,
             Op::Arrow(value) => self.line(value, Head::End, state, parent, cached)?,
             Op::Shape(value) => self.shape(value, state, parent, cached)?,
-            Op::Highlight(value) => self.highlight(value, state, parent, cached)?,
+            Op::Highlight(value) => self.highlight(value, handle, state, parent, cached)?,
             Op::Callout(value) => {
                 if let Some(unit) = self.screen.as_ref().map(|screen| screen.unit) {
                     return super::screen::callout(
@@ -429,12 +429,13 @@ impl Build<'_> {
     fn highlight(
         &mut self,
         highlight: &crate::record::Highlight,
+        handle: Handle,
         state: &LayoutState,
         parent: Option<Handle>,
         cached: Option<&Placed>,
     ) -> Result<Geometry, PrepareError> {
         if let Some(unit) = self.screen.as_ref().map(|screen| screen.unit) {
-            return super::screen::highlight(self, highlight, state, parent, cached, unit);
+            return super::screen::highlight(self, highlight, handle, state, parent, cached, unit);
         }
         let anchors;
         let mut output = Vec::new();
@@ -467,6 +468,7 @@ impl Build<'_> {
                 },
                 |color| self.theme.resolve(color).into(),
             );
+            let mut extent = bounds;
             match highlight.style {
                 crate::record::HighlightStyle::Underline => output.push(Prim::Line {
                     points: Arc::from([Vec2::new(bounds.origin.x, bounds.max().y), bounds.max()]),
@@ -505,8 +507,26 @@ impl Build<'_> {
                     fill: None,
                     border: Some((color, 2.0)),
                 }),
+                crate::record::HighlightStyle::Arrow => {
+                    let length = crate::screen::ARROW_LENGTH;
+                    let [tail, tip] = aim(bounds, 0.0, length, 8.0, self.viewport, &[])
+                        .ok_or_else(|| super::screen::no_room(self, handle, "highlight"))?;
+                    let head = arrow_head(tail, tip);
+                    extent = point_bounds(&head)?.union(point_bounds(&[tail, tip])?);
+                    output.push(Prim::Fill {
+                        points: head.into(),
+                        color,
+                    });
+                    output.push(Prim::Line {
+                        points: Arc::from([tail, tip]),
+                        closed: false,
+                        color,
+                        width: 2.0,
+                        dashed: false,
+                    });
+                }
             }
-            bounds
+            extent
         };
         Ok(Geometry {
             bounds,
@@ -787,14 +807,70 @@ fn rounded_rect(rect: Rect, radius: f32) -> Arc<[Vec2]> {
     points.into()
 }
 pub(super) fn arrow_head(from: Vec2, to: Vec2) -> [Vec2; 3] {
+    arrow_head_sized(from, to, 9.0, 4.0)
+}
+
+/// The head at `to` of a stroke from `from`: `length` long, reaching `side` each side.
+pub(super) fn arrow_head_sized(from: Vec2, to: Vec2, length: f32, side: f32) -> [Vec2; 3] {
     let delta = to - from;
-    let length = delta.x.hypot(delta.y);
-    let direction = if length > f32::EPSILON {
-        delta * (1.0 / length)
+    let distance = delta.x.hypot(delta.y);
+    let direction = if distance > f32::EPSILON {
+        delta * (1.0 / distance)
     } else {
         Vec2::new(1.0, 0.0)
     };
-    let base = to - direction * 9.0;
-    let side = Vec2::new(-direction.y, direction.x) * 4.0;
+    let base = to - direction * length;
+    let side = Vec2::new(-direction.y, direction.x) * side;
     [to, base + side, base - side]
+}
+
+/// A straight arrow aimed at `padded`: its tail's start and its tip, `gap` outside `padded` and
+/// `length` apart, from the side with the most of `room` (left, top, right, then bottom on a
+/// tie) where a stroke `width` across stays in `room` and off every rect of `taken`.
+pub(super) fn aim(
+    padded: Rect,
+    gap: f32,
+    length: f32,
+    width: f32,
+    room: Rect,
+    taken: &[Rect],
+) -> Option<[Vec2; 2]> {
+    let (near, far, middle) = (padded.origin, padded.max(), padded.center());
+    let mut sides = [
+        (
+            near.x - room.origin.x,
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(near.x - gap, middle.y),
+        ),
+        (
+            near.y - room.origin.y,
+            Vec2::new(0.0, -1.0),
+            Vec2::new(middle.x, near.y - gap),
+        ),
+        (
+            room.max().x - far.x,
+            Vec2::new(1.0, 0.0),
+            Vec2::new(far.x + gap, middle.y),
+        ),
+        (
+            room.max().y - far.y,
+            Vec2::new(0.0, 1.0),
+            Vec2::new(middle.x, far.y + gap),
+        ),
+    ];
+    sides.sort_by(|a, b| b.0.total_cmp(&a.0));
+    sides.into_iter().find_map(|(_, out, tip)| {
+        let tail = tip + out * length;
+        let across = Vec2::new(out.y.abs(), out.x.abs()) * (width * 0.5);
+        let origin = Vec2::new(tail.x.min(tip.x), tail.y.min(tip.y)) - across;
+        let stroke = Rect {
+            origin,
+            size: Vec2::new((tail.x - tip.x).abs(), (tail.y - tip.y).abs()) + across * 2.0,
+        };
+        let inside = stroke.origin.x >= room.origin.x
+            && stroke.origin.y >= room.origin.y
+            && stroke.max().x <= room.max().x
+            && stroke.max().y <= room.max().y;
+        (inside && taken.iter().all(|other| !stroke.intersects(*other))).then_some([tail, tip])
+    })
 }

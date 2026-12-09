@@ -73,6 +73,7 @@ fn vocabulary_tags_are_append_only() {
         ("spotlight", 2),
         ("underline", 3),
         ("marker", 4),
+        ("arrow", 5),
     ]);
     tags::<Direction>(&[("right", 0), ("down", 1)]);
     tags::<NodeShape>(&[

@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::{admit, stamp, without_boxes};
+use kumochi_scene::screen::{ScreenSeen, admit, stamp, without_boxes};
 use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
@@ -274,7 +274,9 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
                 serde_json::to_value(record)
             }
             Record::Step(step)
-                if index > 0 && index < last && admit(step, [f32::INFINITY; 2], 0).is_ok() =>
+                if index > 0
+                    && index < last
+                    && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
             {
                 serde_json::to_value(Record::Step(without_boxes(step)))
             }
