@@ -77,6 +77,7 @@ pub(crate) enum Step {
     Present,
     Upload,
     Raster,
+    Line,
     Cover,
     Show,
     Hide,
@@ -130,6 +131,8 @@ pub(crate) struct Stage {
     open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
+    /// The revision of the hold's line the device's slot holds, cleared or built.
+    line: Option<u64>,
     sheet: Sheet,
     raster: Labels,
     /// The family labels are shaped in, the measure's.
@@ -187,6 +190,7 @@ impl Stage {
             open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
+            line: None,
             sheet: Sheet::new(),
             raster: Labels::Unmade,
             family,
@@ -641,6 +645,10 @@ impl Stage {
         self.show.clear();
         self.cancel_build();
         self.release_unneeded();
+        self.line = None;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.clear_line();
+        }
     }
 
     /// Drops the unfinished build, the mesh's and its labels together, so neither keeps a part
@@ -774,7 +782,8 @@ impl Stage {
                 .any(|picture| picture.geometry == built.geometry())
         });
         // shortcut: wgpu allocates inside every present (A2 counts 74 allocations and 43 frees a
-        // frame on wgpu 29.0.4), so a frame isn't allocation-free; recount A2 on each wgpu upgrade.
+        // frame on wgpu 29.0.4), and stages a changed hold line's writes in its own memory, so a
+        // frame isn't allocation-free; recount A2 on each wgpu upgrade.
         let Some(first) = named.next() else {
             return answered(gpu.present(surface, list, &[], view).err(), &live.window);
         };
@@ -885,6 +894,7 @@ impl Stage {
         }
         let mut outcomes = dropped(&buf);
         if drawn == Presented::Shown {
+            self.build_line(&buf);
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -927,6 +937,29 @@ impl Stage {
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
             Presented::Shown | Presented::Hidden => {}
+        }
+    }
+
+    /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
+    /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
+    /// next batch comes with the next frame.
+    fn build_line(&mut self, buf: &FrameBuf) {
+        let line = buf.line();
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        if self.line == Some(line.revision()) || self.mesh.building() {
+            return;
+        }
+        self.line = Some(line.revision());
+        #[cfg(test)]
+        step(Step::Line);
+        // A line refused leaves the slot empty; a loss fails the present after it.
+        let written = line.get().is_some_and(|(points, width)| {
+            self.mesh.hold_line(points, width).is_ok() && gpu.write_line(&self.mesh).is_ok()
+        });
+        if !written {
+            gpu.clear_line();
         }
     }
 

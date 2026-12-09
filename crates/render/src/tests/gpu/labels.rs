@@ -6,8 +6,7 @@
 use kumochi_scene::display::Prim;
 
 use super::{
-    CLEAR, ORIGIN, RECORDS_BYTES, built, frame, label, paint, pixel, posed, shared, software,
-    square,
+    CLEAR, OPEN_BYTES, ORIGIN, built, frame, label, paint, pixel, posed, shared, software, square,
 };
 use crate::{
     BuildInput, Built, Color, Cursor, Drawn, Gpu, GpuFailure, Label, Mesh, Page, Placed, Record,
@@ -382,21 +381,21 @@ fn an_upload_charges_its_atlas_and_labels_with_its_mesh() {
     };
     let mut mesh = Mesh::new();
     built(&mut mesh, 49, 1, &[label("a")]);
-    let mut gpu = software(RECORDS_BYTES + TEXT_BYTES + SPRITE_BYTES - 1);
+    let mut gpu = software(OPEN_BYTES + TEXT_BYTES + SPRITE_BYTES - 1);
     assert_eq!(
         gpu.upload(&mesh, Some(labels)).err(),
         Some(GpuFailure::Budget)
     );
-    assert_eq!(gpu.charged(), RECORDS_BYTES, "nothing charged");
+    assert_eq!(gpu.charged(), OPEN_BYTES, "nothing charged");
     let plain = gpu.upload(&mesh, None).expect("the mesh alone fits");
-    assert_eq!(gpu.charged(), RECORDS_BYTES + TEXT_BYTES);
+    assert_eq!(gpu.charged(), OPEN_BYTES + TEXT_BYTES);
     gpu.release_built(plain).expect("its own geometry");
     drop(gpu);
-    let mut gpu = software(RECORDS_BYTES + TEXT_BYTES + SPRITE_BYTES);
+    let mut gpu = software(OPEN_BYTES + TEXT_BYTES + SPRITE_BYTES);
     let built = gpu
         .upload(&mesh, Some(labels))
         .expect("it fits to the byte");
-    assert_eq!(gpu.charged(), RECORDS_BYTES + TEXT_BYTES + SPRITE_BYTES);
+    assert_eq!(gpu.charged(), OPEN_BYTES + TEXT_BYTES + SPRITE_BYTES);
     gpu.release_built(built).expect("its own geometry");
 }
 

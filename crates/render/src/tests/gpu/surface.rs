@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{BUDGET, ORIGIN, RECORDS_BYTES, SQUARE_BYTES, frame, posed, red_square, shared};
+use super::{BUDGET, OPEN_BYTES, ORIGIN, SQUARE_BYTES, frame, posed, red_square, shared};
 use super::{software, upload};
 use crate::{
     Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface,
@@ -199,7 +199,7 @@ fn a_device_removed_at_rest_gives_its_surface_back_and_a_new_device_presents() {
             assert_eq!(release(&mut gpu, surface), Released::Dropped);
             assert_eq!(
                 (gpu.charged(), gpu.pinned(), gpu.spent()),
-                (RECORDS_BYTES + SQUARE_BYTES, false, true),
+                (OPEN_BYTES + SQUARE_BYTES, false, true),
                 "the charge is back and the device is ready to drop"
             );
             gpu.release_built(built).expect("its own geometry");
@@ -371,12 +371,12 @@ fn each_present_counts_once_on_a_swap_chain_of_two_buffers() {
 #[test]
 fn a_surface_charges_24_bytes_a_pixel_and_a_clean_release_gives_them_back() {
     let _one_at_a_time = shared();
-    let mut gpu = software(RECORDS_BYTES + SURFACE_8_BYTES + SQUARE_BYTES);
+    let mut gpu = software(OPEN_BYTES + SURFACE_8_BYTES + SQUARE_BYTES);
     let visual = visual();
     let surface = surface(&mut gpu, &visual);
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + SURFACE_8_BYTES,
+        OPEN_BYTES + SURFACE_8_BYTES,
         "exactly the budget's room"
     );
     let (built, buf) = square(&mut gpu, &mut Mesh::new());
@@ -388,7 +388,7 @@ fn a_surface_charges_24_bytes_a_pixel_and_a_clean_release_gives_them_back() {
     assert_eq!(release(&mut gpu, surface), Released::Dropped);
     assert_eq!(
         gpu.charged(),
-        RECORDS_BYTES + SQUARE_BYTES,
+        OPEN_BYTES + SQUARE_BYTES,
         "the surface's bytes are back"
     );
     gpu.release_built(built).expect("its own geometry");
@@ -397,7 +397,7 @@ fn a_surface_charges_24_bytes_a_pixel_and_a_clean_release_gives_them_back() {
 #[test]
 fn a_size_out_of_range_or_past_the_budget_charges_nothing() {
     let _one_at_a_time = shared();
-    let mut gpu = software(RECORDS_BYTES + SURFACE_8_BYTES - 1);
+    let mut gpu = software(OPEN_BYTES + SURFACE_8_BYTES - 1);
     let visual = visual();
     let most = gpu.max_side();
     for size in [[0, 8], [8, 0], [most + 1, 8], [8, most + 1]] {
@@ -417,7 +417,7 @@ fn a_size_out_of_range_or_past_the_budget_charges_nothing() {
         Some(GpuFailure::Budget),
         "a byte short"
     );
-    assert_eq!(gpu.charged(), RECORDS_BYTES, "no refusal charges anything");
+    assert_eq!(gpu.charged(), OPEN_BYTES, "no refusal charges anything");
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn a_configure_core_refuses_is_refused_with_nothing_charged() {
         gpu.configure(&visual, past).err(),
         Some(GpuFailure::Refused)
     );
-    assert_eq!(gpu.charged(), RECORDS_BYTES, "nothing charged");
+    assert_eq!(gpu.charged(), OPEN_BYTES, "nothing charged");
     assert!(!gpu.flagged(), "both scopes caught it");
     let surface = surface(&mut gpu, &visual);
     assert_eq!(release(&mut gpu, surface), Released::Dropped);
