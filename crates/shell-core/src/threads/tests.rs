@@ -53,7 +53,7 @@ fn history_only_admission_never_claims_a_list_or_issue_card() {
 }
 
 #[test]
-fn a_pumped_browse_reads_its_list_and_open_page_but_never_an_issue_card() {
+fn a_pumped_history_reads_its_list_page_and_displayed_issue_cards() {
     let (mut browse, mut chat) = Threads::bounded_pair();
     browse.connected();
     assert_eq!(browse.pump_requests(), [], "a hidden list reads nothing");
@@ -78,14 +78,24 @@ fn a_pumped_browse_reads_its_list_and_open_page_but_never_an_issue_card() {
         ]
     );
     browse.apply(issue_page(2, 3));
-    assert_eq!(browse.pump_requests(), []);
-    assert_eq!(pending_requests(&browse), [(1, View::Browse)]);
+    assert_eq!(
+        browse.pump_requests(),
+        [DataToBrain::IssueCardsRequest {
+            request: 3,
+            drafts: Bounded::new(vec![DraftId(9)]).unwrap(),
+        }]
+    );
+    assert_eq!(browse.pump_requests(), [], "a card in flight is read once");
+    assert_eq!(
+        pending_requests(&browse),
+        [(1, View::Browse), (3, View::Browse)]
+    );
     chat.connected();
     chat.show_for(Some(ThreadId(1)));
     assert_eq!(
         chat.pump_requests(),
         [DataToBrain::PageRequest {
-            request: 3,
+            request: 4,
             page: PageOf::Events {
                 thread: ThreadId(1),
                 before: None,

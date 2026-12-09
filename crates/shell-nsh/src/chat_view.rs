@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::DEFAULT_ASSISTANT_NAME,
-    message::{EventId, PageEventKind, ThreadId},
+    message::{DraftId, EventId, PageEventKind, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -25,7 +25,7 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::shell::chat::{Chat, Input, Visit};
+use super::shell::chat::{Chat, Input, Visit, issues::IssueRow};
 use crate::ui::button::{Kind, compact, floating};
 use crate::ui::control::focus_ring;
 
@@ -307,6 +307,22 @@ impl Conversation {
                 now = refresh();
             }
         });
+    }
+
+    /// A saved issue's row, read again on every publish, titled by its event until its card is
+    /// read.
+    fn issue(self, key: RowKey, draft: DraftId) -> IssueRow {
+        self.live.get();
+        let (title, _) = self.body(key);
+        self.chat.with(|chat| {
+            self.strings.with(|s| {
+                if title.is_empty() {
+                    chat.issue_row(draft, &s.get(Text::ChatIssue), s)
+                } else {
+                    chat.issue_row(draft, &title, s)
+                }
+            })
+        })
     }
 
     fn body(self, key: RowKey) -> (SharedString, bool) {

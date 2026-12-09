@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
     PageEventKind, RepeatHow, RunId, ThreadId, Tool,
 };
 
@@ -51,6 +51,8 @@ pub enum Row {
     Work(WorkRow),
     Day,
     Notice,
+    /// A saved issue's card, read from the history's issue cache.
+    Issue(DraftId),
     Greeting,
     Loading,
 }
@@ -703,8 +705,11 @@ fn project_event(
         PageEventKind::AssistantText => {
             return Some((RowKey::Event(event.id), Row::Kumo(Answer::Stored)));
         }
-        PageEventKind::Issue { .. } => {
-            return Some((RowKey::Notice(Notice::Issue, Some(event.id)), Row::Notice));
+        PageEventKind::Issue { draft } => {
+            return Some((
+                RowKey::Notice(Notice::Issue, Some(event.id)),
+                Row::Issue(draft),
+            ));
         }
         PageEventKind::TaskDeleted => {
             return Some((

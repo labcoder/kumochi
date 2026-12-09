@@ -2,9 +2,76 @@ use kumochi_protocol::message::{
     ActionState, FailReason, IssueCard, IssueRefused, IssueUnavailableKind, LookupResult,
 };
 
-use super::{FluentArgs, Strings};
+use super::{FluentArgs, Strings, Text};
+use crate::threads::IssueEntry;
+
+/// An issue card row's words. It holds the card's title and body, so it has no Debug.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IssueRowText {
+    pub status: String,
+    pub title: String,
+    /// The repository, account and literal body, then the read-only line.
+    pub details: String,
+    pub warning: Option<String>,
+    pub feedback: Option<String>,
+}
 
 impl Strings {
+    /// A saved issue's row: its card while one is read, else its event's `fallback_title`.
+    pub fn issue_row(&self, entry: Option<&IssueEntry>, fallback_title: &str) -> IssueRowText {
+        let loading = entry.is_some_and(IssueEntry::loading);
+        let state = entry.and_then(IssueEntry::state);
+        let card = entry.and_then(IssueEntry::card);
+        let status = state.map_or_else(
+            || {
+                self.get(if loading {
+                    Text::IssueLoading
+                } else {
+                    Text::IssueUnavailable
+                })
+            },
+            |state| self.issue_status(state),
+        );
+        let details = card.map_or_else(
+            || {
+                self.get(if loading {
+                    Text::IssueDetailsLoading
+                } else {
+                    Text::IssueDetailsUnavailable
+                })
+            },
+            |card| self.issue_details(card),
+        );
+        let duplicate = matches!(
+            state,
+            Some(
+                ActionState::Filed {
+                    maybe_duplicate: true,
+                    ..
+                } | ActionState::Unknown {
+                    maybe_duplicate: true,
+                    ..
+                }
+            )
+        );
+        let feedback = entry.and_then(|entry| {
+            if entry.pending_review() {
+                Some(self.get(Text::IssueReviewPending))
+            } else if entry.pending() {
+                Some(self.get(Text::IssuePending))
+            } else {
+                entry.feedback.map(|feedback| self.issue_feedback(feedback))
+            }
+        });
+        IssueRowText {
+            status,
+            title: self.issue_title(card.map_or(fallback_title, |card| card.title.as_str())),
+            details: format!("{details}\n\n{}", self.get(Text::IssueReadOnly)),
+            warning: duplicate.then(|| self.get(Text::IssueDuplicate)),
+            feedback,
+        }
+    }
+
     pub fn issue_feedback(&self, feedback: crate::threads::IssueFeedback) -> String {
         let reason = match feedback {
             crate::threads::IssueFeedback::QueueFailed => {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
-    ConnectionKind, DataToShell, ModelInfo, Phase, RunId, SettingsView, ThreadId,
+    ConnectionKind, DataToShell, DraftId, IssueOp, ModelInfo, Phase, RunId, SettingsView, ThreadId,
 };
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
@@ -23,6 +23,8 @@ use super::{Next, Owed, Page, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/issues.rs"]
+pub(crate) mod issues;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
 #[path = "chat/tasks.rs"]
@@ -75,6 +77,10 @@ pub(crate) enum Input {
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
     ),
+    /// A saved issue's Dismiss.
+    IssueDismiss(DraftId),
+    /// A saved issue's Check again, for an outcome it couldn't confirm.
+    IssueCheckAgain(DraftId),
 }
 
 /// The Tasks tab's visit: Browse lists tasks only while a tab shows it. Its Debug prints no
@@ -152,6 +158,7 @@ struct Model {
     models: Vec<(ConnectionKind, ModelInfo)>,
     /// Nothing connected could answer.
     connected: Connected,
+    issues: issues::Issues,
 }
 
 impl Model {
@@ -302,6 +309,7 @@ impl Chat {
             overview: tasks::Pump::default(),
             models: Vec::new(),
             connected: Connected::Something,
+            issues: issues::Issues::default(),
         })))
     }
 
@@ -459,7 +467,10 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
-            Input::Repeat(..) | Input::PickModel => return,
+            Input::Repeat(..)
+            | Input::PickModel
+            | Input::IssueDismiss(_)
+            | Input::IssueCheckAgain(_) => return,
         }
         m.refresh();
     }
@@ -639,6 +650,10 @@ impl Shell {
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::IssueDismiss(draft) = input {
+            self.issue_action(&visit, IssueOp::Discard { draft });
+        } else if let Input::IssueCheckAgain(draft) = input {
+            self.issue_action(&visit, IssueOp::CheckAgain { draft });
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
                 self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
@@ -736,6 +751,13 @@ impl Shell {
             }
             _ if m.runs.maintenance_connection() => return None,
             _ if self.session.as_ref().is_none_or(|s| !s.open()) => return None,
+            LinkEvent::ActionState { .. }
+            | LinkEvent::IssueRefused { .. }
+            | LinkEvent::IssueUnavailable { .. } => {
+                drop(m);
+                self.issue_heard(event);
+                return None;
+            }
             LinkEvent::ThreadsChanged => {
                 m.threads.changed();
                 m.browse.changed();
@@ -853,6 +875,8 @@ impl Shell {
             DataToShell::Page { request, .. }
             | DataToShell::ThreadList { request, .. }
             | DataToShell::PageFailed { request }
+            | DataToShell::IssueCardRead { request, .. }
+            | DataToShell::IssueCardsDone { request, .. }
                 if m.browse.owns_request(request) =>
             {
                 m.requests = true;
