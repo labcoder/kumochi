@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Weak;
 
-use kumochi_shell_core::escape::{self, EscapeAsk};
+use kumochi_shell_core::escape::{self, EscapeAsk, Front};
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::Position;
@@ -382,6 +382,13 @@ pub(super) fn draw(ask: EscapeAsk) {
     lease.draw(ask);
 }
 
+/// Which window is in front for plain Esc: while one of ours is, a drawing gives the hold back, so
+/// that window and its composition see Esc; a drag holds it whichever is.
+pub(super) fn front(front: Front) {
+    let lease = POINTER.with_borrow(|pointer| std::rc::Rc::clone(&pointer.escape));
+    lease.front(front);
+}
+
 /// Ends the preview of the release `stamp`; whether it did.
 pub(super) fn settle(stamp: u64) -> bool {
     POINTER.with_borrow(|pointer| pointer.rules.settle(stamp))
@@ -633,13 +640,8 @@ mod native {
         Escape::register(mtm, escape_pressed)
     }
 
-    /// Whose plain Esc a press is: the typing panel's while it has the keyboard.
-    // shortcut: a drawing holds plain Esc even while the typing panel has the keyboard, and the
-    // exclusive Carbon hot key takes Esc before the key window sees it: Esc can't cancel an IME
-    // composition there, and the pump's Esc may stop the run or dismiss the panel mid-composition.
-    // Windows avoids it with `front(Front::Ours)`, which gives the hold back. Feed the typing
-    // panel's key-window changes into the lease's `front`, as Windows feeds the foreground, before
-    // or in the change that flips render's `HOSTING`.
+    /// Whose plain Esc a press is: the typing panel's while it has the keyboard, for a press that
+    /// beats the key window's notice, as Windows' does its foreground event.
     pub(super) fn owner() -> SpeechEscapeOwner {
         let panel = MainThreadMarker::new()
             .and_then(super::super::binding::panel)

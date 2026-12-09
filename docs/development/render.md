@@ -749,6 +749,9 @@ instead.
   systems can't drift: a line past `LABEL_LINE` is refused, text wider than
   `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
   `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
+  On the Mac a cut label's last line is trimmed to its cell, not the wrap, so a last line that
+  is the widest is still shortened and its ellipsis lands inside the cell; its lines are still
+  aligned in the wrap. Windows still trims to the wrap (OSC-1540).
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
@@ -820,8 +823,9 @@ counterpart:
   line's width without its trailing spaces, and its baseline the face's ascent plus a line per
   row, so a taller fallback font never moves the next line. The measure is its size, as on
   Windows. A cut label's last kept line runs on to its paragraph's end, is cut by
-  `CTLineCreateTruncatedLine` with no token to leave room for an ellipsis line drawn after it, so
-  it ends in the ellipsis whether the cut falls inside a paragraph or at its end.
+  `CTLineCreateTruncatedLine` with no token to leave room in its cell for an ellipsis line drawn
+  after it, so it ends in the ellipsis whether the cut falls inside a paragraph or at its end;
+  the line and the ellipsis are aligned in the box, the wrap, as every other line is.
 - **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
   and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
   regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
@@ -1141,7 +1145,10 @@ read-back is checked in `panel/tests.rs`); an open main answers late is destroye
 and one main never answers is not; and each note wakes a sleeping wait before its due. `moved` reads
 the display once after the open and then only after a real screen-change notification on the default
 center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
-through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's tests: a
+through `Gpu::surface` lets its acquire time out and isn't opaque. A test build has no window
+server, so `Window::open` answers `Window` with nothing made or posted in it whether or not
+`HOSTING` lets the stage ask, and the turn tests that open a host pass either way. Beside the
+registry's tests: a
 note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
 takes the panel's observer off its center, on a real notification center.
 
