@@ -113,12 +113,12 @@ fn it_opens_on_the_current_choice_with_the_connections_in_a_fixed_order() {
         slugs(&picker, &settings),
         ["gpt-a", "gpt-b", "opus", "plain"]
     );
-    assert_eq!(picker.highlight(), Some(2));
+    assert_eq!(picker.highlight(&settings), Some(2));
     assert_eq!(picker.levels(&settings), [Medium, High, XHigh, Max]);
-    assert_eq!(picker.level_highlight(), None);
+    assert_eq!(picker.level_highlight(&settings), None);
     let withdrawn = Picker::open(&settings, Some(choice("gone", Low, ChatGpt)));
     assert_eq!(
-        (withdrawn.highlight(), withdrawn.levels(&settings)),
+        (withdrawn.highlight(&settings), withdrawn.levels(&settings)),
         (None, Vec::new())
     );
 }
@@ -131,9 +131,9 @@ fn the_levels_follow_the_picked_model_never_the_highlight() {
         assert_eq!(picker.key(&settings, Key::Down), NOTHING);
         assert_eq!(picker.levels(&settings), [Low, Medium, High]);
     }
-    assert_eq!(picker.highlight(), Some(3));
+    assert_eq!(picker.highlight(&settings), Some(3));
     assert_eq!(picker.key(&settings, Key::Down), NOTHING);
-    assert_eq!(picker.highlight(), Some(3), "the list's end holds");
+    assert_eq!(picker.highlight(&settings), Some(3), "the list's end holds");
     assert_eq!(picker.picked(), Some(&choice("gpt-a", Medium, ChatGpt)));
 }
 
@@ -177,7 +177,7 @@ fn a_model_press_picks_it_and_stays_open_keeping_the_level_or_the_nearest_below(
 fn the_first_pick_with_nothing_chosen_starts_low() {
     let settings = offered();
     let mut picker = Picker::open(&settings, None);
-    assert_eq!(picker.highlight(), None);
+    assert_eq!(picker.highlight(&settings), None);
     assert_eq!(
         picker.press_model(&settings, 2, Click::Single),
         stays(choice("opus", Medium, ClaudeCode)),
@@ -209,7 +209,7 @@ fn search_filters_only_the_list_and_keeps_the_picked_models_levels() {
     picker.search(&settings, "  LUN ");
     assert_eq!(slugs(&picker, &settings), ["gpt-a"], "by name, in any case");
     assert_eq!(picker.query(), "  LUN ");
-    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(picker.highlight(&settings), Some(0));
     assert_eq!(
         picker.levels(&settings),
         [Medium, High, XHigh, Max],
@@ -223,12 +223,12 @@ fn search_filters_only_the_list_and_keeps_the_picked_models_levels() {
     );
     picker.search(&settings, "nothing");
     assert_eq!(
-        (slugs(&picker, &settings).len(), picker.highlight()),
+        (slugs(&picker, &settings).len(), picker.highlight(&settings)),
         (0, None)
     );
     assert_eq!(picker.key(&settings, Key::Enter), NOTHING);
     picker.search(&settings, "");
-    assert_eq!(picker.highlight(), Some(0));
+    assert_eq!(picker.highlight(&settings), Some(0));
 }
 
 #[test]
@@ -240,12 +240,16 @@ fn the_keys_pick_a_model_move_to_its_levels_and_commit_one() {
         picker.key(&settings, Key::Tab),
         stays(choice("gpt-b", High, ChatGpt))
     );
-    assert_eq!(picker.level_highlight(), Some(High));
+    assert_eq!(picker.level_highlight(&settings), Some(High));
     assert_eq!(picker.key(&settings, Key::Up), NOTHING);
-    assert_eq!(picker.level_highlight(), Some(Low));
+    assert_eq!(picker.level_highlight(&settings), Some(Low));
     assert_eq!(picker.key(&settings, Key::Up), NOTHING);
-    assert_eq!(picker.level_highlight(), Some(Low), "the first level holds");
-    assert_eq!(picker.highlight(), Some(1), "the list didn't move");
+    assert_eq!(
+        picker.level_highlight(&settings),
+        Some(Low),
+        "the first level holds"
+    );
+    assert_eq!(picker.highlight(&settings), Some(1), "the list didn't move");
     assert_eq!(
         picker.key(&settings, Key::Enter),
         closes(choice("gpt-b", Low, ChatGpt))
@@ -258,10 +262,14 @@ fn the_keys_pick_a_model_move_to_its_levels_and_commit_one() {
         picker.key(&settings, Key::Right),
         stays(choice("opus", Medium, ClaudeCode))
     );
-    assert_eq!(picker.level_highlight(), Some(Medium));
+    assert_eq!(picker.level_highlight(&settings), Some(Medium));
     assert_eq!(picker.key(&settings, Key::Down), NOTHING);
     assert_eq!(picker.key(&settings, Key::Left), NOTHING);
-    assert_eq!(picker.level_highlight(), None, "back in the list");
+    assert_eq!(picker.level_highlight(&settings), None, "back in the list");
+    assert_eq!(picker.key(&settings, Key::Right), NOTHING, "Opus again");
+    assert_eq!(picker.level_highlight(&settings), Some(Medium));
+    assert_eq!(picker.key(&settings, Key::Tab), NOTHING);
+    assert_eq!(picker.level_highlight(&settings), None, "Tab goes back too");
     assert_eq!(picker.key(&settings, Key::Down), NOTHING);
     assert_eq!(
         picker.key(&settings, Key::Enter),
@@ -285,4 +293,75 @@ fn escape_closes_and_keeps_what_was_picked() {
         }
     );
     assert_eq!(picker.picked(), Some(&choice("opus", Medium, ClaudeCode)));
+}
+
+#[test]
+fn a_catalog_change_under_an_open_picker_leaves_no_stale_place() {
+    let mut settings = offered();
+    let mut picker = Picker::open(&settings, Some(choice("gpt-a", Low, ChatGpt)));
+    for _ in 0..3 {
+        assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    }
+    assert_eq!(
+        picker.key(&settings, Key::Tab),
+        stays(choice("plain", Low, ClaudeCode))
+    );
+    settings.set_models(ClaudeCode, vec![info("opus", "Opus", &[Medium, High])]);
+    assert_eq!(picker.highlight(&settings), None, "row 3 is gone");
+    assert_eq!(picker.key(&settings, Key::Enter), NOTHING);
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(picker.highlight(&settings), Some(0));
+
+    let mut picker = Picker::open(&settings, Some(choice("opus", High, ClaudeCode)));
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(
+        picker.key(&settings, Key::Right),
+        NOTHING,
+        "already Opus at High"
+    );
+    assert_eq!(picker.level_highlight(&settings), Some(High));
+    settings.set_models(ClaudeCode, vec![info("opus", "Opus", &[Medium])]);
+    assert_eq!(picker.level_highlight(&settings), None, "Opus dropped High");
+    assert_eq!(picker.key(&settings, Key::Up), NOTHING);
+    assert_eq!(
+        picker.highlight(&settings),
+        Some(1),
+        "the keys are back in the list"
+    );
+    settings.set_models(ClaudeCode, vec![info("opus", "Opus", &[Medium, High])]);
+    assert_eq!(
+        picker.level_highlight(&settings),
+        None,
+        "High is back; the keys aren't"
+    );
+    assert_eq!(picker.key(&settings, Key::Down), NOTHING);
+    assert_eq!(picker.highlight(&settings), Some(2));
+}
+
+#[test]
+fn the_same_slug_on_two_connections_is_two_models() {
+    let mut settings = Settings::default();
+    settings.set_models(ChatGpt, vec![info("x", "X", &[Low])]);
+    settings.set_models(ClaudeCode, vec![info("x", "X", &[High])]);
+    let mut picker = Picker::open(&settings, Some(choice("x", High, ClaudeCode)));
+    assert_eq!(picker.highlight(&settings), Some(1));
+    assert_eq!(picker.levels(&settings), [High]);
+    assert_eq!(
+        picker.press_model(&settings, 0, Click::Single),
+        stays(choice("x", Low, ChatGpt))
+    );
+}
+
+#[test]
+fn an_empty_catalog_offers_nothing_to_press() {
+    let settings = Settings::default();
+    let mut picker = Picker::open(&settings, Some(choice("gpt-a", Low, ChatGpt)));
+    assert_eq!(slugs(&picker, &settings), Vec::<String>::new());
+    assert_eq!(picker.highlight(&settings), None);
+    for key in [Key::Down, Key::Right, Key::Tab, Key::Enter] {
+        assert_eq!(picker.key(&settings, key), NOTHING, "{key:?}");
+    }
+    assert_eq!(picker.press_model(&settings, 0, Click::Double), NOTHING);
+    assert_eq!(picker.press_level(&settings, Low), NOTHING);
 }

@@ -149,15 +149,19 @@ impl Picker {
         self.picked.as_ref()
     }
 
+    /// The highlighted row, none once a catalog change left it past the end.
     #[must_use]
-    pub fn highlight(&self) -> Option<usize> {
-        self.highlight
+    pub fn highlight(&self, settings: &Settings) -> Option<usize> {
+        let count = self.rows(settings).len();
+        self.highlight.filter(|place| *place < count)
     }
 
-    /// The level the keys are on, none while they're in the list.
+    /// The level the keys are on: none while they're in the list, or once the picked model no
+    /// longer lists it.
     #[must_use]
-    pub fn level_highlight(&self) -> Option<Effort> {
+    pub fn level_highlight(&self, settings: &Settings) -> Option<Effort> {
         self.level
+            .filter(|level| self.levels(settings).contains(level))
     }
 
     /// Filters the list by `query` and highlights its first row; the levels stay the picked
@@ -211,7 +215,8 @@ impl Picker {
     }
 
     /// Up and Down move in the list or the levels; Right or Tab picks the highlighted model and
-    /// moves to its levels, Left back; Enter picks and closes; Esc closes, keeping what's picked.
+    /// moves to its levels, Left or Tab back; Enter picks and closes; Esc closes, keeping what's
+    /// picked.
     pub fn key(&mut self, settings: &Settings, key: Key) -> Outcome {
         if key == Key::Escape {
             return Outcome {
@@ -219,22 +224,24 @@ impl Picker {
                 close: true,
             };
         }
-        if let Some(level) = self.level {
+        if let Some(level) = self.level_highlight(settings) {
             let levels = self.levels(settings);
-            let at = levels.iter().position(|effort| *effort == level);
-            match (key, at) {
-                (Key::Up, Some(at)) => self.level = Some(levels[at.saturating_sub(1)]),
-                (Key::Down, Some(at)) => {
-                    self.level = Some(levels[(at + 1).min(levels.len() - 1)]);
-                }
-                (Key::Left, _) => self.level = None,
-                (Key::Enter, _) => return self.press_level(settings, level),
-                _ => {}
+            let at = levels
+                .iter()
+                .position(|effort| *effort == level)
+                .unwrap_or(0);
+            match key {
+                Key::Up => self.level = Some(levels[at.saturating_sub(1)]),
+                Key::Down => self.level = Some(levels[(at + 1).min(levels.len() - 1)]),
+                Key::Left | Key::Tab => self.level = None,
+                Key::Enter => return self.press_level(settings, level),
+                Key::Right | Key::Escape => {}
             }
             return Outcome::default();
         }
+        self.level = None;
         let count = self.rows(settings).len();
-        match (key, self.highlight.filter(|place| *place < count)) {
+        match (key, self.highlight(settings)) {
             (Key::Up, Some(place)) => self.highlight = Some(place.saturating_sub(1)),
             (Key::Down, Some(place)) => self.highlight = Some((place + 1).min(count - 1)),
             (Key::Up | Key::Down, None) if count > 0 => self.highlight = Some(0),
