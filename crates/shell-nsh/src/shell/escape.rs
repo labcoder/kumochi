@@ -1,6 +1,6 @@
-//! Esc's one decision, owned by the pump. The typing panel and the pop-out are its sources, and
-//! shell-core's order says what a press does: stop what moves, then clear a drawing, then dismiss
-//! the panel. The stop and the clear reach the presenter before the brain is told.
+//! Esc's one decision, owned by the pump. The typing panel, the pop-out and Welcome are its
+//! sources, and shell-core's order says what a press does: stop what moves, then clear a drawing,
+//! then dismiss the panel. The stop and the clear reach the presenter before the brain is told.
 
 use std::time::Instant;
 

@@ -86,7 +86,6 @@ impl crate::platform::Keys for super::Windows {
 
     fn escape(ask: crate::platform::shell::EscapeAsk) {
         super::keys::escape(ask);
-        super::dock::escape_given_back();
     }
 
     fn release_talk(gesture: kumochi_protocol::message::GestureId) {

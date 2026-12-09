@@ -18,7 +18,7 @@ use crate::settings::Field;
 
 mod lease;
 
-pub use lease::{DragEscape, EscapeAsk, EscapeLease};
+pub use lease::{DragEscape, EscapeAsk, EscapeLease, Front};
 
 /// Which surface received the press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
@@ -187,12 +188,13 @@ impl Shell {
                 generation,
                 press,
             ),
-            Press::FinishLater { window } => {
+            Press::FinishLater { window } => self.finish_later(window),
+            Press::WelcomeEscape { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
-                    && !self.prefs.finishing()
+                    && self.escape(EscapePanel::Onboarding)
                 {
-                    self.dismiss_welcome();
+                    self.finish_later(window);
                 }
             }
             Press::TryAgain { offer } => {
@@ -214,6 +216,14 @@ impl Shell {
             }
             // About an app window the page has since left.
             Press::Close { .. } | Press::Unshown { .. } => {}
+        }
+    }
+
+    /// Welcome's Finish later, or an Esc the order lets close it: not while finishing is saving.
+    fn finish_later(&mut self, window: u64) {
+        if self.window == window && matches!(self.page, Page::Welcome(_)) && !self.prefs.finishing()
+        {
+            self.dismiss_welcome();
         }
     }
 
