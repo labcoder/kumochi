@@ -117,7 +117,7 @@ fn refused() -> Result<(), String> {
 }
 
 /// Four cells of 1,024 by 160 pixels, a pixel of margin on every side included, fill the page.
-const FULL: [&str; 4] = ["1022x158"; 4];
+const FULL: [&str; 4] = ["1018x154"; 4];
 
 #[test]
 fn a_label_past_the_label_height_cuts_the_step_that_draws_it() {
@@ -174,6 +174,12 @@ fn labels_filling_the_page_exactly_fit_and_one_more_is_refused() {
 }
 
 #[test]
+fn a_halo_costs_free_text_two_more_pixels_of_margin_each_side_where_the_page_has_room() {
+    // Without a halo these four cells of 1,024 by 160 would fill the page.
+    assert_eq!(fit(&layout(&[labels(&["1022x158"; 4])])), refused());
+}
+
+#[test]
 fn a_picture_without_labels_fits_and_an_empty_label_still_takes_a_cell() {
     let rect = json!([{"shape":{"id":"r","kind":"rect","box":[0,0,40,40]}}]);
     assert_eq!(fit(&layout(&[rect])), Ok(()));
@@ -188,9 +194,9 @@ fn a_picture_without_labels_fits_and_an_empty_label_still_takes_a_cell() {
 #[test]
 fn labels_pack_in_the_renderer_s_order_by_handle_not_by_id() {
     let put = json!([
-        {"text":{"id":"m","at":[0,0],"text":"1022x158"}},
-        {"text":{"id":"z","at":[0,0],"text":"1022x158"}},
-        {"text":{"id":"n","at":[0,0],"text":"2046x158"}},
+        {"text":{"id":"m","at":[0,0],"text":"1018x154"}},
+        {"text":{"id":"z","at":[0,0],"text":"1018x154"}},
+        {"text":{"id":"n","at":[0,0],"text":"2046x154"}},
     ]);
     assert_eq!(
         fit(&layout(&[put])),
@@ -223,13 +229,13 @@ fn labels_are_measured_with_their_own_wrap_and_weight() {
             .collect::<Value>()
     };
     let more = json!([{"text":{"id":"more","at":[0,0],"text":"1x1"}}]);
-    let wrapped = [styled("1022x158", json!({"max_width":500})), more.clone()];
+    let wrapped = [styled("1018x154", json!({"max_width":500})), more.clone()];
     assert_eq!(
         fit(&layout(&wrapped)),
         Ok(()),
         "four 502-pixel cells share one row"
     );
-    let bold = [styled("1022x79", json!({"bold":true})), more];
+    let bold = [styled("1018x77", json!({"bold":true})), more];
     assert_eq!(
         fit(&layout(&bold)),
         refused(),

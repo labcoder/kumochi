@@ -112,7 +112,7 @@ triangle, and reads `skip` flat from the triangle's first index:
   shape's fill. A colour track fades a halo
   piece but never recolours it. Round lines take none. The scene charges a haloed line's
   segments and a haloed border's outline points twice, so the mesh's reservation, derived from
-  its caps, holds both.
+  its caps, holds both. A haloed item's text takes the same paint (see "Label halo" below).
 
 Known differences from main's painter:
 
@@ -1430,8 +1430,8 @@ past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is place
 the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a
 cell of about 100 by 19 pixels, so the page holds on the order of 300.
 
-Each `Placed` keeps its primitive's number, its cell with a pixel of margin on every side, its
-baseline's row in the cell, its anchor and colour, and whether a record's colour override
+Each `Placed` keeps its primitive's number, its cell with its margins, its ink's column and
+baseline's row in the cell, whether the halo rings it, its anchor and colour, and whether a record's colour override
 recolours it. The anchor is where the leftmost ink, at the first line's baseline, sits in
 primitive space, unrounded: the shape's origin moved by its alignment in the wrapping width
 and down by its ascent. A consumer rounds it and subtracts the baseline row to find where the
@@ -1459,9 +1459,10 @@ has its own, below; on any other system there is no raster, so every label fails
   closed however the part ends; a pass Direct2D won't close fails the picture with `Label`.
   Each label is copied through `stage::units` into the raster's UTF-16 copy, shaped by
   `Shaper::shaped`, placed and drawn, and the copy is zeroed on every path.
-- **A cell.** The measure's size rounded up, with a pixel of margin on every side; the baseline
-  row is the rounded ascent plus one. The layout is drawn so its leftmost ink starts one pixel
-  in and its first baseline falls on that row, clipped to the cell. A label the shaper, the page
+- **A cell.** The measure's size rounded up, with a pixel of margin on every side (`label_cell`),
+  and a haloed label's up to `LABEL_HALO` more, as much as the page leaves; the baseline row is
+  the rounded ascent plus the top margin. The layout is drawn so its leftmost ink starts a
+  margin in and its first baseline falls on that row, clipped to the cell. A label the shaper, the page
   or the sheet refuses answers `Label`.
 - **Colour.** Text is drawn in its own colour at full alpha; the record's opacity is the
   consumer's. On a premultiplied target Direct2D draws text in grey coverage, never ClearType,
@@ -1471,6 +1472,17 @@ has its own, below; on any other system there is no raster, so every label fails
   U+1F000 to U+1FAFF and U+FE0F) is drawn in those colours and isn't recoloured. Symbols in
   those blocks that a font draws in one colour, such as ✓ ★ ❤ without U+FE0F, are flagged too,
   so a record's override misses them.
+- **Label halo.** A text shape of an item that takes the layout's halo and paints no fill of
+  its own (`backs_its_labels`: a `Fill`, or a `Rect` with a fill) is haloed, the same rule on
+  both sides of the page fit. Once every label is drawn, and before the upload,
+  `label::ring` rings each haloed cell in place: the halo is the disc of `LABEL_HALO` (2)
+  pixels around the ink's alpha, kept to its cell. A label an override recolours becomes
+  coverage, its ink alpha as drawn and the halo under the ink in red; the label pass paints the
+  ink in the label's colour, or the override's, and the halo in its paint, so an override fades
+  the halo and never recolours it. A label with colour glyphs gets the halo composited under its
+  ink instead. The page's lock is therefore a mutable lend, and a haloed cell takes up to four
+  more pixels in each direction, so free text packs less densely on the page; the scene's
+  `fit_label_page` charges the same cells. D1 shows no text halo (GPUI is frozen).
 - **Wipe.** The sheet's placements are overwritten and forgotten, and the page is cleared if
   anything was drawn on it since its last clear: after every upload, success or failure, when a
   build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the

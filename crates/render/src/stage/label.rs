@@ -6,13 +6,15 @@
 use std::fmt;
 
 use super::{BuildInput, Color, Failure, GeometryId, Part, Shape};
-use crate::limits::{MAX_LABELS, Shelf};
+use crate::limits::{LABEL_HALO, MAX_LABELS, PAGE, Shelf};
 
 /// What drawing a label takes besides its cell.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Label {
     /// The row of its first line's baseline, counted from the cell's top.
     pub baseline: u16,
+    /// The column its leftmost ink starts at, counted from the cell's left.
+    pub left: u16,
     /// Where the leftmost ink, at the first line's baseline, sits in primitive space, unrounded:
     /// the shape's origin moved by its alignment in the wrapping width and down by its ascent. A
     /// consumer rounds this and subtracts `baseline` to find where the cell's top goes.
@@ -21,6 +23,8 @@ pub struct Label {
     pub color: Color,
     /// Whether a record's colour override recolours it: false for a label with colour glyphs.
     pub recolour: bool,
+    /// Whether the sheet's halo rings its glyphs.
+    pub halo: bool,
 }
 
 /// Where a label goes and its colour are drawing content: nothing.
@@ -35,7 +39,7 @@ impl fmt::Debug for Label {
 pub struct Placed {
     /// The mesh's number for its primitive, counted across every shape of the geometry.
     pub prim: u32,
-    /// Its cell on the page, `[x, y, width, height]`, a pixel of margin on every side included.
+    /// Its cell on the page, `[x, y, width, height]`, its margins included.
     pub cell: [u16; 4],
     /// What drawing it takes.
     pub label: Label,
@@ -54,12 +58,14 @@ const WIPED: Placed = Placed {
     cell: [0; 4],
     label: Label {
         baseline: 0,
+        left: 0,
         anchor: [0.0; 2],
         color: Color {
             rgb: 0,
             opacity: 0.0,
         },
         recolour: false,
+        halo: false,
     },
 };
 
@@ -99,10 +105,103 @@ pub(crate) fn extent(placed: &[Placed]) -> [u16; 2] {
     })
 }
 
+/// Rings each haloed label of `placed` in `halo`, in place on the page's `pixels`, `stride` bytes a
+/// row, once all of them are drawn. Its halo is the disc of [`LABEL_HALO`] pixels around its ink,
+/// kept to its cell. A label an override recolours becomes coverage: its ink stays in alpha and
+/// the halo under the ink goes in red, so drawing paints each in its own colour. A label with
+/// colour glyphs, which an override only fades, gets the halo composited under its ink.
+pub(crate) fn ring(placed: &[Placed], halo: Option<Color>, pixels: &mut [u8], stride: u32) {
+    let (Some(halo), Ok(stride)) = (halo, usize::try_from(stride)) else {
+        return;
+    };
+    let mut rows = [0; ROWS * PAGE_WIDTH];
+    for label in placed.iter().filter(|label| label.label.halo) {
+        ring_one(label, halo, pixels, stride, &mut rows);
+    }
+}
+
+/// Pixels a halo reaches past the ink.
+#[expect(
+    clippy::as_conversions,
+    reason = "a u16 widens to usize without loss, and From isn't const"
+)]
+const REACH: usize = LABEL_HALO as usize;
+/// Rows of untouched alpha a cell's ring keeps: the ones above the row it writes, and that row.
+const ROWS: usize = REACH + 1;
+/// The page's width in pixels.
+#[expect(
+    clippy::as_conversions,
+    reason = "a u16 widens to usize without loss, and From isn't const"
+)]
+const PAGE_WIDTH: usize = PAGE[0] as usize;
+
+/// Rings one label's ink. Writing a row changes only its own pixels, so the reach's rows above,
+/// and the row being written, are read from `rows`, their alpha as the raster left it.
+fn ring_one(
+    placed: &Placed,
+    halo: Color,
+    pixels: &mut [u8],
+    stride: usize,
+    rows: &mut [u8; ROWS * PAGE_WIDTH],
+) {
+    let [left, top, width, height] = placed.cell.map(usize::from);
+    let at = |x: usize, y: usize| (top + y) * stride + (left + x) * 4;
+    let [red, green, blue] = [1, 2, 3].map(|n| f32::from(halo.rgb.to_be_bytes()[n]));
+    for y in 0..height {
+        let row = (y % ROWS) * width;
+        for x in 0..width {
+            rows[row + x] = pixels.get(at(x, y) + 3).copied().unwrap_or(0);
+        }
+        for x in 0..width {
+            let mut most = 0;
+            for near in y.saturating_sub(REACH)..=(y + REACH).min(height - 1) {
+                let dy = near.abs_diff(y);
+                for across in x.saturating_sub(REACH)..=(x + REACH).min(width - 1) {
+                    if dy == REACH && across.abs_diff(x) == REACH {
+                        continue;
+                    }
+                    let alpha = if near <= y {
+                        rows[(near % ROWS) * width + across]
+                    } else {
+                        pixels.get(at(across, near) + 3).copied().unwrap_or(0)
+                    };
+                    most = most.max(alpha);
+                }
+            }
+            let ink = rows[row + x];
+            let Some(pixel) = pixels.get_mut(at(x, y)..at(x, y) + 4) else {
+                continue;
+            };
+            let under = f32::from(most) * f32::from(255 - ink) / 255.0;
+            if placed.label.recolour {
+                pixel[..3].copy_from_slice(&[0, 0, byte(under)]);
+            } else {
+                let under = under * halo.opacity / 255.0;
+                for (channel, paint) in pixel.iter_mut().zip([blue, green, red, 255.0]) {
+                    *channel = byte(f32::from(*channel) + paint * under);
+                }
+            }
+        }
+    }
+}
+
+/// A channel's value, rounded and kept to a byte.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rounded and clamped to a byte's range first"
+)]
+fn byte(value: f32) -> u8 {
+    value.round().clamp(0.0, 255.0) as u8
+}
+
 /// One geometry's labels on the page, in a list reserved once and reused for the next geometry.
 pub struct Sheet {
     placed: Vec<Placed>,
     packer: Shelf,
+    /// The paint under its haloed labels, once for the geometry.
+    halo: Option<Color>,
     /// The mesh's number for the next shape of the geometry being built.
     next_prim: u32,
     /// The geometry being built.
@@ -120,6 +219,7 @@ impl Sheet {
         Self {
             placed: Vec::with_capacity(MAX_LABELS),
             packer: Shelf::EMPTY,
+            halo: None,
             next_prim: 0,
             building: None,
             built: None,
@@ -148,6 +248,7 @@ impl Sheet {
         part: Part<'_>,
         mut label: impl FnMut(&mut Self, u32, Shape) -> Result<(), Failure>,
     ) -> Result<(), Failure> {
+        self.halo = part.halo;
         for object in part.objects {
             for shape in input.shapes(object).ok_or(Failure::Build)? {
                 let prim = self.next_prim;
@@ -204,7 +305,13 @@ impl Sheet {
         self.placed.fill(WIPED);
         self.placed.clear();
         self.packer = Shelf::EMPTY;
+        self.halo = None;
         self.built = None;
+    }
+
+    /// The paint under its haloed labels; none for a geometry without a halo.
+    pub fn halo(&self) -> Option<Color> {
+        self.halo
     }
 
     /// Every label placed, in primitive order.

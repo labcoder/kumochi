@@ -19,8 +19,8 @@ use crate::{
 const STRIDE: u32 = 64;
 /// A geometry of text alone: one padding item of each buffer.
 const TEXT_BYTES: u64 = 28 + 4 + 32;
-/// One sprite's atlas, 5 by 5 at 4 bytes a pixel, and its 32-byte label.
-const SPRITE_BYTES: u64 = 5 * 5 * 4 + 32;
+/// One sprite's atlas, 5 by 5 at 4 bytes a pixel, and its 40-byte label.
+const SPRITE_BYTES: u64 = 5 * 5 * 4 + 40;
 const RED: [u8; 4] = [0xFF, 0, 0, 0xFF];
 const LEFT: [u8; 4] = [0x40, 0x80, 0xC0, 0xFF];
 const REST: [u8; 4] = [0x10, 0x20, 0x30, 0xFF];
@@ -49,12 +49,14 @@ fn sprite(n: u16, prim: u32, anchor: [f32; 2]) -> Placed {
         cell: [5 * n, 0, 5, 5],
         label: Label {
             baseline: 4,
+            left: 1,
             anchor,
             color: Color {
                 rgb: 0,
                 opacity: 1.0,
             },
             recolour: true,
+            halo: false,
         },
     }
 }
@@ -78,6 +80,7 @@ fn labelled(
         placed,
         pixels,
         stride: STRIDE,
+        halo: None,
     };
     gpu.upload(mesh, Some(page)).expect("it uploads")
 }
@@ -378,6 +381,7 @@ fn an_upload_charges_its_atlas_and_labels_with_its_mesh() {
         placed: &placed,
         pixels: &pixels,
         stride: STRIDE,
+        halo: None,
     };
     let mut mesh = Mesh::new();
     built(&mut mesh, 49, 1, &[label("a")]);
@@ -407,6 +411,7 @@ fn a_page_s_debug_carries_no_pixel_or_placement() {
         placed: &placed,
         pixels: &pixels,
         stride: STRIDE,
+        halo: None,
     };
     let text = format!("{labels:?}");
     assert_eq!(text, "Page { labels: 1, bytes: 64, .. }");
@@ -441,6 +446,7 @@ fn a_rastered_label_draws_its_cell_unchanged_with_its_baseline_on_the_rounded_ro
                 placed: sheet.placed(),
                 pixels,
                 stride,
+                halo: None,
             };
             gpu.upload(&mesh, Some(page))
         })
@@ -469,6 +475,63 @@ fn a_rastered_label_draws_its_cell_unchanged_with_its_baseline_on_the_rounded_ro
         inked
             .iter()
             .all(|[cx, cy]| (left..left + width).contains(cx) && (3..3 + height).contains(cy))
+    );
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
+fn a_haloed_recolourable_label_paints_its_coverage_in_its_own_colour_and_the_halo_in_the_halo_s() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    // Column 1 holds halo coverage alone (red), the rest ink coverage alone (alpha).
+    let pixels = page(&[[[0xFF, 0, 0, 0], [0, 0, 0, 0xFF]]]);
+    let mut placed = [sprite(0, 0, [1.0, 4.0]), sprite(0, 1, [5.0, 4.0])];
+    for one in &mut placed {
+        one.label.color.rgb = 0x00_00_FF;
+        one.label.halo = true;
+    }
+    built(&mut mesh, 61, 2, &[label("a")]);
+    let page = Page {
+        placed: &placed,
+        pixels: &pixels,
+        stride: STRIDE,
+        halo: Some(Color {
+            rgb: 0x00_FF_00,
+            opacity: 1.0,
+        }),
+    };
+    let built = gpu.upload(&mesh, Some(page)).expect("it uploads");
+    let red = Some(Color {
+        rgb: 0xFF_00_00,
+        opacity: 0.5,
+    });
+    let records = [
+        posed(0, 0, 1, [0.0, 0.0]),
+        Record {
+            color: red,
+            ..posed(1, 0, 1, [0.0, 0.0])
+        },
+    ];
+    let (_, image) = draw(&mut gpu, &built, &records, [8, 8]);
+    assert_eq!(
+        pixel(&image, 8, [1, 2]),
+        [0, 255, 0, 255],
+        "the halo's colour"
+    );
+    assert_eq!(
+        pixel(&image, 8, [2, 2]),
+        [0, 0, 255, 255],
+        "the label's own colour"
+    );
+    assert_eq!(
+        pixel(&image, 8, [5, 2]),
+        [0, 128, 0, 128],
+        "an override fades the halo without recolouring it"
+    );
+    assert_eq!(
+        pixel(&image, 8, [6, 2]),
+        [128, 0, 0, 128],
+        "and recolours the ink"
     );
     gpu.release_built(built).expect("its own geometry");
 }

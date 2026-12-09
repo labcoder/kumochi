@@ -1334,7 +1334,8 @@ the latched sample showed as a still angle when the cut view is the same view.
 The shell's renderer rasters every label of one picture into one label page,
 `limits::LABEL_PAGE`, 2,048 by 320 pixels, at most `MAX_PAGE_LABELS` (4,096) labels.
 `display::label_cell` gives a label's cell, its measured size rounded up with a pixel of margin on
-every side, and `display::Shelf` packs cells in rows, left to right, starting a row below when a
+every side (up to two more for a haloed label, as far as the page leaves, which
+`display::backs_its_labels` decides: an item with a fill of its own backs its labels), and `display::Shelf` packs cells in rows, left to right, starting a row below when a
 cell doesn't fit its row. The renderer's sheet and preparation use these two, so they can't
 disagree on how a page fills.
 
