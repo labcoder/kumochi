@@ -8,7 +8,7 @@ that can retry a previously authorized removal.
 ## Anthropic API key
 
 Settings → Accounts shows the Anthropic API key row for pasting, checking, and removing a key.
-At the explicit Paste click, the UI thread samples the clipboard sequence number
+In the GPUI row, at the explicit Paste click, the UI thread samples the clipboard sequence number
 as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
