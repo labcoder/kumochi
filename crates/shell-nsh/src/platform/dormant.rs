@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::LinkHandle;
@@ -119,6 +120,14 @@ impl<T: Dormant> Watch for T {
     }
 
     fn backdrop_stop() {}
+
+    fn cursor() -> Option<PhysicalPoint> {
+        None
+    }
+
+    fn primary_display() -> Option<(PhysicalRect, f32)> {
+        None
+    }
 }
 
 /// Nothing is said and no microphone is listed.

@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender, TryRecvError};
+use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration,
     SettingsView,
@@ -331,11 +332,15 @@ pub(crate) enum HoldKey {
         >,
         qpc: u64,
         checked: Option<ShortcutLease>,
+        /// Where the pointer was, which a screen hold's line starts from.
+        pointer: Option<ReleasePointer>,
     },
     End {
         gesture: GestureId,
         cancelled: bool,
         qpc: u64,
+        /// Where the pointer was as the keys came up; none for an end the keys didn't see.
+        pointer: Option<ReleasePointer>,
     },
     /// No gesture is engaged any more.
     Disengaged,

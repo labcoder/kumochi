@@ -15,12 +15,13 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::GATE_IDENTITY;
-use kumochi_protocol::geometry::WindowRef;
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, Look, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, GestureId, Look, MAX_VISIBLE_SCENES, MaxFrameRate,
+    SceneDescriptorV1,
 };
-use kumochi_render::limits::{PICTURES, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
+use kumochi_render::{Event, EventSink, HostId, Line, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use kumochi_scene::geom::Rect;
 use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
+use kumochi_shell_core::input::path::PathRecorder;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::drawing_host::machine::{
@@ -40,9 +42,11 @@ use kumochi_shell_core::presence::stage::machine::{Placed, settle};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 
 use crate::platform::capture::Reply;
 use crate::platform::shell::{Act, DockGeometry, NativeEvent};
+use crate::platform::{Os, Watch};
 
 mod cover;
 mod prepare;
@@ -244,6 +248,13 @@ pub(crate) struct Drawings {
     shown: Arc<Theme>,
     /// Whether the system's apps are dark now, which Match system takes.
     system_dark: fn() -> bool,
+    /// The running screen hold's line, sampled on each of the stage's ticks.
+    line: Option<Sampler>,
+    /// The line's points as the painter takes them, reserved once.
+    points: Vec<[f32; 2]>,
+    /// Where the pointer is, and the primary display the host covers.
+    cursor: fn() -> Option<PhysicalPoint>,
+    primary: fn() -> Option<(PhysicalRect, f32)>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -295,6 +306,10 @@ impl Drawings {
             look: PaletteLook::Saved(Look::MatchSystem),
             shown: Arc::new(Theme::default()),
             system_dark,
+            line: None,
+            points: Vec::with_capacity(ROUND_POINTS),
+            cursor: Os::cursor,
+            primary: Os::primary_display,
         };
         drawings.retheme();
         drawings
@@ -451,6 +466,50 @@ impl Drawings {
             terms,
         );
         assert_eq!(opened, Ok(()), "the open is sent");
+    }
+
+    /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
+    /// none when that display can't be read. The stage warms and ticks for it.
+    pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
+        let Some((display, scale)) = (self.primary)() else {
+            return;
+        };
+        let recorder = PathRecorder::new(origin, scale, display);
+        self.line = Some(Sampler::new(gesture, recorder));
+        self.painter.warm();
+        self.painter.want_tick();
+    }
+
+    /// Stops the line: the painter draws none, and the sampler goes to the release.
+    pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
+        self.painter.set_line(None);
+        self.line.take()
+    }
+
+    /// Samples the pointer into a running line, and hands the painter a line that changed;
+    /// whether one runs.
+    fn follow_line(&mut self) -> bool {
+        let Some(sampler) = self.line.as_mut() else {
+            return false;
+        };
+        if (self.cursor)().is_some_and(|point| sampler.sample(point, Instant::now())) {
+            let line = sampler.line();
+            // A full path and the pointer's own place are one past the painter's cap.
+            let line = &line[line.len().saturating_sub(ROUND_POINTS)..];
+            self.points.clear();
+            self.points.extend(line.iter().map(|at| [at.x, at.y]));
+            let width = 2.0 * EDGE * shrink(sampler.display());
+            let points = &self.points;
+            self.painter.set_line(Some(Line { points, width }));
+        }
+        true
+    }
+
+    /// Whether a running line has anything to draw, which keeps the host wanted.
+    fn line_drawn(&self) -> bool {
+        self.line
+            .as_ref()
+            .is_some_and(|sampler| !sampler.line().is_empty())
     }
 
     /// What the host machine is called with now.
@@ -664,10 +723,11 @@ impl Driver<'_> {
 
     /// Opens the host for the latest sample if it has something to paint, and retires it if not.
     fn sync_host(&mut self) -> Result<(), HostError> {
-        let Some(sample) = self.drawings.sample else {
+        let Some(mut sample) = self.drawings.sample else {
             return Ok(());
         };
         let drawings = &mut *self.drawings;
+        sample.visible |= drawings.line_drawn();
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
         let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
@@ -833,10 +893,12 @@ impl Driver<'_> {
             .min()
     }
 
-    /// One tick: a frame, and another tick while the drawing moves.
+    /// One tick: the line's sample and a frame, and another tick while the line runs or the
+    /// drawing moves.
     fn frame(&mut self, refresh: Option<Duration>) {
+        let line = self.drawings.follow_line();
         let wanted = owner::frame_at(self, Instant::now(), refresh);
-        if !matches!(wanted, Ok(true)) || !self.arm_frame() {
+        if !(line || matches!(wanted, Ok(true))) || !self.arm_frame() {
             self.drawings.frames.idle();
         }
     }

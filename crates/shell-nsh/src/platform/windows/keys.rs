@@ -14,6 +14,7 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
@@ -21,7 +22,7 @@ use kumochi_shell_core::input::{Effect, Event, Gesture};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
-use kumochi_shell_core::platform::presence::{focus, performance_counter};
+use kumochi_shell_core::platform::presence::{cursor_position, focus, performance_counter};
 use kumochi_shell_core::voice::Stamp;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
@@ -124,6 +125,13 @@ pub(super) fn escape_lease(keys: &Rc<Keys>, tell: impl Fn(bool) + 'static) -> Rc
     EscapeLease::new(move |proxy| EscapeHotkey::register(proxy, &keys), tell)
 }
 
+/// Where the pointer is as the keys see an event; none when it can't be read.
+fn pointer() -> Option<ReleasePointer> {
+    cursor_position()
+        .ok()
+        .map(|at| ReleasePointer(PhysicalPoint(at)))
+}
+
 impl Hold {
     /// Tries once for the talk Esc on `proxy`, unless the keys were lost.
     fn take_talk(&self, proxy: HWND, keys: &Weak<Keys>) -> bool {
@@ -137,6 +145,10 @@ impl Hold {
     /// Reduces `event`, tells the pump what it means and returns the gesture's next deadline. A
     /// recognized hold tries once for the talk Esc on `proxy`: a taken one, or one that armed no
     /// generation, is told; a refused one's generation is retired here.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one event's reduction, told in the order the pump hears it"
+    )]
     fn deliver(
         &self,
         stamp: u64,
@@ -219,6 +231,7 @@ impl Hold {
                         generation,
                         qpc: qpc(),
                         checked: permit,
+                        pointer: pointer(),
                     });
                     let Some(effect) = effect else { continue };
                     effect
@@ -229,6 +242,7 @@ impl Hold {
                         gesture,
                         cancelled,
                         qpc: qpc(),
+                        pointer: pointer(),
                     });
                     KeyEffect::Ended(gesture)
                 }
@@ -280,6 +294,7 @@ impl Hold {
                 gesture,
                 cancelled: true,
                 qpc,
+                pointer: None,
             });
         }
     }
@@ -706,6 +721,54 @@ pub(super) mod tests {
     #[test]
     fn a_reset_revokes_a_released_hold_s_tracked_tail_and_tells_the_pump() {
         cancel_revokes_a_released_hold_s_tracked_tail(Event::Reset);
+    }
+
+    /// The keys read the pointer at a recognition and at each end they deliver; an end only the
+    /// fence sees has none. Mutation: pass none at a delivered end.
+    #[test]
+    fn a_hold_carries_the_pointer_where_its_keys_saw_it_and_a_fenced_end_none() {
+        let link = ready();
+        let told = wired(link.clone());
+        let keys = KeysUi::new().expect("wired");
+        let due = hold(&keys, Instant::now());
+        link.track_input(GestureId(1));
+        release(&keys, due);
+        let later = hold(&keys, due + LATER);
+        keys.deliver(Event::Reset, later);
+        let pointers = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
+            NativeEvent::Hold {
+                key:
+                    HoldKey::Recognized {
+                        gesture,
+                        generation,
+                        pointer,
+                        ..
+                    },
+                ..
+            } => {
+                generation
+                    .map(|generation| generation.discard_unstarted().ok())
+                    .ok();
+                Some(("recognized", gesture, pointer.is_some()))
+            }
+            NativeEvent::Hold {
+                key: HoldKey::End {
+                    gesture, pointer, ..
+                },
+                ..
+            } => Some(("end", gesture, pointer.is_some())),
+            _ => None,
+        });
+        assert_eq!(
+            pointers.collect::<Vec<_>>(),
+            [
+                ("recognized", GestureId(1), true),
+                ("end", GestureId(1), true),
+                ("recognized", GestureId(2), true),
+                ("end", GestureId(1), false),
+                ("end", GestureId(2), true),
+            ]
+        );
     }
 
     /// Mutation: fence only a reset, not an Esc.

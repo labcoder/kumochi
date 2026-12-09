@@ -28,7 +28,9 @@ pub use hit_mask::HitMask;
 pub use proxy::proxy_proc;
 pub use proxy::{HoverBoundary, Messages, Proxy, is_promoted_mouse};
 pub use tray::{TrayIcon, TrayMenu, TrayMessage, TrayPick, signed_words};
-pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
+pub use window::{
+    cursor_position, hide, place, primary_monitor, primary_work_area, scale, shown, shown_topmost,
+};
 
 /// A refusal while releasing a dock proxy or its hit mask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
