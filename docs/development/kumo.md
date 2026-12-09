@@ -496,8 +496,9 @@ below.
 Known limits:
 
 - Speaking follows the link speaker's level, which the peek's Kumo takes from
-  `OutputOwner::spoken_level` once at mount. Listening's level, the hold's, doesn't reach the view
-  yet (OSC-1548), so Listening breathes and blinks without following the voice.
+  `OutputOwner::spoken_level` once at mount. Listening follows the pending hold's level, which the
+  pump hands the root as `Next::Heard` once as each hold begins, and a silent level once it ends,
+  however it ends; each mounted view copies it into its stage when it changes, never per frame.
 - A hold and voice-off have no source in this shell yet. Live, Kumo shows Offline, Ready,
   Working, Speaking, a completion's Done and the standing notices; the other states are seen
   only through a preset.

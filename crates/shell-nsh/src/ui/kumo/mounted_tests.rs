@@ -13,8 +13,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::desktop::{Display, DisplayId};
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, ParentElement, Root, Scope, computed, effect, signal, spawn,
-    timer, view,
+    Component, IntoElement, NoEvent, ParentElement, Root, Scope, SignalEquals, computed, effect,
+    signal, signal_with, spawn, timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
@@ -146,7 +146,10 @@ impl Component for Peek {
             |offer| {
                 drop(OFFER.replace(offer));
             },
-            VoiceLevel::default(),
+            (
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+                VoiceLevel::default(),
+            ),
         ))
     }
 }

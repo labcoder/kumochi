@@ -710,3 +710,65 @@ fn only_a_speaking_kumo_follows_the_speaker() {
         assert_eq!(silent, loud, "{state:?}");
     }
 }
+
+/// A microphone chunk of silence, and one at full scale.
+const QUIET: [i16; 64] = [0; 64];
+const SHOUT: [i16; 64] = [i16::MAX; 64];
+
+/// A stage for `facts` at `now` whose hold last heard `heard`, as the view hands it the hold's
+/// level.
+fn listening_stage(facts: Facts, now: Instant, heard: &[i16]) -> Stage {
+    let mut stage = Stage::new(facts, now, VoiceLevel::default());
+    stage.heard.hear_for_tests(heard);
+    stage
+}
+
+#[test]
+fn a_listening_kumo_s_light_follows_the_heard_level() {
+    let now = Instant::now();
+    let facts = Preset::parse("listening")
+        .expect("listening")
+        .facts_at_mount(now)
+        .at(now);
+    // The second frame, a second on, has eased the level all the way to the hold's.
+    let later = now + Duration::from_secs(1);
+    let [silent, loud] = [QUIET, SHOUT].map(|heard| {
+        let mut stage = listening_stage(facts, now, &heard);
+        stage.step(live(facts), now);
+        stage.step(live(facts), later).words
+    });
+    // The light's radius grows by a quarter of Listening's level glow, 1.1, and the rim by six
+    // tenths of it.
+    assert!(
+        near(silent.glow, [silent.glow[0], silent.glow[1], 0.59, 1.0]),
+        "{silent:?}"
+    );
+    assert!(
+        near(
+            loud.glow,
+            [silent.glow[0], silent.glow[1], 0.59 * 1.275, 1.66]
+        ),
+        "{loud:?}"
+    );
+}
+
+#[test]
+fn only_a_listening_kumo_follows_what_it_hears() {
+    let now = Instant::now();
+    // Speaking, a hold's end mid-reply, is the one other state whose light follows a voice.
+    for (name, state) in STATES
+        .into_iter()
+        .filter(|(_, state)| *state != Mood::Listening)
+    {
+        let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
+        let [silent, loud] = [QUIET, SHOUT].map(|heard| {
+            let mut stage = listening_stage(facts, now, &heard);
+            let first = stage.step(live(facts), now).words;
+            (
+                first,
+                stage.step(live(facts), now + Duration::from_secs(1)).words,
+            )
+        });
+        assert_eq!(silent, loud, "{state:?}");
+    }
+}
