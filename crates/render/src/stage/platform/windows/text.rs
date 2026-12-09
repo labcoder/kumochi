@@ -5,9 +5,9 @@
 
 use windows::{
     Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
+        DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+        DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_METRICS,
         DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_ALIGNMENT_CENTER,
         DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
         DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
@@ -236,8 +236,8 @@ impl Shaper {
     }
 
     /// The text a cut label draws: its first `kept` lines of `layout`, the last one running on to
-    /// its paragraph's end, cut short at a cluster to leave room in a `cell`-wide line for the
-    /// ellipsis after it. DirectWrite's own trimming signs only a line that overflows its box, so
+    /// its paragraph's end, cut short after the clusters, in reading order, whose advances leave
+    /// room in a `cell`-wide line for the ellipsis after it. DirectWrite's own trimming signs only a line that overflows its box, so
     /// a widest last line ending its paragraph would get no ellipsis, and one under a wide wrap
     /// would get it past its cell. The last line follows a break, so the cut can't pull it back
     /// onto the line before.
@@ -281,18 +281,18 @@ impl Shaper {
         let mut keep = 0;
         if !rest.is_empty() && room > 0.0 {
             let laid = self.laid(rest, format, None)?;
-            let (mut trailing, mut inside) = (BOOL(0), BOOL(0));
-            let mut hit = DWRITE_HIT_TEST_METRICS::default();
-            // SAFETY: three writable answers.
-            unsafe {
-                laid.HitTestPoint(room, 0.0, &raw mut trailing, &raw mut inside, &raw mut hit)
+            let mut clusters = vec![DWRITE_CLUSTER_METRICS::default(); rest.len()];
+            let mut count = 0;
+            // SAFETY: room for a cluster per unit, the most there can be, and a writable count.
+            unsafe { laid.GetClusterMetrics(Some(&mut clusters), &raw mut count) }.ok()?;
+            let mut width = 0.0;
+            for cluster in clusters.get(..usize::try_from(count).ok()?)? {
+                width += cluster.width;
+                if width > room {
+                    break;
+                }
+                keep += usize::from(cluster.length);
             }
-            .ok()?;
-            keep = if inside.as_bool() {
-                usize::try_from(hit.textPosition).ok()?
-            } else {
-                rest.len()
-            };
         }
         shown.extend_from_slice(rest.get(..keep)?);
         shown.push(ELLIPSIS);

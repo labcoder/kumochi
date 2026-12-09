@@ -745,7 +745,8 @@ instead.
   still shortened and its ellipsis lands inside the cell; its lines are still aligned in the
   wrap. DirectWrite's own trimming signs only a line that overflows its box, so on Windows
   `shaped` writes the cut itself: the kept lines' text, a break before the last if it was
-  wrapped, the last line's paragraph cut at the cluster its hit test finds, and an ellipsis.
+  wrapped, the last line's paragraph cut after the clusters, in reading order, whose advances
+  leave room for it, and an ellipsis. Summing advances keeps a right-to-left line's cut right.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
