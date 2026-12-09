@@ -40,7 +40,7 @@ fn metal() -> bool {
 }
 
 /// A device opened as the stage opens one, or none without a Metal adapter.
-fn gpu() -> Option<Gpu> {
+pub(in crate::stage::platform::macos) fn gpu() -> Option<Gpu> {
     metal().then(|| Gpu::open(GPU_BUDGET).expect("a Metal adapter opens a device"))
 }
 

@@ -1,6 +1,6 @@
-//! The stage thread's one wake on the Mac: a dispatch semaphore that the signal, the timer's due
-//! and the device watch's markers all reach, with no lock or allocation per wake
-//! (docs/development/render.md).
+//! The stage thread's one wake on the Mac: a dispatch semaphore that the signal, the timer's due,
+//! the device watch's markers and main's notes on the host all reach, with no lock or allocation
+//! per wake (docs/development/render.md).
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -9,7 +9,7 @@ use std::{
 
 use dispatch2::{DispatchRetained, DispatchSemaphore, DispatchTime};
 
-use super::Watch;
+use super::{Watch, window};
 use crate::stage::platform::Woke;
 
 #[cfg(test)]
@@ -65,17 +65,20 @@ impl Timer {
 }
 
 /// Sleeps until the device `watch` watches completes a marker, failed or not, the signal is
-/// raised, or the due passes; a timer wake forgets the due. Each signals the one semaphore, and a
-/// count left by a wake already answered only sleeps again. Never none: the wait can't fail.
+/// raised, main notes the host's occlusion or a screen change, or the due passes; a timer wake
+/// forgets the due. Each signals the one semaphore, and a count left by a wake already answered
+/// only sleeps again. A note answers as the signal does, since the turn after any wake reads the
+/// host again. Never none: the wait can't fail.
 pub(crate) fn wait(signal: &Signal, timer: &mut Timer, watch: Option<&Watch>) -> Option<Woke> {
     if let Some(watch) = watch {
         watch.wake(&signal.semaphore);
     }
+    window::wake(&signal.semaphore);
     loop {
         if watch.is_some_and(Watch::news) {
             return Some(Woke::Device);
         }
-        if signal.raised.swap(false, Ordering::AcqRel) {
+        if window::news() || signal.raised.swap(false, Ordering::AcqRel) {
             return Some(Woke::Signal);
         }
         let until = match timer.due {

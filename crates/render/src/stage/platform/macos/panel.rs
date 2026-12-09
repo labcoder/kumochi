@@ -1,10 +1,15 @@
 //! The host's panel on main (docs/development/render.md): a clear, click-through panel over the
 //! primary display that hosts the stage's `CAMetalLayer` under a plain root layer, ordered by
 //! window numbers. The layer's delegate is [`NoWindow`], so wgpu's occlusion probe on the stage
-//! thread messages no view or window.
+//! thread messages no view or window; the panel's occlusion notes reach the stage through its
+//! lane instead.
 
-use std::{ptr, sync::OnceLock};
+use std::{
+    ptr::{self, NonNull},
+    sync::{Arc, OnceLock},
+};
 
+use block2::RcBlock;
 use kumochi_protocol::geometry::WindowRef;
 use objc2::{
     AnyThread as _, MainThreadMarker, MainThreadOnly as _, Message, define_class, msg_send,
@@ -12,16 +17,19 @@ use objc2::{
     runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSPanel, NSStatusWindowLevel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowLevel, NSWindowNumberListOptions, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor,
+    NSPanel, NSStatusWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowDidChangeOcclusionStateNotification, NSWindowLevel,
+    NSWindowNumberListOptions, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize,
+};
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::{CALayer, CALayerDelegate, CAMetalLayer, CATransaction};
 
-use super::hosts::Panel;
-use crate::stage::Stack;
+use super::hosts::{Lane, Opener, Panel};
+use crate::stage::{Opened, Stack};
 
 #[cfg(test)]
 mod tests;
@@ -132,34 +140,105 @@ pub(super) fn released<T: Message>(held: Option<Retained<T>>, weak: &rc::Weak<T>
     weak.load().is_none()
 }
 
+/// The stage's layer on its way to main.
+pub(super) struct Handed(pub(super) Retained<CAMetalLayer>);
+
+// SAFETY: Core Animation layers are thread-safe, and each thread writes this one inside an
+// explicit transaction: main its render-tree properties at open, the stage wgpu's configure and
+// its fix-up. Main's pixel format is render's Bgra8Unorm, the one wgpu's configure sets again
+// along with `framebufferOnly`, so neither undoes the other.
+unsafe impl Send for Handed {}
+
+impl Handed {
+    fn take(self) -> Retained<CAMetalLayer> {
+        self.0
+    }
+}
+
+/// The opener of a host's panel over the display the stage `opened`, hosting `layer`.
+pub(super) fn opener(layer: Handed, opened: Opened) -> Opener {
+    Box::new(move |mtm, lane, generation| {
+        let panel = AppPanel::open(mtm, layer.take(), opened, Arc::clone(lane), generation)?;
+        Some(Box::new(panel))
+    })
+}
+
+/// A block observing one notification of one center until it drops.
+pub(super) struct Observer {
+    center: Retained<NSNotificationCenter>,
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Observer {
+    /// Observes `name` from `object`, or from anything with none, with no queue, so the center
+    /// runs `noted` on the posting thread before the post returns.
+    pub(super) fn new(
+        center: Retained<NSNotificationCenter>,
+        name: &NSNotificationName,
+        object: Option<&AnyObject>,
+        noted: impl Fn(NonNull<NSNotification>) + Send + Sync + 'static,
+    ) -> Self {
+        let block = RcBlock::new(noted);
+        // SAFETY: with no queue the block runs on whichever thread posts, which its bounds allow;
+        // the center keeps the block until the drop removes the token.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), object, None, &block)
+        };
+        Self { center, token }
+    }
+}
+
+/// Counts each change of the screens main notes into `lane`, waking the stage.
+pub(super) fn screens(lane: Arc<Lane>) -> Observer {
+    Observer::new(
+        NSNotificationCenter::defaultCenter(),
+        // SAFETY: a constant AppKit exports.
+        unsafe { NSApplicationDidChangeScreenParametersNotification },
+        None,
+        move |_| {
+            lane.screened(|wake| {
+                wake.signal();
+            });
+        },
+    )
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        let token: &AnyObject = (*self.token).as_ref();
+        // SAFETY: the token is the one the center returned for this observer.
+        unsafe { self.center.removeObserver(token) };
+    }
+}
+
 /// A host's panel until its close, its metal layer under a root layer, the anchor its place
-/// kept, and what proves the panel gone: a weak reference to it, and its window number.
+/// kept, what proves the panel gone (a weak reference to it, and its window number), and the
+/// observers of its occlusion and of the screens, which go with it.
 pub(super) struct AppPanel {
     panel: Option<Retained<NSPanel>>,
     gone: rc::Weak<NSPanel>,
     number: isize,
     layer: Retained<CAMetalLayer>,
     anchor: Option<Retained<NSWindow>>,
+    _occlusion: Observer,
+    _screens: Observer,
     mtm: MainThreadMarker,
 }
 
 impl AppPanel {
-    /// Makes the panel over the primary display, `size` pixels at `scale`, ordered out, with
-    /// `layer` under its root layer. Every property of the layer the stage's configure doesn't
-    /// own is set here, before it joins the root. None for a size or scale [`frame`] refuses,
-    /// with nothing made, or when `NoWindow` doesn't read back as the layer's delegate, with the
-    /// panel closed.
-    #[expect(
-        dead_code,
-        reason = "D5b2's main-queue post runs the opener that calls it"
-    )]
-    pub(super) fn open(
+    /// Makes the panel over the main display the stage `opened`, ordered out, with `layer` under
+    /// its root layer, and observes its occlusion for `generation` and the screens into `lane`.
+    /// Every property of the layer the stage's configure doesn't own is set here, before it joins
+    /// the root. None for a display [`frame`] refuses, with nothing made, or when `NoWindow`
+    /// doesn't read back as the layer's delegate, with the panel closed.
+    fn open(
         mtm: MainThreadMarker,
         layer: Retained<CAMetalLayer>,
-        size: [u32; 2],
-        scale: f32,
+        opened: Opened,
+        lane: Arc<Lane>,
+        generation: u64,
     ) -> Option<Self> {
-        let frame = frame(size, scale)?;
+        let frame = frame(opened.size, opened.scale)?;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             frame,
@@ -182,10 +261,11 @@ impl AppPanel {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
         panel.setHidesOnDeactivate(false);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         let root = CALayer::new();
         begin();
         layer.setOpaque(false);
-        layer.setContentsScale(f64::from(scale));
+        layer.setContentsScale(f64::from(opened.scale));
         layer.setFrame(frame);
         // Render's surface format, Bgra8Unorm, which wgpu's configure sets again.
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
@@ -204,12 +284,39 @@ impl AppPanel {
         view.setLayer(Some(&root));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
+        let screens = screens(Arc::clone(&lane));
+        let occlusion = Observer::new(
+            NSNotificationCenter::defaultCenter(),
+            // SAFETY: a constant AppKit exports.
+            unsafe { NSWindowDidChangeOcclusionStateNotification },
+            Some(&panel),
+            move |note: NonNull<NSNotification>| {
+                // A window is read only on main, where AppKit posts its notes.
+                if MainThreadMarker::new().is_none() {
+                    return;
+                }
+                // SAFETY: the center passes a live notification for the block's call.
+                let window = unsafe { note.as_ref() }.object();
+                let visible = window
+                    .and_then(|window| window.downcast::<NSWindow>().ok())
+                    .is_some_and(|window| {
+                        window
+                            .occlusionState()
+                            .contains(NSWindowOcclusionState::Visible)
+                    });
+                lane.note(generation, visible, |wake| {
+                    wake.signal();
+                });
+            },
+        );
         Some(Self {
             gone: rc::Weak::from_retained(&panel),
             number: panel.windowNumber(),
             panel: Some(panel),
             layer,
             anchor: None,
+            _occlusion: occlusion,
+            _screens: screens,
             mtm,
         })
     }
