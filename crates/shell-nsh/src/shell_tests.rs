@@ -27,6 +27,8 @@ mod compose;
 mod edits;
 #[path = "shell/escape_tests.rs"]
 mod escape;
+#[path = "shell/chat/issues_tests.rs"]
+mod issues;
 #[path = "shell/chat/tasks_tests.rs"]
 mod tasks;
 

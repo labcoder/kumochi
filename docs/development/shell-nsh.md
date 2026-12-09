@@ -1501,6 +1501,27 @@ the focus back to the link it took it from. A batch that removes the focused lin
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
 anything reads the focus.
 
+#### Issue cards
+
+A saved issue's event is a `Row::Issue(draft)`. Each history member's `pump_requests` reads the
+cards its page displays after its list and page reads, and the pump routes `IssueCardRead` and
+`IssueCardsDone` to whichever member owns the request, so a task's card reply frees its read slot
+too. A card conflict ends the pair. `ActionState`, `IssueRefused` and `IssueUnavailable` from the
+current pair update the cache both members share (`shell/chat/issues.rs`); their requests and the
+app's one review route live in the chat model's `Issues`.
+
+`Chat::issue_row` projects a row from the conversation's member: `Strings::issue_row`'s status,
+title, details with the literal body (no Markdown) and read-only line, the duplicate warning and
+feedback; Check again and Dismiss as `action_allowed` offers them; and the guidance
+`review_control` gives, with Open Connections when Connections can mend it (connect GitHub, or
+refresh its repository list), and a note while the event's title was cut and no card replaces
+it. The guidance reads the pair and GitHub as Connections last projected them: each Connections
+projection hands the chat a snapshot and moves its version. That snapshot only guides the row; a
+filing decision must read Connections' `github()` at press time. A row is computed again only
+when the chat's version moves, not on every live-text publish. A press is checked again
+against the admitted host, the current visit and `action_allowed` before `Reviews::send` sends
+`Discard` or `CheckAgain`. Review to file and its consent dialog aren't on NativeShell yet.
+
 ### The message box
 
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line

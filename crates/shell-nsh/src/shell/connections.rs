@@ -305,6 +305,10 @@ impl Shell {
         if !std::mem::take(&mut mounted.dirty) && !expired {
             return;
         }
+        self.chat.set_github(
+            self.session.as_ref().filter(|s| s.open()),
+            mounted.model.github(),
+        );
         let next = Projection::read(&mounted.model, now);
         if next != mounted.last {
             self.owed
