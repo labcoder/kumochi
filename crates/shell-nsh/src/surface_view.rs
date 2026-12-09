@@ -318,7 +318,12 @@ impl ChatMount {
         }
     }
 
-    fn content(self, header: Header, settings: impl Fn(Section) + 'static) -> impl IntoElement {
+    fn content(
+        self,
+        header: Header,
+        field: ElementRef,
+        settings: impl Fn(Section) + 'static,
+    ) -> impl IntoElement {
         let Self {
             conversation,
             visit,
@@ -341,6 +346,7 @@ impl ChatMount {
             .accessibility_elements_hidden(move || !active())
             .child(chat_view::content(
                 conversation,
+                field,
                 active,
                 visit,
                 move |visit, input| {
@@ -706,7 +712,7 @@ impl Mount {
                                     view()
                                         .size_full()
                                         .children(chat.map(|mount| {
-                                            mount.content(header, move |section| {
+                                            mount.content(header, field, move |section| {
                                                 header.navigate(Some(field), state, |n| {
                                                     n.settings(Some(SettingsTarget::Section(
                                                         section,

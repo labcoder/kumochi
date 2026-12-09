@@ -1307,7 +1307,7 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
     let now = Instant::now();
     let gesture = kumochi_protocol::message::GestureId(1);
     warm(&mut shell, gesture, now);
-    recognize(&mut shell, gesture, now);
+    recognize(&mut shell, gesture, None, now);
     assert_eq!(
         shell.hold.state.escape_owner(),
         Some(gesture),

@@ -3,8 +3,8 @@
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DockPosition, Phase, RunId, RunOrigin, ScreenChoice, ThreadId,
-    WorkingTask,
+    ControlToBrain, DataToBrain, DataToShell, DockPosition, EventId, PageEvent, PageEventKind,
+    PageOf, Phase, RepeatHow, RunId, RunOrigin, ScreenChoice, ThreadId, WorkingTask,
 };
 use kumochi_render::{Report as StageReport, fixture as stage};
 use kumochi_shell_core::presence::typing::Submission;
@@ -23,6 +23,8 @@ struct Opened {
     sent: Receiver<DataToBrain>,
     controls: Receiver<ControlToBrain>,
     visit: Visit,
+    /// Kumo's history read, unanswered.
+    read: Option<u32>,
 }
 
 /// A placed shell on pair 1 with Kumo's chat (thread 1) open on panel opening 1's Chat tab.
@@ -44,8 +46,17 @@ fn chat_open() -> Opened {
         sent,
         controls,
         visit,
+        read: None,
     };
     opened.step();
+    opened.read =
+        std::iter::from_fn(|| opened.sent.try_recv().ok()).find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Events { .. },
+            } => Some(request),
+            _ => None,
+        });
     drop(opened.turns());
     drop(controls_of(&opened.controls));
     opened
@@ -104,6 +115,40 @@ impl Opened {
                     DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
                 )
             })
+            .collect()
+    }
+
+    /// Kumo's history reads `kind` as its one message, event 1.
+    fn stored(&mut self, kind: PageEventKind) {
+        let _ = self.shell.apply(LinkEvent::Data {
+            generation: 1,
+            bytes: 40,
+            message: DataToShell::Page {
+                request: self.read.take().expect("Kumo's history was read"),
+                thread: ThreadId(1),
+                next: None,
+                events: vec![PageEvent {
+                    id: EventId(1),
+                    created_ms: 0,
+                    run: None,
+                    kind,
+                    text: "my words".into(),
+                    cut: false,
+                }],
+            },
+        });
+    }
+
+    fn repeat(&mut self) {
+        let input = chat::Input::Repeat(EventId(1), RepeatHow::AskAgain);
+        let _ = self
+            .shell
+            .native(NativeEvent::Chat(self.visit.clone(), input), Instant::now());
+    }
+
+    fn repeats(&self) -> Vec<DataToBrain> {
+        std::iter::from_fn(|| self.sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::Repeat { .. }))
             .collect()
     }
 
@@ -246,6 +291,42 @@ fn offline_the_box_stays_and_a_send_goes_nowhere() {
         [("kept", Submission::Refused(Text::TurnOffline))]
     );
     assert_eq!(chat.turns(), []);
+}
+
+#[test]
+fn a_repeat_that_would_stop_a_task_asks_first_and_send_and_stop_it_sends_the_event() {
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::FailedUser);
+    let _ = chat
+        .shell
+        .apply(run_state(TASK.thread.0, TASK.run.0, Phase::Thinking));
+    chat.repeat();
+    let (composer, _) = chat.step();
+    assert_eq!(composer.and_then(|c| c.asking).map(|a| a.task), Some(None));
+    assert_eq!(chat.repeats(), []);
+    chat.ask(Input::NotNow);
+    chat.step();
+    chat.ask(Input::Replace(String::new()));
+    assert_eq!(chat.repeats(), [], "Not now spends the press");
+
+    chat.repeat();
+    let (composer, _) = chat.step();
+    assert!(
+        composer.and_then(|c| c.asking).is_some(),
+        "pressed again, it asks again"
+    );
+    chat.ask(Input::Replace(String::new()));
+    chat.step();
+    assert_eq!(
+        chat.repeats(),
+        [DataToBrain::Repeat {
+            turn: 1,
+            thread: ThreadId(1),
+            event: EventId(1),
+            how: RepeatHow::AskAgain,
+            working: Some(TASK),
+        }]
+    );
 }
 
 #[test]

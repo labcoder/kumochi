@@ -21,8 +21,9 @@ use kumochi_shell_core::threads::{
 };
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
-    Component, Environment, IntoElement, JsEvent, NoEvent, ParentElement, ReaderScrollEvent, Root,
-    Scope, Styled, effect, signal, spawn, view, when,
+    Accessible, Component, Element, ElementRef, Environment, IntoElement, JsEvent, NoEvent,
+    ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
+    view, when,
 };
 use nsh_core::geometry::point;
 use nsh_core::keymap::Keystroke;
@@ -77,6 +78,7 @@ struct App;
 
 fn fixture_list(
     conversation: Conversation,
+    field: ElementRef,
     host: Host,
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
@@ -86,6 +88,7 @@ fn fixture_list(
     effect(move || visit.set(active().then(|| Visit::new(host))));
     content(
         conversation,
+        field,
         active,
         visit,
         move |_, input| {
@@ -108,6 +111,7 @@ impl Component for App {
             connections,
         } = FIXTURE.take().expect("one mounted conversation");
         let conversation = Conversation::new(chat);
+        let field = element_ref();
         let (active, open) = (signal(true), signal(true));
         let second = signal(false);
         spawn(async move {
@@ -124,11 +128,18 @@ impl Component for App {
         view()
             .size_full()
             .relative()
+            .child(
+                view()
+                    .accessible(true)
+                    .label("Message box")
+                    .element_ref(&field),
+            )
             .child(when(
                 move || open.get(),
                 move || {
                     fixture_list(
                         conversation,
+                        field,
                         Host::Panel(1),
                         move || active.get() && !second.get(),
                         primary.clone(),
@@ -149,6 +160,7 @@ impl Component for App {
                     .size_full()
                     .child(fixture_list(
                         conversation,
+                        field,
                         Host::Window(generation),
                         move || second.get(),
                         inputs,
@@ -238,6 +250,8 @@ struct Mounted {
     inputs: Receiver<Input>,
     connections: Rc<RefCell<Vec<Section>>>,
     woken: Arc<AtomicBool>,
+    /// Each node a Focus command went to, in order.
+    focused: Vec<NodeId>,
 }
 
 impl Mounted {
@@ -306,6 +320,7 @@ impl Mounted {
             inputs,
             connections,
             woken,
+            focused: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -359,6 +374,10 @@ impl Mounted {
                     } => {
                         *self.applied.entry(id).or_default() += 1;
                     }
+                    MountItem::Command {
+                        id,
+                        command: Command::Focus,
+                    } => self.focused.push(id),
                     MountItem::AccessibilityLabel { id, label } => {
                         self.props
                             .get_mut(&id)
@@ -2470,12 +2489,13 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
     assert_eq!(
         m.words(),
         [
+            "Ask again",
             "Copy",
             "Jan 1, 1970",
             "Something went wrong. Kumo may already have started on this.",
             MINE
         ],
-        "no cause recorded: the delivery line stands alone, with no move"
+        "no cause recorded: the delivery line has no move but the repeat"
     );
 }
 
@@ -2522,6 +2542,142 @@ fn with_nothing_connected_the_card_asks_for_a_model_and_opens_connections() {
     m.chat.set_connected(Connected::Something);
     m.change(Change::Publish);
     assert!(!m.words().contains(&"I need a model to think with"));
+}
+
+fn not_sent(screen: Option<HeldScreen>) -> PageEventKind {
+    PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen,
+    }
+}
+
+#[test]
+fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
+    use kumochi_protocol::message::RepeatHow;
+
+    for (kind, label, how) in [
+        (not_sent(None), "Try again", RepeatHow::TryAgain),
+        (
+            not_sent(Some(HeldScreen::NotIncluded(ScreenClass::Changed))),
+            "Try again",
+            RepeatHow::TryAgain,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Withdrawn,
+            },
+            "Ask again",
+            RepeatHow::AskAgain,
+        ),
+    ] {
+        let mut m = stored(&[(not_sent(None), "Older"), (kind, MINE)]);
+        let button = m.control(&format!("{label}: {MINE}")).expect(label);
+        assert!(!m.props[&button].accessibility.state.disabled, "{label}");
+        assert_eq!(m.control("Try again: Older"), None, "only the newest");
+        m.press(label);
+        let pressed = m.inputs.try_recv().expect("the press asks the core");
+        assert!(
+            matches!(pressed, Input::Repeat(EventId(2), asked) if asked == how),
+            "{label}"
+        );
+        assert!(m.inputs.is_empty());
+    }
+}
+
+#[test]
+fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside_it() {
+    use kumochi_protocol::message::RepeatHow;
+    use kumochi_shell_core::presence::typing::Admission;
+
+    let mut m = stored(&[(PageEventKind::FailedUser, MINE)]);
+    m.chat.fixture_update(|_, runs| {
+        assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
+    });
+    m.change(Change::Publish);
+    let sending = m
+        .control(&format!("Sending…: {MINE}"))
+        .expect("the press shows at once");
+    assert!(m.props[&sending].accessibility.state.disabled);
+    assert_eq!(m.control(&format!("Ask again: {MINE}")), None);
+    m.chat.fixture_update(|_, runs| {
+        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+    });
+    m.change(Change::Publish);
+    let again = m
+        .control(&format!("Ask again: {MINE}"))
+        .expect("pressable again");
+    assert!(!m.props[&again].accessibility.state.disabled);
+    assert!(m.words().contains(&"This one can't be sent again."));
+    assert!(m.words().contains(&MINE), "the message itself is unchanged");
+}
+
+#[test]
+fn a_repeat_press_hands_the_focus_to_the_message_box() {
+    let mut m = stored(&[(not_sent(None), MINE)]);
+    m.focused.clear();
+    m.press("Try again");
+    assert!(m.inputs.try_recv().is_ok(), "the press asks the core");
+    let field = m.props.iter().find_map(|(&id, p)| {
+        (p.accessibility.label.as_deref() == Some("Message box")).then_some(id)
+    });
+    assert_eq!(m.focused, [field.expect("the message box is mounted")]);
+}
+
+#[test]
+fn a_refusal_shows_its_reason_on_a_message_that_no_longer_offers_the_repeat() {
+    use kumochi_protocol::message::RepeatHow;
+    use kumochi_shell_core::presence::typing::Admission;
+
+    let mut m = stored(&[
+        (PageEventKind::FailedUser, "Older"),
+        (PageEventKind::FailedUser, MINE),
+    ]);
+    m.chat.fixture_update(|_, runs| {
+        assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
+        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+    });
+    m.change(Change::Publish);
+    assert_eq!(
+        m.control("Ask again: Older"),
+        None,
+        "only the newest offers"
+    );
+    assert!(m.words().contains(&"This one can't be sent again."));
+}
+
+#[test]
+fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_nothing() {
+    use kumochi_protocol::message::RepeatHow;
+
+    for how in [RepeatHow::TryAgain, RepeatHow::AskAgain] {
+        let m = stored(&[
+            (
+                PageEventKind::Repeated {
+                    how,
+                    failure: None,
+                    screen: None,
+                },
+                MINE,
+            ),
+            (PageEventKind::User, "Repeat"),
+        ]);
+        assert_eq!(
+            m.words(),
+            [
+                "Asked again below",
+                "Copy",
+                "Copy",
+                "Jan 1, 1970",
+                "Repeat",
+                "Something went wrong. Kumo may already have started on this.",
+                MINE
+            ],
+            "{how:?}"
+        );
+    }
 }
 
 const SCREEN_SENT: &str =

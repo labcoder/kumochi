@@ -10,24 +10,31 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, ThreadId,
+    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, ModelChoice, ModelName,
+    Phase, RunId, ScreenHolds, ThreadId,
 };
+use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{Offered, STOP_RETRY, Sent, SpeakerStops, Told};
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
+use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
-use kumochi_shell_core::runs::Applied;
+use kumochi_shell_core::runs::{Applied, ScreenNotice};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::{After, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
+use kumochi_shell_core::voice::line::Sampler;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps};
-use kumochi_shell_core::voice::release::{Live, Screen};
+use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
-use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Stamp, State};
+use kumochi_shell_core::voice::{Collection, FailureReason, FailureStage, Offer, Stamp, State};
 
-use super::{Act, HoldKey, Next, Owed, Page, Scenes, Shell, SurfaceEvent};
+use super::{
+    Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
+    WatchPhase,
+};
 
 /// The pending hold and its gates, decided in shell-core.
 #[derive(Default)]
@@ -145,16 +152,55 @@ impl HoldOwner {
     }
 }
 
-/// A release's live rechecks, which only a screen hold asks; none is admitted here.
-struct VoiceOnly;
+/// A screen release's rechecks, read fresh from this shell at each.
+struct NshLive<'a> {
+    capture: &'a Capture,
+    keys: &'a KeysRole,
+    /// The keys the hold was released under; none when they read it discontinuous.
+    stamp: Option<u64>,
+    session: Option<&'a Session>,
+    gesture: GestureId,
+    now: Instant,
+}
 
-impl Live for VoiceOnly {
+impl Live for NshLive<'_> {
+    // shortcut: the talk Esc's trust is read once, as the keys come up; a release already covering
+    // or starting never sees it lost later, since only rebuilt keys move the stamp. GPUI reads it
+    // fresh; tell the pump when the keys stop trusting Esc.
     fn input_continuous(&self) -> bool {
-        false
+        !self.keys.failed && self.stamp == Some(self.keys.stamp)
     }
 
-    fn lease_live(&self, _lease: LeaseGeneration) -> bool {
-        false
+    fn lease_live(&self, lease: LeaseGeneration) -> bool {
+        let input = CaptureFor::Gesture(self.gesture);
+        let session = self.session.map(Session::generation);
+        session.is_some_and(|session| self.capture.live(session, input, lease, self.now))
+    }
+}
+
+/// A hold's release waiting for presence to be covered: its ticket, its line's sampler, and the
+/// keys it was released under.
+pub(super) struct HoldCover {
+    cover: Cover,
+    sampler: Option<Sampler>,
+    keys: Option<u64>,
+}
+
+/// A hold's covered release waiting for the screen watch to start.
+pub(super) struct HoldWatch {
+    watch: Watch,
+    keys: Option<u64>,
+}
+
+impl HoldCover {
+    pub(super) fn gesture(&self) -> GestureId {
+        self.cover.gesture
+    }
+}
+
+impl HoldWatch {
+    pub(super) fn gesture(&self) -> GestureId {
+        self.watch.gesture
     }
 }
 
@@ -172,6 +218,100 @@ impl Shell {
             runs: &mut runs,
         };
         call(owner, cx)
+    }
+
+    /// Runs `call` on the owner with a screen release's rechecks for `gesture` under the keys
+    /// `stamp`, and the screen's inputs: whether the target runs on its own model, and the
+    /// default model's name.
+    fn owner_live<T>(
+        &mut self,
+        gesture: GestureId,
+        stamp: Option<u64>,
+        now: Instant,
+        call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, (bool, Option<&ModelName>)) -> T,
+    ) -> T {
+        let own_model = self.own_model();
+        let live = NshLive {
+            capture: &self.capture,
+            keys: &self.keys,
+            stamp,
+            session: self.session.as_ref(),
+            gesture,
+            now,
+        };
+        let mut runs = self.chat.runs_mut();
+        let owner = Owner {
+            state: &mut self.hold.state,
+            gates: &self.hold.gates,
+        };
+        let cx = Ctx {
+            link: &self.link,
+            session: self.session.as_ref(),
+            runs: &mut runs,
+        };
+        call(
+            owner,
+            cx,
+            &live,
+            (own_model, self.prefs.default_model_name()),
+        )
+    }
+
+    /// Reads the target thread's pinned model, as this connection last read its row; none for a
+    /// new target or a row not read here.
+    fn pin<T>(&self, read: impl FnOnce(Option<&ModelChoice>) -> T) -> T {
+        let thread = self.chat.runs().thread();
+        self.chat.read(|threads, _, _| {
+            let row = thread.and_then(|thread| threads.fresh_row(thread));
+            read(row.and_then(|row| row.choice.as_ref()))
+        })
+    }
+
+    /// Whether the target thread runs on its own model: a row not read on this connection counts
+    /// as on the default model, so a hold on it is only a candidate the brain proves.
+    fn own_model(&self) -> bool {
+        self.pin(|pin| self.prefs.own_model(pin))
+    }
+
+    /// The offer a first input may be seen under now: the brain's `On` for exactly the default
+    /// model while the show-screen choice is on, for a target that is new or not read on this
+    /// connection as pinned elsewhere, and only while this shell can cover, watch and stamp a
+    /// release: drawings, a display, the watch and keys, and the input counter.
+    pub(super) fn current_offer(&self) -> Option<Offer> {
+        let ready = matches!(self.scenes, Scenes::Drawn(_))
+            && self.display.is_some()
+            && !self.watch_failed
+            && !self.keys.failed
+            && self.counter.is_some();
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| ready && session.open())?;
+        let default = self.prefs.default_model_choice()?;
+        let own_model = self.own_model();
+        let runs = self.chat.runs();
+        let Some(ScreenHolds::On {
+            connection,
+            slug,
+            revision,
+            ..
+        }) = runs.screen_holds()
+        else {
+            return None;
+        };
+        // `On` is for the default model's name and a target not pinned to another model.
+        let notice = runs.screen_notice(own_model, self.prefs.default_model_name());
+        (self.prefs.show_screen_choice() == Some(true)
+            && default.connection == *connection
+            && default.model == *slug
+            && matches!(notice, ScreenNotice::On(_)))
+        .then(|| Offer {
+            session: session.generation(),
+            choice: self.link.choice_revision(),
+            target: (runs.thread(), runs.revision()),
+            revision: *revision,
+            epoch: 0,
+        })
     }
 
     /// A step of the dock's held talk chord.
@@ -234,25 +374,40 @@ impl Shell {
                 cancelled,
                 qpc,
                 pointer,
+                held,
+                continuous,
             } => {
                 // Its keys gave the Esc back as they went up.
                 if self.hold.escape == Some(gesture) {
                     self.hold.escape = None;
                 }
-                // shortcut: no screen hold is admitted here yet, so a release is voice only and
-                // never covers presence; admit screen holds (OSC-953 PR 11).
-                let screen = Screen {
-                    inputs: (false, None),
-                    show: None,
-                    offer: None,
-                };
-                let (steps, _voice_only) = self.owner(|mut owner, mut cx| {
-                    let live = None::<&VoiceOnly>;
-                    let pointer = pointer.map(|at| at.0);
-                    owner.released(
-                        &mut cx, gesture, cancelled, stamp, qpc, pointer, &screen, live,
-                    )
-                });
+                let (show, offer, keys) = (
+                    self.prefs.show_screen_choice(),
+                    self.current_offer(),
+                    continuous.then_some(self.keys.stamp),
+                );
+                let (steps, cover) =
+                    self.owner_live(gesture, keys, now, |mut owner, mut cx, live, inputs| {
+                        let screen = Screen {
+                            inputs,
+                            show,
+                            offer,
+                        };
+                        let pointer = pointer.map(|at| at.0);
+                        owner.released(
+                            &mut cx,
+                            gesture,
+                            cancelled,
+                            stamp,
+                            qpc,
+                            pointer,
+                            &screen,
+                            Some(live),
+                        )
+                    });
+                if let Some(cover) = cover {
+                    self.hold_cover(cover, held, keys, now);
+                }
                 steps
             }
             HoldKey::Disengaged => {
@@ -611,6 +766,90 @@ impl Shell {
         self.hold.poke();
     }
 
+    /// Stops the hold's line; its sampler, for a release's path.
+    fn stop_line(&mut self) -> Option<Sampler> {
+        let Scenes::Drawn(drawings) = &mut self.scenes else {
+            return None;
+        };
+        drawings.stop_line()
+    }
+
+    /// The screen notice may have changed, once per applied link batch: the offer is published,
+    /// and a hold showing the screen under a notice that isn't `On` stops its line.
+    pub(super) fn hold_screen_changed(&mut self) {
+        let (offer, own_model) = (self.current_offer(), self.own_model());
+        let default = self.prefs.default_model_name().cloned();
+        let steps = self.owner(|mut owner, mut cx| {
+            owner.screen_changed(&mut cx, offer, (own_model, default.as_ref()))
+        });
+        self.apply_hold(steps, Instant::now());
+    }
+
+    /// Answers a release's [`Cover`]: the line stops first, then presence is covered for it, and
+    /// the cover's answer waits in the watch. A refused capture refuses the release at once.
+    fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: Option<u64>, now: Instant) {
+        let sampler = self.stop_line();
+        let input = CaptureFor::Gesture(cover.gesture);
+        let ticket = HoldCover {
+            cover,
+            sampler,
+            keys,
+        };
+        let asked = (self.request_capture(input, Admission::Screen(held), now)).is_ok();
+        // Its watch may have left the wait as it was asked; the ticket is answered either way.
+        let waiting = (self.watch.as_mut())
+            .filter(|watch| asked && matches!(watch.phase, WatchPhase::Covering(_, None)));
+        match waiting {
+            Some(watch) => watch.phase = WatchPhase::Covering(held, Some(ticket)),
+            None => {
+                self.hold_covered(ticket, Err(Error::Busy), now);
+            }
+        }
+    }
+
+    /// Covered presence, or failed to: the release is stamped with the input counter read now,
+    /// after the last exclude, and a watch comes back only while the release still holds.
+    pub(super) fn hold_covered(
+        &mut self,
+        ticket: HoldCover,
+        cover: Result<LeaseGeneration, Error>,
+        now: Instant,
+    ) -> Option<HoldWatch> {
+        let HoldCover {
+            cover: ticket,
+            sampler,
+            keys,
+        } = ticket;
+        let gesture = ticket.gesture;
+        let read = self.counter.map(|read| (cover, read));
+        let (steps, watch) = self.owner_live(gesture, keys, now, |mut owner, mut cx, _, inputs| {
+            owner.covered(&mut cx, ticket, sampler, read, inputs)
+        });
+        self.apply_hold(steps, now);
+        let watch = watch?;
+        let holds = self.owner_live(gesture, keys, now, |owner, cx, live, _| {
+            owner.holds(&cx, &watch, live)
+        });
+        if holds {
+            return Some(HoldWatch { watch, keys });
+        }
+        self.hold_watched(HoldWatch { watch, keys }, false, now);
+        None
+    }
+
+    /// The screen watch started when `started`: the release goes, or is refused, and settles.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the host started the watch"
+    )]
+    pub(super) fn hold_watched(&mut self, ticket: HoldWatch, started: bool, now: Instant) {
+        let HoldWatch { watch, keys } = ticket;
+        let steps = self.owner_live(watch.gesture, keys, now, |mut owner, mut cx, live, _| {
+            owner.watched(&mut cx, watch, started, live)
+        });
+        self.apply_hold(steps, now);
+    }
+
     fn end_hold(&mut self, text: Text, now: Instant) {
         let mut steps = Steps::default();
         self.owner(|mut owner, mut cx| owner.end(&mut cx, text, None, &mut steps));
@@ -681,11 +920,15 @@ impl Shell {
                     let steps = self.owner(|mut owner, cx| owner.fenced(&cx, ticket, false));
                     self.apply_hold(steps, now);
                 }
-                // shortcut: voice only, with no screen offer or inputs, so no line starts yet;
-                // admit screen holds (OSC-953 PR 11).
+                // A hold shows the screen only under the offer its key-down saw, still current.
                 Step::Begin(ticket) => {
-                    let steps =
-                        self.owner(|mut owner, cx| owner.begin(cx, ticket, None, false, None));
+                    let current = self.hold.gates.publish(self.current_offer());
+                    let offer = (self.hold.gates.offer_of(ticket.gesture))
+                        .filter(|seen| Some(*seen) == current);
+                    let (gesture, keys) = (ticket.gesture, Some(self.keys.stamp));
+                    let steps = self.owner_live(gesture, keys, now, |mut owner, cx, _, inputs| {
+                        owner.begin(cx, ticket, offer, inputs.0, inputs.1)
+                    });
                     self.apply_hold(steps, now);
                 }
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
@@ -694,22 +937,24 @@ impl Shell {
                         drawings.start_line(gesture, origin);
                     }
                 }
-                Step::StopLine => {
-                    if let Scenes::Drawn(drawings) = &mut self.scenes {
-                        drop(drawings.stop_line());
+                Step::StopLine => drop(self.stop_line()),
+                // The brain never saw this lease, or its release didn't go: it goes back now, and no
+                // later one does.
+                Step::Revoke(lease) | Step::ReleaseFailed(_, lease) => self.capture.revoked(lease),
+                Step::Leased(lease) => {
+                    let session = self.session.as_ref().map(Session::generation);
+                    if let (Some(session), Some(watch)) = (session, &self.watch) {
+                        self.capture.publish(lease, session, watch.input);
                     }
                 }
-                // shortcut: no marks or screen release here until screen holds land. tell_kumo
-                // follows each event.
+                // shortcut: no marks here until this shell shows them. tell_kumo follows each
+                // event.
                 Step::MarksDropped(_)
                 | Step::MarksChanged
                 | Step::Dock
                 | Step::ShowAnswer
                 | Step::Admitted { dispatch: false }
-                | Step::Failed(_)
-                | Step::Revoke(_)
-                | Step::Leased(_)
-                | Step::ReleaseFailed(..) => {}
+                | Step::Failed(_) => {}
             }
         }
         // The keys took the Esc before the owner heard of the hold, so it goes back once the
@@ -723,3 +968,7 @@ impl Shell {
 #[cfg(test)]
 #[path = "hold_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod screen_tests;
