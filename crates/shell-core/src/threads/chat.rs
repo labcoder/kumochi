@@ -515,7 +515,7 @@ fn project(
             threads
                 .events
                 .iter()
-                .filter(|event| is_mine(event.kind))
+                .filter(|event| is_mine(&event.kind))
                 .map(|event| event.id)
                 .max()
         })
@@ -640,7 +640,7 @@ fn live_rows(rows: &mut Vec<(RowKey, Row)>, answer: LiveAnswer, shown: Option<&S
     }
 }
 
-fn is_mine(kind: PageEventKind) -> bool {
+fn is_mine(kind: &PageEventKind) -> bool {
     matches!(
         kind,
         PageEventKind::User
@@ -654,7 +654,7 @@ fn is_mine(kind: PageEventKind) -> bool {
 
 /// What the newest message's page offers: one that never left is tried again, and one that may
 /// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
-fn repeat(kind: PageEventKind) -> Repeat {
+fn repeat(kind: &PageEventKind) -> Repeat {
     match kind {
         PageEventKind::ConnectionFailed {
             failure:
@@ -735,7 +735,7 @@ fn project_event(
             cause,
             screenshot_left,
             repeat: if newest == Some(event.id) {
-                repeat(event.kind)
+                repeat(&event.kind)
             } else {
                 Repeat::None
             },
