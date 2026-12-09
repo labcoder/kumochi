@@ -510,7 +510,7 @@ impl Build<'_> {
                 crate::record::HighlightStyle::Arrow => {
                     let length = crate::screen::ARROW_LENGTH;
                     let [tail, tip] = aim(bounds, 0.0, length, 8.0, self.viewport, &[])
-                        .ok_or_else(|| layout_error(ErrorCode::NoRoom))?;
+                        .ok_or_else(|| super::screen::no_room(self, handle, "highlight"))?;
                     let head = arrow_head(tail, tip);
                     extent = point_bounds(&head)?.union(point_bounds(&[tail, tip])?);
                     output.push(Prim::Fill {

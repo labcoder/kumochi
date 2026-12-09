@@ -146,8 +146,9 @@ pub enum ErrorCode {
         "scene.SizeNotPicture: leave size out; a screen scene's size is the picture's, stated beside it"
     )]
     SizeNotPicture,
-    /// No side outside the marked boxes and inside the screen has room for a label.
-    #[error("scene.NoRoom: no free side outside the marks has room for this label")]
+    /// No room for a mark: no side outside the marked boxes and inside the picture fits it, or its
+    /// box lies under an arrow already drawn.
+    #[error("scene.NoRoom: no free side outside the other marks has room for this mark")]
     NoRoom,
 }
 impl ErrorCode {

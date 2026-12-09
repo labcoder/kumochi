@@ -3839,3 +3839,34 @@ fn a_board_arrow_highlight_draws_a_tail_and_a_head() {
         ]
     );
 }
+
+/// A board's arrow highlight with no side left fails with `NoRoom` at its path. Mutation: drop the
+/// path.
+#[test]
+fn a_board_arrow_with_no_room_names_its_path() {
+    let Record::Begin(begin) = parse_record(
+        br#"{"begin":{"v":1,"scene":"layout","surface":"inline","alt":"","size":[120,80]}}"#,
+    )
+    .expect("header") else {
+        panic!("begin");
+    };
+    let mut scene = SceneState::begin(begin).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"pointed","put":[
+            {"shape":{"id":"rect","kind":"rect","box":[10,10,100,60]}},
+            {"highlight":{"id":"arrow","target":{"ref":"rect"},"style":"arrow"}}
+        ]}),
+    );
+    let error = picture(&scene, first, &before, &mut Measure::default()).expect_err("no room");
+    let PrepareError::Layout(refusal) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        (refusal.path.as_str(), refusal.code),
+        ("put[1].highlight", ErrorCode::NoRoom)
+    );
+}

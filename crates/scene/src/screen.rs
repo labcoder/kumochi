@@ -20,9 +20,9 @@ pub const MARK_RGB: u32 = 0x006B_5CF0;
 pub const MARK_EDGE_RGB: u32 = 0x00FF_FFFF;
 /// The colour a spotlight dims the rest of the screen with [designer's number].
 pub const SPOTLIGHT_RGB: u32 = 0x000B_0B10;
-/// Default space between the thing and its mark, in logical pixels [placeholder].
+/// Default space between the thing and its mark, in logical pixels [designer's number].
 pub const MARK_PAD: f32 = 4.0;
-/// Corner radius inside a box mark, in logical pixels [placeholder].
+/// Corner radius inside a box mark, in logical pixels [designer's number].
 pub const MARK_RADIUS: f32 = 6.0;
 /// Corner radius inside a ring around a large thing, in logical pixels [placeholder].
 pub const RING_RADIUS: f32 = 12.0;
@@ -43,7 +43,7 @@ pub const ARROW_LENGTH: f32 = 48.0;
 /// An arrow head's length and its reach each side of the stroke's middle, in logical pixels: the
 /// board's length and the designer's reach.
 pub const ARROW_HEAD: [f32; 2] = [9.0, 5.0];
-/// Space between a mark's outside and its label, in logical pixels [placeholder].
+/// Space between a mark's outside and its label, in logical pixels [designer's number].
 pub const LABEL_GAP: f32 = 6.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
@@ -110,8 +110,8 @@ impl ScreenSeen {
 /// Checks a step of a screen scene: only marks in Kumochi's own colour that never cover their
 /// target, the marker's wash aside, are admitted. A highlight or callout targets a box or a mark,
 /// and a label is one short line. Nothing else holds a position, so a box target is the only one.
-/// A scene puts at most `MAX_SCREEN_MARKS`, and a spotlight stands alone, so its dimming never
-/// falls on another marked thing; `seen` is what its earlier steps put.
+/// A scene puts at most `MAX_SCREEN_MARKS`. A spotlight refuses every other highlight in its scene
+/// and still allows callouts, which may sit under its dim; `seen` is what its earlier steps put.
 /// # Errors
 /// Returns `Unsupported` at the first other kind or field, at a written `color`, and at the
 /// `style` of a spotlight beside another highlight or a highlight beside a spotlight,
@@ -167,7 +167,7 @@ pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), St
         if let Some(path) = refused {
             return fail(path, ErrorCode::Unsupported);
         }
-        if seen.marks == MAX_SCREEN_MARKS {
+        if seen.marks >= MAX_SCREEN_MARKS {
             return fail(
                 FieldPath::default().field("put").index(index),
                 ErrorCode::OverBudget(Budget::ScreenMarks),

@@ -76,6 +76,15 @@ pub(super) fn highlight(
         },
         None => target(state, &highlight.target, parent)?.1,
     };
+    if cached.is_none() {
+        off_arrows(
+            build,
+            state,
+            handle,
+            matches!(highlight.target, Target::Box(_)).then_some(target),
+            "highlight",
+        )?;
+    }
     let pad = match highlight.style {
         HighlightStyle::Underline => UNDERLINE_GAP,
         HighlightStyle::Marker => MARKER_PAD,
@@ -95,8 +104,8 @@ pub(super) fn highlight(
     let radius = match highlight.style {
         HighlightStyle::Ring if long <= RING_LOOP_MAX * unit => looped,
         HighlightStyle::Ring => RING_RADIUS * unit,
-        _ if long >= short * 3.0 => looped,
         HighlightStyle::Spotlight => SPOTLIGHT_RADIUS * unit,
+        _ if long >= short * 3.0 => looped,
         _ => MARK_RADIUS * unit,
     };
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
@@ -135,7 +144,7 @@ pub(super) fn highlight(
         }
         HighlightStyle::Arrow => {
             let bounds;
-            (bounds, primitives) = arrow(build, handle, state, padded, cached, unit)?;
+            (bounds, primitives) = arrow(build, handle, state, padded, unit)?;
             bounds
         }
         HighlightStyle::Spotlight | HighlightStyle::Box | HighlightStyle::Ring => {
@@ -174,7 +183,6 @@ fn arrow(
     handle: Handle,
     state: &LayoutState,
     padded: Rect,
-    cached: Option<&Placed>,
     unit: f32,
 ) -> Result<(Rect, Vec<Prim>), PrepareError> {
     let (stroke, edge, length) = (MARK_STROKE * unit, MARK_EDGE * unit, ARROW_LENGTH * unit);
@@ -202,32 +210,37 @@ fn arrow(
         &taken,
     );
     let Some([tail, tip]) = aimed else {
-        return match cached {
-            Some(old) => Ok((old.item.bounds, old.item.primitives.to_vec())),
-            None => Err(no_room(build, handle, "highlight")),
-        };
+        return Err(no_room(build, handle, "highlight"));
     };
     let toward = (tip - tail) * (1.0 / length);
     let base = tip - toward * (lead + head);
-    let line = |width, color| Prim::Line {
-        points: Arc::from([tail, base]),
-        closed: false,
-        color,
-        width,
-        dashed: false,
+    // `aim` points along an axis, so the tail is a round-ended bar like the underline's.
+    let shaft = |width: f32| {
+        let across = Vec2::new(toward.y.abs(), toward.x.abs()) * (width * 0.5);
+        let low = Vec2::new(tail.x.min(base.x), tail.y.min(base.y));
+        let high = Vec2::new(tail.x.max(base.x), tail.y.max(base.y));
+        Rect {
+            origin: low - across,
+            size: high - low + across * 2.0,
+        }
+    };
+    let bar = |width: f32, rgb| Prim::Rect {
+        rect: shaft(width),
+        radius: width * 0.5,
+        fill: Some(paint(rgb)),
+        border: None,
     };
     let outer = arrow_head_sized(tail, tip, edge_head, edge_side);
-    let bounds =
-        point_bounds(&outer)?.union(grow(point_bounds(&[tail, base])?, stroke * 0.5 + edge));
+    let bounds = point_bounds(&outer)?.union(shaft(stroke + edge * 2.0));
     Ok((
         bounds,
         vec![
-            line(stroke + edge * 2.0, paint(MARK_EDGE_RGB)),
+            bar(stroke + edge * 2.0, MARK_EDGE_RGB),
             Prim::Fill {
                 points: outer.into(),
                 color: paint(MARK_EDGE_RGB),
             },
-            line(stroke, paint(MARK_RGB)),
+            bar(stroke, MARK_RGB),
             Prim::Fill {
                 points: arrow_head_sized(tail, tip - toward * lead, head, side).into(),
                 color: paint(MARK_RGB),
@@ -236,15 +249,38 @@ fn arrow(
     ))
 }
 
-/// A mark with no side left: `NoRoom` at its path, in the step the build lays out.
-fn no_room(build: &Build<'_>, handle: Handle, name: &'static str) -> PrepareError {
+/// A new mark whose box meets an arrow of an earlier step, which keeps its place, has no room.
+/// # Errors
+/// `NoRoom` at the mark's path when `thing` meets such an arrow.
+fn off_arrows(
+    build: &Build<'_>,
+    state: &LayoutState,
+    handle: Handle,
+    thing: Option<Rect>,
+    name: &'static str,
+) -> Result<(), PrepareError> {
+    let under = thing.is_some_and(|thing| {
+        state.objects.values().any(|object| {
+            object.item.handle != handle
+                && matches!(&*object.source, Op::Highlight(mark) if mark.style == HighlightStyle::Arrow)
+                && object.item.bounds.intersects(thing)
+        })
+    });
+    if under {
+        return Err(no_room(build, handle, name));
+    }
+    Ok(())
+}
+
+/// A mark with no side left: `NoRoom` at its path, in the step the build lays out on the screen.
+pub(super) fn no_room(build: &Build<'_>, handle: Handle, name: &'static str) -> PrepareError {
     let path = FieldPath::default()
         .field("put")
         .index(handle.slot())
         .field(name);
     PrepareError::Layout(match build.screen.as_ref() {
         Some(screen) => StepError::in_step(&screen.step, path, ErrorCode::NoRoom),
-        None => StepError::new(ErrorCode::NoRoom),
+        None => StepError::at(path, ErrorCode::NoRoom),
     })
 }
 
@@ -271,6 +307,9 @@ pub(super) fn callout(
     let pad = Vec2::new(LABEL_PAD[0] * unit, LABEL_PAD[1] * unit);
     let size = build.measure(&callout.text, style, None)? + pad * 2.0;
     let own = target(state, &callout.target, None)?.1;
+    if cached.is_none() {
+        off_arrows(build, state, handle, marked(op), "callout")?;
+    }
     let reach = MARK_PAD + MARK_STROKE + MARK_EDGE * 2.0 + LABEL_GAP;
     let mut keep_out = grow(own, reach * unit);
     let mut taken = build

@@ -694,8 +694,9 @@ fn rings_underlines_markers_and_spotlights_keep_their_numbers() {
         ),
         (1.5, Some((MARK_RGB, 0.28)), None)
     );
-    // A spotlight's outline sits 6 px outside the thing with corners of 8 px: its inner edge grows
-    // by 8(1 − 1/√2) px and its 4 px outline lies outside that.
+    // A spotlight's hole is 6 px outside the thing with corners of 8 px. Its outline's inner edge
+    // grows by 8(1 − 1/√2) ≈ 2.34 px more, to ≈ 8.34 px out, and its 4 px outline lies outside
+    // that, to ≈ 12.34 px: 6.17 canvas units.
     let spotlight = mark("spotlight");
     let ring = outline(&spotlight, 0x00FF_FFFF);
     assert!(
@@ -978,8 +979,8 @@ fn after(first: &Value, then: &Value) -> Option<(String, ErrorCode)> {
     Some((refused.path.as_str().to_owned(), refused.code))
 }
 
-/// A spotlight stands alone, so its dimming never falls on another marked thing: only its own
-/// callouts share its scene. Mutation: skip the spotlit check.
+/// A spotlight refuses every other highlight in its scene and still allows callouts, its own and
+/// another thing's. Mutation: skip the spotlit check; refuse a callout beside a spotlight.
 #[test]
 fn a_spotlight_stands_alone_in_its_scene() {
     let spot = |id: &str, at: u32| json!({"highlight":{"id":id,"target":{"box":[at,10,20,20]},"style":"spotlight"}});
@@ -995,6 +996,9 @@ fn a_spotlight_stands_alone_in_its_scene() {
     let unsupported = |path: &str| Some((path.to_owned(), ErrorCode::Unsupported));
     assert_eq!(refused(&json!([spot("a", 10), label])), None);
     assert_eq!(after(&json!([spot("a", 10)]), &json!([label])), None);
+    let other = json!({"callout":{"id":"d","target":{"box":[70,10,20,20]},"text":"Open"}});
+    assert_eq!(refused(&json!([spot("a", 10), other])), None);
+    assert_eq!(after(&json!([spot("a", 10)]), &json!([other])), None);
     assert_eq!(
         refused(&json!([spot("a", 10), ring("b", 40)])),
         unsupported("put[1].style")
@@ -1041,7 +1045,8 @@ fn a_screen_mark_s_colour_is_refused_at_its_path() {
 }
 
 /// A screen scene puts at most twelve marks across its steps: the twelfth is admitted, and the
-/// thirteenth is `OverBudget` at its own place. Mutation: count the cap with `>`.
+/// thirteenth is `OverBudget` at its own place. A `remove` gives no credit. Mutation: count the
+/// cap with `>`; credit a removed mark.
 #[test]
 fn a_screen_scene_holds_twelve_marks() {
     assert_eq!(MAX_SCREEN_MARKS, 12);
@@ -1074,10 +1079,30 @@ fn a_screen_scene_holds_twelve_marks() {
             ErrorCode::OverBudget(Budget::ScreenMarks)
         ))
     );
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let Admission::New(candidate) = scene.admit(&step(&marks(12, 0)), &budget).expect("twelve")
+    else {
+        panic!("new step");
+    };
+    scene.commit(candidate, &mut budget).expect("committed");
+    let Ok(Record::Step(swap)) =
+        record(&json!({"step":{"id":"t","remove":["h0"],"put":marks(1, 12)}}))
+    else {
+        panic!("screen step");
+    };
+    let refused = scene.admit(&swap, &budget).err();
+    assert_eq!(
+        refused.map(|error| (error.path.as_str().to_owned(), error.code)),
+        Some((
+            "put[0]".to_owned(),
+            ErrorCode::OverBudget(Budget::ScreenMarks)
+        ))
+    );
 }
 
 /// The tip and the head's base of a screen arrow at `target` in a one-mark scene with `others`
-/// boxed: the outermost point of its edge's head, and where its tail meets that head.
+/// boxed: the outermost point of its edge's head, and its tail's end.
 fn arrow(target: [f32; 4], others: &[[f32; 4]]) -> Result<[Vec2; 2], PrepareError> {
     let mut put = vec![json!({"highlight":{"id":"h","target":{"box":target},"style":"arrow"}})];
     put.extend(others.iter().enumerate().map(|(index, other)| {
@@ -1092,14 +1117,21 @@ fn arrow(target: [f32; 4], others: &[[f32; 4]]) -> Result<[Vec2; 2], PrepareErro
             Prim::Fill { points, .. } => Some(points[0]),
             _ => None,
         });
-    let tail = mark
-        .primitives
-        .iter()
-        .find_map(|primitive| match primitive {
-            Prim::Line { points, .. } => Some(points[0]),
-            _ => None,
-        });
-    Ok([fills.next().expect("an edge head"), tail.expect("a tail")])
+    let tip = fills.next().expect("an edge head");
+    let bar = rects(&mark)[0].0;
+    let tail = [
+        Vec2::new(bar.origin.x, bar.center().y),
+        Vec2::new(bar.max().x, bar.center().y),
+        Vec2::new(bar.center().x, bar.origin.y),
+        Vec2::new(bar.center().x, bar.max().y),
+    ]
+    .into_iter()
+    .max_by(|a, b| {
+        let far = |point: &Vec2| (point.x - tip.x).hypot(point.y - tip.y);
+        far(a).total_cmp(&far(b))
+    })
+    .expect("a tail");
+    Ok([tip, tail])
 }
 
 /// An arrow's tip stops 4 px (`MARK_PAD`) outside the padded box and its tail is 48 px long, from the
@@ -1186,6 +1218,150 @@ fn an_arrow_head_reaches_five_pixels_each_side() {
         .map(|point| [(point.x - head[0].x).abs(), (point.y - head[0].y).abs()])
         .collect();
     assert_eq!(reach, [[4.5, 2.5], [4.5, 2.5]]);
+}
+
+/// An arrow keeps off a box marked in an earlier step as well as its own step's. Mutation: drop the
+/// earlier steps' boxes from its keep-out.
+#[test]
+fn an_arrow_keeps_off_a_box_marked_in_an_earlier_step() {
+    let result = prepared(&[
+        json!([{"highlight":{"id":"o","target":{"box":[660,340,100,40]},"style":"box"}}]),
+        json!([{"highlight":{"id":"h","target":{"box":[600,350,40,20]},"style":"arrow"}}]),
+    ])
+    .expect("prepared");
+    let tip = item(&result, "h")
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Fill { points, .. } => Some(points[0]),
+            _ => None,
+        })
+        .expect("a head");
+    assert_eq!(
+        [tip.x, tip.y],
+        [596.0, 360.0],
+        "the box on the right sends it left"
+    );
+}
+
+/// An arrow keeps its place, so a later mark whose box meets its drawn bounds has no room. The
+/// arrow at x 100..140 points from the right: tip at 144, tail's end at 168. Mutation: let a new
+/// mark sit under an earlier arrow.
+#[test]
+fn a_later_mark_under_an_earlier_arrow_has_no_room() {
+    let arrow = json!([{"highlight":{"id":"a","target":{"box":[100,10,40,20]},"style":"arrow"}}]);
+    for (mark, path) in [
+        (
+            json!({"highlight":{"id":"b","target":{"box":[150,10,40,20]},"style":"box"}}),
+            "put[0].highlight",
+        ),
+        (
+            json!({"callout":{"id":"b","target":{"box":[150,10,40,20]},"text":"Save"}}),
+            "put[0].callout",
+        ),
+    ] {
+        let error = prepared(&[arrow.clone(), json!([mark])]).expect_err("under the arrow");
+        let PrepareError::Layout(refusal) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            (
+                refusal.step.as_ref().map(WireId::as_str),
+                refusal.path.as_str(),
+                refusal.code
+            ),
+            (Some("s1"), path, ErrorCode::NoRoom)
+        );
+    }
+    let beside = prepared(&[
+        arrow,
+        json!([{"highlight":{"id":"b","target":{"box":[200,10,40,20]},"style":"box"}}]),
+    ])
+    .expect("clear of the arrow");
+    assert_eq!(item(&beside, "b").primitives.len(), 2);
+}
+
+/// An arrow's white edge lies 1 px, 0.5 canvas units, outside its violet stroke all round. From
+/// the right of a thing at x 600..640 its tip is at x 644. The edge's head sides are parallel to
+/// the core's and 0.5 out, so the core's tip trails by 0.5·√(4.5² + 2.5²)/2.5 ≈ 1.029 56, its
+/// base is 4.5 behind that at 649.529 56, and the edge's base is 0.5 further, reaching
+/// 6.029 56·2.5/4.5 ≈ 3.349 76 each side. The bars run from the tail's end at 668 to the core's
+/// base, 2 and 1 wide with round ends. Mutation: no lead.
+#[test]
+fn an_arrow_s_white_edge_lies_a_pixel_outside_its_stroke() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[600,350,40,20]},"style":"arrow"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h");
+    let heads: Vec<(u32, Vec<[f32; 2]>)> = mark
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Fill { points, color } => Some((
+                color.rgb.get(),
+                points.iter().map(|point| [point.x, point.y]).collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (
+            0x00FF_FFFF,
+            vec![
+                [644.0, 360.0],
+                [650.029_56, 356.650_24],
+                [650.029_56, 363.349_76],
+            ],
+        ),
+        (
+            MARK_RGB,
+            vec![
+                [645.029_56, 360.0],
+                [649.529_56, 357.5],
+                [649.529_56, 362.5],
+            ],
+        ),
+    ];
+    assert_eq!(heads.len(), 2);
+    for ((rgb, points), (want_rgb, want)) in heads.iter().zip(&expected) {
+        assert_eq!(rgb, want_rgb);
+        for (got, want) in points.iter().zip(want) {
+            assert!(
+                (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                "{heads:?}"
+            );
+        }
+    }
+    let bars = rects(&mark);
+    assert_eq!(bars.len(), 2);
+    for ((rect, radius, fill, _), (want, want_radius, rgb)) in bars.iter().zip([
+        ([649.529_56, 359.0, 18.470_44, 2.0], 1.0, 0x00FF_FFFF),
+        ([649.529_56, 359.5, 18.470_44, 1.0], 0.5, MARK_RGB),
+    ]) {
+        assert!(near(*rect, want), "{rect:?}");
+        assert_eq!(
+            (*radius, fill.map(|paint| paint.rgb.get())),
+            (want_radius, Some(rgb))
+        );
+    }
+}
+
+/// A spotlight round a wide, short thing keeps corners of 8 px rather than looping. Mutation:
+/// loop it.
+#[test]
+fn a_wide_spotlight_keeps_corners_of_eight() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[100,100,400,20]},"style":"spotlight"}}
+    ])])
+    .expect("prepared");
+    let ring = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+    assert!(
+        near(ring.0, [93.828_43, 93.828_43, 412.343_15, 32.343_15]),
+        "{:?}",
+        ring.0
+    );
+    assert!((ring.1 - 6.0).abs() < 1e-3, "{}", ring.1);
 }
 
 #[test]

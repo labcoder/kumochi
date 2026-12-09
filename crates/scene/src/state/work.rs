@@ -263,9 +263,9 @@ fn solid_work(
     Ok(())
 }
 
-/// Whether a haloed object's path segments are lines, which its halo strokes again. A shape of
-/// width 0 strokes none, and a rect shape's, unless dashed, and a box or ring highlight's are a
-/// border band, whose halo paint work charges.
+/// Whether a haloed object's path segments are lines, which its halo strokes again, as an
+/// underline's and an arrow highlight's are. A shape of width 0 strokes none, and a rect shape's,
+/// unless dashed, and a box or ring highlight's are a border band, whose halo paint work charges.
 fn halo_strokes(op: &Op) -> bool {
     super::object::visual(op).is_some_and(|visual| visual.kind.haloed())
         && match op {
