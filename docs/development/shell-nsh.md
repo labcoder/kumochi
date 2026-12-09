@@ -1527,8 +1527,10 @@ sequenceDiagram
   since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
-  clear, the button goes. The tray menu mirrors it for keyboard and screen-reader users, and the
-  peek's hint points there ([the tray](#the-tray)).
+  clear, the button goes. It also goes while a pending hold, an open question or a playing voice
+  sample would take the press first, so a pick never cancels a hold in its place. The tray menu
+  mirrors it for keyboard and screen-reader users, and the peek's hint points there
+  ([the tray](#the-tray)).
 - **Projection.** The pump tells the box `Composer { online, working, asking, model, picker }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
   it was hidden.
