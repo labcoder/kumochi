@@ -1225,6 +1225,20 @@ Local day keys and the live-to-stored handoff keep row identity stable. The view
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
 
+Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
+none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
+otherwise without giving up its height, so nothing under it moves. Only the cursor's Copy is a
+Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+not its drawing) through Copy code's write and outcome, and for 1.4 s reads Copied with a tick
+when the clipboard took them, or Couldn't copy when it didn't; its name is "Copy:" and the
+message's own name. A failed message's fill dims to half, and its words keep their contrast. Its
+recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
+one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
+refused or out of credit). Both open Settings › Connections through the header's navigation.
+A plan used up says so with no move until Manage usage and Pick another model have pages, and
+no recorded cause adds nothing. The cause never offers a resend. The list's row estimate, 82
+points, is a one-line message with its Copy row.
+
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
 live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
 it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback

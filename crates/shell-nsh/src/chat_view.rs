@@ -402,6 +402,8 @@ struct List {
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
     serial: Stored<u64>,
     send: Stored<Rc<dyn Fn(Input)>>,
+    /// Opens Settings › Connections, where a failure's cause is mended.
+    connections: Stored<Rc<dyn Fn()>>,
 }
 
 impl List {
@@ -413,6 +415,10 @@ impl List {
         if self.active.get_untracked() {
             (self.send.get())(input);
         }
+    }
+
+    fn connections(self) {
+        (self.connections.get())();
     }
 
     fn observe_layout(self, mapping: Memo<Mapping>) {
@@ -564,7 +570,7 @@ impl List {
                         .collect::<Vec<_>>()
                 })
             })
-            .estimated_item_size(px(48.0))
+            .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
             .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
@@ -670,6 +676,7 @@ pub(crate) fn content(
     active: impl Fn() -> bool + 'static,
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
+    connections: impl Fn() + 'static,
 ) -> impl IntoElement {
     let active = computed(active);
     let life = conversation.life;
@@ -712,6 +719,7 @@ pub(crate) fn content(
                 send(visit, input);
             }
         })),
+        connections: stored(Rc::new(connections)),
     };
     conversation.follow_today();
     list.observe_cursor();

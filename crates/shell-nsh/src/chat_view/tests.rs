@@ -1,6 +1,7 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -9,14 +10,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
-    DataToBrain, DataToShell, EventId, PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId,
-    ThreadKind, ThreadRow,
+    DataToBrain, DataToShell, DeliveryProof, EventId, HistoryFailure, HistoryFailureCause,
+    PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, ThreadKind, ThreadRow,
 };
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
 use kumochi_shell_core::threads::{
     HistoryAnchor, HistoryEdge, MainHistoryInvalidation, Threads,
     chat::{Answer, Reading},
 };
+use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
     Component, Environment, IntoElement, JsEvent, NoEvent, ParentElement, ReaderScrollEvent, Root,
     Scope, Styled, effect, signal, spawn, view, when,
@@ -24,6 +26,7 @@ use nsh_core::element::{
 use nsh_core::geometry::point;
 use nsh_core::keymap::Keystroke;
 use nsh_core::platform::Os;
+use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, KeyEvent,
     ListScrollPosition, MountItem, NodeId, PayloadValue, Points, PressEvent, Size, ViewProps,
@@ -59,6 +62,7 @@ struct Fixture {
     changes: Receiver<Change>,
     inputs: Sender<Input>,
     two_lists: bool,
+    connections: Rc<Cell<u32>>,
 }
 
 thread_local! {
@@ -72,12 +76,19 @@ fn fixture_list(
     host: Host,
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
+    connections: Rc<Cell<u32>>,
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
-    content(conversation, active, visit, move |_, input| {
-        inputs.try_send(input).expect("mounted input receiver");
-    })
+    content(
+        conversation,
+        active,
+        visit,
+        move |_, input| {
+            inputs.try_send(input).expect("mounted input receiver");
+        },
+        move || connections.set(connections.get() + 1),
+    )
 }
 
 impl Component for App {
@@ -90,6 +101,7 @@ impl Component for App {
             changes,
             inputs,
             two_lists,
+            connections,
         } = FIXTURE.take().expect("one mounted conversation");
         let conversation = Conversation::new(chat);
         let (active, open) = (signal(true), signal(true));
@@ -104,7 +116,7 @@ impl Component for App {
                 }
             }
         });
-        let primary = inputs.clone();
+        let (primary, opened) = (inputs.clone(), Rc::clone(&connections));
         view()
             .size_full()
             .relative()
@@ -116,6 +128,7 @@ impl Component for App {
                         Host::Panel(1),
                         move || active.get() && !second.get(),
                         primary.clone(),
+                        Rc::clone(&opened),
                     )
                 },
             ))
@@ -135,6 +148,7 @@ impl Component for App {
                         Host::Window(generation),
                         move || second.get(),
                         inputs,
+                        connections,
                     ))
             }))
     }
@@ -210,12 +224,15 @@ struct Mounted {
     props: HashMap<NodeId, Box<ViewProps>>,
     parents: HashMap<NodeId, NodeId>,
     text: HashMap<NodeId, Arc<AttributedText>>,
+    /// Each view's opacity and background colour, as last mounted.
+    styles: HashMap<NodeId, (f32, u32)>,
     content_sizes: HashMap<NodeId, Size<Points>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
     chat: Chat,
     changes: Sender<Change>,
     inputs: Receiver<Input>,
+    connections: Rc<Cell<u32>>,
     woken: Arc<AtomicBool>,
 }
 
@@ -250,11 +267,13 @@ impl Mounted {
         chat.fixture_input(Input::Enter);
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
+        let connections = Rc::new(Cell::new(0));
         FIXTURE.replace(Some(Fixture {
             chat: chat.clone(),
             changes: feed,
             inputs: send,
             two_lists: TWO_LISTS,
+            connections: Rc::clone(&connections),
         }));
         let mut core = Core::new(
             DWriteTextEngine::default(),
@@ -274,12 +293,14 @@ impl Mounted {
             props: HashMap::new(),
             parents: HashMap::new(),
             text: HashMap::new(),
+            styles: HashMap::new(),
             content_sizes: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
             chat,
             changes,
             inputs,
+            connections,
             woken,
         };
         mounted.settle();
@@ -314,6 +335,10 @@ impl Mounted {
                     }
                     MountItem::ViewProps { id, props } => {
                         self.props.insert(id, props);
+                    }
+                    MountItem::ViewStyle { id, style } => {
+                        self.styles
+                            .insert(id, (style.opacity, style.background_color.0));
                     }
                     MountItem::Text { id, text, .. } => {
                         self.saw_latest |=
@@ -651,6 +676,45 @@ impl Mounted {
                     .is_some_and(|p| p.accessibility.role == AccessibilityRole::Button)
             })
         })
+    }
+
+    /// The mounted control with this accessible name.
+    fn control(&self, label: &str) -> Option<NodeId> {
+        self.props.iter().find_map(|(&id, p)| {
+            (p.accessibility.role == AccessibilityRole::Button
+                && p.accessibility.label.as_deref() == Some(label)
+                && self.core.measure(id).is_some())
+            .then_some(id)
+        })
+    }
+
+    fn press_node(&mut self, node: NodeId) {
+        assert!(
+            self.core.component_event(
+                node,
+                EventKind::Press,
+                &EventPayload::Press(PressEvent::default())
+            ),
+            "the mounted control handles the press"
+        );
+        self.settle();
+    }
+
+    /// The opacity of the view that holds a Copy, and the row group around its message.
+    fn copy_row(&self, copy: NodeId) -> (f32, NodeId) {
+        let row = self.parents[&copy];
+        let group = self.parents[&self.parents[&row]];
+        (self.styles[&row].0, group)
+    }
+
+    /// The fill behind a message's words, found by the message's name.
+    fn bubble(&self, name: &str) -> u32 {
+        let words = self
+            .props
+            .iter()
+            .find_map(|(&id, p)| (p.accessibility.label.as_deref() == Some(name)).then_some(id))
+            .expect("the message is mounted");
+        self.styles[&self.parents[&words]].1
     }
 
     fn focus_stops(&self) -> Vec<NodeId> {
@@ -2147,4 +2211,265 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
     );
     m.key("ArrowUp");
     assert_eq!(m.selected_message(), "Kumo: See the notes\nfor every step.");
+}
+
+const MINE: &str = "What changed in the release notes?";
+const ANSWER: &str = "**Two** things.";
+const ANSWER_NAME: &str = "Kumo: Two things.";
+
+/// A conversation of stored events, oldest first.
+fn stored(events: &[(PageEventKind, &str)]) -> Mounted {
+    let mut m = Mounted::new(0);
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        let mut page: Vec<PageEvent> = (1..)
+            .zip(events)
+            .map(|(id, (kind, text))| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: None,
+                kind: kind.clone(),
+                text: (*text).into(),
+                cut: false,
+            })
+            .collect();
+        page.reverse();
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: page,
+                next: None,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    m
+}
+
+fn not_accepted(cause: HistoryFailureCause) -> PageEventKind {
+    PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotAccepted,
+        },
+        screen: None,
+    }
+}
+
+#[test]
+fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_seconds() {
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut m = stored(&[
+        (PageEventKind::User, MINE),
+        (PageEventKind::AssistantText, ANSWER),
+    ]);
+    let clipboard = Arc::new(MemoryClipboard::new(Some("keep this".into())));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    let access = |clipboard| {
+        let mut declared = crate::platform::app::app_capabilities();
+        declared.clipboard = clipboard;
+        Arc::new(nsh_core::access::Access {
+            declared,
+            granted: None,
+        })
+    };
+    m.core.set_access(access(true));
+    let mine_name = format!("Copy: You: {MINE}");
+    let answer_name = format!("Copy: {ANSWER_NAME}");
+    let ticks = |m: &Mounted| {
+        m.text
+            .iter()
+            .filter(|(id, t)| t.text == "✓" && m.core.measure(**id).is_some())
+            .count()
+    };
+    assert_eq!(ticks(&m), 0);
+
+    let mine = m.control(&mine_name).expect("Copy under my message");
+    m.press_node(mine);
+    assert_eq!(clipboard.text().as_deref(), Some(MINE));
+    assert_eq!(m.control("Copied"), Some(mine));
+    assert_eq!(ticks(&m), 1);
+    clock.advance_to(clock.now() + Duration::from_millis(1399));
+    m.settle();
+    assert_eq!(m.control("Copied"), Some(mine), "still at 1.399 s");
+    clock.advance_to(clock.now() + Duration::from_millis(1));
+    m.settle();
+    assert_eq!(m.control(&mine_name), Some(mine), "back to Copy at 1.4 s");
+    assert_eq!(m.control("Copied"), None);
+    assert_eq!(ticks(&m), 0);
+
+    let answer = m.control(&answer_name).expect("Copy under Kumo's answer");
+    m.press_node(answer);
+    assert_eq!(
+        clipboard.text().as_deref(),
+        Some(ANSWER),
+        "the answer's words as written, not as drawn"
+    );
+    assert_eq!(m.control("Copied"), Some(answer));
+    clock.advance_to(clock.now() + Duration::from_millis(1400));
+    m.settle();
+
+    m.core.set_access(access(false));
+    let mine = m.control(&mine_name).expect("Copy under my message");
+    m.press_node(mine);
+    assert_eq!(
+        clipboard.text().as_deref(),
+        Some(ANSWER),
+        "a refused write leaves the clipboard as it was"
+    );
+    assert_eq!(m.control("Couldn't copy"), Some(mine));
+    assert_eq!(m.control("Copied"), None);
+    assert_eq!(ticks(&m), 0);
+    clock.advance_to(clock.now() + Duration::from_millis(1400));
+    m.settle();
+    assert_eq!(m.control(&mine_name), Some(mine));
+}
+
+#[test]
+fn copy_shows_under_the_pointer_or_the_message_cursor_and_the_keyboard_reaches_it_from_there() {
+    let mut m = stored(&[
+        (PageEventKind::User, MINE),
+        (PageEventKind::AssistantText, ANSWER),
+    ]);
+    let mine_name = format!("Copy: You: {MINE}");
+    let answer_name = format!("Copy: {ANSWER_NAME}");
+    let shown = |m: &Mounted, name: &str| m.copy_row(m.control(name).expect("Copy is mounted"));
+    let (at_rest, group) = shown(&m, &mine_name);
+    assert_eq!(at_rest, 0.0);
+    assert_eq!(shown(&m, &answer_name).0, 0.0);
+    assert_eq!(m.focus_stops(), [m.list()], "Copy is no Tab stop at rest");
+
+    m.core.set_states(group, state::HOVERED);
+    m.settle();
+    assert_eq!(shown(&m, &mine_name).0, 1.0, "under the pointer");
+    assert_eq!(
+        shown(&m, &answer_name).0,
+        0.0,
+        "only under the hovered message"
+    );
+    m.core.set_states(group, 0);
+    m.settle();
+    assert_eq!(shown(&m, &mine_name).0, 0.0);
+
+    m.key("ArrowUp");
+    assert_eq!(m.selected_message(), ANSWER_NAME);
+    assert_eq!(shown(&m, &answer_name).0, 1.0, "with the message cursor");
+    assert_eq!(shown(&m, &mine_name).0, 0.0);
+    let copies: Vec<&str> = m
+        .focus_stops()
+        .into_iter()
+        .filter_map(|id| m.props[&id].accessibility.label.as_deref())
+        .filter(|name| name.starts_with("Copy"))
+        .collect();
+    assert_eq!(
+        copies,
+        [answer_name.as_str()],
+        "Tab from the list reaches the cursor's Copy alone"
+    );
+    assert!(m.focus_stops().contains(&m.list()));
+}
+
+#[test]
+fn a_writing_answer_has_no_copy() {
+    let mut m = stored(&[(PageEventKind::User, MINE)]);
+    let run = RunId(7);
+    m.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: "Half an answer".into(),
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Half an answer\u{fffc}"));
+    let copies: Vec<&str> = m
+        .props
+        .iter()
+        .filter(|(id, _)| m.core.measure(**id).is_some())
+        .filter_map(|(_, p)| p.accessibility.label.as_deref())
+        .filter(|name| name.starts_with("Copy"))
+        .collect();
+    assert_eq!(copies, [format!("Copy: You: {MINE}")]);
+}
+
+#[test]
+fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
+    for (cause, sentence, fix) in [
+        (
+            HistoryFailureCause::ChatGptSignIn,
+            "I’ve been signed out of ChatGPT.",
+            Some("Sign in again"),
+        ),
+        (
+            HistoryFailureCause::ChatGptUsageLimit,
+            "Your ChatGPT plan is used up for now.",
+            None,
+        ),
+        (
+            HistoryFailureCause::AnthropicKeyRejected,
+            "Anthropic turned my key down.",
+            Some("Open Connections"),
+        ),
+        (
+            HistoryFailureCause::AnthropicCredit,
+            "My Anthropic account is out of credit.",
+            Some("Open Connections"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeSignedOut,
+            "I’ve been signed out of Claude Code.",
+            Some("Sign in again"),
+        ),
+    ] {
+        let mut m = stored(&[(not_accepted(cause), MINE)]);
+        let mut expected = vec!["Copy", "Jan 1, 1970", MINE, "Not delivered", sentence];
+        expected.extend(fix);
+        expected.sort_unstable();
+        assert_eq!(m.words(), expected, "{cause:?}");
+        if let Some(fix) = fix {
+            m.press(fix);
+            assert_eq!(m.connections.get(), 1, "{fix} opens Settings › Connections");
+            assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");
+        }
+    }
+    let m = stored(&[(PageEventKind::FailedUser, MINE)]);
+    assert_eq!(
+        m.words(),
+        [
+            "Copy",
+            "Jan 1, 1970",
+            "Something went wrong. Kumo may already have started on this.",
+            MINE
+        ],
+        "no cause recorded: the delivery line stands alone, with no move"
+    );
+}
+
+#[test]
+fn a_failed_bubble_dims_its_fill_and_keeps_its_words() {
+    let m = stored(&[
+        (PageEventKind::User, "Sent words"),
+        (PageEventKind::FailedUser, "Failed words"),
+    ]);
+    assert_eq!(
+        (m.bubble("You: Sent words"), m.bubble("You: Failed words")),
+        (0xE3E0_FBFF, 0xE3E0_FB80)
+    );
+    let colour = |words: &str| {
+        m.text
+            .values()
+            .find(|t| t.text == words)
+            .expect("the words are mounted")
+            .spans[0]
+            .style
+            .color
+    };
+    assert_eq!(colour("Failed words"), colour("Sent words"));
 }
