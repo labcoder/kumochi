@@ -342,7 +342,11 @@ mod tests {
             }),
         );
         assert_eq!(create_model_write(&partial).err(), Some(Untrusted::Io));
-        drop(holder.recv().unwrap());
+        drop(
+            holder
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+        );
         assert_eq!(
             std::fs::symlink_metadata(&partial)
                 .map(|found| found.is_file())
