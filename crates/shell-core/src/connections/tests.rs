@@ -228,6 +228,14 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
         Status::Empty,
         &[ActionKind::SignIn, ActionKind::Check],
     );
+    let find = action(&model, now, provider, ActionKind::Check);
+    assert_eq!(find.label(), Text::ClaudeFind);
+    let mut sent = Vec::new();
+    assert!(model.check(&find, recorded(&mut sent)));
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(ConnectionOp::FindClaudeCode)]
+    );
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Finding, KeyView::Missing),
         now,
