@@ -21,8 +21,8 @@ idle-unloaded speech input without another download. There is no model picker.
 
 In NativeShell, the tab shows each part on one line: what it does, its installation and load
 status, and its size, such as **Speech to text · Installed · ready · 670 MB**. Screen readers also
-hear the model's name, and each part's buttons say which model they act on. **Speak answers aloud** saves
-a preference and never downloads a model. The first spoken replies install turns the preference
+hear the model's name, and each part's buttons say which model they act on.
+**Speak answers aloud** saves a preference and never downloads a model. The first spoken replies install turns the preference
 on only if you haven't already set it. **Installed · ready** describes the voice model.
 Spoken replies also need an available audio output and **Speak answers aloud** turned on.
 After the first install, answers are spoken without a restart if nothing was under way when
