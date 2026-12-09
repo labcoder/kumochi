@@ -1062,6 +1062,10 @@ fn activate_tab(core: &mut Core<TextEngine>, id: NodeId) {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn the_panel_and_bare_settings_offer_the_shortcut_controls() {
     let (mut panel, mut panel_items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&panel_items, "Settings"));
@@ -1246,6 +1250,10 @@ fn only_the_active_body_is_exposed_to_a_screen_reader() {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn a_sidebar_press_moves_the_single_focus_stop_off_the_former_section() {
     let (mut panel, mut items) = mount_panel::<true>();
     activate_tab(&mut panel, tab_node(&items, "Settings"));
@@ -2117,6 +2125,10 @@ impl<const INSTALLED: bool> Component for VoicePanel<INSTALLED> {
 }
 
 #[test]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "two mounted cores, each over 8 KiB since NativeShell 0.9"
+)]
 fn the_voice_page_fits_the_panel_without_scrolling() {
     use kumochi_shell_core::strings::{Strings, Text};
     for (models, (_core, items)) in [
