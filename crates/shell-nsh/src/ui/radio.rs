@@ -27,6 +27,7 @@ pub(crate) fn card(
     let (edge, dim, off) = (checked.clone(), disabled.clone(), disabled.clone());
     // The pointer's tint over the picture: none while the choice can't be made.
     let tint = move || if off() { clear() } else { theme().foreground };
+    let [x1, y1, x2, y2] = motion::EASE_OUT;
     chosen(checked.clone(), disabled, pick)
         .flex_1()
         .gap(px(8.0))
@@ -56,6 +57,7 @@ pub(crate) fn card(
                         .pointer_events(|| PointerEvents::None)
                         .bg(clear)
                         .transition_colors()
+                        .ease_bezier(x1, y1, x2, y2)
                         .duration(motion::HOVER_OUT_MS)
                         .group_hover(hovered(clear, tint.clone()))
                         .group_active(pressed(clear, tint)),

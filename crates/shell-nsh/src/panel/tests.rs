@@ -1701,15 +1701,19 @@ fn items_text(items: &[MountItem], text: &str) -> NodeId {
         .unwrap_or_else(|| panic!("no text {text}"))
 }
 
-#[test]
-fn an_appearance_card_s_pointer_tint_stays_inside_its_picture() {
+/// Dusk's card in Appearance: its picture's tint and the radio's own fill, at rest, under the
+/// pointer and pressed, each as RGBA, with the tint's frame against the card's.
+fn dusk_card_tint<C: Component<Props = ()>>() -> ([[u32; 2]; 3], bool) {
     use nsh_core::tailwind::state;
-    /// The last background `id` was given, as RGBA.
-    fn fill(items: &[MountItem], of: NodeId) -> Option<u32> {
-        items.iter().rev().find_map(|item| match item {
-            MountItem::ViewStyle { id, style } if *id == of => Some(style.background_color.0),
-            _ => None,
-        })
+    fn fill(items: &[MountItem], of: NodeId) -> u32 {
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == of => Some(style.background_color.0),
+                _ => None,
+            })
+            .unwrap_or(0)
     }
     let frame = |items: &[MountItem], of: NodeId| {
         items.iter().rev().find_map(|item| match item {
@@ -1717,48 +1721,59 @@ fn an_appearance_card_s_pointer_tint_stays_inside_its_picture() {
             _ => None,
         })
     };
-    for offline in [false, true] {
-        let (mut core, items) = if offline {
-            mount::<BareSettings<true>>()
-        } else {
-            mount::<BareSettings>()
-        };
-        let radio = appearance_radio(&items, "Dusk");
-        let card = appearance_card(&items, radio);
-        let tint = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::Insert { parent, child, .. } if *parent == card => Some(*child),
-                _ => None,
-            })
-            .expect("the card's last child, its tint");
-        let card_size = frame(&items, card).expect("the card's frame");
-        assert_eq!(
-            frame(&items, tint),
-            Some(Size::new(
-                card_size.width - Points(4.0),
-                card_size.height - Points(4.0)
-            )),
-            "the tint covers the picture inside the card's 2 pt edge"
-        );
-        assert_eq!(
-            fill(&items, tint).map(|c| c & 0xff),
-            Some(0),
-            "clear at rest"
-        );
-        core.set_states(radio, state::HOVERED);
-        let hovered = core.commit().map_or_default(|batch| batch.items);
-        assert_eq!(
-            fill(&hovered, radio).map_or(0, |c| c & 0xff),
-            0,
-            "no tint behind the radio and its label"
-        );
-        let alpha = fill(&hovered, tint).map_or(0, |c| c & 0xff);
-        if offline {
-            assert_eq!(alpha, 0, "no tint while the choice can't be made");
-        } else {
-            assert!(alpha > 0, "the picture takes the pointer's tint");
-        }
+    let (mut core, items) = mount::<C>();
+    let radio = appearance_radio(&items, "Dusk");
+    let card = appearance_card(&items, radio);
+    let tint = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == card => Some(*child),
+            _ => None,
+        })
+        .expect("the card's last child, its tint");
+    let card_size = frame(&items, card).expect("the card's frame");
+    let inside = frame(&items, tint)
+        == Some(Size::new(
+            card_size.width - Points(4.0),
+            card_size.height - Points(4.0),
+        ));
+    let mut seen = items;
+    let mut fills = [[0; 2]; 3];
+    for (i, states) in [0, state::HOVERED, state::HOVERED | state::PRESSED]
+        .into_iter()
+        .enumerate()
+    {
+        core.set_states(radio, states);
+        seen.extend(core.commit().map_or_default(|batch| batch.items));
+        fills[i] = [fill(&seen, tint), fill(&seen, radio)];
     }
+    (fills, inside)
+}
+
+#[test]
+fn an_appearance_card_s_pointer_tint_stays_inside_its_picture() {
+    /// Day's foreground (`1B1A2B`) at 6% under the pointer and 12% pressed, over a clear rest.
+    const HOVER: u32 = 0x1B1A_2B0F;
+    const PRESS: u32 = 0x1B1A_2B1F;
+    let (fills, inside) = dusk_card_tint::<BareSettings>();
+    assert!(
+        inside,
+        "the tint covers the picture inside the card's 2 pt edge"
+    );
+    assert_eq!(
+        fills.map(|[tint, radio]| [tint & 0xff, radio & 0xff]),
+        [[0, 0], [0x0f, 0], [0x1f, 0]],
+        "only the picture is tinted"
+    );
+    assert_eq!(fills.map(|[tint, _]| tint), [fills[0][0], HOVER, PRESS]);
+}
+
+#[test]
+fn an_appearance_card_takes_no_tint_while_its_choice_cant_be_made() {
+    let (fills, _) = dusk_card_tint::<BareSettings<true>>();
+    assert_eq!(
+        fills.map(|[tint, radio]| [tint & 0xff, radio & 0xff]),
+        [[0, 0]; 3]
+    );
 }
