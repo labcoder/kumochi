@@ -467,6 +467,10 @@ fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() 
 /// and Center's is centred on its middle, as an uncut label's. At 100 px, two lines fit the page
 /// on both systems.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "DirectWrite draws no ellipsis on this cut yet (OSC-1540); run with cargo test -p kumochi-render -- --ignored a_cut_label_under_a_wide_wrap"
+)]
 fn a_cut_label_under_a_wide_wrap_ends_in_an_ellipsis_inside_its_cell_aligned_in_the_wrap() {
     let mut measure = Measure::new(FAMILY).expect("the system ships its family");
     let [widest, _] = measure

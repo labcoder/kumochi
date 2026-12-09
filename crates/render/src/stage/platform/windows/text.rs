@@ -28,16 +28,12 @@ pub(super) const LOCALE: PCWSTR = w!("en-us");
 /// One label laid out as it was measured. The layout keeps the label's text.
 pub(crate) struct Shaped {
     /// Wrapped where the measure wraps, in a box as wide as the wrap or, unwrapped, as the text,
-    /// aligned in it, each line spaced at the face's line. A cut label's box is its cell, which
-    /// the trimming needs.
+    /// aligned in it, each line spaced at the face's line.
     pub(crate) layout: IDWriteTextLayout,
     /// The measure's size.
     pub(crate) size: [f32; 2],
-    /// Where the leftmost ink starts in the layout's box, after alignment: where it is drawn from.
+    /// Where the leftmost ink starts in the layout's box, after alignment.
     pub(crate) left: f32,
-    /// Where the leftmost ink starts in the label's alignment box, the wrap or the text unwrapped:
-    /// `left`, moved by the alignment for a cut label laid out in its narrower cell.
-    pub(crate) anchor: f32,
     /// The face's ascent at this size: where each line's baseline sits below its top.
     pub(crate) ascent: f32,
 }
@@ -104,12 +100,11 @@ impl Shaper {
 
     /// `text` laid out as `measure` sizes it, aligned by `align`. The unwrapped layout gives the
     /// width and is let go before the kept one is made, so only one holds the text at a time.
-    /// The alignment box is the wrap, or the text's own width when nothing wraps it, and an
-    /// alignment moves lines only inside it. A cut label's layout is trimmed to its cell, so the
-    /// trimming sign lands inside it, and its anchor is moved back into the alignment box. It
-    /// spaces every line at the face's line with its baseline at the face's ascent, as the
-    /// measure counts, so a line that falls back to a taller font doesn't push the next one
-    /// down. It fits the page as [`Fit`] has it, the last kept line ending in an ellipsis.
+    /// The kept one's box is the wrap, or the text's own width when nothing wraps it, so an
+    /// alignment moves lines only inside it. It spaces every line at the face's line with its
+    /// baseline at the face's ascent, as the measure counts, so a line that falls back to a
+    /// taller font doesn't push the next one down. It fits the page as [`Fit`] has it, the last
+    /// kept line ending in an ellipsis.
     pub(crate) fn shaped(
         &mut self,
         text: &[u16],
@@ -159,17 +154,15 @@ impl Shaper {
         let ascent = self.faces[at][0] * size;
         // SAFETY: plain values.
         unsafe { layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, ascent) }.ok()?;
-        let (align, flush) = match align {
-            Align::Left => (DWRITE_TEXT_ALIGNMENT_LEADING, 0.0),
-            Align::Center => (DWRITE_TEXT_ALIGNMENT_CENTER, 0.5),
-            Align::Right => (DWRITE_TEXT_ALIGNMENT_TRAILING, 1.0),
+        let align = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
         };
         // SAFETY: a value.
         unsafe { layout.SetTextAlignment(align) }.ok()?;
         let kept = fit.kept(metrics(&layout)?.lineCount)?;
         if kept.cut {
-            // SAFETY: a value.
-            unsafe { layout.SetMaxWidth(kept.size[0]) }.ok()?;
             // SAFETY: a value.
             unsafe { layout.SetMaxHeight(kept.lines * line) }.ok()?;
             // SAFETY: the format outlives the call.
@@ -183,15 +176,9 @@ impl Shaper {
             unsafe { layout.SetTrimming(&raw const trimming, &sign) }.ok()?;
         }
         let metrics = metrics(&layout)?;
-        let narrowed = if kept.cut {
-            kept.room - kept.size[0]
-        } else {
-            0.0
-        };
         Some(Shaped {
             size: kept.size,
             left: metrics.left,
-            anchor: metrics.left + narrowed * flush,
             layout,
             ascent,
         })

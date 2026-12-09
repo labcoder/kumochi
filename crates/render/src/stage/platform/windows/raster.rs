@@ -214,7 +214,7 @@ impl Raster {
         };
         let label = Label {
             baseline,
-            anchor: [origin[0] + shaped.anchor, origin[1] + shaped.ascent],
+            anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
             color,
             recolour: !colour_glyphs(text),
         };

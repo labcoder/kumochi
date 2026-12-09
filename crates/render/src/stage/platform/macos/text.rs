@@ -140,7 +140,7 @@ impl Shaper {
             broken(&typesetter, paragraph, fit.wrap, &mut rows);
         }
         let kept = fit.kept(u32::try_from(rows.len()).ok()?)?;
-        let room = kept.room;
+        let room = fit.wrap.unwrap_or(width);
         let flush = match align {
             Align::Left => 0.0,
             Align::Center => 0.5,

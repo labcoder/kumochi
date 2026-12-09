@@ -132,10 +132,6 @@ pub(crate) struct Kept {
     pub(crate) cut: bool,
     /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
     pub(crate) size: [f32; 2],
-    /// The box the lines are aligned in: the wrap, or the text's width when nothing wraps it. A
-    /// cut label is trimmed to its cell, `size`'s width, so its ellipsis lands inside the cell,
-    /// but is still aligned in this box.
-    pub(crate) room: f32,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -166,7 +162,6 @@ impl Fit {
                 self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
                 (self.line * kept).min(LABEL_HEIGHT),
             ],
-            room: self.wrap.unwrap_or(self.width),
         })
     }
 }
