@@ -21,8 +21,9 @@ use kumochi_shell_core::threads::{
 };
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::element::{
-    Component, Environment, IntoElement, JsEvent, NoEvent, ParentElement, ReaderScrollEvent, Root,
-    Scope, Styled, effect, signal, spawn, view, when,
+    Accessible, Component, Element, ElementRef, Environment, IntoElement, JsEvent, NoEvent,
+    ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
+    view, when,
 };
 use nsh_core::geometry::point;
 use nsh_core::keymap::Keystroke;
@@ -75,6 +76,7 @@ struct App;
 
 fn fixture_list(
     conversation: Conversation,
+    field: ElementRef,
     host: Host,
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
@@ -84,6 +86,7 @@ fn fixture_list(
     effect(move || visit.set(active().then(|| Visit::new(host))));
     content(
         conversation,
+        field,
         active,
         visit,
         move |_, input| {
@@ -106,6 +109,7 @@ impl Component for App {
             connections,
         } = FIXTURE.take().expect("one mounted conversation");
         let conversation = Conversation::new(chat);
+        let field = element_ref();
         let (active, open) = (signal(true), signal(true));
         let second = signal(false);
         spawn(async move {
@@ -122,11 +126,18 @@ impl Component for App {
         view()
             .size_full()
             .relative()
+            .child(
+                view()
+                    .accessible(true)
+                    .label("Message box")
+                    .element_ref(&field),
+            )
             .child(when(
                 move || open.get(),
                 move || {
                     fixture_list(
                         conversation,
+                        field,
                         Host::Panel(1),
                         move || active.get() && !second.get(),
                         primary.clone(),
@@ -147,6 +158,7 @@ impl Component for App {
                     .size_full()
                     .child(fixture_list(
                         conversation,
+                        field,
                         Host::Window(generation),
                         move || second.get(),
                         inputs,
@@ -236,6 +248,8 @@ struct Mounted {
     inputs: Receiver<Input>,
     connections: Rc<Cell<u32>>,
     woken: Arc<AtomicBool>,
+    /// Each node a Focus command went to, in order.
+    focused: Vec<NodeId>,
 }
 
 impl Mounted {
@@ -304,6 +318,7 @@ impl Mounted {
             inputs,
             connections,
             woken,
+            focused: Vec::new(),
         };
         mounted.settle();
         mounted
@@ -357,6 +372,10 @@ impl Mounted {
                     } => {
                         *self.applied.entry(id).or_default() += 1;
                     }
+                    MountItem::Command {
+                        id,
+                        command: Command::Focus,
+                    } => self.focused.push(id),
                     MountItem::AccessibilityLabel { id, label } => {
                         self.props
                             .get_mut(&id)
@@ -2547,6 +2566,18 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(!m.props[&again].accessibility.state.disabled);
     assert!(m.words().contains(&"This one can't be sent again."));
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
+}
+
+#[test]
+fn a_repeat_press_hands_the_focus_to_the_message_box() {
+    let mut m = stored(&[(not_sent(None), MINE)]);
+    m.focused.clear();
+    m.press("Try again");
+    assert!(m.inputs.try_recv().is_ok(), "the press asks the core");
+    let field = m.props.iter().find_map(|(&id, p)| {
+        (p.accessibility.label.as_deref() == Some("Message box")).then_some(id)
+    });
+    assert_eq!(m.focused, [field.expect("the message box is mounted")]);
 }
 
 #[test]

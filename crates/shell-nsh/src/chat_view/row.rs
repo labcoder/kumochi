@@ -299,8 +299,8 @@ fn status_lines(
 }
 
 /// A failed message's delivery line: its status, then the repeat its page offers, which reads
-/// Sending… and can't be pressed while it goes. A refusal's reason shows beside it, or alone once
-/// the page no longer offers it.
+/// Sending… and can't be pressed while it goes, so a press hands the focus to the message box as a
+/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it.
 fn delivery_line(
     list: List,
     strings: &Strings,
@@ -349,6 +349,7 @@ fn delivery_line(
             .on_press(move || {
                 if !sending && list.accepts(visit) {
                     list.send(Input::Repeat(event, how));
+                    list.field.focus();
                 }
             }),
     )

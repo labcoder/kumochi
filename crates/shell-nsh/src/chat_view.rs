@@ -388,6 +388,8 @@ enum Viewport {
 #[derive(Clone, Copy)]
 struct List {
     conversation: Conversation,
+    /// The message box, which takes the focus from a repeat its press turns to Sending….
+    field: ElementRef,
     element: ElementRef,
     bottom: ElementRef,
     width: Signal<Points>,
@@ -673,6 +675,7 @@ fn scrolled_edge(shown: impl Fn() -> bool + 'static) -> impl IntoElement {
 
 pub(crate) fn content(
     conversation: Conversation,
+    field: ElementRef,
     active: impl Fn() -> bool + 'static,
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
@@ -695,6 +698,7 @@ pub(crate) fn content(
     let mapping = computed(move || conversation.page.with(|p| p.mapping));
     let list = List {
         conversation,
+        field,
         element: element_ref(),
         bottom: element_ref(),
         width: signal(px(0.0)),
