@@ -410,7 +410,7 @@ fn confirmation(
         strings.get(Text::EraseScopeSettings),
         strings.with_app(Text::EraseScopeLogs),
     ];
-    let content = view()
+    let details = view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .children(scope.into_iter().map(body))
         .child(muted(strings.get(Text::EraseOutside)))
@@ -429,7 +429,7 @@ fn confirmation(
         .child(body(strings.with_app(Text::EraseWarning)));
     question(
         strings.get(Text::EraseConfirmTitle),
-        content,
+        details,
         (
             strings.get(Text::EraseCancel),
             strings.get(Text::EraseTitle),

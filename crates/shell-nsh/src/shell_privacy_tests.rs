@@ -45,7 +45,7 @@ fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
     let now = Instant::now();
     let (mut shell, heard) = active_panel(now);
     let switch = |shell: &mut Shell, generation, on| {
-        press(shell, generation, PrivacyPress::ShowScreen(on), now)
+        press(shell, generation, PrivacyPress::ShowScreen(on), now);
     };
     assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
 

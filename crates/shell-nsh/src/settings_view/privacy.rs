@@ -1,5 +1,6 @@
 //! Settings → Privacy: whether Kumo sees your screen, what stays and what leaves, then Your data.
 
+use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
@@ -8,6 +9,7 @@ use nsh_core::element::{
 };
 
 use super::super::erase::{self, Screen, row};
+use super::PreferencePress;
 use super::voice::{Preference, toggle};
 use crate::ui::button::{Kind, action};
 use crate::ui::question::question;
@@ -26,7 +28,7 @@ pub(crate) struct PrivacyDisplay {
 }
 
 impl PrivacyDisplay {
-    pub(crate) fn new(prefs: &Prefs, clearing: bool, clear_said: Option<Text>) -> Self {
+    pub(crate) fn new(prefs: &Prefs, runs: &Runs, clear_said: Option<Text>) -> Self {
         Self {
             show_screen: VoicePreference {
                 choice: prefs.show_screen_choice(),
@@ -35,7 +37,7 @@ impl PrivacyDisplay {
                 send_error: None,
             }
             .into(),
-            clearing,
+            clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
         }
     }
@@ -52,11 +54,12 @@ pub(crate) enum PrivacyPress {
 
 /// Clear asks first in the Settings host where Clear… was pressed, as Delete everything does: the
 /// question shows while the opening it took is current and the host shows Settings, and a host
-/// leaving Settings cancels it. `confirm` gets that opening once, and the question closes.
+/// leaving Settings cancels it. Its final button sends that opening once, under the settings view
+/// shown, and the question closes.
 pub(super) fn consent(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + Copy + 'static,
-    confirm: impl Fn(u64) + Clone + 'static,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> (impl Fn() + Copy + 'static, impl IntoElement) {
     let asked = signal(None::<u64>);
     effect(move || {
@@ -76,7 +79,7 @@ pub(super) fn consent(
     let question = move || {
         let strings = Strings::english();
         let assistant = screen.with_untracked(|s| s.assistant.clone());
-        let confirm = confirm.clone();
+        let preference = preference.clone();
         question(
             strings.with_names(Text::ClearChatAsk, &assistant),
             view()
@@ -93,7 +96,10 @@ pub(super) fn consent(
                 // Taken before anything re-renders, so a second press finds nothing to confirm.
                 if let Some(opening) = asked.get() {
                     asked.set(None);
-                    confirm(opening);
+                    if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+                        let press = PrivacyPress::ClearChat { opening };
+                        preference(generation, PreferencePress::Privacy(press));
+                    }
                 }
             },
         )

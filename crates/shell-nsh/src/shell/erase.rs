@@ -311,11 +311,7 @@ impl Shell {
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = GeneralDisplay::new(&self.prefs);
-        let privacy = PrivacyDisplay::new(
-            &self.prefs,
-            self.chat.runs().unconfirmed_main_chat_clear().is_some(),
-            self.clear_said,
-        );
+        let privacy = PrivacyDisplay::new(&self.prefs, &self.chat.runs(), self.clear_said);
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
