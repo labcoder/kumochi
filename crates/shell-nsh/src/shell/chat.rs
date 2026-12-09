@@ -20,6 +20,8 @@ use super::{Next, Owed, Page, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/pick.rs"]
+pub(crate) mod pick;
 #[path = "chat/tasks.rs"]
 pub(crate) mod tasks;
 

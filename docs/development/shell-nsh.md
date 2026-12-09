@@ -1507,8 +1507,12 @@ sequenceDiagram
   popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
   watch's foreground event tells the keys which window is in front (`escape::Front`); the dock,
   the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
-  window is in front. A press that beats the foreground event still takes the panel route above;
-  one queued behind it is lost, as a press queued behind a drawing's release already is. Every
+  window is in front. A press that beats the foreground event still takes the panel route above,
+  and one queued behind it, or behind a drawing's release, still reaches the pump: plain Esc takes
+  the same hotkey id for its keys' life, so each re-register after a foreground change spends no
+  new id, and a press Windows queued before a give-back still matches. A press queued behind a
+  drag's give-back was the drag's: the lease remembers that a drag gave Esc back last, until
+  something holds it again, and the pointer swallows that press instead of stopping a run. Every
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
   to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
   apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
@@ -1536,14 +1540,31 @@ sequenceDiagram
   since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
-  clear, the button goes. The tray menu mirrors it for keyboard and screen-reader users, and the
-  peek's hint points there ([the tray](#the-tray)).
-- **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
-  visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
+  clear, the button goes. It also goes while a pending hold, an open question or a playing voice
+  sample would take the press first, so a pick never cancels a hold in its place. The tray menu
+  mirrors it for keyboard and screen-reader users, and the peek's hint points there
+  ([the tray](#the-tray)).
+- **Projection.** The pump tells the box `Composer { online, working, asking, model, picker }`
+  only while a visit shows it, and again on each visit, so a box never shows what was true before
+  it was hidden.
+- **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
+  default model and its level as the catalogs name them (`picker::chip`), "Pick another" once no
+  catalog offers it. In Kumo's chat the chip is the global default, the value Settings › Models ›
+  Chat shows, so a pick sends `SetDefaultModel` through `Settings::send_model_choice`'s pending
+  slot; the chip shows the newest queued or saved choice, so a refused save puts the old one back.
+  The pump keeps each `DataToShell::Models` catalog in its `Settings` (credited as any frame).
+  Pressing the chip opens an nsh-base popover above it at one fixed height: a search, the models
+  under their connections' headings in a list that alone scrolls, and the picked model's levels.
+  shell-core's `Picker` decides each press and key; the pump keeps it and projects
+  `PickerShown`. While it's open, Up, Down, Left, Right, Tab and Esc are app key bindings
+  (`on_key_with`, `When::Always`), since a focused text field never hands those to a view's key
+  listener on Windows; so Tab doesn't leave the search, and Esc closes only the picker, never the
+  panel. Enter is the search's submit. The highlighted row scrolls into view. Leaving the chat
+  closes it, and a pick that couldn't be sent puts it back on the chip's model.
 
-shortcut: no model chip or + menu yet. The chip waits for the model picker (N-5), which needs
-the chat's committed choice; + has nothing to offer before "Include my screen" (N-8.4) and
-"Screen settings…" (N-6.6).
+shortcut: a pick leaves no line in the conversation until the brain records the change (OSC-878's
+third pull request); no + menu yet, since + has nothing to offer before "Include my screen"
+(N-8.4) and "Screen settings…" (N-6.6).
 
 ### Tasks
 
