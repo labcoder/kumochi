@@ -83,7 +83,7 @@ fn a_plain_escape_is_the_panels_only_for_a_live_window_with_a_panel_in_front() {
                 }))
                 .is_ok()
         );
-        keys.escapes.plain.set(7);
+        keys.escapes.plain_id.set(7);
         assert!(keys.on_message(hwnd, WM_HOTKEY, WPARAM(7), LPARAM(0)));
         assert_eq!(seen.get(), Some((Event::Escape, owner)));
     }

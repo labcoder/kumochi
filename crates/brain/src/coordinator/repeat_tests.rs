@@ -1,0 +1,84 @@
+//! A stored message sent again (docs/development/runs.md, "Repeating a message"): admitted as a
+//! typed turn, with its words left to the store.
+
+use kumochi_protocol::message::{
+    ControlToShell, EventId, Phase, RepeatHow, RunId, RunOrigin, WorkingTask,
+};
+
+use super::{R, T, WALL_CLOCK, state};
+use crate::coordinator::{Coordinator, Effect, Input, StoreOp};
+
+fn repeat(working: Option<WorkingTask>) -> Input {
+    repeat_turn(1, working)
+}
+
+fn repeat_turn(turn: u32, working: Option<WorkingTask>) -> Input {
+    Input::Repeat {
+        turn,
+        thread: T,
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working,
+    }
+}
+
+#[test]
+fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let run = RunId(R.0 + 1);
+    let mut thinking = state(run, T, Phase::Thinking);
+    if let Effect::Control(ControlToShell::RunState { origin, .. }) = &mut thinking {
+        *origin = Some(RunOrigin::Typed { turn: 1 });
+    }
+    assert_eq!(
+        core.handle(repeat(None)),
+        Ok(vec![
+            Effect::Store(StoreOp::BeginRepeat {
+                thread: T,
+                run,
+                repeats: (EventId(5), RepeatHow::AskAgain),
+                local_default: crate::config::DefaultIntent::Other,
+                local: None,
+            }),
+            thinking,
+            Effect::ArmDeadline {
+                run,
+                after: WALL_CLOCK,
+            },
+        ])
+    );
+}
+
+#[test]
+fn a_second_repeat_in_the_thread_is_refused_and_leaves_the_answering_one_alone() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let run = RunId(R.0 + 1);
+    let first = core.handle(repeat(None)).expect("first");
+    assert!(
+        matches!(first[..], [Effect::Store(StoreOp::BeginRepeat { run: begun, .. }), _, _] if begun == run),
+        "{first:?}"
+    );
+    assert_eq!(
+        core.handle(repeat_turn(2, None)),
+        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
+            turn: 2,
+            thread: Some(T),
+        })])
+    );
+}
+
+#[test]
+fn a_repeat_claiming_a_task_it_cant_replace_is_refused_before_it_gets_a_run() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let working = WorkingTask { thread: T, run: R };
+    assert_eq!(
+        core.handle(repeat(Some(working))),
+        Ok(vec![Effect::Control(ControlToShell::TurnRefused {
+            turn: 1,
+            thread: Some(T),
+        })])
+    );
+}

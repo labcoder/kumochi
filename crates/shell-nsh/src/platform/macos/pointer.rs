@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Weak;
 
-use kumochi_shell_core::escape;
+use kumochi_shell_core::escape::{self, EscapeAsk, Front};
 use kumochi_shell_core::platform::input::{Button, Input, input};
 use kumochi_shell_core::presence::drag::Event;
 use kumochi_shell_core::presence::geometry::Position;
@@ -16,7 +16,7 @@ use nsh_platform_macos::objc2_foundation::NSPoint;
 
 use super::{binding, dock};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
-use crate::platform::shell::{DockGeometry, NativeEvent};
+use crate::platform::shell::{DockGeometry, KeyEffect, NativeEvent};
 
 /// What the pointer did, at a point in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +40,7 @@ type EscapeLease = escape::EscapeLease<(), native::Escape, native::EscapeRefused
 type DragEscape = escape::DragEscape<(), native::Escape, native::EscapeRefused>;
 
 /// The confirmed dock the pointer acts on, the shared rules' press, hover and bar drag, the
-/// peek's visible button, and plain Esc while the bar is held.
+/// peek's visible button, and plain Esc, held while the bar is held or a drawing is shown.
 struct Pointer {
     geometry: Option<DockGeometry>,
     rules: PeekPointer,
@@ -57,7 +57,13 @@ impl Default for Pointer {
             geometry: None,
             rules: PeekPointer::default(),
             action: Weak::new(),
-            escape: EscapeLease::new(native::escape, |_| {}),
+            escape: {
+                let lease = EscapeLease::new(native::escape, |refused| {
+                    binding::tell(NativeEvent::PlainEscape(KeyEffect::EscapeRefused(refused)));
+                });
+                lease.arm(());
+                lease
+            },
             held: None,
             up: None,
         }
@@ -356,11 +362,31 @@ fn watched(left: Left) -> bool {
     }
 }
 
-/// Plain Esc was pressed: it ends the bar's drag, and the dock shows at its place again.
+/// Plain Esc was pressed: it ends the bar's drag that holds it, and the dock shows at its place
+/// again; else it is the shown drawing's, the typing panel's own while that has the keyboard.
 fn escape_pressed() {
-    if POINTER.with_borrow_mut(Pointer::interrupt) {
+    let (dragged, moved) =
+        POINTER.with_borrow_mut(|pointer| (pointer.held.is_some(), pointer.interrupt()));
+    if moved {
         dock::moved();
     }
+    if !dragged {
+        binding::tell(NativeEvent::PlainEscape(KeyEffect::Escape(native::owner())));
+    }
+}
+
+/// Holds plain Esc for a shown drawing, or gives the drawing's hold back; the pump tells whether
+/// the system refused it.
+pub(super) fn draw(ask: EscapeAsk) {
+    let lease = POINTER.with_borrow(|pointer| std::rc::Rc::clone(&pointer.escape));
+    lease.draw(ask);
+}
+
+/// Which window is in front for plain Esc: while one of ours is, a drawing gives the hold back, so
+/// that window and its composition see Esc; a drag holds it whichever is.
+pub(super) fn front(front: Front) {
+    let lease = POINTER.with_borrow(|pointer| std::rc::Rc::clone(&pointer.escape));
+    lease.front(front);
 }
 
 /// Ends the preview of the release `stamp`; whether it did.
@@ -417,6 +443,7 @@ pub(super) fn action(offer: Weak<kumochi_shell_core::presence::geometry::peek::A
 mod native {
     use std::cell::{Cell, RefCell};
 
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
     use nsh_platform_macos::objc2::rc::Retained;
     use nsh_platform_macos::objc2::runtime::{AnyObject, NSObjectProtocol};
     use nsh_platform_macos::objc2::{
@@ -607,10 +634,23 @@ mod native {
         physical(NSEvent::mouseLocation(), g?.scale, primary?)
     }
 
-    /// Holds plain Esc for the bar's drag, its presses going to the pointer.
+    /// Holds plain Esc for the bar's drag or a shown drawing, its presses going to the pointer.
     pub(super) fn escape((): ()) -> Result<Escape, EscapeRefused> {
         let mtm = MainThreadMarker::new().ok_or(EscapeRefused::OffMain)?;
         Escape::register(mtm, escape_pressed)
+    }
+
+    /// Whose plain Esc a press is: the typing panel's while it has the keyboard, for a press that
+    /// beats the key window's notice, as Windows' does its foreground event.
+    pub(super) fn owner() -> SpeechEscapeOwner {
+        let panel = MainThreadMarker::new()
+            .and_then(super::super::binding::panel)
+            .is_some_and(|window| window.isKeyWindow());
+        if panel {
+            SpeechEscapeOwner::Panel
+        } else {
+            SpeechEscapeOwner::Outside
+        }
     }
 
     /// Acts on `event` in `view` as `contact` at its point, or as leaving where it has none.
@@ -671,6 +711,7 @@ mod native {
 pub(super) mod native {
     use std::cell::Cell;
 
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
     pub(super) use kumochi_shell_core::platform::macos::escape::MacEscapeRefused as EscapeRefused;
 
     use super::DockGeometry;
@@ -683,6 +724,12 @@ pub(super) mod native {
         pub(super) static ASKED: Cell<u32> = const { Cell::new(0) };
         /// Whether the system refuses plain Esc.
         pub(super) static REFUSE: Cell<bool> = const { Cell::new(false) };
+        /// Whose plain Esc a press is.
+        pub(super) static OWNER: Cell<SpeechEscapeOwner> = const { Cell::new(SpeechEscapeOwner::Outside) };
+    }
+
+    pub(super) fn owner() -> SpeechEscapeOwner {
+        OWNER.get()
     }
 
     #[derive(Debug)]

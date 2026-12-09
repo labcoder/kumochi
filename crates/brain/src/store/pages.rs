@@ -1,8 +1,9 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_LAST_LINE_BYTES, MAX_PAGE_BYTES,
-    MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskCounts,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
+    MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
+    SceneId, TaskCounts, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadId,
+    ThreadKind, ThreadRow,
 };
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -30,6 +31,22 @@ const TASK_COUNTS: &str = "
 
 /// A message's leading bytes read for its first line: enough to pass a few blank lines.
 const LAST_LINE_SCAN: usize = 4 * MAX_LAST_LINE_BYTES;
+
+/// How a page reads one event row of a kind.
+type ReadKind = fn(&Row<'_>) -> rusqlite::Result<PageEventKind>;
+
+/// The stored event kinds a page shows and how each reads; a page selects only these, so a kind
+/// a newer brain wrote is skipped, not fatal. A kind joins the page with one line here.
+const PAGE_KINDS: &[(&str, ReadKind)] = &[
+    ("user", user_event_kind),
+    ("assistant_text", |_| Ok(PageEventKind::AssistantText)),
+    ("note", |_| Ok(PageEventKind::Note)),
+    ("tool_call", tool_call_kind),
+    ("scene_step", scene_step_kind),
+    ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
+    ("draft", issue_kind),
+    ("action", issue_kind),
+];
 
 fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId, rusqlite::Error> {
     #[derive(serde::Deserialize)]
@@ -545,7 +562,8 @@ impl Pages<'_> {
     /// Missing and deleting threads return an empty page. Limits are clamped to `1..=MAX_PAGE_ROWS`.
     ///
     /// # Errors
-    /// Fails with a content-free error when SQLite fails or a stored event kind is unknown.
+    /// Fails with a content-free error when SQLite fails or a shown row is malformed. Kinds the
+    /// page doesn't show, including ones a newer brain wrote, are skipped.
     #[cfg(test)]
     pub(crate) fn events_page(
         &self,
@@ -569,6 +587,11 @@ impl Pages<'_> {
             return Ok((Vec::new(), None));
         };
         let limit = limit.clamp(1, MAX_PAGE_ROWS);
+        let shown = PAGE_KINDS
+            .iter()
+            .map(|(kind, _)| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut query = self
             .0
             .prepare(&format!(
@@ -589,13 +612,13 @@ impl Pages<'_> {
                    WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
                  END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
-                 CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END
+                 CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END,
+                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id)
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
-             AND e.kind NOT IN ('scene_begin', 'scene_cleared', 'scene_cut', 'revealed',
-                                'output_item', 'tool_result')
+             AND e.kind IN ({shown})
              ORDER BY e.id {order} LIMIT ?3"
             ))
             .map_err(|_| StoreError::Read)?;
@@ -622,23 +645,11 @@ impl Pages<'_> {
                     if let Err(error) = std::str::from_utf8(&text) {
                         text.truncate(error.valid_up_to());
                     }
-                    let kind = match kind.as_str() {
-                        "user" => user_event_kind(row)?,
-                        "assistant_text" => PageEventKind::AssistantText,
-                        "note" => PageEventKind::Note,
-                        "tool_call" => tool_call_kind(row)?,
-                        "scene_step" => row.get::<_, Option<i64>>(4)?.map_or(
-                            PageEventKind::SceneStep,
-                            |scene| PageEventKind::NoVisual {
-                                scene: SceneId(row_id(scene)),
-                            },
-                        ),
-                        "task_deleted" => PageEventKind::TaskDeleted,
-                        "draft" | "action" => PageEventKind::Issue {
-                            draft: issue_draft(row.get_ref(5)?.as_bytes_or_null()?)?,
-                        },
-                        _ => return Err(rusqlite::Error::InvalidQuery),
-                    };
+                    let (_, read) = PAGE_KINDS
+                        .iter()
+                        .find(|(shown, _)| *shown == kind)
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    let kind = read(row)?;
                     Ok(PageEvent {
                         id: EventId(row_id(row.get(0)?)),
                         created_ms: row.get(9)?,
@@ -660,6 +671,20 @@ impl Pages<'_> {
     }
 }
 
+fn scene_step_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(row
+        .get::<_, Option<i64>>(4)?
+        .map_or(PageEventKind::SceneStep, |scene| PageEventKind::NoVisual {
+            scene: SceneId(row_id(scene)),
+        }))
+}
+
+fn issue_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    Ok(PageEventKind::Issue {
+        draft: issue_draft(row.get_ref(5)?.as_bytes_or_null()?)?,
+    })
+}
+
 fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     let bytes = row.get_ref(5)?.as_blob()?;
     let shape: serde_json::Value =
@@ -676,22 +701,41 @@ fn tool_call_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
     })
 }
 
+/// A user turn's screen and recorded failure as a page shows them: a `NotSent` failure that a
+/// sent picture contradicts is dropped.
+pub(super) fn user_facts(
+    screen: Option<&str>,
+    active: Option<bool>,
+    reason: Option<&[u8]>,
+) -> (Option<HeldScreen>, Option<HistoryFailure>) {
+    let screen = screen.and_then(|screen| super::held::shown(screen, active));
+    let failure = reason
+        .and_then(super::history_failure::decode)
+        .filter(|failure| {
+            failure.delivery != DeliveryProof::NotSent
+                || !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
+        });
+    (screen, failure)
+}
+
 fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
-    let active: Option<bool> = row.get(7)?;
     let failed = row.get::<_, Option<bool>>(8)? == Some(true);
-    let screen = row
-        .get::<_, Option<String>>(6)?
-        .as_deref()
-        .and_then(|screen| super::held::shown(screen, active));
-    let failure = match row.get_ref(10)? {
-        rusqlite::types::ValueRef::Text(reason) => {
-            super::history_failure::decode(reason).filter(|failure| {
-                failure.delivery != DeliveryProof::NotSent
-                    || !matches!(screen, Some(HeldScreen::Attached | HeldScreen::Screen))
-            })
-        }
+    let reason = match row.get_ref(10)? {
+        rusqlite::types::ValueRef::Text(reason) => Some(reason),
         _ => None,
     };
+    let (screen, failure) = user_facts(row.get_ref(6)?.as_str_or_null()?, row.get(7)?, reason);
+    let repeated = row
+        .get_ref(11)?
+        .as_str_or_null()?
+        .and_then(super::repeat::how);
+    if failed && let Some(how) = repeated {
+        return Ok(PageEventKind::Repeated {
+            how,
+            failure,
+            screen,
+        });
+    }
     Ok(match (failed, failure, screen) {
         (false, _, None) => PageEventKind::User,
         (false, _, Some(screen)) => PageEventKind::HeldTurn { screen },

@@ -49,7 +49,7 @@ fn choose_quit(shell: &mut Shell, now: Instant) {
     let point = [1900, 1030];
     shell.native(NativeEvent::TrayMenu(point), now);
     let ordered = asks(shell);
-    let [Ask::Menu(ticket, anchor)] = ordered.as_slice() else {
+    let [Ask::Menu(ticket, anchor, None)] = ordered.as_slice() else {
         panic!("one tray callback asks one native menu");
     };
     assert_eq!(*anchor, point);

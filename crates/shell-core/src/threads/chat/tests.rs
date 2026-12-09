@@ -2,8 +2,8 @@ use super::*;
 use crate::runs::turn::Entry;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, PageOf, ThreadKind,
-    ThreadRow, Work,
+    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, PageOf, ScreenClass,
+    ThreadKind, ThreadRow, Work,
 };
 
 const MAIN: ThreadId = ThreadId(2);
@@ -746,17 +746,20 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
     let mut chat = ChatRows::default();
     let (id, _) = request(&mut threads);
     let cause = HistoryFailureCause::AnthropicCredit;
-    let held = |delivery| PageEventKind::ConnectionFailed {
+    let held = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure { cause, delivery },
-        screen: Some(HeldScreen::Attached),
+        screen,
     };
     let marker = "projection-private-marker";
     let kinds = [
         PageEventKind::FailedUser,
-        held(DeliveryProof::NotSent),
-        held(DeliveryProof::NotAccepted),
-        held(DeliveryProof::NotAccepted),
-        held(DeliveryProof::PartialAnswer),
+        held(
+            DeliveryProof::NotSent,
+            Some(HeldScreen::NotIncluded(ScreenClass::NotReady)),
+        ),
+        held(DeliveryProof::NotAccepted, None),
+        held(DeliveryProof::NotAccepted, Some(HeldScreen::Attached)),
+        held(DeliveryProof::PartialAnswer, Some(HeldScreen::Screen)),
         PageEventKind::HeldTurn {
             screen: HeldScreen::Attached,
         },
@@ -774,15 +777,9 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
     assert_eq!(
         chat.update(&threads, RunPreview::default(), day, |id| match id.0 {
             2 => MineFacts {
-                screenshot_left: false,
                 repeat: Repeat::TryAgainWithoutScreenshot
             },
-            4 => MineFacts {
-                screenshot_left: true,
-                repeat: Repeat::None
-            },
             5 => MineFacts {
-                screenshot_left: false,
                 repeat: Repeat::AskAgain
             },
             _ => MineFacts::default(),
@@ -830,15 +827,132 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 5,
                 Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
                 Some(cause),
-                false,
+                true,
                 Repeat::AskAgain
             ),
-            mine(6, Delivery::Sent, None, false, Repeat::None),
+            mine(6, Delivery::Sent, None, true, Repeat::None),
         ]
     );
     let debug = format!("{chat:?}");
     assert!(!debug.contains(marker));
     assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one row per page kind")]
+fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotAccepted,
+    };
+    let kinds = [
+        (PageEventKind::User, false),
+        (PageEventKind::FailedUser, false),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Screen,
+            },
+            true,
+        ),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Attached,
+            },
+            true,
+        ),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::NotIncluded(ScreenClass::ModelCantSee),
+            },
+            false,
+        ),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Withdrawn,
+            },
+            false,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen,
+            },
+            true,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::NotIncluded(ScreenClass::Changed),
+            },
+            false,
+        ),
+        (
+            PageEventKind::ConnectionFailed {
+                failure,
+                screen: Some(HeldScreen::Attached),
+            },
+            true,
+        ),
+        (
+            PageEventKind::ConnectionFailed {
+                failure,
+                screen: Some(HeldScreen::Withdrawn),
+            },
+            false,
+        ),
+        (
+            PageEventKind::ConnectionFailed {
+                failure,
+                screen: None,
+            },
+            false,
+        ),
+        (
+            PageEventKind::Repeated {
+                how: kumochi_protocol::message::RepeatHow::AskAgain,
+                failure: Some(failure),
+                screen: Some(HeldScreen::Screen),
+            },
+            true,
+        ),
+        (
+            PageEventKind::Repeated {
+                how: kumochi_protocol::message::RepeatHow::TryAgain,
+                failure: None,
+                screen: Some(HeldScreen::NotIncluded(ScreenClass::Changed)),
+            },
+            false,
+        ),
+    ];
+    let marks = |chat: &ChatRows| {
+        chat.rows()
+            .iter()
+            .filter_map(|row| match row {
+                (RowKey::Event(id), Row::Mine(mine)) => Some((id.0, mine.screenshot_left)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = (1..).zip(kinds.map(|(_, left)| left)).collect::<Vec<_>>();
+    let mut stored = (1..)
+        .zip(kinds)
+        .map(|(id, (kind, _))| PageEvent {
+            kind,
+            ..event(id, 0)
+        })
+        .collect::<Vec<_>>();
+    stored.reverse();
+    for read in 0..2 {
+        if read > 0 {
+            threads.hide();
+            threads.events_changed(MAIN);
+            threads.show_for(Some(MAIN));
+        }
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, stored.clone(), None);
+        update(&mut chat, &threads);
+        assert_eq!(marks(&chat), expected);
+    }
 }
 
 fn turn(frames: Vec<Result<&str, Work>>) -> Shown {

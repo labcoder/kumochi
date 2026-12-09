@@ -47,6 +47,9 @@ texts! {
     CredentialStoreWindows => "credential-store-windows",
     CredentialStoreMacos => "credential-store-macos",
     CredentialStoreOther => "credential-store-other",
+    TrayMenuWindows => "tray-menu-windows",
+    TrayMenuMacos => "tray-menu-macos",
+    TrayMenuOther => "tray-menu-other",
     Retry => "action-retry",
     Stop => "action-stop",
     Clear => "action-clear",
@@ -171,6 +174,7 @@ texts! {
     ChatCopiedMark => "chat-copied-mark",
     ChatCopyMine => "chat-copy-mine",
     ChatCopyAssistant => "chat-copy-assistant",
+    ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
@@ -358,6 +362,23 @@ texts! {
     PrivacyStaysHelp => "privacy-stays-help",
     PrivacyLeaves => "privacy-leaves",
     PrivacyLeavesHelp => "privacy-leaves-help",
+    About => "settings-about",
+    AboutVersion => "about-version",
+    AboutHelp => "about-help",
+    AboutSource => "about-source",
+    AboutLicense => "about-license",
+    AboutNotices => "about-notices",
+    AboutOpenFailed => "about-open-failed",
+    ModelSearch => "model-search",
+    ModelChoose => "model-choose",
+    ModelPickAnother => "model-pick-another",
+    ModelThinking => "model-thinking",
+    ModelLocal => "model-local",
+    EffortLow => "effort-low",
+    EffortMedium => "effort-medium",
+    EffortHigh => "effort-high",
+    EffortXHigh => "effort-xhigh",
+    EffortMax => "effort-max",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     SpeechInput => "voice-speech-input",
@@ -807,6 +828,8 @@ pub struct Strings {
     bundle: FluentBundle<FluentResource>,
     /// The platform's name for its credential store, every message's `$store`.
     store: String,
+    /// The platform's name for the app's tray menu, every message's `$tray`.
+    tray: String,
 }
 
 impl std::fmt::Debug for Strings {
@@ -891,6 +914,13 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
+    /// About's line with this build's `version`.
+    pub fn about_version(&self, version: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("version", version);
+        self.format(Text::AboutVersion.id(), Some(&args))
+    }
+
     /// A text that names the assistant as well as the product.
     pub fn with_names(&self, text: Text, assistant: &str) -> String {
         let mut args = FluentArgs::new();
@@ -922,8 +952,10 @@ impl Strings {
         let mut strings = Self {
             bundle,
             store: String::new(),
+            tray: String::new(),
         };
         strings.store = strings.get(crate::platform::credential::STORE_NAME);
+        strings.tray = strings.with_app(crate::platform::TRAY_MENU);
         strings
     }
 
@@ -1153,6 +1185,7 @@ impl Strings {
         };
         let mut all = FluentArgs::new();
         all.set("store", self.store.as_str());
+        all.set("tray", self.tray.as_str());
         for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
             all.set(name, value.clone());
         }
@@ -1212,6 +1245,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalRefused => "error-local-refused",
         ErrorKey::LocalIncomplete => "error-local-incomplete",
         ErrorKey::LocalUnreadable => "error-local-unreadable",
+        ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
         // Anthropic
@@ -1441,6 +1475,31 @@ mod tests {
     }
 
     #[test]
+    fn the_peek_s_keyboard_hints_name_the_platform_s_tray_menu() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        let tray = if cfg!(windows) {
+            "the notification area menu".to_owned()
+        } else if cfg!(target_os = "macos") {
+            format!("the {app} menu in the menu bar")
+        } else {
+            format!("the {app} tray menu")
+        };
+        let strings = Strings::english();
+        assert_eq!(
+            strings.with_app(Text::PeekKeyboardOpen),
+            format!("Double-tap the shortcut, or choose Open {app} in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekKeyboardRetry),
+            format!("Choose Retry in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekKeyboardEscape),
+            format!("Choose Stop or Clear in {tray}.")
+        );
+    }
+
+    #[test]
     fn a_full_store_says_where_to_make_room_and_to_choose_retry() {
         let strings = Strings::english();
         let store = strings.get(crate::platform::credential::STORE_NAME);
@@ -1525,6 +1584,7 @@ mod tests {
         let strings = Strings {
             bundle,
             store: String::new(),
+            tray: String::new(),
         };
         let error = UserError::new(
             ErrorKey::SettingsRefused,

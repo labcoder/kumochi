@@ -187,6 +187,19 @@ pub enum Input {
         /// What the user typed.
         text: Content,
     },
+    /// The user sent a stored message again: a turn of its words, in its thread.
+    Repeat {
+        /// The repeat's connection-local number, shared with typed turns.
+        turn: u32,
+        /// The thread holding `event`.
+        thread: ThreadId,
+        /// The user turn it repeats.
+        event: kumochi_protocol::message::EventId,
+        /// How its failure lets it be repeated.
+        how: kumochi_protocol::message::RepeatHow,
+        /// The one task it may replace.
+        working: Option<WorkingTask>,
+    },
     /// The user clicked a labelled 3D part: a turn about it, in its drawing's thread.
     Ask {
         /// The ask's connection-local number, shared with typed turns.
@@ -750,6 +763,15 @@ enum Lost {
     Generation,
 }
 
+/// What a new turn's user event holds: words just typed, or a stored message's words again.
+enum Words {
+    Typed(Content),
+    Repeat(
+        kumochi_protocol::message::EventId,
+        kumochi_protocol::message::RepeatHow,
+    ),
+}
+
 /// The run in flight, or one that ended and is waiting on the store.
 #[derive(Debug)]
 #[expect(
@@ -1273,6 +1295,13 @@ impl Coordinator {
                 working,
                 text,
             } => self.typed(turn, target, Some(working), text, &mut effects),
+            Input::Repeat {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+            } => self.repeated(turn, thread, (event, how), working, &mut effects),
             Input::Ask {
                 turn,
                 scene,
@@ -1642,7 +1671,7 @@ impl Coordinator {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
-            text,
+            Words::Typed(text),
             None,
             None,
             effects,
@@ -1654,7 +1683,7 @@ impl Coordinator {
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
         thread: Option<ThreadId>,
-        text: Content,
+        words: Words,
         mut hold: Option<HoldSnapshot>,
         screen: Option<crate::context::Screen>,
         effects: &mut Vec<Effect>,
@@ -1670,7 +1699,11 @@ impl Coordinator {
             (thread, None)
         } else {
             self.last_thread = ThreadId(self.last_thread.0 + 1);
-            (self.last_thread, Some(title(&text).into()))
+            let title = match &words {
+                Words::Typed(text) => Some(title(text).into()),
+                Words::Repeat(..) => None,
+            };
+            (self.last_thread, title)
         };
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
@@ -1686,14 +1719,24 @@ impl Coordinator {
         let arrived = hold
             .as_ref()
             .map_or_else(|| self.arrived_now(), |hold| hold.arrived);
-        let begin = StoreOp::BeginTurn {
-            thread,
-            title,
-            run,
-            text,
-            screen: screen.as_ref().map(crate::context::Screen::held),
-            local_default: self.local_default,
-            local: arrived.get(ConnectionKind::LocalChat).map(|tag| tag.0),
+        let local = arrived.get(ConnectionKind::LocalChat).map(|tag| tag.0);
+        let begin = match words {
+            Words::Typed(text) => StoreOp::BeginTurn {
+                thread,
+                title,
+                run,
+                text,
+                screen: screen.as_ref().map(crate::context::Screen::held),
+                local_default: self.local_default,
+                local,
+            },
+            Words::Repeat(event, how) => StoreOp::BeginRepeat {
+                thread,
+                run,
+                repeats: (event, how),
+                local_default: self.local_default,
+                local,
+            },
         };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);

@@ -8,31 +8,38 @@ use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, Spee
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
-use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
+use super::{EscapeAsk, KeyEffect, Next, Owed, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
+
+/// What a press of Esc goes to, in Esc's order: a pending hold, an open question, a playing voice
+/// sample, then the panel's own decision.
+enum EscapeTaker {
+    Hold,
+    Question,
+    Sample,
+    Panel(Panel),
+}
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel) -> bool {
-        if self.hold.state.escape_owner().is_some() {
-            self.hold_cancel();
-            return false;
-        }
-        if self.close_question() || self.stop_sample() {
-            return false;
-        }
-        // An unsaved name in either Settings host is the host's edit, which Esc's order cancels
-        // before it dismisses anything; one already saving can't be cancelled, so it isn't one.
-        let panel = if NAMES
-            .into_iter()
-            .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
-        {
-            Panel::SettingsEdit
-        } else {
-            panel
+        let panel = match self.escape_taker(panel) {
+            EscapeTaker::Hold => {
+                self.hold_cancel();
+                return false;
+            }
+            EscapeTaker::Question => {
+                self.close_question();
+                return false;
+            }
+            EscapeTaker::Sample => {
+                self.stop_sample();
+                return false;
+            }
+            EscapeTaker::Panel(panel) => panel,
         };
         match self.escape_decision(panel, Instant::now()) {
             Escape::Stop => {
@@ -50,6 +57,26 @@ impl Shell {
         false
     }
 
+    /// What a press of Esc from `panel` goes to.
+    fn escape_taker(&self, panel: Panel) -> EscapeTaker {
+        if self.hold.state.escape_owner().is_some() {
+            EscapeTaker::Hold
+        } else if self.asking() {
+            EscapeTaker::Question
+        } else if self.sample_view().active {
+            EscapeTaker::Sample
+        } else if NAMES
+            .into_iter()
+            .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
+        {
+            // An unsaved name in either Settings host is the host's edit, which Esc's order
+            // cancels before it dismisses anything; one already saving can't be cancelled.
+            EscapeTaker::Panel(Panel::SettingsEdit)
+        } else {
+            EscapeTaker::Panel(panel)
+        }
+    }
+
     /// The held plain Esc's press: the typing panel's own Esc when it was in front, else the
     /// pop-out's, which never dismisses.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
@@ -64,19 +91,29 @@ impl Shell {
         }
     }
 
+    /// Plain Esc's press or the system's refusal of its hold, unless plain Esc failed.
+    pub(super) fn plain_escaped(&mut self, effect: KeyEffect, now: Instant) {
+        match effect {
+            _ if self.plain_escape.failed => {}
+            KeyEffect::Escape(owner) => self.key_escape(owner, now),
+            KeyEffect::EscapeRefused(refused) => self.plain_escape.refused = refused,
+            _ => {}
+        }
+    }
+
     /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
     /// the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
         let Some(wanted) = self.escape_wanted() else {
             return;
         };
-        let ask = if wanted && !self.keys.escape_failed {
+        let ask = if wanted && !self.plain_escape.failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
         };
-        if ask != self.keys.escape {
-            self.keys.escape = ask;
+        if ask != self.plain_escape.ask {
+            self.plain_escape.ask = ask;
             self.owed.push(Owed::Next(Next::Escape(ask)));
         }
     }
@@ -89,19 +126,20 @@ impl Shell {
         Some(drawings.presenter().drawn() || (self.chat.runs().drawing() && self.panel().is_some()))
     }
 
-    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because the keys
-    /// couldn't take it or Windows refused it: what a press of it does, `Stop` or `Clear`, as
+    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because plain Esc
+    /// failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
     /// [`Self::escape`] decides it for the key.
-    /// None while an open question or a playing voice sample would take the press first.
+    /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.keys.refused || self.keys.escape_failed)
+        if !(self.plain_escape.refused || self.plain_escape.failed)
             || self.escape_wanted() != Some(true)
-            || self.asking()
-            || self.sample_view().active
         {
             return None;
         }
-        Some(self.escape_decision(Panel::Closed, now))
+        let EscapeTaker::Panel(panel) = self.escape_taker(Panel::Closed) else {
+            return None;
+        };
+        Some(self.escape_decision(panel, now))
             .filter(|decision| matches!(decision, Escape::Stop | Escape::Clear))
     }
 

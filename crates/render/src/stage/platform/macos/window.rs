@@ -24,8 +24,9 @@ use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 #[cfg(test)]
 mod tests;
 
-/// Whether this build may open a host panel. None does until the Mac's drawing role is wired;
-/// until then every open answers `Window`, with nothing made and nothing posted to main.
+/// Whether this build may open a host panel. None does until first light's checklist
+/// (docs/development/render.md) has run on the window server; until then every open answers
+/// `Window`, with nothing made and nothing posted to main.
 const HOSTING: bool = false;
 
 /// No panel was made, or none is left.
@@ -190,7 +191,8 @@ impl Window {
     /// # Errors
     /// `Window`, and whether a panel is left of it.
     pub(crate) fn open() -> Result<Self, OpenFailure> {
-        if !HOSTING {
+        // A test has no window server, so it opens nothing, `HOSTING` or not.
+        if !HOSTING || cfg!(test) {
             return Err(WINDOW);
         }
         let opened = display().ok_or(WINDOW)?;

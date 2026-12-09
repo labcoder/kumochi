@@ -274,7 +274,7 @@ impl Coordinator {
                 gesture: snapshot.key.gesture,
             },
             snapshot.thread,
-            text,
+            super::Words::Typed(text),
             Some(snapshot),
             screen,
             &mut effects,

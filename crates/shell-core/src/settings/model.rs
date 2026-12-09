@@ -68,9 +68,6 @@ impl Settings {
         model: ModelSlug,
         send: impl FnOnce(SettingsOp) -> bool,
     ) -> bool {
-        if self.view.is_none() {
-            return false;
-        }
         let newest = self.default_model_choice();
         if newest.is_some_and(|choice| choice.connection == connection && choice.model == model) {
             return false;
@@ -78,11 +75,25 @@ impl Settings {
         let effort = newest
             .filter(|choice| choice.connection == connection)
             .map_or(Effort::Low, |choice| choice.effort);
-        let choice = ModelChoice {
-            model,
-            effort,
-            connection,
-        };
+        self.send_model_choice(
+            ModelChoice {
+                model,
+                effort,
+                connection,
+            },
+            send,
+        )
+    }
+
+    /// Sends `choice`, model and level, as the default.
+    pub fn send_model_choice(
+        &mut self,
+        choice: ModelChoice,
+        send: impl FnOnce(SettingsOp) -> bool,
+    ) -> bool {
+        if self.view.is_none() {
+            return false;
+        }
         if !send(SettingsOp::SetDefaultModel(choice.clone())) {
             return false;
         }

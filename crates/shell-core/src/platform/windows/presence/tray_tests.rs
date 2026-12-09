@@ -60,6 +60,7 @@ fn enabled() -> TrayMenu<'static> {
         settings: None,
         position_menu: "",
         positions: &NO_LABELS,
+        escape: None,
         retry: Some(""),
         quit: "",
         position: 0,
@@ -243,6 +244,16 @@ fn window_open_and_retry_need_their_visible_menu_items() {
     assert_eq!(picked(&enabled(), 14), None);
     assert_eq!(picked(&menu, 10), None);
     assert_eq!(picked(&enabled(), 10), Some(TrayPick::Retry));
+}
+
+#[test]
+fn escape_is_a_pick_only_while_the_menu_shows_it() {
+    let menu = TrayMenu {
+        escape: Some("Stop"),
+        ..enabled()
+    };
+    assert_eq!(picked(&menu, 15), Some(TrayPick::Escape));
+    assert_eq!(picked(&enabled(), 15), None);
 }
 
 #[test]

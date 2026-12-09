@@ -25,9 +25,14 @@ use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, Key
 use kumochi_shell_core::platform::presence::{focus, performance_counter};
 use kumochi_shell_core::voice::Stamp;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::{binding, shortcut};
 use crate::platform::shell::{EscapeAsk, HoldKey, KeyEffect, NativeEvent};
+
+/// Posted to the dock's proxy for the rebuild a current hold made wait; after the tray's
+/// `WM_APP + 1` and the dispatcher's `WM_APP + 2`.
+const REBUILD: u32 = WM_APP + 3;
 
 /// The hold the dock's keys feed, one per UI thread for the process's life, so a rebuilt dock's
 /// holds stay newer than any its link's gate has seen.
@@ -52,6 +57,8 @@ struct Hold {
     stamp: Cell<u64>,
     /// The route to the pump failed: final.
     lost: Cell<bool>,
+    /// A rebuild of the dock waits for the current hold to be done.
+    rebuild_owed: Cell<bool>,
 }
 
 thread_local! {
@@ -74,6 +81,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         escape: RefCell::default(),
         stamp: Cell::new(0),
         lost: Cell::new(false),
+        rebuild_owed: Cell::new(false),
     };
     HOLD.with(|cell| cell.set(Rc::new(hold))).ok();
 }
@@ -100,6 +108,19 @@ pub(super) fn foreground(front: Front) {
         }
     });
     super::dock::escape_given_back();
+}
+
+/// Defers the dock's rebuild while a hold is current, since the old keys' disarm would reset it: a
+/// hold is engaged, or its input is still tracked. A deferred rebuild is owed, and the first
+/// delivery that finds the hold done posts it to the proxy.
+pub(super) fn defer_rebuild() -> bool {
+    HOLD.with(|cell| {
+        cell.get().is_some_and(|hold| {
+            let current = hold.current();
+            hold.rebuild_owed.set(hold.rebuild_owed.get() || current);
+            current
+        })
+    })
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
@@ -142,6 +163,34 @@ fn pointer() -> Option<ReleasePointer> {
 }
 
 impl Hold {
+    fn current(&self) -> bool {
+        !self.lost.get() && (self.gesture.get().engaged() || self.link.tracks_input())
+    }
+
+    /// Takes the rebuild a hold made wait, once that hold is done.
+    fn rebuild_due(&self) -> bool {
+        let due = self.rebuild_owed.get() && !self.current();
+        if due {
+            self.rebuild_owed.set(false);
+        }
+        due
+    }
+
+    /// Posts the owed rebuild to `proxy`, since the delivery runs inside the dispatcher the rebuild
+    /// disarms; a post Windows refuses stays owed.
+    // shortcut: a hold whose tracked input clears with no later key delivery, or never clears, keeps the old keys until the next delivery, ask, front change or drag end; have the pump's clear and revoke ask for the recheck if that shows.
+    #[expect(
+        unsafe_code,
+        reason = "posts the waited rebuild to the dock's own proxy"
+    )]
+    fn post_rebuild(&self, proxy: HWND) {
+        if self.rebuild_due() {
+            // SAFETY: a message with no pointers, posted to the dock's live proxy.
+            let posted = unsafe { PostMessageW(Some(proxy), REBUILD, WPARAM(0), LPARAM(0)) };
+            self.rebuild_owed.set(posted.is_err());
+        }
+    }
+
     /// Tries once for the talk Esc on `proxy`, unless the keys were lost.
     fn take_talk(&self, proxy: HWND, keys: &Weak<Keys>) -> bool {
         !self.lost.get()
@@ -391,6 +440,12 @@ impl KeysUi {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> bool {
+        if message == REBUILD {
+            if !super::dock::rebuild() {
+                self.hold.rebuild_owed.set(true);
+            }
+            return true;
+        }
         let before = self.keys.shortcut_epoch();
         let handled = self.keys.on_message(hwnd, message, wparam, lparam);
         if self.keys.shortcut_epoch() != before {
@@ -403,8 +458,11 @@ impl KeysUi {
     /// Arms Raw Input on `proxy`, the dock's live proxy; a refusal fails the role for good.
     pub(super) fn arm(&self, proxy: HWND) {
         let (hold, keys, stamp) = (Rc::clone(&self.hold), Rc::downgrade(&self.keys), self.stamp);
-        let deliver =
-            move |event: Event, at: EventTime| hold.deliver(stamp, proxy, &keys, event, at);
+        let deliver = move |event: Event, at: EventTime| {
+            let next = hold.deliver(stamp, proxy, &keys, event, at);
+            hold.post_rebuild(proxy);
+            next
+        };
         if dispatch::arm(proxy, &self.keys, Box::new(deliver)).is_ok() {
             self.armed.set(true);
             shortcut::armed(&self.keys, proxy);
@@ -444,7 +502,7 @@ pub(super) mod tests {
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     use kumochi_shell_core::input::{Edge, Key};
     use kumochi_shell_core::platform::microphone::MicError;
-    use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUTLANGCHANGE};
+    use windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGE;
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
@@ -495,8 +553,16 @@ pub(super) mod tests {
 
     /// The hotkey id `keys` hold plain Esc under, if any.
     pub(in crate::platform::windows) fn plain_id(keys: &Keys) -> Option<usize> {
-        (1..=0xBFFF).find(|&id| keys.plain_escape(WM_HOTKEY, WPARAM(id)))
+        keys.held_plain_escape()
+            .and_then(|id| usize::try_from(id).ok())
     }
+
+    /// The armed dispatcher's step after each delivery.
+    pub(in crate::platform::windows) fn delivered(keys: &KeysUi, proxy: HWND) {
+        keys.hold.post_rebuild(proxy);
+    }
+
+    pub(in crate::platform::windows) const REBUILT: u32 = super::REBUILD;
 
     pub(in crate::platform::windows) fn talk_held() -> bool {
         HOLD.with(|cell| cell.get().is_some_and(|hold| hold.talk.borrow().held()))

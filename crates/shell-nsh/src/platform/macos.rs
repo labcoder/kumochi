@@ -10,10 +10,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use async_channel::Sender;
 use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+use kumochi_shell_core::escape::EscapeAsk;
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
-use kumochi_shell_core::platform::macos::desktop::DisplayWatch;
+use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::presence::role::{Report, Role};
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
@@ -23,7 +24,7 @@ use nsh_platform_macos::{
     ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
 };
 
-use super::dormant::Dormant;
+use super::dormant::{Dormant, DormantKeys};
 use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
@@ -40,6 +41,13 @@ pub(crate) struct Mac;
 
 impl Dormant for Mac {}
 
+/// No dock keys yet: plain Esc is the pointer's one lease, shared with the bar's drag.
+impl DormantKeys for Mac {
+    fn escape(ask: EscapeAsk) {
+        pointer::draw(ask);
+    }
+}
+
 /// Nothing to hold: macOS timers are taken to fire on time (assumed, unmeasured).
 pub(crate) struct OnTime;
 
@@ -54,7 +62,7 @@ impl Timers for Mac {
 impl Scheme for Mac {
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set
     /// by the look, leaves alone; light when the key is absent.
-    // shortcut: unchecked on a Mac (Auto appearance, how soon a change is seen, agreement with the window's System); check before the Mac's Drawing role turns on.
+    // shortcut: unchecked on a Mac (Auto appearance, how soon a change is seen, agreement with the window's System); check before render's `HOSTING` lets a Mac drawing show.
     fn system_dark() -> bool {
         NSUserDefaults::standardUserDefaults()
             .stringForKey(ns_string!("AppleInterfaceStyle"))
@@ -63,9 +71,14 @@ impl Scheme for Mac {
 }
 
 impl Host for Mac {
-    /// The dock's window only: the pump fails the keys, plain Esc and the screen watch; render has no
-    /// macOS stage, so drawings stay refused.
-    const REPORT: Report = Report::wired(&[Role::Surfaces]);
+    /// The dock's window, plain Esc and drawings, which only first light's Dev build reaches: `start`
+    /// refuses any other. The pump fails the keys and the screen watch.
+    const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing]);
+
+    /// The system font's family as Core Text names it, `.AppleSystemUIFont` (San Francisco).
+    // shortcut: a private Core Text name, verified on macOS 26; read the family from
+    // `CTFontCreateUIFontForLanguage` if a later macOS renames it.
+    const DRAWING_FAMILY: &'static str = ".AppleSystemUIFont";
 
     /// The slot, which first touch fills later.
     type Held = Hold;
@@ -109,6 +122,7 @@ impl Host for Mac {
         let mtm = MainThreadMarker::new().expect("main runs the app on the main thread");
         binding::register(&components, mtm);
         let _displays = DisplayWatch::new(dock::displays_changed, mtm);
+        let _keys = KeyWatch::new(|key| pointer::front(dock::front(key)), mtm);
         // Always `SUCCESS` on the Mac: the ending is read from the slot.
         let _ran = run_app(
             AppSource::Rust(root),
@@ -282,10 +296,19 @@ mod tests {
     }
 
     #[test]
-    fn the_docks_window_is_wired() {
+    fn the_docks_window_plain_escape_and_drawings_are_wired_and_the_keys_are_not() {
+        use kumochi_shell_core::presence::role::{Capability, Reason};
+        let wired = [Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]
+            .map(|role| Mac::REPORT.get(role));
+        let none = Capability::Unavailable(Reason::NoBackend);
         assert_eq!(
-            Mac::REPORT.get(Role::Surfaces),
-            kumochi_shell_core::presence::role::Capability::Available
+            wired,
+            [
+                Capability::Available,
+                Capability::Available,
+                Capability::Available,
+                none
+            ]
         );
     }
 

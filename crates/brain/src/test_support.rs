@@ -300,9 +300,10 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
         .collect()
 }
 
-/// Runs the test `name` again alone in a child process, for the drawing receipt's process-wide
-/// observation; true in the parent, once the child passed.
-#[cfg(all(draw_replay, debug_assertions))]
+/// Runs the test `name` again alone in a child process, for a test whose process-wide state (the
+/// drawing receipt's observation, or a long hold of the spawn lock) must not reach the tests beside
+/// it; true in the parent, once the child passed.
+#[cfg(any(windows, all(draw_replay, debug_assertions)))]
 #[expect(
     clippy::disallowed_methods,
     reason = "the isolated fixture child is spawned under the shared spawn lock"
@@ -310,7 +311,7 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
 pub(crate) fn ran_in_child(name: &str) -> bool {
     use std::process::{Command, Stdio};
 
-    const CHILD: &str = "OFFLINE_DRAW_RECEIPT_CHILD";
+    const CHILD: &str = "KUMOCHI_ISOLATED_TEST_CHILD";
     if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
         return false;
     }
@@ -321,9 +322,9 @@ pub(crate) fn ran_in_child(name: &str) -> bool {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("isolated draw receipt fixture");
+        .expect("isolated test child");
     drop(spawn);
-    let output = child.wait_with_output().expect("draw receipt output");
+    let output = child.wait_with_output().expect("isolated test output");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed; 0 failed"),

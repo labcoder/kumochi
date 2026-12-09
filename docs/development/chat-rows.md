@@ -71,10 +71,11 @@ flowchart LR
   rows in the list and moves the message cursor and open rows to the stored keys.
 - While the preview shows, it hides its run's saved text and work alike.
 
-Delivery and cause come from the stored event. A held-screen attachment is not a receipt.
-The caller supplies an independent receipt and current repeat decision by event ID, or
-leaves both absent. This module does not admit a retry or infer a run outcome from a saved
-assistant segment.
+Delivery, cause and the screenshot receipt come from the stored event. `screenshot_left` is a
+held picture the page reads as `Attached` or `Screen`, which it does only once a request carrying
+it may have been written; a picture that wasn't included or was withdrawn is none. The caller
+supplies the current repeat decision by event ID, or leaves it absent. This module does not
+admit a retry or infer a run outcome from a saved assistant segment.
 
 ## Keeping the place
 

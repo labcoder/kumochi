@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{
-    DataToBrain, DataToShell, DeliveryProof, EventId, HistoryFailure, HistoryFailureCause,
-    PageEvent, PageEventKind, PageOf, Phase, RunId, ThreadId, ThreadKind, ThreadRow,
+    DataToBrain, DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure,
+    HistoryFailureCause, PageEvent, PageEventKind, PageOf, Phase, RunId, ScreenClass, ThreadId,
+    ThreadKind, ThreadRow,
 };
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
 use kumochi_shell_core::threads::{
@@ -2474,6 +2475,135 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
             MINE
         ],
         "no cause recorded: the delivery line stands alone, with no move"
+    );
+}
+
+const SCREEN_SENT: &str =
+    "A screenshot of your screen was sent in this message. Kumochi keeps no copy.";
+
+/// Each mounted screen mark, named by its note, with the opacity it shows at through its
+/// ancestors and whether they all take the pointer.
+fn screen_marks(m: &Mounted) -> Vec<(NodeId, f32, bool)> {
+    let mut marks: Vec<_> = m
+        .props
+        .iter()
+        .filter(|(id, p)| {
+            p.accessibility.role == AccessibilityRole::Image
+                && p.accessibility.label.as_deref() == Some(SCREEN_SENT)
+                && m.core.measure(**id).is_some()
+        })
+        .map(|(&id, _)| {
+            let (mut opacity, mut pointer, mut at) = (1.0, true, Some(id));
+            while let Some(node) = at {
+                opacity *= m.styles.get(&node).map_or(1.0, |s| s.0);
+                pointer &= m
+                    .props
+                    .get(&node)
+                    .is_none_or(|p| p.pointer_events != PointerEvents::None);
+                at = m.parents.get(&node).copied();
+            }
+            (id, opacity, pointer)
+        })
+        .collect();
+    marks.sort_unstable_by_key(|(id, ..)| *id);
+    marks
+}
+
+#[test]
+fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note() {
+    for screen in [HeldScreen::Screen, HeldScreen::Attached] {
+        let mut m = stored(&[
+            (PageEventKind::HeldTurn { screen }, MINE),
+            (PageEventKind::AssistantText, ANSWER),
+        ]);
+        assert_eq!(
+            screen_marks(&m)
+                .iter()
+                .map(|&(_, o, p)| (o, p))
+                .collect::<Vec<_>>(),
+            [(1.0, true)],
+            "{screen:?}: one mark, shown at rest and pointable for its note"
+        );
+        assert_eq!(m.focus_stops(), [m.list()], "no Tab stop at rest");
+
+        m.key("ArrowUp");
+        m.key("ArrowUp");
+        assert_eq!(m.selected_message(), format!("You: {MINE}"));
+        let mut stops: Vec<&str> = m
+            .focus_stops()
+            .into_iter()
+            .filter_map(|id| m.props[&id].accessibility.label.as_deref())
+            .collect();
+        stops.sort_unstable();
+        assert_eq!(
+            stops,
+            [SCREEN_SENT, "Conversation with Kumo", COPY_MINE],
+            "Tab from the list reaches the cursor's Copy and mark"
+        );
+        assert_eq!(screen_marks(&m)[0].1, 1.0, "the cursor doesn't fade it");
+    }
+}
+
+#[test]
+fn no_mark_where_no_screenshot_left() {
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicCredit,
+        delivery: DeliveryProof::NotSent,
+    };
+    let m = stored(&[
+        (PageEventKind::User, "Typed"),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::NotIncluded(ScreenClass::CantShare),
+            },
+            "Not included",
+        ),
+        (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Withdrawn,
+            },
+            "Withdrawn",
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::NotIncluded(ScreenClass::NotReady),
+            },
+            "Failed before",
+        ),
+        (
+            PageEventKind::ConnectionFailed {
+                failure,
+                screen: None,
+            },
+            "Not sent",
+        ),
+    ]);
+    assert_eq!(screen_marks(&m), []);
+}
+
+#[test]
+fn a_mark_shows_once_history_is_read_again_after_the_screenshot_left() {
+    let mut m = stored(&[(PageEventKind::User, MINE)]);
+    assert_eq!(screen_marks(&m), [], "a picture not yet sent reads as none");
+    m.chat.fixture_update(|threads, _| {
+        threads.events_changed(MAIN);
+        page(
+            threads,
+            &[(
+                PageEventKind::HeldTurn {
+                    screen: HeldScreen::Screen,
+                },
+                MINE,
+            )],
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(
+        screen_marks(&m)
+            .iter()
+            .map(|&(_, o, p)| (o, p))
+            .collect::<Vec<_>>(),
+        [(1.0, true)]
     );
 }
 
