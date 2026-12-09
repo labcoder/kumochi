@@ -480,6 +480,78 @@ mod tests {
     }
 
     #[test]
+    fn the_live_watch_tells_the_keys_when_our_window_in_front_may_have_gone() {
+        use super::super::keys::tests::{plain_id, ready, wired};
+        use super::super::keys::{self, KeysUi};
+        use crate::platform::shell::EscapeAsk;
+
+        super::super::dock::tests::on_private_desktop(|| {
+            let told = wired(ready());
+            let ui = KeysUi::new().expect("wired");
+            ui.escape.arm(HWND::default());
+            keys::escape(EscapeAsk::Hold);
+            let ours = Window::top_level();
+            let elsewhere = Window::top_level();
+            WATCH.replace(Some(Watch {
+                live: true,
+                ..Watch::default()
+            }));
+            let held = || plain_id(&ui.keys).is_some();
+            let send = |event, window| {
+                keys::foreground(Front::Ours);
+                assert!(!held(), "ours in front holds no Esc for the drawing");
+                WATCH.with_borrow_mut(|watch| {
+                    watch.as_mut().expect("watching").foreground.current = ours.0;
+                });
+                // SAFETY: the hook's own callback, called on the thread that owns WATCH; it reads
+                // only the window handles it is given.
+                unsafe {
+                    on_event(
+                        HWINEVENTHOOK::default(),
+                        event,
+                        window,
+                        OBJID_WINDOW.0,
+                        0,
+                        0,
+                        0,
+                    );
+                }
+                held()
+            };
+            assert!(
+                !send(EVENT_OBJECT_HIDE, elsewhere.0),
+                "not the window in front"
+            );
+            assert!(
+                send(EVENT_OBJECT_HIDE, ours.0),
+                "ours in front was reported hidden"
+            );
+            assert!(
+                send(EVENT_OBJECT_DESTROY, ours.0),
+                "ours in front was reported destroyed"
+            );
+            assert!(
+                send(EVENT_SYSTEM_DESKTOPSWITCH, HWND::default()),
+                "the desktop switched"
+            );
+            assert!(
+                send(EVENT_SYSTEM_FOREGROUND, elsewhere.0),
+                "another window came to the front"
+            );
+            WATCH.with_borrow_mut(|watch| watch.as_mut().expect("watching").live = false);
+            assert!(
+                !send(EVENT_SYSTEM_DESKTOPSWITCH, HWND::default()),
+                "a watch that isn't live tells nothing"
+            );
+            assert!(!stop().is_some_and(|summary| summary.cleanup_refused));
+            assert!(
+                std::iter::from_fn(|| told.try_recv().ok()).next().is_none(),
+                "no refusal"
+            );
+        });
+    }
+
+    #[test]
     fn location_events_are_observed_again_after_leaving_the_candidate() {
         let mut location = LocationHook::default();
         let process = NonZeroU32::new(std::process::id());
