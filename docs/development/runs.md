@@ -282,6 +282,17 @@ fails the run with `NotRepeatable`, as a local turn the store refuses fails. A r
 screenshot. Like a typed turn, a repeat replaces another thread's current run when it starts, so
 a repeat the store then refuses has still ended that run.
 
+The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
+once; a second press while it's asked or sent does nothing. The decision uses the ask up unless
+it waits for its pair or asks about a working task, and right before it sends it re-checks that
+the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
+first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
+(`Unrepeatable`). That last check narrows the case above to a page read before its message was
+repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
+to the box; its run's first state settles it, and a `TurnRefused` or the store's `NotRepeatable`
+leaves its reason on the message's row. The live `Runs::retry` of a failed run's typed text is
+separate and unchanged.
+
 ## Ids and staleness
 
 The coordinator hands out thread and run ids, starting above the store's high-water marks, so an

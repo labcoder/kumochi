@@ -777,23 +777,25 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
     assert_eq!(
         chat.update(&threads, RunPreview::default(), day, |id| match id.0 {
             2 => MineFacts {
-                repeat: Repeat::TryAgainWithoutScreenshot
+                asking: Asking::Sending
             },
             5 => MineFacts {
-                repeat: Repeat::AskAgain
+                asking: Asking::Refused(crate::runs::RepeatRefusal::Superseded)
             },
             _ => MineFacts::default(),
         }),
         None
     );
-    let mine = |id, delivery, cause, screenshot_left, repeat| {
+    let mine = |id, delivery, cause, screenshot_left, asking| {
         (
             RowKey::Event(EventId(id)),
             Row::Mine(Mine {
                 delivery,
                 cause,
                 screenshot_left,
-                repeat,
+                repeat: Repeat::None,
+                asking,
+                asked_below: false,
             }),
         )
     };
@@ -801,41 +803,139 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
         chat.rows(),
         [
             (RowKey::Day(Day(1)), Row::Day),
-            mine(1, Delivery::Failed(None), None, false, Repeat::None),
+            mine(1, Delivery::Failed(None), None, false, Asking::Idle),
             mine(
                 2,
                 Delivery::Failed(Some(DeliveryProof::NotSent)),
                 Some(cause),
                 false,
-                Repeat::TryAgainWithoutScreenshot
+                Asking::Sending
             ),
             mine(
                 3,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
                 false,
-                Repeat::None
+                Asking::Idle
             ),
             mine(
                 4,
                 Delivery::Failed(Some(DeliveryProof::NotAccepted)),
                 Some(cause),
                 true,
-                Repeat::None
+                Asking::Idle
             ),
             mine(
                 5,
                 Delivery::Failed(Some(DeliveryProof::PartialAnswer)),
                 Some(cause),
                 true,
-                Repeat::AskAgain
+                Asking::Refused(crate::runs::RepeatRefusal::Superseded)
             ),
-            mine(6, Delivery::Sent, None, true, Repeat::None),
+            mine(6, Delivery::Sent, None, true, Asking::Idle),
         ]
     );
     let debug = format!("{chat:?}");
     assert!(!debug.contains(marker));
     assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+}
+
+#[test]
+fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
+    let failed = |delivery, screen| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery,
+        },
+        screen,
+    };
+    let repeated = |how, delivery| PageEventKind::Repeated {
+        how,
+        failure: Some(HistoryFailure {
+            cause: HistoryFailureCause::AnthropicCredit,
+            delivery,
+        }),
+        screen: None,
+    };
+    let changed = Some(HeldScreen::NotIncluded(ScreenClass::Changed));
+    let cases = [
+        (
+            failed(DeliveryProof::NotSent, None),
+            Repeat::TryAgain,
+            false,
+        ),
+        (
+            failed(DeliveryProof::NotSent, changed),
+            Repeat::TryAgainWithoutScreenshot,
+            false,
+        ),
+        (
+            failed(DeliveryProof::NotAccepted, None),
+            Repeat::None,
+            false,
+        ),
+        (
+            failed(DeliveryProof::PartialAnswer, changed),
+            Repeat::AskAgain,
+            false,
+        ),
+        (PageEventKind::FailedUser, Repeat::AskAgain, false),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Withdrawn,
+            },
+            Repeat::AskAgain,
+            false,
+        ),
+        (
+            repeated(RepeatHow::AskAgain, DeliveryProof::PartialAnswer),
+            Repeat::None,
+            true,
+        ),
+        (
+            repeated(RepeatHow::TryAgain, DeliveryProof::NotSent),
+            Repeat::None,
+            true,
+        ),
+        (PageEventKind::User, Repeat::None, false),
+    ];
+    for (kind, offered, asked_below) in cases {
+        let mut threads = open();
+        let mut chat = ChatRows::default();
+        let (id, _) = request(&mut threads);
+        let older = PageEvent {
+            kind: failed(DeliveryProof::NotSent, None),
+            ..event(1, 1)
+        };
+        page(
+            &mut threads,
+            id,
+            vec![
+                PageEvent {
+                    kind,
+                    ..event(2, 1)
+                },
+                older,
+            ],
+            None,
+        );
+        update(&mut chat, &threads);
+        let mine: Vec<_> = chat
+            .rows()
+            .iter()
+            .filter_map(|(key, row)| match (key, row) {
+                (RowKey::Event(id), Row::Mine(mine)) => Some((id.0, mine.repeat, mine.asked_below)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            mine,
+            [(1, Repeat::None, false), (2, offered, asked_below)],
+            "{kind:?}"
+        );
+        assert_eq!(chat.offered(EventId(2)), offered.how(), "{kind:?}");
+        assert_eq!(chat.offered(EventId(1)), None);
+    }
 }
 
 #[test]

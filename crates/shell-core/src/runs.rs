@@ -19,10 +19,12 @@ pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, NotSent, Notice, Refusal};
 mod hold;
 pub mod pacing;
+mod repeat;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;
 pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice};
+pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
@@ -342,6 +344,8 @@ pub struct Runs {
     gone: Vec<(ThreadId, usize)>,
     /// The target's committed model choice, read by id.
     choice: choice::Tracker,
+    /// The one repeat a click started, until its turn is answered.
+    repeating: Option<repeat::Repeating>,
 }
 
 impl fmt::Debug for Runs {
@@ -368,6 +372,7 @@ impl fmt::Debug for Runs {
             .field("incarnation", &self.incarnation)
             .field("deleting", &self.deleting)
             .field("gone", &self.gone)
+            .field("repeating", &self.repeating)
             .finish_non_exhaustive()
     }
 }
@@ -585,6 +590,11 @@ impl Runs {
         if text.len() > Pipe::Data.max_payload() - SUBMIT_OVERHEAD {
             return Err(Refused::TooLong);
         }
+        self.next_slot()
+    }
+
+    /// The turn anything typed would be sent as now, or why it wouldn't be.
+    fn next_slot(&self) -> Result<u32, Refused> {
         if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
@@ -1242,6 +1252,7 @@ impl Runs {
             .iter()
             .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
         let submitted = self.submitted.remove(at)?;
+        self.repeat_answered(turn, Some(RepeatRefusal::Busy));
         let restore = submitted.replaces.is_some()
             && at >= self.cancelled
             && turn == self.turns_sent
@@ -1316,6 +1327,7 @@ impl Runs {
         self.submitted.clear();
         self.named = None;
         self.recovery = None;
+        self.repeating = None;
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
@@ -1395,6 +1407,8 @@ impl Runs {
                 && let Some(mut submitted) = self.submitted.remove(at)
             {
                 typed = Some((submitted.turn, submitted.revision));
+                let store_refused = error.is_some_and(|e| e.key() == ErrorKey::NotRepeatable);
+                self.repeat_answered(turn, store_refused.then_some(RepeatRefusal::Unrepeatable));
                 if submitted.thread.is_none()
                     && submitted.revision == self.revision
                     && self.target == Target::New
@@ -1787,6 +1801,9 @@ mod focus_tests;
 
 #[cfg(test)]
 mod recovery_tests;
+
+#[cfg(test)]
+mod repeat_tests;
 
 #[cfg(test)]
 mod tests;

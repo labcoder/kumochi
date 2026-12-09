@@ -4,13 +4,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HeldScreen, HistoryFailureCause, PageEvent, PageEventKind, RunId,
-    ThreadId, Tool,
+    DeliveryProof, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
+    PageEventKind, RepeatHow, RunId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
-use crate::runs::Shown;
 use crate::runs::turn::{Tally, WorkGroup, is_work};
+use crate::runs::{Asking, Shown};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,7 +58,12 @@ pub struct Mine {
     /// The page's receipt that a request carrying the turn's screenshot may have left the
     /// machine: its picture read as `Attached` or `Screen`, which a page shows only once sent.
     pub screenshot_left: bool,
+    /// What the page offers: only the thread's newest message, read at the newest end, failed
+    /// in a way its delivery allows repeating.
     pub repeat: Repeat,
+    pub asking: Asking,
+    /// A later message repeated this one.
+    pub asked_below: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,10 +82,21 @@ pub enum Repeat {
     AskAgain,
 }
 
+impl Repeat {
+    /// How the brain is asked to repeat it.
+    pub fn how(self) -> Option<RepeatHow> {
+        match self {
+            Self::None => None,
+            Self::TryAgain | Self::TryAgainWithoutScreenshot => Some(RepeatHow::TryAgain),
+            Self::AskAgain => Some(RepeatHow::AskAgain),
+        }
+    }
+}
+
 /// Facts supplied by the repeat owner, independent of what the event says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MineFacts {
-    pub repeat: Repeat,
+    pub asking: Asking,
 }
 
 /// The activity row: counted facts, never text.
@@ -193,6 +209,14 @@ pub struct ChatRows {
 impl ChatRows {
     pub fn rows(&self) -> &[(RowKey, Row)] {
         &self.rows
+    }
+
+    /// How these rows offer repeating `event`.
+    pub fn offered(&self, event: EventId) -> Option<RepeatHow> {
+        self.rows.iter().find_map(|(key, row)| match (key, row) {
+            (RowKey::Event(id), Row::Mine(mine)) if *id == event => mine.repeat.how(),
+            _ => None,
+        })
     }
 
     pub fn mapping(&self) -> Mapping {
@@ -486,6 +510,16 @@ fn project(
                     .any(|event| previewed(event, answer.run)))
     });
     let note = threads.visible_screen_note();
+    let newest = (threads.chat_tail() == Tail::Newest)
+        .then(|| {
+            threads
+                .events
+                .iter()
+                .filter(|event| is_mine(event.kind))
+                .map(|event| event.id)
+                .max()
+        })
+        .flatten();
     let mut days = HashSet::new();
     for group in threads.history_groups() {
         let event = &group[0];
@@ -507,7 +541,7 @@ fn project(
                 rows.push((RowKey::Event(event.id), Row::Work(work)));
                 fold_work(&mut rows, group);
             }
-        } else if let Some(row) = project_event(event, &facts) {
+        } else if let Some(row) = project_event(event, newest, &facts) {
             let day = day_at(event.created_ms);
             if days.insert(day) {
                 rows.push((RowKey::Day(day), Row::Day));
@@ -606,8 +640,53 @@ fn live_rows(rows: &mut Vec<(RowKey, Row)>, answer: LiveAnswer, shown: Option<&S
     }
 }
 
+fn is_mine(kind: PageEventKind) -> bool {
+    matches!(
+        kind,
+        PageEventKind::User
+            | PageEventKind::HeldTurn { .. }
+            | PageEventKind::FailedUser
+            | PageEventKind::FailedHeldTurn { .. }
+            | PageEventKind::ConnectionFailed { .. }
+            | PageEventKind::Repeated { .. }
+    )
+}
+
+/// What the newest message's page offers: one that never left is tried again (without the
+/// screenshot its hold held), and one that may have been read is asked again.
+fn repeat(kind: PageEventKind) -> Repeat {
+    match kind {
+        PageEventKind::ConnectionFailed {
+            failure:
+                HistoryFailure {
+                    delivery: DeliveryProof::NotSent,
+                    ..
+                },
+            screen,
+        } => {
+            if screen.is_some() {
+                Repeat::TryAgainWithoutScreenshot
+            } else {
+                Repeat::TryAgain
+            }
+        }
+        PageEventKind::ConnectionFailed {
+            failure:
+                HistoryFailure {
+                    delivery: DeliveryProof::PartialAnswer,
+                    ..
+                },
+            ..
+        }
+        | PageEventKind::FailedUser
+        | PageEventKind::FailedHeldTurn { .. } => Repeat::AskAgain,
+        _ => Repeat::None,
+    }
+}
+
 fn project_event(
     event: &PageEvent,
+    newest: Option<EventId>,
     facts: &impl Fn(EventId) -> MineFacts,
 ) -> Option<(RowKey, Row)> {
     let (delivery, cause) = match event.kind {
@@ -648,14 +727,20 @@ fn project_event(
             | PageEventKind::Repeated { screen: Some(screen), .. }
             if matches!(screen, HeldScreen::Attached | HeldScreen::Screen)
     );
-    let MineFacts { repeat } = facts(event.id);
+    let MineFacts { asking } = facts(event.id);
     Some((
         RowKey::Event(event.id),
         Row::Mine(Mine {
             delivery,
             cause,
             screenshot_left,
-            repeat,
+            repeat: if newest == Some(event.id) {
+                repeat(event.kind)
+            } else {
+                Repeat::None
+            },
+            asking,
+            asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
         }),
     ))
 }

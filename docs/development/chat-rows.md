@@ -73,9 +73,15 @@ flowchart LR
 
 Delivery, cause and the screenshot receipt come from the stored event. `screenshot_left` is a
 held picture the page reads as `Attached` or `Screen`, which it does only once a request carrying
-it may have been written; a picture that wasn't included or was withdrawn is none. The caller
-supplies the current repeat decision by event ID, or leaves it absent. This module does not
-admit a retry or infer a run outcome from a saved assistant segment.
+it may have been written; a picture that wasn't included or was withdrawn is none. The module
+also decides the repeat a message offers from its page alone, and only for the thread's newest
+message read at the newest end, as the store repeats only that one: a NotSent failure is tried
+again (`TryAgainWithoutScreenshot` when its hold held a screen), a broken-off answer or a failure
+with no recorded delivery is asked again, and NotAccepted offers nothing. A `Repeated` original
+keeps its stored line, offers nothing and sets `asked_below`. The caller supplies only what a
+press is doing (`MineFacts::asking`, from `Runs::asking`), and `ChatRows::offered` answers the
+decision's re-check. This module does not admit a repeat or infer a run outcome from a saved
+assistant segment.
 
 ## Keeping the place
 

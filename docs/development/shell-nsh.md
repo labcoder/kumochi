@@ -1322,7 +1322,20 @@ this message. Kumochi keeps no copy.", is its accessible name and its tooltip, w
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
 included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it. The list's row estimate, 82
+it.
+
+The thread's newest message, when its page says it failed in a way that allows it, offers a
+repeat on its delivery line: Try again for one that was never sent ("Try again without the
+screenshot" when its hold held one), and Ask again for one that may have been read (a broken-off
+answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
+button's name is its label and the message's words. A press goes to the pump as
+`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
+pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
+button reads Sending… and can't be pressed; a refusal shows its reason beside it, in a polite
+live region, and the button can be pressed again. The message itself changes only with its
+page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
+and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
