@@ -18,7 +18,8 @@ use nsh_core::{
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::settings_view::{
-    GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay, PrivacyPress,
+    Document, GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay,
+    PrivacyPress,
 };
 
 #[test]
@@ -544,10 +545,10 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on.
-struct OfferedPrivacy;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view.
+struct OfferedPrivacy<const OFFLINE: bool = false>;
 
-impl Component for OfferedPrivacy {
+impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -558,16 +559,21 @@ impl Component for OfferedPrivacy {
         let settings = Settings {
             screen: signal(Screen {
                 status: EraseStatus::Available,
-                link: kumochi_shell_core::link::LinkState::Connected,
+                link: if OFFLINE {
+                    kumochi_shell_core::link::LinkState::Reconnecting
+                } else {
+                    kumochi_shell_core::link::LinkState::Connected
+                },
                 offered: true,
                 opening: Some(7),
-                appearance_generation: Some(1),
+                appearance_generation: (!OFFLINE).then_some(1),
                 assistant: "Kumo".to_owned(),
                 privacy: std::sync::Arc::new(PrivacyDisplay {
                     show_screen: Preference {
                         choice: Some(true),
                         ..Preference::default()
                     },
+                    ..PrivacyDisplay::default()
                 }),
                 ..Screen::default()
             }),
@@ -894,7 +900,7 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             MountItem::Text { text, .. } => Some(&*text.text),
             _ => None,
         })
-        .take(6)
+        .take(7)
         .collect();
     assert_eq!(
         tabs,
@@ -904,7 +910,8 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             "Connections",
             "Voice",
             "Shortcut",
-            "Privacy"
+            "Privacy",
+            "About"
         ]
     );
 }
@@ -2279,4 +2286,155 @@ fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
         PRIVACY_PRESSES.take(),
         [(1, PrivacyPress::ShowScreen(false))]
     );
+}
+
+/// Clear asks first: its question takes the focus on Cancel, and only its own final button sends
+/// the press, under the opening the question was asked in.
+#[test]
+fn clear_asks_first_with_cancel_focused_and_sends_its_opening() {
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, mut items) = mount::<OfferedPrivacy>();
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent {
+                clicks: 1,
+                ..PressEvent::default()
+            })
+        ));
+    };
+    press(&mut core, labelled(&items, "Clear Kumo’s chat, Clear…"));
+    let opened = core.commit().expect("the question opens").items;
+    items.extend(opened.iter().cloned());
+    assert_eq!(PRIVACY_PRESSES.take(), [], "nothing is sent by asking");
+    let button = |items: &[MountItem], label: &str| {
+        let role = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.accessibility.role),
+                _ => None,
+            })
+        };
+        path_from_root(items, items_text(items, label))
+            .into_iter()
+            .rev()
+            .find(|&node| role(node) == Some(AccessibilityRole::Button))
+            .unwrap_or_else(|| panic!("{label} is a button"))
+    };
+    let cancel = button(&items, "Cancel");
+    assert!(
+        opened.iter().any(|item| matches!(
+            item,
+            MountItem::Command { id, command: Command::Focus } if *id == cancel
+        )),
+        "Cancel takes the focus"
+    );
+    press(&mut core, button(&items, "Clear chat"));
+    let _closed = core.commit();
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ClearChat { opening: 7 })]
+    );
+}
+
+/// Without a connection Clear… waits and the row says why, so its question can't close unanswered.
+#[test]
+fn an_offline_clear_waits_and_says_to_connect() {
+    let (_core, items) = mount::<OfferedPrivacy<true>>();
+    let clear = labelled(&items, "Clear Kumo’s chat, Clear…");
+    let disabled = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == clear => {
+            Some(props.accessibility.state.disabled)
+        }
+        _ => None,
+    });
+    assert_eq!(disabled, Some(true));
+    items_text(
+        &items,
+        "Connect to the background process to clear the chat.",
+    );
+}
+
+thread_local! {
+    static OPENED: std::cell::RefCell<Vec<(u64, Document)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The shared Settings content on About, where the platform found the license but not the
+/// notices.
+struct AboutPage;
+
+impl Component for AboutPage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::erase::Screen;
+        use crate::platform::settings_view::{self, AboutDisplay, PreferencePress};
+        let settings = Settings {
+            screen: signal(Screen {
+                appearance_generation: Some(3),
+                about: AboutDisplay {
+                    shipped: [true, false],
+                    failed: false,
+                },
+                ..Screen::default()
+            }),
+            ..Settings::new(crate::platform::shortcut_section)
+        };
+        settings_view::content(
+            settings,
+            || Section::About,
+            (px(160.0), settings_view::section_refs()),
+            |_| {},
+            |generation, press| {
+                if let PreferencePress::Open(document) = press {
+                    OPENED.with(|all| all.borrow_mut().push((generation, document)));
+                }
+            },
+            |_, _| {},
+            (|| true, |_| {}),
+        )
+    }
+}
+
+/// About names the app and this build's version, links Help and the source, and offers only the
+/// documents the platform found; pressing one asks for it under the settings view shown.
+#[test]
+fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
+    OPENED.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<AboutPage>();
+    for text in [
+        "Kumochi",
+        &format!("Version {}", env!("CARGO_PKG_VERSION")),
+        "Help",
+        "Source code",
+    ] {
+        items_text(&items, text);
+    }
+    assert!(
+        !items.iter().any(|item| matches!(
+            item,
+            MountItem::Text { text, .. } if &*text.text == "Third-party notices"
+        )),
+        "the notices weren't found"
+    );
+    let license = path_from_root(&items, items_text(&items, "License"))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("License is a button");
+    assert!(core.component_event(
+        license,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(OPENED.take(), [(3, Document::License)]);
 }

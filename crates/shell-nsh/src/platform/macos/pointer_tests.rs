@@ -5,6 +5,8 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{Action, Hit};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 
+use kumochi_shell_core::escape::SpeechEscapeOwner;
+
 use super::*;
 use crate::platform::shell::Pick;
 
@@ -576,6 +578,70 @@ fn esc_with_no_drag_in_progress_leaves_a_press_alone() {
     assert!(!open.interrupt());
     assert_eq!(open.at(Contact::Up(CARD), AWAY), CLICKED);
     assert_eq!(native::ASKED.get(), 0, "only the bar's press asks for Esc");
+}
+
+/// Plain Esc's effects the pump heard from the pointer's lease.
+fn plain_escapes(heard: &async_channel::Receiver<NativeEvent>) -> Vec<KeyEffect> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|event| match event {
+            NativeEvent::PlainEscape(effect) => Some(effect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A shown drawing holds the drag's one plain Esc through the keys' ask; its presses reach the
+/// pump, the typing panel's while that has the keyboard, and a drag held with it takes the press.
+/// Mutations: leave the Mac's keys holding no Esc, or the lease unarmed, or tell a drag's press.
+#[test]
+fn a_shown_drawing_holds_the_drags_plain_esc_and_its_presses_reach_the_pump() {
+    use crate::platform::{Keys as _, Os};
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+    Os::escape(EscapeAsk::Hold);
+    assert_eq!(escapes(), 1, "the drawing's ask takes it");
+    escape_pressed();
+    native::OWNER.set(SpeechEscapeOwner::Panel);
+    escape_pressed();
+    assert_eq!(
+        plain_escapes(&heard),
+        [
+            KeyEffect::Escape(SpeechEscapeOwner::Outside),
+            KeyEffect::Escape(SpeechEscapeOwner::Panel)
+        ]
+    );
+    drag(BAND, SIDE);
+    assert_eq!(
+        (escapes(), native::ASKED.get()),
+        (1, 1),
+        "the drag shares it"
+    );
+    escape_pressed();
+    assert_eq!(preview(), None, "the press ends the drag");
+    assert_eq!(plain_escapes(&heard), [], "and isn't the drawing's");
+    assert_eq!(escapes(), 1, "the drawing still holds it");
+    Os::escape(EscapeAsk::Release);
+    assert_eq!(escapes(), 0, "given back");
+}
+
+/// The system's refusal of the drawing's plain Esc, and its end, reach the pump. Mutation: tell
+/// the pump nothing.
+#[test]
+fn a_refused_drawings_plain_esc_is_told_to_the_pump_and_so_is_its_end() {
+    let (notices, heard) = async_channel::unbounded();
+    binding::watch(notices);
+    native::REFUSE.set(true);
+    draw(EscapeAsk::Hold);
+    assert_eq!(escapes(), 0);
+    draw(EscapeAsk::Release);
+    assert_eq!(
+        plain_escapes(&heard),
+        [
+            KeyEffect::EscapeRefused(true),
+            KeyEffect::EscapeRefused(false)
+        ]
+    );
 }
 
 /// The top-centre bar let go on the left side, under `stamp`.

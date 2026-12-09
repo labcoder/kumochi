@@ -10,19 +10,22 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, NotSent, Refusal};
 use kumochi_shell_core::settings::AppearanceFields;
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_base::{checkbox, dialog, theme};
+use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
-    IntoElement, Length, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px,
-    scroll, signal, text, view, when, window,
+    IntoElement, ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll,
+    signal, text, view, when,
 };
 
-use super::settings_view::{GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress};
+use super::settings_view::{
+    AboutDisplay, GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress,
+};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
+use crate::ui::question::question;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::{Size, length};
 
@@ -63,6 +66,7 @@ pub(crate) struct Screen {
     pub(crate) voice: Option<Arc<VoiceDisplay>>,
     pub(crate) general: Arc<GeneralDisplay>,
     pub(crate) privacy: Arc<PrivacyDisplay>,
+    pub(crate) about: AboutDisplay,
 }
 
 impl Default for Screen {
@@ -84,6 +88,7 @@ impl Default for Screen {
             voice: None,
             general: Arc::default(),
             privacy: Arc::default(),
+            about: AboutDisplay::default(),
         }
     }
 }
@@ -106,6 +111,7 @@ impl fmt::Debug for Screen {
             .field("appearance_error", &self.appearance_error)
             .field("general", &self.general)
             .field("privacy", &self.privacy)
+            .field("about", &self.about)
             .finish_non_exhaustive()
     }
 }
@@ -409,88 +415,40 @@ fn confirmation(
         strings.get(Text::EraseScopeSettings),
         strings.with_app(Text::EraseScopeLogs),
     ];
-    let title = strings.get(Text::EraseConfirmTitle);
-    let cancel = element_ref();
-    dialog()
-        .role(AccessibilityRole::AlertDialog)
-        .label(title.clone())
-        .close_on_escape(true)
-        .close_on_backdrop_press(false)
-        .on_cancel(close)
-        // Cancel takes the focus first, so Enter or Space alone never confirms.
-        .on_open(move || cancel.focus())
-        .child(
-            // The backdrop takes presses and does nothing with them, so none click through.
-            view()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .bg(|| theme().background.opacity(0.6))
-                .child(
-                    // At most the window's height, less a margin: the body scrolls and the
-                    // buttons stay in reach however the copy wraps.
-                    view()
-                        .max_w(px(460.0))
-                        .max_h(|| Length::from(window().height - px(32.0)))
-                        .p(|| px(length(Size::PadPanel, 20.0)))
-                        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                        .rounded(|| px(length(Size::RadiusPopover, 14.0)))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().popover)
-                        .child(heading(title, Size::TextTitle, Size::LeadingTitle))
-                        .child(
-                            scroll().flex_shrink(1.0).min_h(px(0.0)).child(
-                                view()
-                                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                                    .children(scope.into_iter().map(body))
-                                    .child(muted(strings.get(Text::EraseOutside)))
-                                    .child(choice(
-                                        move || consent.get().is_some_and(|p| p.remove_models),
-                                        move |checked| {
-                                            consent.update(|pending| {
-                                                if let Some(pending) = pending {
-                                                    pending.remove_models = checked;
-                                                }
-                                            });
-                                        },
-                                        strings.get(Text::EraseModelsChoice),
-                                        strings.get(Text::EraseModelsHelp),
-                                    ))
-                                    .child(body(strings.with_app(Text::EraseWarning))),
-                            ),
-                        )
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .flex_row()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    action(
-                                        strings.get(Text::EraseCancel),
-                                        Kind::Secondary,
-                                        || false,
-                                        close,
-                                    )
-                                    .element_ref(&cancel),
-                                )
-                                .child(action(
-                                    strings.get(Text::EraseTitle),
-                                    Kind::Destructive,
-                                    move || !offered,
-                                    move || {
-                                        // Taken before anything re-renders, so a second press finds
-                                        // nothing to confirm.
-                                        if let Some(pending) = consent.get() {
-                                            consent.set(None);
-                                            confirm(pending.opening, pending.remove_models);
-                                        }
-                                    },
-                                )),
-                        ),
-                ),
-        )
+    let details = view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .children(scope.into_iter().map(body))
+        .child(muted(strings.get(Text::EraseOutside)))
+        .child(choice(
+            move || consent.get().is_some_and(|p| p.remove_models),
+            move |checked| {
+                consent.update(|pending| {
+                    if let Some(pending) = pending {
+                        pending.remove_models = checked;
+                    }
+                });
+            },
+            strings.get(Text::EraseModelsChoice),
+            strings.get(Text::EraseModelsHelp),
+        ))
+        .child(body(strings.with_app(Text::EraseWarning)));
+    question(
+        strings.get(Text::EraseConfirmTitle),
+        details,
+        (
+            strings.get(Text::EraseCancel),
+            strings.get(Text::EraseTitle),
+        ),
+        move || !offered,
+        close,
+        move || {
+            // Taken before anything re-renders, so a second press finds nothing to confirm.
+            if let Some(pending) = consent.get() {
+                consent.set(None);
+                confirm(pending.opening, pending.remove_models);
+            }
+        },
+    )
 }
 
 /// The brain's refusal of an erase whose Settings host has closed, with the row's own lines.
@@ -538,20 +496,21 @@ fn link_text(link: LinkState) -> Text {
 
 /// The Delete everything row as both sides of the restart draw it: Settings until the asking
 /// shell exits, then the fresh shell's maintenance window, so the hand-off reads as one row.
-pub(super) fn erase_row(under: AnyElement, control: Option<AnyElement>) -> impl IntoElement {
+pub(super) fn erase_row(
+    title: String,
+    under: AnyElement,
+    control: Option<AnyElement>,
+) -> impl IntoElement {
     view()
         .flex_row()
         .items_center()
         .gap(px(12.0))
         .child(
-            view()
-                .flex_1()
-                .child(body(Strings::english().get(Text::EraseTitle)))
-                .child(
-                    view()
-                        .accessibility_live_region(|| LiveRegion::Polite)
-                        .child(under),
-                ),
+            view().flex_1().child(body(title)).child(
+                view()
+                    .accessibility_live_region(|| LiveRegion::Polite)
+                    .child(under),
+            ),
         )
         .children(control)
 }
@@ -645,7 +604,11 @@ fn maintenance_page(
             view()
                 .gap(|| px(length(Size::GapCard, 6.0)))
                 .child(muted(strings.get(Text::EraseGroup)))
-                .child(erase_row(under, Some(control))),
+                .child(erase_row(
+                    Strings::english().get(Text::EraseTitle),
+                    under,
+                    Some(control),
+                )),
         )
         .child(below)
         .child(view().flex_row().children(page.retry.map(|id| {

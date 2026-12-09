@@ -13,6 +13,7 @@ pub enum Section {
     Connections,
     Shortcut,
     Privacy,
+    About,
 }
 
 /// Where a link into Settings lands: a section, or later a row that implies its section.

@@ -302,6 +302,10 @@ pub(crate) fn welcome_face() -> View {
     quiet_face(64.0)
 }
 
+pub(crate) fn about_face() -> View {
+    quiet_face(160.0)
+}
+
 pub(crate) fn header_face() -> View {
     quiet_face(40.0)
 }

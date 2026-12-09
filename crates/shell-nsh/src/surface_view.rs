@@ -748,6 +748,10 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         settings_view::PreferencePress::Privacy(press) => {
             SettingsPress::Privacy { generation, press }
         }
+        settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
+            generation,
+            document,
+        },
     })
 }
 

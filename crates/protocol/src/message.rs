@@ -898,8 +898,8 @@ pub enum ControlToShell {
     /// Whether a hold also shows the model the window under the pointer. Sent when the shell
     /// connects and whenever it changes.
     ScreenHolds(ScreenHolds),
-    /// What a screen hold carried into its turn, sent once: an image when the first send carrying
-    /// it is granted, anything else when its run's first request starts.
+    /// What a screen hold carried into its turn, sent once: an image when a send carrying it
+    /// settles after attempting a write, anything else when its run's first request starts.
     HoldScreen {
         /// The hold's gesture.
         gesture: GestureId,
@@ -984,8 +984,9 @@ pub enum ControlToShell {
     TaskCounts(TaskCounts),
 }
 
-/// What a screen hold carried into its turn. It never says the window was sent: a run can end
-/// before its first send is granted.
+/// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
+/// request carrying it may have been written: `HoldScreen` after such a send settles, and a history
+/// page once the store marked it sent or its run ended with that send authorized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HeldScreen {
     /// The window's image was attached to the turn.

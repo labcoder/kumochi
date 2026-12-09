@@ -39,8 +39,8 @@ pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 4;
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;
 
-/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry
-/// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
+/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry,
+/// the record buffer and the hold line's slot (3,162,176 bytes), and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
@@ -174,6 +174,13 @@ const _: () = assert!(
     2 * ROUND_VERTICES <= MESH_VERTICES && 2 * ROUND_INDICES <= MESH_INDICES,
     "a hold's line, its edge and core, fits an empty mesh"
 );
+/// The hold line's slot on the GPU, made at open: its edge and core, two open round lines of
+/// one piece each.
+pub const LINE_VERTICES: usize = 2 * ROUND_VERTICES;
+/// Indices in the hold line's slot.
+pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
+/// Pieces in the hold line's slot.
+pub const LINE_PIECES: usize = 2;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment.
@@ -232,8 +239,9 @@ pub const DASH: [f32; 2] = display::DASH;
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
 /// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
-/// uploaded geometries' range tables and lyon's allowance.
+/// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
+    + ROUND_POINTS * size_of::<[f32; 2]>()
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES

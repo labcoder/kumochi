@@ -15,11 +15,18 @@ use lyon::{
     },
 };
 
-use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
+use super::{
+    BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, Span, index, push,
+};
 use crate::limits::{
     INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT,
     ROUND_POINTS, ROUND_WIDTH, STROKE_CAP, STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
+
+/// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,
+/// then its pink core at the core's share of it. The stage names no shell-core, so a test pins
+/// these to its `voice::line`.
+pub(crate) const HOLD_LINE: [(u32, f32); 2] = [(0x00FF_FFFF, 1.0), (0x00FF_1493, 0.6)];
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
 /// across a triangle and reads `skip` flat from the triangle's first index.
@@ -210,6 +217,33 @@ impl Mesh {
         self.building = None;
     }
 
+    /// Whether a build is open, its next batch still to come.
+    pub(crate) fn building(&self) -> bool {
+        self.building.is_some()
+    }
+
+    /// Builds a hold's line over `points` at `width` in place of whatever this mesh held, for
+    /// the line's own slot: no geometry is finished, so none uploads.
+    ///
+    /// # Errors
+    /// [`Failure::Build`] past [`ROUND_POINTS`] or [`ROUND_WIDTH`], or past the mesh's caps.
+    pub(crate) fn hold_line(&mut self, points: &[[f32; 2]], width: f32) -> Result<(), Failure> {
+        self.begin(GeometryId(u64::MAX));
+        self.cancel();
+        HOLD_LINE.iter().try_for_each(|&(rgb, share)| {
+            let shape = Shape::Line {
+                // Its points come apart, so its span is never read.
+                points: Span { start: 0, len: 0 },
+                closed: false,
+                color: Color { rgb, opacity: 1.0 },
+                width: width * share,
+                dashed: false,
+                round: true,
+            };
+            self.line(points, shape)
+        })
+    }
+
     /// Every vertex, in primitive space.
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
@@ -283,67 +317,76 @@ impl Mesh {
                 let points = input.points(points).ok_or(Failure::Build)?;
                 self.fill(points.iter().copied(), color)
             }
-            Shape::Line {
-                points,
-                closed,
-                color,
-                width,
-                dashed,
-                round,
-            } => {
+            Shape::Line { points, .. } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
-                    return Err(Failure::Build);
-                }
-                let line = Polyline { points, closed };
-                let (join, cap) = if round {
-                    (LineJoin::Round, LineCap::Round)
-                } else {
-                    (STROKE_JOIN, STROKE_CAP)
-                };
-                // shortcut: a reveal's moving end bends through a join's miter, not main's butt
-                // cut (render.md); emit our own joins when that difference has to go.
-                let options = StrokeOptions::default()
-                    .with_line_width(width)
-                    .with_line_join(join)
-                    .with_line_cap(cap)
-                    .with_miter_limit(MITER_LIMIT)
-                    .with_tolerance(TOLERANCE);
-                let Some((mut walk, turn)) = Walk::new(line, width) else {
-                    // The brain paints each pair: two points lyon merges still paint a disc.
-                    return if round && points.len() > 1 {
-                        self.disc(line, &options, color)
-                    } else {
-                        Ok(())
-                    };
-                };
-                let piece = Piece {
-                    color,
-                    dashed,
-                    revealed: true,
-                    length: narrow(walk.total),
-                    retrace: false,
-                };
-                let ends = index(points.len())?;
-                let out = self.piece(piece)?;
-                self.stroke(walk.events(0..ends), line, &options, out, &mut walk)?;
-                let Some(turn) = turn else {
-                    return Ok(());
-                };
-                let back = self.piece(Piece {
-                    retrace: true,
-                    ..piece
-                })?;
-                self.stroke(
-                    walk.events([index(turn)?, ends].into_iter()),
-                    line,
-                    &options,
-                    back,
-                    &mut walk,
-                )
+                self.line(points, shape)
             }
             Shape::Text { .. } => Ok(()),
         }
+    }
+
+    /// A line shape over `points`, which its span named.
+    fn line(&mut self, points: &[[f32; 2]], shape: Shape) -> Result<(), Failure> {
+        let Shape::Line {
+            closed,
+            color,
+            width,
+            dashed,
+            round,
+            ..
+        } = shape
+        else {
+            return Err(Failure::Build);
+        };
+        let line = Polyline { points, closed };
+        if round && (points.len() > ROUND_POINTS || !(0.0..=ROUND_WIDTH).contains(&width)) {
+            return Err(Failure::Build);
+        }
+        let (join, cap) = if round {
+            (LineJoin::Round, LineCap::Round)
+        } else {
+            (STROKE_JOIN, STROKE_CAP)
+        };
+        // shortcut: a reveal's moving end bends through a join's miter, not main's butt
+        // cut (render.md); emit our own joins when that difference has to go.
+        let options = StrokeOptions::default()
+            .with_line_width(width)
+            .with_line_join(join)
+            .with_line_cap(cap)
+            .with_miter_limit(MITER_LIMIT)
+            .with_tolerance(TOLERANCE);
+        let Some((mut walk, turn)) = Walk::new(line, width) else {
+            // The brain paints each pair: two points lyon merges still paint a disc.
+            return if round && points.len() > 1 {
+                self.disc(line, &options, color)
+            } else {
+                Ok(())
+            };
+        };
+        let piece = Piece {
+            color,
+            dashed,
+            revealed: true,
+            length: narrow(walk.total),
+            retrace: false,
+        };
+        let ends = index(points.len())?;
+        let out = self.piece(piece)?;
+        self.stroke(walk.events(0..ends), line, &options, out, &mut walk)?;
+        let Some(turn) = turn else {
+            return Ok(());
+        };
+        let back = self.piece(Piece {
+            retrace: true,
+            ..piece
+        })?;
+        self.stroke(
+            walk.events([index(turn)?, ends].into_iter()),
+            line,
+            &options,
+            back,
+            &mut walk,
+        )
     }
 
     fn stroke(

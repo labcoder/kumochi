@@ -4,13 +4,12 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    BRAIN_EXE, DISPLAY_NAME, GATE_EDITION, ProductIdentity, SHELL_EXE,
+    BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, GATE_EDITION, ProductIdentity, SHELL_EXE,
 };
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NSIS_VERSION: &[u8] = b"v3.13";
 const PAIR: [&str; 2] = [SHELL_EXE, BRAIN_EXE];
-const DOCUMENTS: [&str; 2] = ["LICENSE", "assets/licenses/third-party.txt"];
 
 pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let (Some(output), None) = (args.next(), args.next()) else {
@@ -85,12 +84,9 @@ fn stage(images: &Path, root: &Path, output: &Path) -> Result<()> {
         ensure!(is_release(&bytes), "{name} is not a release-identity image");
         fs::write(output.join(name), bytes).with_context(|| format!("staging {name}"))?;
     }
-    for document in DOCUMENTS.map(Path::new) {
-        let name = document
-            .file_name()
-            .context("a bundled document has a name")?;
-        fs::copy(root.join(document), output.join(name))
-            .with_context(|| format!("staging {}", document.display()))?;
+    for (source, shipped) in DOCUMENTS {
+        fs::copy(root.join(source), output.join(shipped))
+            .with_context(|| format!("staging {source}"))?;
     }
     Ok(())
 }
@@ -109,7 +105,17 @@ fn is_release(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_release;
+    use super::{DOCUMENTS, is_release};
+
+    /// Setup installs and removes each document under the name it's staged and opened by.
+    #[test]
+    fn the_installer_carries_each_document_by_its_shipped_name() {
+        let script = include_str!("../windows/installer.nsi");
+        for (_, shipped) in DOCUMENTS {
+            let line = format!("!insertmacro ${{operation}} \"{shipped}\"");
+            assert!(script.contains(&line), "installer.nsi lacks {shipped}");
+        }
+    }
 
     #[test]
     fn requires_the_release_identity_without_dev_or_gate_markers() {

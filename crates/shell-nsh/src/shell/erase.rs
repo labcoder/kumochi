@@ -93,9 +93,11 @@ impl Shell {
     }
 
     /// A fresh opening: a confirmation made under an older one sends nothing.
-    fn issue_opening(&mut self) {
+    pub(super) fn issue_opening(&mut self) {
         self.openings += 1;
         self.opening = Some(self.openings);
+        self.clear_said = None;
+        self.about.failed = false;
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
@@ -310,7 +312,7 @@ impl Shell {
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = GeneralDisplay::new(&self.prefs);
-        let privacy = PrivacyDisplay::new(&self.prefs);
+        let privacy = PrivacyDisplay::new(&self.prefs, &self.chat.runs(), self.clear_said);
         let old = &self.screen;
         if old.page == self.page
             && old.status == status
@@ -327,6 +329,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.privacy == privacy
+            && old.about == self.about
         {
             return;
         }
@@ -347,6 +350,7 @@ impl Shell {
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
             privacy: std::sync::Arc::new(privacy),
+            about: self.about,
         };
         self.screen = screen.clone();
         self.owed.push(Owed::Next(Next::Screen(screen)));

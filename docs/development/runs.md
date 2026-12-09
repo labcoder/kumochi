@@ -26,9 +26,10 @@ effect’s credit, calls `invalidate_main_history` with `CommittedClear` on both
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
 on disconnect until the new connection reports, and can also reflect a task deletion.
-Neither shell exposes the Privacy control yet. An unanswered Clear uses
-`UnconfirmedClear`, which discards the old rows but doesn't confirm an empty
-[chat history](chat-rows.md).
+NativeShell asks for it under Settings → Privacy ([shell-nsh](shell-nsh.md)). It keeps the
+message box's unsent words, which aren't chat yet, and its lost connection already drops every
+history read, so it has no use for `UnconfirmedClear`. That variant discards the old rows but
+doesn't confirm an empty [chat history](chat-rows.md).
 
 ## The shell's input target
 

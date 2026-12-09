@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HistoryFailureCause, PageEvent, PageEventKind, RunId, ThreadId, Tool,
+    DeliveryProof, EventId, HeldScreen, HistoryFailureCause, PageEvent, PageEventKind, RunId,
+    ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -54,6 +55,8 @@ pub enum Row {
 pub struct Mine {
     pub delivery: Delivery,
     pub cause: Option<HistoryFailureCause>,
+    /// The page's receipt that a request carrying the turn's screenshot may have left the
+    /// machine: its picture read as `Attached` or `Screen`, which a page shows only once sent.
     pub screenshot_left: bool,
     pub repeat: Repeat,
 }
@@ -74,10 +77,9 @@ pub enum Repeat {
     AskAgain,
 }
 
-/// Facts supplied by receipt and repeat owners, independent of what the event says.
+/// Facts supplied by the repeat owner, independent of what the event says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MineFacts {
-    pub screenshot_left: bool,
     pub repeat: Repeat,
 }
 
@@ -638,10 +640,14 @@ fn project_event(
         | PageEventKind::SceneStep
         | PageEventKind::NoVisual { .. } => return None,
     };
-    let MineFacts {
-        screenshot_left,
-        repeat,
-    } = facts(event.id);
+    let screenshot_left = matches!(
+        event.kind,
+        PageEventKind::HeldTurn { screen }
+            | PageEventKind::FailedHeldTurn { screen }
+            | PageEventKind::ConnectionFailed { screen: Some(screen), .. }
+            if matches!(screen, HeldScreen::Attached | HeldScreen::Screen)
+    );
+    let MineFacts { repeat } = facts(event.id);
     Some((
         RowKey::Event(event.id),
         Row::Mine(Mine {

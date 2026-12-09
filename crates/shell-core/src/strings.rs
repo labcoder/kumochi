@@ -171,6 +171,7 @@ texts! {
     ChatCopiedMark => "chat-copied-mark",
     ChatCopyMine => "chat-copy-mine",
     ChatCopyAssistant => "chat-copy-assistant",
+    ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
@@ -358,6 +359,13 @@ texts! {
     PrivacyStaysHelp => "privacy-stays-help",
     PrivacyLeaves => "privacy-leaves",
     PrivacyLeavesHelp => "privacy-leaves-help",
+    About => "settings-about",
+    AboutVersion => "about-version",
+    AboutHelp => "about-help",
+    AboutSource => "about-source",
+    AboutLicense => "about-license",
+    AboutNotices => "about-notices",
+    AboutOpenFailed => "about-open-failed",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     SpeechInput => "voice-speech-input",
@@ -594,6 +602,15 @@ texts! {
     EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
+    ClearChatHelp => "clear-chat-help",
+    ClearChatAsk => "clear-chat-ask",
+    ClearChatOutside => "clear-chat-outside",
+    ClearChatConfirm => "clear-chat-confirm",
+    ClearChatClearing => "clear-chat-clearing",
+    ClearChatDone => "clear-chat-done",
+    ClearChatBusy => "clear-chat-busy",
+    ClearChatFailed => "clear-chat-failed",
+    ClearChatOffline => "clear-chat-offline",
 
     // Onboarding
     OnboardingTitle => "onboarding-title",
@@ -880,6 +897,13 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(text.id(), Some(&args))
+    }
+
+    /// About's line with this build's `version`.
+    pub fn about_version(&self, version: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("version", version);
+        self.format(Text::AboutVersion.id(), Some(&args))
     }
 
     /// A text that names the assistant as well as the product.

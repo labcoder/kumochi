@@ -17,7 +17,7 @@ cargo xtask package-windows target/package
 
 Use a new directory with an existing parent. The task builds the locked x64 MSVC
 release shell and brain together, checks their release identity without running
-them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE`, `third-party.txt` and
+them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE.txt`, `third-party.txt` and
 `Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 

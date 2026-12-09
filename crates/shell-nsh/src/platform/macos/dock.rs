@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use kumochi_protocol::geometry::WindowRef;
 use kumochi_shell_core::platform::macos::desktop;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
@@ -16,6 +17,7 @@ use nsh_platform_macos::objc2_app_kit::NSWindow;
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
+use crate::drawing::Anchor;
 use crate::platform::shell::peek::DockPicture;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -87,7 +89,18 @@ pub(super) fn place(
     }
     super::tray::placed(geometry.position.standard_index());
     draw(geometry);
+    anchor(window.windowNumber());
     Outcome::Done
+}
+
+/// Tells the pump the placed dock's window `number`, which the drawing host sits behind; none
+/// for a window with no number, which reads 0 or less.
+fn anchor(number: isize) {
+    if let Ok(number) = u64::try_from(number)
+        && number > 0
+    {
+        binding::tell(NativeEvent::Anchored(Anchor(WindowRef(number))));
+    }
 }
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
@@ -440,6 +453,23 @@ mod tests {
             peek_opening: NonZeroU64::new(opening),
             ..placed
         }
+    }
+
+    /// The placed dock's window number is the drawing host's anchor; a window with none names
+    /// nothing. Mutations: tell any number as an anchor, or 0.
+    #[test]
+    fn the_placed_docks_window_number_anchors_the_drawing_host() {
+        let (_placed, heard) = a_placed_dock();
+        anchor(-1);
+        anchor(0);
+        anchor(42);
+        let anchors: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok())
+            .map(|event| match event {
+                NativeEvent::Anchored(anchor) => anchor,
+                _ => panic!("only the anchor is told"),
+            })
+            .collect();
+        assert_eq!(anchors, [Anchor(WindowRef(42))]);
     }
 
     #[test]

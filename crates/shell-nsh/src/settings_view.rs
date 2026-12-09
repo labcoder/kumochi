@@ -24,6 +24,8 @@ use crate::ui::tab::section_tab;
 use crate::ui::text::{body, caption, muted};
 use crate::ui::theme::{LiveAppearance, Size, length};
 
+#[path = "settings_view/about.rs"]
+mod about;
 #[path = "connections_view.rs"]
 mod connections_view;
 #[path = "settings_view/general.rs"]
@@ -35,6 +37,7 @@ mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
+pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
@@ -50,6 +53,7 @@ pub(super) enum PreferencePress {
     Voice(VoicePress),
     General(GeneralPress),
     Privacy(PrivacyPress),
+    Open(Document),
 }
 
 #[derive(Clone, Copy)]
@@ -76,13 +80,14 @@ impl Settings {
 
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
-const SECTIONS: [(Section, Text); 6] = [
+const SECTIONS: [(Section, Text); 7] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
     (Section::Connections, Text::Connections),
     (Section::Voice, Text::Voice),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
+    (Section::About, Text::About),
 ];
 
 pub(super) fn section_refs() -> SectionRefs {
@@ -123,6 +128,7 @@ pub(super) fn content(
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
+    let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -189,6 +195,7 @@ pub(super) fn content(
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
                         Section::Shortcut => when(visible, shortcut).into_element(),
+                        Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -199,7 +206,7 @@ pub(super) fn content(
                                         preference(generation, PreferencePress::Privacy(press));
                                     }
                                 },
-                                delete,
+                                (clear, delete),
                             )
                             .into_element()
                         }
@@ -208,6 +215,7 @@ pub(super) fn content(
         )
         .child(confirmation)
         .child(erase_confirmation)
+        .child(clear_confirmation)
 }
 
 fn section_tabs(
@@ -431,4 +439,17 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
                     )
                 })),
         )
+}
+
+/// About, whose document presses go under the settings view shown.
+fn about_section(
+    screen: Signal<Screen>,
+    preference: impl Fn(u64, PreferencePress) + Clone + 'static,
+) -> AnyElement {
+    about::content(screen, move |document| {
+        if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+            preference(generation, PreferencePress::Open(document));
+        }
+    })
+    .into_element()
 }

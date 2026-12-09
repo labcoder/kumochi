@@ -782,7 +782,7 @@ fn the_tray_menu_revokes_capture_and_waits_for_its_matching_end() {
     );
     let menu = |shell: &Shell| {
         shell.owed.iter().find_map(|owed| match owed {
-            Owed::Next(Next::Tray(TrayAsk::Menu(ticket, at))) => Some((*ticket, *at)),
+            Owed::Next(Next::Tray(TrayAsk::Menu(ticket, at, _))) => Some((*ticket, *at)),
             _ => None,
         })
     };

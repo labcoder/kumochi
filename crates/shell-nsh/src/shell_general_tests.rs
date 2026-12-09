@@ -1,4 +1,4 @@
-//! Settings → General's and Privacy's presses, from the active panel.
+//! Settings → General's presses, from the active panel.
 
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use kumochi_shell_core::settings::Field;
 use super::erase_tests::{placed_with_a_profile, sent};
 use super::tests::settings_at;
 use super::{NativeEvent, Op, Owed, SettingsPress, Shell, TypingEvent};
-use crate::platform::settings_view::{GeneralPress, NameInput, PrivacyPress};
+use crate::platform::settings_view::{GeneralPress, NameInput};
 
 fn panel_press(shell: &mut Shell, generation: u64, press: GeneralPress, now: Instant) -> bool {
     let event = TypingEvent::Settings(1, SettingsPress::General { generation, press });
@@ -36,7 +36,7 @@ fn rename(shell: &mut Shell, generation: u64, name: &str, now: Instant) {
     );
 }
 
-fn active_panel(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(super) fn active_panel(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     let (mut shell, heard) = placed_with_a_profile(now);
     for event in [
         NativeEvent::OpenTyping,
@@ -213,61 +213,4 @@ fn esc_while_a_name_saves_dismisses_the_panel() {
     assert_eq!(sent(&heard).len(), 1, "the save is in flight");
     shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
     assert!(shell.panel_hiding());
-}
-
-/// The screen switch saves only from the settings view it was pressed on, takes no second press
-/// while its save is in flight, and a refusal returns it to the saved choice with the reason.
-#[test]
-fn privacy_s_screen_switch_saves_once_and_a_refusal_returns_it() {
-    let now = Instant::now();
-    let (mut shell, heard) = active_panel(now);
-    let switch = |shell: &mut Shell, generation, on| {
-        let press = SettingsPress::Privacy {
-            generation,
-            press: PrivacyPress::ShowScreen(on),
-        };
-        shell.native(NativeEvent::Typing(TypingEvent::Settings(1, press)), now);
-        shell.erase_screen();
-    };
-    assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
-
-    switch(&mut shell, 2, false);
-    assert_eq!(sent(&heard), [], "an older or newer settings view");
-    assert_eq!(shell.screen.privacy.show_screen.choice, Some(true));
-
-    switch(&mut shell, 1, false);
-    assert_eq!(
-        sent(&heard),
-        [ControlToBrain::Settings(SettingsOp::SetShowScreen(false))]
-    );
-    let shown = &shell.screen.privacy.show_screen;
-    assert_eq!((shown.choice, shown.pending), (Some(false), true));
-
-    switch(&mut shell, 1, true);
-    assert_eq!(sent(&heard), [], "one save at a time");
-
-    shell.apply(LinkEvent::Error {
-        generation: 1,
-        error: UserError::from(ErrorKey::SettingsRefused),
-    });
-    let LinkEvent::Settings { view, .. } = settings_at(1, DockPosition::Center) else {
-        unreachable!("settings_at makes a settings event")
-    };
-    shell.apply(LinkEvent::Settings {
-        generation: 1,
-        view,
-        answer: true,
-    });
-    shell.erase_screen();
-    let shown = &shell.screen.privacy.show_screen;
-    assert_eq!(
-        (shown.choice, shown.pending),
-        (Some(true), false),
-        "back to the saved choice"
-    );
-    assert_eq!(
-        shown.error,
-        Some(UserError::from(ErrorKey::SettingsRefused)),
-        "with the reason"
-    );
 }

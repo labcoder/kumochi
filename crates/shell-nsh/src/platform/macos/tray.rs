@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::presence::tray::{TrayMenu, TrayPick};
 use nsh_core::element::desktop::{MenuItem, popup_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
@@ -64,7 +65,12 @@ pub(super) fn placed(position: usize) {
 
 /// Opens the admitted menu for `ticket` at the pointer, on the engine thread, from a task `root`
 /// owns, and tells `natives` what was picked once it closes; with no item, it closes unpicked.
-pub(super) fn menu(ticket: Ticket, root: Owner, natives: &Sender<NativeEvent>) {
+pub(super) fn menu(
+    ticket: Ticket,
+    escape: Option<Escape>,
+    root: Owner,
+    natives: &Sender<NativeEvent>,
+) {
     let now = *shown();
     let natives = natives.clone();
     if !now.set {
@@ -74,7 +80,7 @@ pub(super) fn menu(ticket: Ticket, root: Owner, natives: &Sender<NativeEvent>) {
         return;
     }
     let chosen = Rc::new(Cell::new(None));
-    let items = rows(&Labels::english().menu(now.position, now.retry))
+    let items = rows(&Labels::english().menu(now.position, now.retry, escape))
         .into_iter()
         .map(|row| item(row, &chosen))
         .collect();
@@ -82,7 +88,9 @@ pub(super) fn menu(ticket: Ticket, root: Owner, natives: &Sender<NativeEvent>) {
         let closed = popup_menu(items);
         spawn(async move {
             closed.await;
-            let pick = chosen.get().and_then(|pick| picked(pick, now.retry));
+            let pick = chosen
+                .get()
+                .and_then(|pick| picked(pick, now.retry, escape));
             natives
                 .try_send(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)))
                 .ok();
@@ -105,8 +113,8 @@ enum Row<'a> {
     Separator,
 }
 
-/// `menu`'s rows in Windows' order: an enabled Retry first, the opens, the positions with the
-/// placed one checked, then a disabled Retry and Quit below a separator.
+/// `menu`'s rows in Windows' order: the peek's Stop or Clear and an enabled Retry first, the opens,
+/// the positions with the placed one checked, then a disabled Retry and Quit below a separator.
 fn rows<'a>(menu: &TrayMenu<'a>) -> Vec<Row<'a>> {
     let item = |label, pick| Row::Item {
         label,
@@ -123,7 +131,12 @@ fn rows<'a>(menu: &TrayMenu<'a>) -> Vec<Row<'a>> {
     } else {
         (None, retry)
     };
-    let mut rows: Vec<Row<'a>> = first.into_iter().collect();
+    let mut rows: Vec<Row<'a>> = menu
+        .escape
+        .map(|label| item(label, TrayPick::Escape))
+        .into_iter()
+        .chain(first)
+        .collect();
     rows.extend(menu.open.map(|label| item(label, TrayPick::Open)));
     rows.extend(
         menu.open_window
@@ -189,8 +202,14 @@ impl crate::platform::Dock for super::Mac {
         tooltip(text, natives);
     }
 
-    fn tray_menu(ticket: Ticket, _at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>) {
-        menu(ticket, root, natives);
+    fn tray_menu(
+        ticket: Ticket,
+        _at: [i32; 2],
+        escape: Option<Escape>,
+        root: Owner,
+        natives: &Sender<NativeEvent>,
+    ) {
+        menu(ticket, escape, root, natives);
     }
 
     /// Drops `reports`, so the root's cleanup writer ends at once: the Mac's dock frees nothing
@@ -248,6 +267,7 @@ mod tests {
             settings: Some("Settings"),
             position_menu: "Dock position",
             positions: labels,
+            escape: None,
             retry,
             quit: "Quit",
             position: 4,
@@ -276,6 +296,23 @@ mod tests {
                 fifth_checked(),
                 Row::Separator,
                 item("Quit", TrayPick::Quit),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_peeks_stop_leads_the_menu() {
+        let labels: [String; 9] = std::array::from_fn(|index| format!("P{index}"));
+        let rows = rows(&TrayMenu {
+            escape: Some("Stop"),
+            ..menu(&labels, Some("Retry"))
+        });
+        assert_eq!(
+            rows[..3],
+            [
+                item("Stop", TrayPick::Escape),
+                item("Retry", TrayPick::Retry),
+                item("Open", TrayPick::Open),
             ]
         );
     }
@@ -328,7 +365,7 @@ mod tests {
             let told = natives.clone();
             spawn(async move {
                 while let Ok(ticket) = asks.recv().await {
-                    super::menu(ticket, root, &told);
+                    super::menu(ticket, None, root, &told);
                 }
             });
             effect(move || tooltip("Kumochi".to_owned(), &natives));
