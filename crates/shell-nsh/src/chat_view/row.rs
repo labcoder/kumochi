@@ -367,7 +367,6 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
             Text::ChatCauseChatGptSignedOut,
             Some(Text::AccountSignInAgain),
         ),
-        // shortcut: Manage usage and Pick another model wait for their pages (OSC-941d).
         HistoryFailureCause::ChatGptUsageLimit => (Text::PeekChatGptLimit, None),
         HistoryFailureCause::AnthropicKeyRejected => (
             Text::PeekAnthropicKeyRejected,

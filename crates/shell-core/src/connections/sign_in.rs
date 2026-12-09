@@ -15,11 +15,17 @@ impl Connections {
         from: Surface,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> bool {
+        if !matches!(action.kind, ActionKind::SignIn | ActionKind::CancelSignIn) {
+            return false;
+        }
+        // GitHub's device flow ends only by its own Cancel, completion or the pair: no Welcome mark.
+        if action.provider == Provider::GitHub {
+            return self.activate(action, action.kind, send);
+        }
         if !matches!(
             action.provider,
             Provider::ChatGptPlan | Provider::ClaudePlan
-        ) || !matches!(action.kind, ActionKind::SignIn | ActionKind::CancelSignIn)
-        {
+        ) {
             return false;
         }
         let shown = self.shows(action.provider) == Shows::Waiting;

@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{
     DataToBrain, DockPosition, PageOf, TaskCounts, ThreadKind, ThreadRow,
 };
-use kumochi_shell_core::tasks::{Group, List, Open, Sleeping};
+use kumochi_shell_core::tasks::{Group, List, Open, Pending, Sleeping};
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
@@ -17,11 +17,11 @@ use crate::platform::shell::chat::tasks::{
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 
-fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
+pub(super) fn reads(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
     std::iter::from_fn(|| sent.try_recv().ok()).collect()
 }
 
-fn list(request: u32) -> DataToBrain {
+pub(super) fn list(request: u32) -> DataToBrain {
     DataToBrain::PageRequest {
         request,
         page: PageOf::Threads {
@@ -167,7 +167,7 @@ fn a_reconnect_reads_the_shown_list_again_and_a_stale_leave_keeps_it_shown() {
     );
 }
 
-fn cards_posted(shell: &mut Shell, at: Instant) -> Vec<Cards> {
+pub(super) fn cards_posted(shell: &mut Shell, at: Instant) -> Vec<Cards> {
     shell.chat_settle(at);
     shell
         .owed
@@ -187,14 +187,14 @@ fn ids(cards: &Cards) -> Vec<(Group, Vec<u64>)> {
         .collect()
 }
 
-fn wall_ms() -> i64 {
+pub(super) fn wall_ms() -> i64 {
     let since = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("after 1970");
     i64::try_from(since.as_millis()).expect("fits")
 }
 
-fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
+pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
     ThreadRow {
         id: ThreadId(id),
         title: format!("task {id}"),
@@ -218,7 +218,7 @@ fn tasks_shown() -> (Shell, Visit, Receiver<DataToBrain>) {
     shown_on(LinkHandle::recording())
 }
 
-fn shown_on(
+pub(super) fn shown_on(
     (link, sent): (LinkHandle, Receiver<DataToBrain>),
 ) -> (Shell, Visit, Receiver<DataToBrain>) {
     let (mut shell, _) = placed(link, Instant::now());
@@ -241,7 +241,7 @@ fn shown_on(
     (shell, visit, sent)
 }
 
-fn listed(shell: &mut Shell, request: u32, threads: Vec<ThreadRow>) {
+pub(super) fn listed(shell: &mut Shell, request: u32, threads: Vec<ThreadRow>) {
     let _ = shell.apply(LinkEvent::Data {
         generation: 1,
         message: DataToShell::ThreadList {
@@ -412,6 +412,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
                 title: MARK.into(),
                 line: Some(CardLine::Said(MARK.into())),
                 moved_ms: 0,
+                pending: Pending::None,
             }],
         )],
         searched: Some(MARK.into()),
@@ -555,7 +556,7 @@ fn typed(sent: &Receiver<DataToBrain>) -> Vec<DataToBrain> {
         .collect()
 }
 
-fn target(shell: &Shell) -> Target {
+pub(super) fn target(shell: &Shell) -> Target {
     shell.chat.runs_mut().target()
 }
 
@@ -813,7 +814,7 @@ fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
 }
 
 /// The tab listing task 3 (Needs you) and task 4 (Done just now), whose controls the test reads.
-fn openable() -> (
+pub(super) fn openable() -> (
     Shell,
     Visit,
     Receiver<DataToBrain>,
@@ -837,7 +838,7 @@ fn openable() -> (
 }
 
 /// Sends the tab's intent, and returns what the overview last said is open.
-fn intend(shell: &mut Shell, visit: &Visit, input: TasksInput) -> Option<Opened> {
+pub(super) fn intend(shell: &mut Shell, visit: &Visit, input: TasksInput) -> Option<Opened> {
     let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
     cards_posted(shell, Instant::now())
         .pop()

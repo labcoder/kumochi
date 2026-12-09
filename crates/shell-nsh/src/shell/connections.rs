@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{RepoName, UserCode};
-use kumochi_shell_core::connections::{Action, ActionKind, Connections, Row, Surface};
+use kumochi_shell_core::connections::{Action, ActionKind, Connections, RepoChoices, Row, Surface};
 use kumochi_shell_core::key_paste::{Attempt, ClipboardAttempt, KeyWriteJob, KeyWriteResult};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::{Leave, Welcome};
@@ -55,6 +55,7 @@ pub(crate) enum Input {
     Leave(Visit),
     Press(Visit, Action),
     ConfirmDisconnect(Visit, Action),
+    ChooseRepository(Visit, RepoChoices, RepoName),
 }
 
 /// A paste's one clipboard read, for the app to capture and run off the UI thread.
@@ -85,7 +86,7 @@ pub(crate) struct Challenge {
 pub(crate) struct Projection {
     pub(crate) rows: [Row; 4],
     pub(crate) needs_you: bool,
-    pub(crate) repositories: Option<Vec<RepoName>>,
+    pub(crate) repo_choices: Option<RepoChoices>,
     pub(crate) challenge: Option<Challenge>,
 }
 
@@ -94,7 +95,7 @@ impl Projection {
         Self {
             rows: model.rows(now),
             needs_you: model.needs_you(now),
-            repositories: model.repositories().map(<[_]>::to_vec),
+            repo_choices: model.repo_choices(),
             challenge: model
                 .device_challenge(now)
                 .map(|(code, expires)| Challenge {
@@ -139,6 +140,11 @@ impl Shell {
                     .is_some_and(|p| p.activated && p.opening.id() == opening),
                 Host::Window(generation) => self.window_admitted(generation),
             }
+    }
+
+    /// Whether every engine's state has arrived and none is set up.
+    pub(super) fn no_engine(&self) -> bool {
+        self.connections.model.no_engine(Instant::now())
     }
 
     pub(super) fn connections_heard(&mut self, event: &LinkEvent) {
@@ -247,6 +253,11 @@ impl Shell {
                 if !matches!(host, Host::Welcome(_)) && current(&token) && session.is_some() =>
             {
                 model.disconnect_confirmed(&action, send);
+            }
+            Input::ChooseRepository(token, choices, repo)
+                if !matches!(host, Host::Welcome(_)) && current(&token) && session.is_some() =>
+            {
+                model.choose_repository(&choices, &repo, send);
             }
             _ => {}
         }

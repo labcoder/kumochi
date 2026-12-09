@@ -16,6 +16,7 @@ fn card(id: u64, title: &str, line: Option<CardLine>) -> Card {
         title: title.into(),
         line,
         moved_ms: SHOWN_MS,
+        pending: Pending::None,
     }
 }
 
@@ -98,7 +99,7 @@ impl Component for Overview {
 }
 
 /// Every group but Earlier, with two sleeping tasks hidden.
-fn shown() -> Cards {
+pub(super) fn shown() -> Cards {
     ready(
         vec![
             (
@@ -232,7 +233,7 @@ fn mounted(cards: Cards) -> (Core<TextEngine>, Vec<MountItem>) {
 }
 
 /// Every text mounted, in tree order, empty ones included.
-fn texts(items: &[MountItem]) -> Vec<String> {
+pub(super) fn texts(items: &[MountItem]) -> Vec<String> {
     let order = items
         .iter()
         .rev()
@@ -567,7 +568,11 @@ impl Component for Opening {
 }
 
 /// The button named `label`, or holding a text that reads it.
-fn pressable(core: &Core<TextEngine>, items: &[MountItem], label: &str) -> nsh_core::NodeId {
+pub(super) fn pressable(
+    core: &Core<TextEngine>,
+    items: &[MountItem],
+    label: &str,
+) -> nsh_core::NodeId {
     let button = |id: &nsh_core::NodeId| {
         items.iter().any(|item| {
             matches!(item, MountItem::ViewProps { id: of, props } if of == id

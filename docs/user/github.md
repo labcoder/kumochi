@@ -13,7 +13,7 @@ cannot be revived. The connection shows the verified account and repositories
 available to both you and the App. If none appear, check the App's installation
 and repository access, then refresh the list.
 
-Closing Settings stops a sign-in that has not finished. A sign-in that already
+In the GPUI app, closing Settings stops a sign-in that has not finished. A sign-in that already
 completed stays connected and is shown when Settings opens again. Switching to
 your browser does not close Settings or cancel the sign-in.
 
@@ -46,6 +46,14 @@ draft you intend to file or reviewing an already bound draft.
 **Sign out** stops local account use before removing the saved sign-in. If
 credential cleanup fails, the section explains the problem and offers a retry.
 Closing Settings or reconnecting the background process is not sign-out.
+
+In NativeShell, GitHub is in Settings' **Connections** section. **Connect** shows the
+code with **Copy code**, **Open GitHub verification** and **Cancel**. Your browser coming to
+the front hides the panel but doesn't cancel the sign-in; open Connections again to see the
+same code and finish; hiding the panel, pressing Esc in it or closing the pop-out doesn't stop
+the sign-in, which ends when you finish it, press **Cancel**, it fails or the code expires. Choose the default under **Default repository**. If you decline on
+GitHub's page, Connections reads "Couldn't complete the GitHub operation. Try again." Welcome's
+Connect step doesn't offer GitHub.
 
 Connecting does not create or file an issue. Ask Kumochi to save a local draft;
 [saved issue cards](issues.md) offer explicit filing confirmation,

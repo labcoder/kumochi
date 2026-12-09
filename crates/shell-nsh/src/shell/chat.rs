@@ -14,7 +14,8 @@ use kumochi_shell_core::presence::wanted::{Generation, Tab};
 use kumochi_shell_core::runs::{Applied, Runs, Shown, Target};
 use kumochi_shell_core::tasks::{self as task_intent, Open, Sleeping};
 use kumochi_shell_core::threads::chat::{
-    Answer, AnswerHandoff, ChatRows, Day, LiveAnswer, Mapping, MineFacts, Reading, RunPreview,
+    Answer, AnswerHandoff, Card, CardFacts, ChatRows, Connected, Day, LiveAnswer, Mapping,
+    MineFacts, Reading, RunPreview,
 };
 use kumochi_shell_core::threads::{HistoryEdge, MainHistoryInvalidation, Threads};
 
@@ -22,6 +23,8 @@ use super::{Next, Owed, Page, Shell};
 
 #[path = "chat/compose.rs"]
 pub(crate) mod compose;
+#[path = "chat/edits.rs"]
+mod edits;
 #[path = "chat/pick.rs"]
 pub(crate) mod pick;
 #[path = "chat/tasks.rs"]
@@ -67,6 +70,8 @@ pub(crate) enum Input {
     Scrolled(Mapping, Reading, HistoryEdge),
     Latest,
     Retry,
+    /// The card's Pick another model: open the box's picker.
+    PickModel,
     /// A message's Try again or Ask again, as its row offered it.
     Repeat(
         kumochi_protocol::message::EventId,
@@ -92,6 +97,13 @@ pub(crate) enum TasksInput {
     },
     /// A card, a reply's Open the task, All tasks, Next or New task.
     Open(Open),
+    /// The answer to a task's Delete… question.
+    Delete(ThreadId),
+    /// The open task's new name, as typed.
+    Rename {
+        thread: ThreadId,
+        title: String,
+    },
     /// The open task's Carry on.
     CarryOn,
 }
@@ -109,6 +121,12 @@ impl fmt::Debug for TasksInput {
                 .field("len", &words.len())
                 .finish(),
             Self::Open(open) => f.debug_tuple("Open").field(open).finish(),
+            Self::Delete(thread) => f.debug_tuple("Delete").field(thread).finish(),
+            Self::Rename { thread, title } => f
+                .debug_struct("Rename")
+                .field("thread", thread)
+                .field("len", &title.len())
+                .finish(),
             Self::CarryOn => f.write_str("CarryOn"),
         }
     }
@@ -150,6 +168,8 @@ struct Model {
     overview: tasks::Pump,
     /// The models on offer, so a model change's line can name its model.
     models: Vec<(ConnectionKind, ModelInfo)>,
+    /// Nothing connected could answer.
+    connected: Connected,
 }
 
 impl Model {
@@ -299,6 +319,7 @@ impl Chat {
             compose: compose::Compose::default(),
             overview: tasks::Pump::default(),
             models: Vec::new(),
+            connected: Connected::Something,
         })))
     }
 
@@ -312,6 +333,29 @@ impl Chat {
             .map(|(connection, model)| (connection, model.clone()))
             .collect();
         m.refresh();
+    }
+
+    /// Whether anything connected could answer, for the card above the box.
+    pub(crate) fn set_connected(&self, connected: Connected) {
+        let mut m = self.0.borrow_mut();
+        if m.connected != connected {
+            m.connected = connected;
+            m.refresh();
+        }
+    }
+
+    /// The card above the box, from the shown conversation's page and whether anything could
+    /// answer.
+    pub(crate) fn card(&self) -> Option<Card> {
+        let m = self.0.borrow();
+        kumochi_shell_core::threads::chat::card(
+            m.member().0,
+            CardFacts {
+                connected: m.connected,
+                live: m.answer().is_some(),
+                picks: !m.on_task(),
+            },
+        )
     }
 
     pub(crate) fn models<T>(&self, f: impl FnOnce(&[(ConnectionKind, ModelInfo)]) -> T) -> T {
@@ -443,7 +487,7 @@ impl Chat {
             }
             Input::Latest => m.conversation().latest_chat(),
             Input::Retry => m.conversation().retry_chat_history(),
-            Input::Repeat(..) => return,
+            Input::Repeat(..) | Input::PickModel => return,
         }
         m.refresh();
     }
@@ -477,7 +521,12 @@ impl Chat {
                 m.intend(Tab::Tasks);
             }
             // The Shell answers these, since they send on the pair.
-            TasksInput::Answer { .. } | TasksInput::CarryOn => return None,
+            TasksInput::Answer { .. }
+            | TasksInput::Delete(_)
+            | TasksInput::Rename { .. }
+            | TasksInput::CarryOn => {
+                return None;
+            }
         }
         m.overview.dirty = true;
         due
@@ -623,6 +672,10 @@ impl Shell {
     pub(super) fn chat_input(&mut self, visit: Visit, input: Input) {
         if let Input::Repeat(event, how) = input {
             self.repeat(visit, event, how);
+        } else if let Input::PickModel = input {
+            if self.chat.card() == Some(Card::PlanUsedUp { pick: true }) {
+                self.compose(visit, compose::Input::Pick(pick::PickInput::Open));
+            }
         } else if matches!(input, Input::Leave) || self.admits_chat(visit.host()) {
             self.chat.input(visit, input);
         }
@@ -632,14 +685,20 @@ impl Shell {
         if input != TasksInput::Leave && !self.admits_chat(visit.host()) {
             return;
         }
-        if let TasksInput::Answer { thread, words } = input {
-            self.answer_in_place(&visit, thread, words);
-        } else if input == TasksInput::CarryOn {
-            if self.chat.0.borrow().tasks.as_ref() == Some(&visit) {
-                self.carry_on();
+        match input {
+            TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
+            TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
+            TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::CarryOn => {
+                if self.chat.0.borrow().tasks.as_ref() == Some(&visit) {
+                    self.carry_on();
+                }
             }
-        } else if let Some(at) = self.chat.tasks_input(visit, input, now) {
-            self.owed.push(Owed::Next(Next::Wake(at)));
+            input => {
+                if let Some(at) = self.chat.tasks_input(visit, input, now) {
+                    self.owed.push(Owed::Next(Next::Wake(at)));
+                }
+            }
         }
     }
 

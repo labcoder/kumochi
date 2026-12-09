@@ -48,6 +48,7 @@ use kumochi_shell_core::presence::wanted::{
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::threads::chat::Connected;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::level::VoiceLevel;
 
@@ -566,6 +567,11 @@ pub(crate) enum Next {
     Tasks(chat::tasks::Cards),
     /// The pump's answer to a Needs you card's reply.
     Answered(kumochi_protocol::message::ThreadId, chat::compose::Told),
+    /// The pump's answer to a task's rename: why nothing was sent, or none to close the editor.
+    Renamed(
+        kumochi_protocol::message::ThreadId,
+        Option<kumochi_shell_core::strings::Text>,
+    ),
     /// The message box's answer to one of its sends, or words to give back.
     Compose(chat::compose::Told),
     /// What the message box shows from the pump changed.
@@ -1888,6 +1894,15 @@ impl Shell {
             } => self.hold_status(generation, gesture, status, Instant::now()),
             _ => {}
         }
+        // shortcut: local chat has no Connections state, so a local-only setup shows No model yet
+        // until its catalog arrives; give it one if that's seen.
+        self.chat.set_connected(
+            if self.no_engine() && self.prefs.model_choices().next().is_none() {
+                Connected::Nothing
+            } else {
+                Connected::Something
+            },
+        );
         if let Some(applied) = self.chat_heard(&event)
             && let LinkEvent::RunState {
                 run, thread, phase, ..
@@ -1900,6 +1915,7 @@ impl Shell {
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
         self.tasks_heard(&event);
+        self.edits_heard(&event);
         // Streamed text and drawing never move a task, so they don't project the overview again.
         if !matches!(event, LinkEvent::Data { .. } | LinkEvent::SceneData { .. }) {
             self.chat.tasks_changed();
@@ -2099,6 +2115,7 @@ impl Shell {
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
+            // `edits_heard` took it.
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
             #[cfg(debug_assertions)]

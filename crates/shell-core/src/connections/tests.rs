@@ -3,7 +3,7 @@ use std::time::Duration;
 use kumochi_protocol::message::{
     AccountRecovery, Action as ErrorAction, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin,
     KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan,
-    SavedSignInFailure, UserError,
+    RepoName, SavedSignInFailure, UserCode, UserError,
 };
 use kumochi_scene::text::Bounded;
 use zeroize::Zeroizing;
@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{
     AccountOp, AccountView, Action, ActionKind, ClaudeCodeView, Cleanup, ConnectionOp, Connections,
     ControlToBrain, ControlToShell, GitHubOp, GitHubView, Instant, KeyView, Line, LinkEvent,
-    PlanState, Provider, RepoName, Status, Surface, Text, UserCode,
+    PlanState, Provider, Status, Surface, Text,
 };
 use crate::platform::clipboard::ClipboardRefusal;
 
@@ -57,6 +57,36 @@ fn claude(generation: u64, claude_code: ClaudeCodeView, anthropic: KeyView) -> L
             anthropic,
             claude_code,
         },
+    }
+}
+
+#[test]
+fn no_engine_waits_for_every_engine_and_holds_only_while_none_is_set_up() {
+    let now = Instant::now();
+    let mut model = opened();
+    assert!(!model.no_engine(now), "nothing heard yet");
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    assert!(
+        !model.no_engine(now),
+        "Claude Code and the key not heard yet"
+    );
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert!(model.no_engine(now));
+    for (chatgpt, claude_code, key) in [
+        (CHAT_READY, CLAUDE_OUT, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_READY, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_OUT, KeyView::Ready),
+        (CHAT_OUT, ClaudeCodeView::Finding, KeyView::Missing),
+        (CHAT_OUT, CLAUDE_OUT, KeyView::Checking),
+    ] {
+        let mut model = opened();
+        model.receive(&account(CURRENT, chatgpt.clone()), now, unexpected);
+        model.receive(&claude(CURRENT, claude_code, key), now, unexpected);
+        assert!(!model.no_engine(now), "{chatgpt:?} {claude_code:?} {key:?}");
     }
 }
 
@@ -560,7 +590,7 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
     model.receive(&github(CURRENT, unlisted()), now, unexpected);
-    assert_eq!(model.repositories(), None);
+    assert_eq!(model.repo_choices(), None);
     model.open(|op| {
         assert_eq!(op, ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted));
         false
@@ -605,10 +635,15 @@ fn github_lists_on_entry_not_on_background_receipt_or_failed_visit_retry() {
         &[ActionKind::Check, ActionKind::Disconnect],
     );
     assert_eq!(
-        model.repositories().unwrap()[0].as_str(),
+        model.repo_choices().unwrap().repos[0].as_str(),
         "example/repository"
     );
     model.close();
+    assert_eq!(
+        model.repo_choices(),
+        None,
+        "a closed visit offers no choice"
+    );
     model.open(unexpected);
 }
 
@@ -625,7 +660,7 @@ fn open_before_first_snapshot_lists_once_but_never_replays_on_a_replacement_link
     });
     model.set_session(Some(CURRENT + 1));
     model.receive(&github(CURRENT + 1, unlisted()), now, unexpected);
-    assert_eq!(model.repositories(), None);
+    assert_eq!(model.repo_choices(), None);
 }
 
 #[test]
@@ -662,7 +697,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
     ] {
         model.receive(&event, now, unexpected);
         assert_row(&model, now, provider, Status::Checking, &[]);
-        assert_eq!(model.repositories(), None);
+        assert_eq!(model.repo_choices(), None);
     }
     model.receive(
         &github(
@@ -690,7 +725,7 @@ fn github_disconnect_supersedes_a_check_without_showing_its_late_repositories() 
         }
     ));
     model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
-    assert_row(&model, now, provider, Status::Empty, &[]);
+    assert_row(&model, now, provider, Status::Empty, &[ActionKind::SignIn]);
     assert!(!model.needs_you(now));
 }
 
@@ -713,7 +748,7 @@ fn copy_resolves_only_the_live_code_at_the_click_time_and_never_logs_it() {
         now,
         provider,
         Status::Checking,
-        &[ActionKind::CopyCode],
+        &[ActionKind::CancelSignIn, ActionKind::CopyCode],
     );
     assert!(model.needs_you(now));
     let click = action(&model, now, provider, ActionKind::CopyCode);
@@ -730,7 +765,7 @@ fn copy_resolves_only_the_live_code_at_the_click_time_and_never_logs_it() {
         now + Duration::from_secs(2),
         provider,
         Status::Failed,
-        &[],
+        &[ActionKind::CancelSignIn],
     );
     let debug = format!("{:?}", model.rows(now));
     assert!(!debug.contains("ABCD-1234"));
@@ -793,7 +828,13 @@ fn the_first_challenge_does_not_gain_time_while_waiting_in_the_ui_queue() {
         unexpected,
     );
     assert_eq!(model.device_challenge(processed_at), None);
-    assert_row(&model, processed_at, Provider::GitHub, Status::Failed, &[]);
+    assert_row(
+        &model,
+        processed_at,
+        Provider::GitHub,
+        Status::Failed,
+        &[ActionKind::CancelSignIn],
+    );
 }
 
 #[test]
@@ -1698,5 +1739,280 @@ fn a_control_drawn_before_cancel_cannot_fire_after_it() {
         ),
         [ControlToBrain::AccountOp(AccountOp::SignIn)],
         "the redrawn Open again still works"
+    );
+}
+
+fn github_kinds(model: &Connections, now: Instant) -> Vec<ActionKind> {
+    model.rows(now)[Provider::GitHub.index()]
+        .actions
+        .iter()
+        .map(Action::kind)
+        .collect()
+}
+
+#[test]
+fn github_connect_cancel_and_sign_in_again_follow_the_owner_gate() {
+    use ActionKind::{CancelSignIn, SignIn};
+    let now = Instant::now();
+    let provider = Provider::GitHub;
+    let mut model = opened();
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(SignIn, Text::GitHubConnect)]
+    );
+    assert_eq!(
+        press(&mut model, now, provider, SignIn, Surface::Settings),
+        [ControlToBrain::GitHub(GitHubOp::Connect)]
+    );
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(CancelSignIn, Text::AccountCancel)],
+        "no second Connect while the first waits"
+    );
+    model.receive(&github(CURRENT, GitHubView::Requesting), now, unexpected);
+    assert_eq!(
+        press(&mut model, now, provider, CancelSignIn, Surface::Settings),
+        [ControlToBrain::GitHub(GitHubOp::CancelConnect)]
+    );
+    assert_eq!(sign_ins(&model, now, provider), []);
+    model.receive(
+        &github(CURRENT, GitHubView::NeedsSignIn { login: login() }),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(SignIn, Text::GitHubSignInAgain)]
+    );
+    assert_eq!(
+        press(&mut model, now, provider, SignIn, Surface::Settings),
+        [ControlToBrain::GitHub(GitHubOp::Connect)]
+    );
+}
+
+#[test]
+fn github_sign_in_never_touches_welcome_marks_or_skips_disconnect_confirmation() {
+    let now = Instant::now();
+    let provider = Provider::GitHub;
+    let mut model = opened();
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::SignIn,
+            Surface::Welcome
+        ),
+        [ControlToBrain::GitHub(GitHubOp::Connect)]
+    );
+    model.receive(&github(CURRENT, GitHubView::Requesting), now, unexpected);
+    model.welcome_dismissed(unexpected);
+    model.receive(&github(CURRENT, listed()), now, unexpected);
+    let disconnect = action(&model, now, provider, ActionKind::Disconnect);
+    assert!(!model.sign_in(&disconnect, Surface::Settings, unexpected));
+    assert!(model.disconnect_confirmed(&disconnect, |op| {
+        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::SignOut));
+        true
+    }));
+}
+
+#[test]
+fn github_row_explains_expiry_timeout_refusal_and_misconfiguration() {
+    let now = Instant::now();
+    let provider = Provider::GitHub;
+    let mut model = opened();
+    let awaiting = GitHubView::AwaitingUser {
+        user_code: UserCode::new("ABCD-1234").unwrap(),
+        expires_in_s: 2,
+    };
+    model.receive(&github_at(CURRENT, awaiting, now), now, unexpected);
+    let expired = now + Duration::from_secs(2);
+    let row = &model.rows(expired)[provider.index()];
+    assert_eq!(
+        (row.status, row.heading, row.notice),
+        (
+            Status::Failed,
+            Text::GitHubAwaiting,
+            Some(Text::GitHubCodeExpired)
+        )
+    );
+    assert_eq!(github_kinds(&model, expired), [ActionKind::CancelSignIn]);
+    for (key, notice) in [
+        (ErrorKey::SignInTimedOut, Text::GitHubTimeout),
+        (ErrorKey::SignInFailed, Text::GitHubFailure),
+        (ErrorKey::AccountMisconfigured, Text::GitHubConfiguration),
+    ] {
+        let error = LinkEvent::GitHubError {
+            generation: CURRENT,
+            error: key.into(),
+        };
+        model.receive(&error, now, unexpected);
+        model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
+        let row = &model.rows(now)[provider.index()];
+        assert_eq!((row.status, row.notice), (Status::Failed, Some(notice)));
+        assert_eq!(
+            sign_ins(&model, now, provider),
+            [(ActionKind::SignIn, Text::GitHubConnect)]
+        );
+    }
+}
+
+#[test]
+fn choosing_a_default_sends_once_for_the_current_listing() {
+    let now = Instant::now();
+    let repo = |name: &str| RepoName::new(name).unwrap();
+    let connected = |default: &str, truncated| GitHubView::Connected {
+        login: login(),
+        repos: Bounded::new(vec![repo("example/a"), repo("example/b")]).unwrap(),
+        default: Some(repo(default)),
+        truncated,
+    };
+    let mut model = opened();
+    model.receive(
+        &github(CURRENT, connected("example/a", false)),
+        now,
+        unexpected,
+    );
+    let shown = model.repo_choices().expect("a complete listing");
+    assert_eq!(
+        (&shown.repos[..], shown.default.as_ref()),
+        (
+            &[repo("example/a"), repo("example/b")][..],
+            Some(&repo("example/a"))
+        )
+    );
+    let mut sent = Vec::new();
+    assert!(model.choose_repository(&shown, &repo("example/b"), recorded(&mut sent)));
+    assert!(!model.choose_repository(&shown, &repo("example/b"), unexpected));
+    assert_eq!(
+        sent,
+        [ControlToBrain::GitHub(GitHubOp::SetDefaultRepo(repo(
+            "example/b"
+        )))]
+    );
+    assert_eq!(
+        model.rows(now)[Provider::GitHub.index()].heading,
+        Text::GitHubSavingDefault
+    );
+    let refused = LinkEvent::GitHubError {
+        generation: CURRENT,
+        error: ErrorKey::SettingsRefused.into(),
+    };
+    model.receive(&refused, now, unexpected);
+    assert_eq!(
+        model.rows(now)[Provider::GitHub.index()].notice,
+        Some(Text::GitHubDefaultRetained)
+    );
+    assert!(
+        !model.choose_repository(&shown, &repo("example/b"), unexpected),
+        "the same listing from a replaced view"
+    );
+    let current = model.repo_choices().expect("the listing again");
+    let mut sent = Vec::new();
+    assert!(model.choose_repository(&current, &repo("example/b"), recorded(&mut sent)));
+    assert_eq!(
+        sent,
+        [ControlToBrain::GitHub(GitHubOp::SetDefaultRepo(repo(
+            "example/b"
+        )))]
+    );
+    model.receive(
+        &github(CURRENT, connected("example/b", true)),
+        now,
+        unexpected,
+    );
+    assert_eq!(model.repo_choices(), None);
+    assert_eq!(
+        model.rows(now)[Provider::GitHub.index()].lines,
+        [Line::Text(Text::GitHubTruncatedRepositories)]
+    );
+}
+
+#[test]
+fn unregistered_builds_offer_no_connect() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.refuse_github_connect();
+    model.receive(&github(CURRENT, GITHUB_OUT), now, unexpected);
+    assert_eq!(github_kinds(&model, now), []);
+    assert_eq!(
+        model.rows(now)[Provider::GitHub.index()].notice,
+        Some(Text::GitHubConfiguration)
+    );
+    model.receive(
+        &github(CURRENT, GitHubView::NeedsSignIn { login: login() }),
+        now,
+        unexpected,
+    );
+    assert_eq!(github_kinds(&model, now), [ActionKind::Disconnect]);
+}
+
+fn github_lines(model: &Connections, now: Instant) -> Vec<Line> {
+    model.rows(now)[Provider::GitHub.index()].lines.clone()
+}
+
+#[test]
+fn github_row_says_why_there_is_no_repository_to_choose_and_stays_quiet_while_an_op_waits() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(&github(CURRENT, unlisted()), now, |_| true);
+    model.receive(&github(CURRENT, unlisted()), now, unexpected);
+    assert_eq!(
+        github_lines(&model, now),
+        [Line::Text(Text::GitHubUnlistedRepositories)]
+    );
+    let listed_with = |repos: Vec<RepoName>, truncated| GitHubView::Connected {
+        login: login(),
+        repos: Bounded::new(repos).unwrap(),
+        default: None,
+        truncated,
+    };
+    model.receive(
+        &github(CURRENT, listed_with(vec![], false)),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        github_lines(&model, now),
+        [Line::Text(Text::GitHubEmptyRepositories)]
+    );
+    assert_eq!(model.repo_choices(), None);
+    model.receive(&github(CURRENT, listed()), now, unexpected);
+    assert_eq!(github_lines(&model, now), []);
+    model.receive(
+        &github(CURRENT, listed_with(vec![], false)),
+        now,
+        unexpected,
+    );
+    let refresh = action(&model, now, Provider::GitHub, ActionKind::Check);
+    assert!(model.check(&refresh, |_| true));
+    assert_eq!(
+        github_lines(&model, now),
+        [],
+        "no listing note while a refresh waits"
+    );
+}
+
+#[test]
+fn an_unverified_github_account_offers_check_again_not_refresh() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(
+        &github(CURRENT, GitHubView::NotVerified { login: login() }),
+        now,
+        unexpected,
+    );
+    let check = action(&model, now, Provider::GitHub, ActionKind::Check);
+    assert_eq!(check.label(), Text::GitHubCheckAgain);
+    assert!(model.check(&check, |op| {
+        assert_eq!(op, ControlToBrain::GitHub(GitHubOp::RefreshRepos));
+        true
+    }));
+    model.receive(&github(CURRENT, listed()), now, unexpected);
+    assert_eq!(
+        action(&model, now, Provider::GitHub, ActionKind::Check).label(),
+        Text::GitHubRefresh
     );
 }

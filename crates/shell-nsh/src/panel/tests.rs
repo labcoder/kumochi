@@ -324,6 +324,87 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
     );
 }
 
+/// An active panel whose Tasks tab shows task 4 open.
+struct TaskOpenPanel;
+
+impl Component for TaskOpenPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        state.show_tasks(Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            open: Opened::Task {
+                id: kumochi_protocol::message::ThreadId(4),
+                title: "Clouds deck".into(),
+                group: None,
+                stopped: None,
+            },
+            ..Cards::default()
+        });
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+#[test]
+fn a_confirmed_delete_hands_the_focus_to_the_tasks_tab() {
+    let (mut core, mut items) = mount::<TaskOpenPanel>();
+    let tasks = tab_node(&items, "Tasks");
+    activate_tab(&mut core, tasks);
+    items.extend(core.commit().expect("Tasks selected").items);
+    let press = |core: &mut Core<TextEngine>, node| {
+        assert!(core.component_event(
+            node,
+            EventKind::Press,
+            &EventPayload::Press(PressEvent::default())
+        ));
+    };
+    let button = |items: &[MountItem], label: &str| {
+        path_from_root(items, items_text(items, label))
+            .into_iter()
+            .rev()
+            .find(|&node| {
+                items.iter().rev().any(|item| {
+                    matches!(item, MountItem::ViewProps { id, props }
+                        if *id == node && props.accessibility.role == AccessibilityRole::Button)
+                })
+            })
+            .unwrap_or_else(|| panic!("{label} is a button"))
+    };
+    press(&mut core, button(&items, "Delete\u{2026}"));
+    items.extend(core.commit().expect("the question opens").items);
+    let _asked = items_text(&items, "Delete this task?");
+    press(&mut core, button(&items, "Delete"));
+    let mut after = core.commit().map_or_else(Vec::new, |batch| batch.items);
+    core.run_component_tasks();
+    assert!(core.wants_frame(), "the focus moves on the next frame");
+    core.run_frame(nsh_core::time::now());
+    core.run_component_tasks();
+    after.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+    let focused: Vec<_> = after
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(focused.last(), Some(&tasks));
+}
+
 /// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
 #[cfg(windows)]
 struct FailedChatPanel;
