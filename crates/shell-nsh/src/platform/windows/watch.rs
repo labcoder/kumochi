@@ -123,6 +123,8 @@ impl crate::platform::Watch for super::Windows {
         super::backdrop::stop();
     }
 
+    const INPUT_COUNTER: Option<fn() -> i64> = Some(presence::performance_counter);
+
     fn cursor() -> Option<PhysicalPoint> {
         presence::cursor_position().ok().map(PhysicalPoint)
     }

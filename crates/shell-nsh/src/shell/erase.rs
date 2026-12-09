@@ -260,6 +260,7 @@ impl Shell {
         if self.quit {
             return;
         }
+        let models = self.settings_chip();
         let status = self.erase_status();
         self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
@@ -328,6 +329,7 @@ impl Shell {
             && old.appearance_error == appearance_error
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
+            && *old.models == models
             && *old.privacy == privacy
             && old.about == self.about
         {
@@ -349,6 +351,7 @@ impl Shell {
             appearance_error,
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
+            models: std::sync::Arc::new(models),
             privacy: std::sync::Arc::new(privacy),
             about: self.about,
         };

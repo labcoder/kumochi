@@ -464,7 +464,7 @@ impl Presence {
             (self.acquire_exclusion(&cover.session, input, cx), read)
         });
         let inputs = self.screen_inputs(cx);
-        let (owner, mut ctx) = owner!(self);
+        let (mut owner, mut ctx) = owner!(self);
         let (steps, watch) = owner.covered(&mut ctx, cover, sampler, covered, inputs);
         self.apply_voice(steps, cx);
         let Some(watch) = watch else {
@@ -480,7 +480,7 @@ impl Presence {
             self.marks_released(watch.gesture, input.held(), cx);
         }
         let live = live!(self, input);
-        let (owner, mut ctx) = owner!(self);
+        let (mut owner, mut ctx) = owner!(self);
         let steps = owner.watched(&mut ctx, watch, holds, &live);
         self.apply_voice(steps, cx);
     }

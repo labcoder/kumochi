@@ -32,7 +32,7 @@ use kumochi_shell_core::onboarding::{NameAdvance, ThisRun, Welcome};
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
-use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::exclusion::machine::{Error, Slot};
 use kumochi_shell_core::presence::geometry::Position;
 #[cfg(test)]
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -60,7 +60,7 @@ use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{Host as _, Os};
+use crate::platform::{Host as _, Os, Watch as _};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -360,6 +360,11 @@ pub(crate) enum HoldKey {
         qpc: u64,
         /// Where the pointer was as the keys came up; none for an end the keys didn't see.
         pointer: Option<ReleasePointer>,
+        /// The chord's keys still down through the release, which the screen watch ignores.
+        held: TalkHeld,
+        /// Read in the layout still in front, with the talk Esc trusted once it went back: only then
+        /// may the release show the screen.
+        continuous: bool,
     },
     /// No gesture is engaged any more.
     Disengaged,
@@ -425,6 +430,11 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
     },
+    /// Settings › Models' chip and picker.
+    Pick {
+        generation: u64,
+        input: crate::platform::shell::chat::pick::PickInput,
+    },
     /// One of About's documents, to open in the system's viewer.
     OpenDocument {
         generation: u64,
@@ -460,21 +470,44 @@ pub(crate) enum WindowAsk {
 /// Whether the hold a capture is for was admitted as a screen hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admission {
-    /// Nothing here admits one yet: there is no voice owner.
-    NoVoiceOwner,
-    /// Only the tests admit one until this shell has a voice owner.
+    /// Only the tests ask for a capture no hold admitted.
     #[cfg_attr(
         all(windows, not(test)),
-        expect(dead_code, reason = "no voice owner admits a screen hold yet")
+        expect(dead_code, reason = "every capture here is a screen hold's release")
     )]
+    NoVoiceOwner,
     Screen(TalkHeld),
 }
 
-#[derive(Debug)]
+/// Where a capture's watch is, with the ticket of the hold's release it answers, if any: each
+/// ticket lives in one phase, and the watch's one exit answers it.
 enum WatchPhase {
-    Covering(TalkHeld),
-    Starting,
+    Covering(TalkHeld, Option<hold::HoldCover>),
+    Starting(Option<hold::HoldWatch>),
     Listening,
+}
+
+/// Kinds only: a ticket carries where the pointer went.
+impl fmt::Debug for WatchPhase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (phase, ticket) = match self {
+            Self::Covering(_, ticket) => ("Covering", ticket.is_some()),
+            Self::Starting(ticket) => ("Starting", ticket.is_some()),
+            Self::Listening => ("Listening", false),
+        };
+        f.debug_struct(phase).field("ticket", &ticket).finish()
+    }
+}
+
+impl WatchPhase {
+    /// The gesture whose release the phase's ticket answers.
+    fn gesture(&self) -> Option<GestureId> {
+        match self {
+            Self::Covering(_, ticket) => ticket.as_ref().map(hold::HoldCover::gesture),
+            Self::Starting(ticket) => ticket.as_ref().map(hold::HoldWatch::gesture),
+            Self::Listening => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -684,6 +717,8 @@ pub(crate) struct Shell {
     offers: u64,
     keys: KeysRole,
     plain_escape: EscapeRole,
+    /// The speech lease, as Kumo's voice and Esc's stop read it.
+    speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
     /// The capture exclusion's lease; this shell's one request for it is refused.
@@ -691,6 +726,9 @@ pub(crate) struct Shell {
     watch: Option<ReleaseWatch>,
     display: Option<Changed>,
     watch_failed: bool,
+    /// The input counter a screen release is stamped with after its cover; none leaves every
+    /// hold voice only.
+    counter: Option<fn() -> i64>,
     /// The richest backdrop the system can draw, as the root was last told; it starts at Solid.
     drawable: Backdrop,
     owed: Vec<Owed>,
@@ -701,6 +739,11 @@ pub(crate) struct Shell {
     onboarding_run: ThisRun,
     welcome_finish: welcome::FinishOffer,
     welcome_name_advance: NameAdvance,
+    /// Settings › Models' picker, while it's open, and the host and view it was opened from.
+    settings_picker: Option<(
+        voice_settings::Admission,
+        kumochi_shell_core::picker::Picker,
+    )>,
     /// What the root was last told the app window shows.
     screen: Screen,
     connections: connections::Mounted,
@@ -754,11 +797,13 @@ impl Shell {
             offers: 0,
             keys: KeysRole::default(),
             plain_escape: EscapeRole::default(),
+            speech: escape::Speech::default(),
             hold: hold::HoldOwner::default(),
             capture: Capture::default(),
             watch: None,
             display: None,
             watch_failed: false,
+            counter: Os::INPUT_COUNTER,
             drawable: Backdrop::Solid,
             owed: Vec::new(),
             chat,
@@ -766,6 +811,7 @@ impl Shell {
             onboarding_run: ThisRun::Owed,
             welcome_finish: welcome::FinishOffer::Idle,
             welcome_name_advance: NameAdvance::default(),
+            settings_picker: None,
             screen: Screen::default(),
             connections: connections::Mounted::default(),
             consent: erase::Consent::SHIPPED,
@@ -1146,12 +1192,17 @@ impl Shell {
             NativeEvent::WatchStarted { lease, started } => {
                 if let Some(watch) = &mut self.watch
                     && watch.lease == lease
-                    && matches!(watch.phase, WatchPhase::Starting)
+                    && let WatchPhase::Starting(ticket) = &mut watch.phase
                 {
+                    let ticket = ticket.take();
                     watch.phase = WatchPhase::Listening;
                     self.watch_failed |= !started;
-                    if !self.ready_to_release(lease, now) {
+                    let ready = self.ready_to_release(lease, now);
+                    if !ready {
                         self.capture.revoke();
+                    }
+                    if let Some(ticket) = ticket {
+                        self.hold_watched(ticket, started && ready, now);
                     }
                 }
                 None
@@ -1224,9 +1275,12 @@ impl Shell {
 
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
-    /// presenter wakes for that deadline, and the pump arms nothing for Kumo.
+    /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
+    /// moves while the speaker plays, so it isn't one: the pump wakes at it and reads it again.
     fn tell_kumo(&mut self, now: Instant) {
+        self.read_speech(now);
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
+        let speaking = self.speaking(now);
         let live = match self.linked {
             LinkState::Failed | LinkState::StoreFull => Facts {
                 run: match self.kumo.at(now).run {
@@ -1237,7 +1291,9 @@ impl Shell {
             },
             link => Facts {
                 link,
-                voice: if glance.voice_off() {
+                voice: if speaking.is_some() {
+                    Voice::Speaking
+                } else if glance.voice_off() {
                     Voice::Off
                 } else {
                     Voice::On
@@ -1253,8 +1309,10 @@ impl Shell {
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);
         let runs = self.chat.runs();
-        // No reply speaker plays here, so no run is `playing`.
-        let facts = runs.kumo_reply_expression(view.facts, None, now);
+        let playing = speaking
+            .filter(|_| live.voice == Voice::Speaking)
+            .map(|(run, _)| run);
+        let facts = runs.kumo_reply_expression(view.facts, playing, now);
         // A hop hides the reply's expression, so at most one of the two ends is ahead.
         let then = view
             .hop_ends
@@ -1386,11 +1444,6 @@ impl Shell {
             }
             KeyEffect::Ended(gesture) if self.keys.current == Some(gesture) => {
                 self.keys.current = None;
-                // shortcut: no voice owner admits a screen hold here, so every hold's end is
-                // refused; the owner that collects a hold passes its admission, and only a release.
-                let refused = Admission::NoVoiceOwner;
-                self.request_capture(CaptureFor::Gesture(gesture), refused, now)
-                    .ok();
             }
             KeyEffect::Escape(_) | KeyEffect::EscapeRefused(_) => self.plain_escaped(effect, now),
             KeyEffect::Ended(_) | KeyEffect::CheckedOpen(_) | KeyEffect::CheckedHold(..) => {}
@@ -1554,7 +1607,7 @@ impl Shell {
             input,
             display: display.clone(),
             changed: Changed::default(),
-            phase: WatchPhase::Covering(held),
+            phase: WatchPhase::Covering(held, None),
         });
         self.excluding(now);
         Ok(())
@@ -1582,33 +1635,60 @@ impl Shell {
         })
     }
 
+    /// Moves the watch on: a cover waits while it is acquired, and a granted one stamps its
+    /// release and starts the screen watch. Its one exit, once the watch isn't current or its
+    /// hold's gesture is over, answers the phase's ticket, stops a started watch and revokes.
     fn advance_watch(&mut self, now: Instant) {
         let Some(mut watch) = self.watch.take() else {
             return;
         };
-        if matches!(watch.phase, WatchPhase::Covering(_))
+        let live = (watch.phase.gesture()).is_none_or(|gesture| self.hold.state.live(gesture));
+        if live
+            && matches!(watch.phase, WatchPhase::Covering(..))
             && self.capture.stand() == Stand::Acquiring
         {
             self.watch = Some(watch);
-        } else if self.watch_current(&watch, now) {
-            if let WatchPhase::Covering(held) = watch.phase {
+            return;
+        }
+        let current = live && self.watch_current(&watch, now);
+        if current {
+            if let WatchPhase::Covering(held, ticket) = watch.phase {
+                let ticket = match ticket {
+                    Some(ticket) => match self.hold_covered(ticket, Ok(watch.lease), now) {
+                        Some(ticket) => Some(ticket),
+                        None => return self.capture.revoke(),
+                    },
+                    None => None,
+                };
                 let start = WatchAsk::Start {
                     lease: watch.lease,
                     held,
                     changed: watch.changed.clone(),
                 };
                 self.owed.push(Owed::Next(Next::Watch(start)));
-                watch.phase = WatchPhase::Starting;
+                watch.phase = WatchPhase::Starting(ticket);
             }
             self.watch = Some(watch);
-        } else {
-            if !matches!(watch.phase, WatchPhase::Covering(_)) {
-                watch.changed.set();
-                self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+            return;
+        }
+        let started = !matches!(watch.phase, WatchPhase::Covering(..));
+        match watch.phase {
+            WatchPhase::Covering(_, Some(ticket)) => {
+                self.hold_covered(ticket, Err(Error::Busy), now);
+                // Only an ended hold leaves the wait; its cover goes back though still acquiring.
+                if self.capture.stand() == Stand::Acquiring {
+                    self.capture.revoke();
+                }
             }
-            if self.capture.stand() == Stand::Granted {
-                self.capture.revoke();
-            }
+            WatchPhase::Starting(Some(ticket)) => self.hold_watched(ticket, false, now),
+            _ => {}
+        }
+        if started {
+            watch.changed.set();
+            self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+        }
+        if self.capture.stand() == Stand::Granted {
+            self.capture.revoke();
         }
     }
 
@@ -1753,6 +1833,17 @@ impl Shell {
                 answer: true,
                 ..
             } if self.replay_owed == Some(generation) => self.replay_owed = None,
+            // Whether the brain takes a hold's screen now, on this pair only; the batch follows it.
+            LinkEvent::ScreenHolds {
+                generation,
+                ref state,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.chat.runs_mut().set_screen_holds(state.clone());
+            }
             // Credited with every other frame below; only the catalog is kept here.
             LinkEvent::Data {
                 generation,
@@ -2212,6 +2303,8 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                     settle(&mut shell, &mut act, &mut post);
                 }
                 ready.attribute(ready.capacity() * size_of::<LinkEvent>());
+                shell.hold_screen_changed();
+                settle(&mut shell, &mut act, &mut post);
                 turn = Route::Native;
             }
             Heard::Link(Err(RecvError)) => break,
@@ -2561,6 +2654,10 @@ mod erase_tests;
 #[cfg(test)]
 #[path = "shell_general_tests.rs"]
 mod general_tests;
+
+#[cfg(test)]
+#[path = "shell_models_tests.rs"]
+mod models_tests;
 
 #[cfg(test)]
 #[path = "shell_privacy_tests.rs"]

@@ -285,6 +285,12 @@ NativeShell's window class loads, so every window, the taskbar and Alt+Tab show 
 the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
 under the same names. The Mac's app icon and menu bar image aren't wired yet.
 
+**Version resource.** `build.rs` also writes the executable's version resource: its
+`FileDescription` and `ProductName` are the edition's display name from the protocol's
+`ProductIdentity` (Kumochi, Kumochi Dev or Kumochi Gate), and its versions are the crate's.
+Explorer names the taskbar button and Task Manager the process by `FileDescription`; without it
+they show the file name. A test reads the resource back from its own executable.
+
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
 The root grants NativeShell app lifecycle and five windows, including the overlay capability
@@ -425,8 +431,14 @@ Settings is drawn as Paper lays it out, from five more:
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
   `ui::tab::section_tab` is the section list's row.
 
-The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
-Privacy, About. About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
+The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
+Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
+that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
+global default, so a pick there and in Kumo's chat write the same value. The settings picker is
+its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
+dropped once that settings host is no longer admitted. One picker is open at a time: opening
+either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
+its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
@@ -850,15 +862,15 @@ flowchart LR
   it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
   sampler back for the release's path. The keys read the pointer at a recognition and at each end
   they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
-  only the fence sees has none. `Begin` offers no screen until screen holds are admitted
-  (OSC-953 PR 11), so no line starts yet.
+  only the fence sees has none. `Begin` shows the screen only under the offer its key-down
+  saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
+  model, with the show-screen choice on, while this shell draws and has a display, its watch and
+  keys, and an input counter. So the Mac stays voice only.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
   build the shell starts neither the drawing owner nor `text_profiles`, so it measures nothing,
   opens no host and still refuses every drawing. What the next parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - The host's drawing slot is bound to the capture lease, but a lease can't begin here, since
-    this shell admits no screen hold.
 - **Draw timing.** A Gate build's `--draw-timing` gives the pump the replay's question, which
   `ask_fixture` sends once its pair admits turns and the stage has reported `Warmed` (or
   stopped, so a refusal still shows), so step 0 times first ink in a session already up, through `typing::submit` as a typed send
@@ -1066,7 +1078,16 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Before the first `Connected` the root holds
+at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presents a reply on the
+open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
+rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
+again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
+[expression](reply-mood.md) comes from `kumo_reply_expression`. The lease's end isn't told as
+what follows, since the speaker moves it on as audio plays: the pump wakes at the end it read,
+reads the lease again, and tells Kumo quiet, and gives plain Esc back (Held Esc, below), once it
+is gone. Only the earliest wake is owed at a time. A stop leaves the lease to the output, which
+ends it once the audio has stopped; the Tick of that output change is the turn that tells Ready.
+Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its
@@ -1337,7 +1358,22 @@ this message. Kumochi keeps no copy.", is its accessible name and its tooltip, w
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
 included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
-it. The list's row estimate, 82
+it.
+
+The thread's newest message, when its page says it failed in a way that allows it, offers a
+repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
+repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
+answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
+button's name is its label and the message's words. A press goes to the pump as
+`chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its
+pair's `TextReady`, and one that would stop another task's run asks the box's question first,
+whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
+button reads Sending… and can't be pressed, so the press hands the focus to the message box, as
+Send's does; a refusal shows its reason beside it, in a polite
+live region, and the button can be pressed again; a refusal because the page no longer offers that
+repeat shows its reason alone. The store's refusal fails the run, shown as any failure is. The
+message itself changes only with its page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
+and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
@@ -1494,8 +1530,10 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
-- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
-  the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open)
+  or Kumo speaks, the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The
+  ask follows that one yes or no, even while drawings are refused, so speech holds Esc in a build
+  with no drawing owner. The keys own one
   registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
@@ -1522,6 +1560,16 @@ sequenceDiagram
   without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
   keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
   lease tells `PlainEscape`, which no keys' stamp orders.
+- **Esc on Kumo's speech.** shell-core's `SpeechPress` takes the lease a held press found and
+  its owner, and routes it (`SpeechPress::route`) once a pending hold hasn't taken it. A press
+  from outside Kumochi only stops the speech: it closes no question and cancels no edit. A press
+  on a pair that's no longer open does nothing. A Kumochi window's press keeps Esc's order: a
+  pending hold, an open question, a playing voice sample or an unsaved Settings name edit takes it
+  first, another focused panel keeps its own Esc, and with the typing panel or the pop-out in
+  front, or none, speech is Stop, as for a run at work. Either way the press decides on its own
+  pair: a run still under way stops as Stop does (`stop_moving`, which tells the brain and then
+  the speaker), while an ended run's spoken tail stops only the speaker (`Told::SpeakerOnly` in
+  the hold's speaker stops), so the brain hears no stop for a run it already finished.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
@@ -1546,7 +1594,7 @@ sequenceDiagram
   sample would take the press first, so a pick never cancels a hold in its place. The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
   ([the tray](#the-tray)).
-- **Projection.** The pump tells the box `Composer { online, working, asking, model, picker }`
+- **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
   it was hidden.
 - **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
@@ -1897,9 +1945,22 @@ sequenceDiagram
     S->>C: drawing_answered: Granted
 ```
 
-Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
-refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
-`ScreenRelease` is written. The tests drive the lease with an admitted request.
+Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
+stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
+a refused request, or a watch that left the wait as it was asked, refuses the release at once.
+Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
+`Listening` none. `advance_watch` waits while the cover is acquired, then reads the input counter
+(`Watch::INPUT_COUNTER`), after the last exclude, through `covered`, and starts the screen watch if
+`holds` passes; `WatchStarted` answers `watched`, which sends the one `ScreenRelease` and publishes
+its lease. The watch's one exit, once it isn't current or its hold's gesture is over, answers the
+phase's ticket (which refuses the release), stops a started watch and gives back a granted lease,
+or a cover still acquiring for a hold that ended. The hold's words wait for that answer (voice.md),
+and the lease's own lifetime bounds it. The link's `ScreenHolds` for the current pair and the model
+catalog are kept for the offer, and every link batch ends with `hold_screen_changed`, which
+republishes it and stops a hold's line once the notice isn't `On`. The keys mark an end continuous
+only when they read it in the layout still in front with the talk Esc trusted once it went back;
+`NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
+later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
 For an admitted request, the first dock snapshot prepares core's mouse worker without
 registering for input. Only after exclusion is granted does the UI thread synchronously start
@@ -2134,8 +2195,9 @@ stateDiagram-v2
 all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
 built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
 save at a time, under the settings view it was pressed on; a refusal returns it to the saved
-choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
-refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
+choice with the reason. The save's revoke and refresh steps aren't run: no notice or marks show
+here, and a hold's `Begin` and release read the choice in flight. The help is the general one,
+never Claude Code's.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
 folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
 
@@ -2203,7 +2265,7 @@ flowchart LR
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
-refused while it shows. Screen holds aren't admitted in this shell. Not covered by tests: the
+refused while it shows. Not covered by tests: the
 views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
 the test build), native focus and announcements, scaled text and reduced motion.
 

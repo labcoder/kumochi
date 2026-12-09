@@ -1,10 +1,13 @@
 //! Packs `assets/icon`'s PNGs into the icon resources Windows reads from the executable: 1 for the
 //! app, which every window, the taskbar and Alt+Tab show, and 2 and 3 for the tray's outline on a
-//! dark and on a light taskbar. New art is new PNGs under the same names. This build owns the
-//! executable's icon resources, so no packaging step may write icons into it too.
+//! dark and on a light taskbar. New art is new PNGs under the same names. It also writes the
+//! version resource, whose description Explorer names the taskbar button by. This build owns the
+//! executable's icon and version resources, so no packaging step may write them into it too.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
+
+use kumochi_protocol::constants::ProductIdentity;
 
 /// Each icon resource's ID, its PNGs' name and their sizes. `platform/windows/tray.rs` loads 2
 /// and 3; the framework's window class loads 1.
@@ -15,6 +18,7 @@ const ICONS: [(u16, &str, &[u16]); 3] = [
 ];
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 
 fn main() {
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon");
@@ -53,6 +57,7 @@ fn main() {
         }
         res.extend(resource(RT_GROUP_ICON, group, &directory));
     }
+    res.extend(resource(RT_VERSION, 1, &version_info()));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("icons.res");
     fs::write(&out, res).expect("the build's own folder takes the resource file");
     // The linker turns a `.res` input into the executable's resources; tests get them too.
@@ -73,6 +78,94 @@ fn resource(kind: u16, name: u16, data: &[u8]) -> Vec<u8> {
     out.extend(data);
     out.resize(out.len().next_multiple_of(4), 0);
     out
+}
+
+/// The version resource: the edition's display name as the description and product name, and the
+/// crate's version, in one US English Unicode string table.
+fn version_info() -> Vec<u8> {
+    let name = ProductIdentity::ACTIVE.display_name;
+    let version = env!("CARGO_PKG_VERSION");
+    let [major, minor, patch] = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    ]
+    .map(|part| u32::from(part.parse::<u16>().expect("a version part fits a word")));
+    // `VS_FIXEDFILEINFO`: its signature and layout version, the file and product versions, every
+    // flag known and none set, a Windows NT application, and no subtype or date.
+    let fixed = [
+        0xFEEF_04BD,
+        0x0001_0000,
+        major << 16 | minor,
+        patch << 16,
+        major << 16 | minor,
+        patch << 16,
+        0x3F,
+        0,
+        0x0004_0004,
+        1,
+        0,
+        0,
+        0,
+    ]
+    .map(u32::to_le_bytes)
+    .concat();
+    let strings = [
+        ("FileDescription", name),
+        ("ProductName", name),
+        ("FileVersion", version),
+        ("ProductVersion", version),
+    ]
+    .map(|(key, value)| {
+        let text = wide(value);
+        node(key, 1, &text, text.len() / 2, &[])
+    });
+    // US English (0x0409) in Unicode (1200), the table's own key.
+    let translation = node("Translation", 0, &[0x09, 0x04, 0xB0, 0x04], 4, &[]);
+    node(
+        "VS_VERSION_INFO",
+        0,
+        &fixed,
+        fixed.len(),
+        &[
+            node(
+                "StringFileInfo",
+                1,
+                &[],
+                0,
+                &[node("040904B0", 1, &[], 0, &strings)],
+            ),
+            node("VarFileInfo", 1, &[], 0, &[translation]),
+        ],
+    )
+}
+
+/// One version resource node: its length, its value's length (in characters for text, type 1),
+/// its type and key, then its value and each child from a four-byte boundary.
+fn node(key: &str, kind: u16, value: &[u8], value_len: usize, children: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    out.extend(
+        u16::try_from(value_len)
+            .expect("a short value")
+            .to_le_bytes(),
+    );
+    out.extend(kind.to_le_bytes());
+    out.extend(wide(key));
+    for part in std::iter::once(value).chain(children.iter().map(Vec::as_slice)) {
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend(part);
+    }
+    let len = u16::try_from(out.len()).expect("a version resource under 64 KiB");
+    out[..2].copy_from_slice(&len.to_le_bytes());
+    out
+}
+
+/// A string as NUL-terminated UTF-16 bytes.
+fn wide(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 /// A PNG's width, height and colour type (6 is RGBA), from its header.

@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     ControlToBrain, DockPosition, GestureId, HoldStatus, Incarnation, PartState, ThreadId,
     VoiceView,
 };
+use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::platform::microphone::{
@@ -29,7 +30,7 @@ use super::super::{
 const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
 
-fn stamp(link: &LinkHandle) -> Stamp {
+pub(super) fn stamp(link: &LinkHandle) -> Stamp {
     Stamp {
         target: (None, 0),
         session: 1,
@@ -76,7 +77,7 @@ fn ready(now: Instant, settings: LinkEvent) -> (Shell, async_channel::Receiver<C
     (shell, heard)
 }
 
-fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
+pub(super) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
     let stamp = stamp(&shell.link);
     shell.native(NativeEvent::Hold { stamp, key }, now);
 }
@@ -85,8 +86,14 @@ pub(in crate::platform::shell) fn warm(shell: &mut Shell, gesture: GestureId, no
     key(shell, HoldKey::Warm { gesture, qpc: 1 }, now);
 }
 
-/// `gesture`'s hold is recognized with a generation armed for it, as its keys took the Esc.
-pub(in crate::platform::shell) fn recognize(shell: &mut Shell, gesture: GestureId, now: Instant) {
+/// `gesture`'s hold is recognized with a generation armed for it, as its keys took the Esc, with
+/// the pointer where its keys saw it.
+pub(in crate::platform::shell) fn recognize(
+    shell: &mut Shell,
+    gesture: GestureId,
+    pointer: Option<ReleasePointer>,
+    now: Instant,
+) {
     let generation = shell.link.microphone_gate().arm(gesture);
     assert!(generation.is_ok(), "armed");
     let recognized = HoldKey::Recognized {
@@ -94,7 +101,7 @@ pub(in crate::platform::shell) fn recognize(shell: &mut Shell, gesture: GestureI
         generation,
         qpc: 2,
         checked: None,
-        pointer: None,
+        pointer,
     };
     key(shell, recognized, now);
 }
@@ -117,7 +124,7 @@ fn a_hold_refused_on_the_welcome_retires_its_gate_and_inhibit() {
         Some(true),
         "key-down took the inhibit"
     );
-    recognize(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
     shell.native(NativeEvent::Tick, now);
     assert_eq!(
         drained(&mut shell).0,
@@ -151,7 +158,7 @@ fn a_hold_refused_with_only_a_refresh_gives_its_talk_escape_back() {
         "the earlier hold's stop is owed"
     );
     warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
     shell.native(NativeEvent::Tick, now);
     assert_eq!(shell.hold.state.status, Some(Text::TurnBusy));
     assert!(shell.hold.state.pending.is_none(), "no hold was begun");
@@ -172,7 +179,7 @@ fn an_admitted_hold_whose_start_is_refused_ends_and_tells_the_brain() {
     let now = Instant::now();
     let (mut shell, heard) = ready(now, settings_at(1, DockPosition::Center));
     warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
     assert!(shell.hold.state.pending.is_some(), "the hold was begun");
     assert!(drained(&mut shell).0.is_empty(), "the hold keeps its Esc");
     let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
@@ -352,6 +359,7 @@ fn a_microphone_refused_before_listening_shows_in_the_peek_for_its_linger() {
 pub(in crate::platform::shell) fn admitted(
     shell: &mut Shell,
     gesture: GestureId,
+    pointer: Option<ReleasePointer>,
     now: Instant,
 ) -> async_channel::Receiver<Running> {
     shell.link.output().begin_quiet(1);
@@ -384,7 +392,7 @@ pub(in crate::platform::shell) fn admitted(
         })
     }));
     warm(shell, gesture, now);
-    recognize(shell, gesture, now);
+    recognize(shell, gesture, pointer, now);
     shell.apply(LinkEvent::VoiceHold {
         generation: 1,
         gesture,
@@ -398,14 +406,24 @@ pub(in crate::platform::shell) fn admitted(
     listen.expect("its microphone started")
 }
 
-/// [`admitted`], then its running receipt as the root tells it: the hold listens. Returns the
-/// microphone the pump handed the root to join.
+/// [`listening_at`] with no pointer read.
 pub(in crate::platform::shell) fn listening(
     shell: &mut Shell,
     gesture: GestureId,
     now: Instant,
 ) -> Join {
-    let running = admitted(shell, gesture, now).recv_blocking();
+    listening_at(shell, gesture, None, now)
+}
+
+/// [`admitted`], then its running receipt as the root tells it: the hold listens. Returns the
+/// microphone the pump handed the root to join.
+pub(super) fn listening_at(
+    shell: &mut Shell,
+    gesture: GestureId,
+    pointer: Option<ReleasePointer>,
+    now: Instant,
+) -> Join {
+    let running = admitted(shell, gesture, pointer, now).recv_blocking();
     let running = MicEvent::Running(gesture, Some(running.expect("it runs")));
     shell.native(NativeEvent::Mic(running), now);
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
@@ -427,6 +445,8 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         cancelled: true,
         qpc: 3,
         pointer: None,
+        held: TalkHeld::default(),
+        continuous: false,
     };
     key(shell, end, now);
     let receipt = joined(&mut mic);
@@ -445,7 +465,7 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
     clippy::panic_in_result_fn,
     reason = "a receipt that never comes fails the test"
 )]
-fn joined(mic: &mut MicOwner) -> Result<StopReceipt, MicError> {
+pub(super) fn joined(mic: &mut MicOwner) -> Result<StopReceipt, MicError> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut receipt = std::pin::pin!(mic.receipt());
     loop {
@@ -476,11 +496,13 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
         cancelled: false,
         qpc: 3,
         pointer: None,
+        held: TalkHeld::default(),
+        continuous: true,
     };
     key(&mut shell, end, now);
     assert!(joined(&mut mic).is_ok(), "its device joined");
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
-    recognize(&mut shell, G2, now);
+    recognize(&mut shell, G2, None, now);
     assert!(
         shell.link.input_is(G1),
         "hold 2's refusal left hold 1's tail"
@@ -513,7 +535,7 @@ fn placed_ready(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>
 fn the_peek_s_turn_begins_at_the_running_receipt_and_not_before() {
     let now = Instant::now();
     let (mut shell, _heard) = placed_ready(now);
-    let running = admitted(&mut shell, G1, now);
+    let running = admitted(&mut shell, G1, None, now);
     assert_eq!(shell.hold.state.status, Some(Text::HoldPreparing));
     assert!(
         drained(&mut shell).2.is_empty(),
@@ -538,7 +560,7 @@ fn the_peek_s_turn_begins_at_the_running_receipt_and_not_before() {
 fn a_busy_claim_wakes_the_pump_to_check_again() {
     let now = Instant::now();
     let (mut shell, _heard) = placed_ready(now);
-    let running = admitted(&mut shell, G1, now).recv_blocking();
+    let running = admitted(&mut shell, G1, None, now).recv_blocking();
     shell.owed.clear();
     shell.link.output().refuse(1);
     let running = MicEvent::Running(G1, Some(running.expect("it runs")));
@@ -586,7 +608,7 @@ fn a_newer_hold_clears_the_lingering_failure() {
     let later = now + Duration::from_secs(1);
     assert!(shell.hold.failed(later).is_some(), "it lingers");
     warm(&mut shell, G1, later);
-    recognize(&mut shell, G1, later);
+    recognize(&mut shell, G1, None, later);
     assert!(shell.hold.state.pending.is_some(), "the newer hold began");
     assert_eq!(shell.hold.failed(later), None);
 }
@@ -598,7 +620,7 @@ fn a_lost_brain_ends_a_pending_hold_and_gives_its_escape_back_once() {
     let now = Instant::now();
     let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
     warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
     assert!(shell.hold.state.pending.is_some(), "the hold was begun");
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     shell.native(NativeEvent::Tick, now);
@@ -616,7 +638,7 @@ fn lost_keys_end_a_pending_hold_and_give_its_escape_back() {
     let now = Instant::now();
     let (mut shell, _heard) = ready(now, settings_at(1, DockPosition::Center));
     warm(&mut shell, G1, now);
-    recognize(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
     assert!(shell.hold.state.pending.is_some(), "the hold was begun");
     shell.native(NativeEvent::KeysLost, now);
     assert!(shell.hold.state.pending.is_none(), "the hold ended");
@@ -648,6 +670,8 @@ fn no_debug_output_carries_a_hold_s_pointer() {
         cancelled: false,
         qpc: 3,
         pointer,
+        held: TalkHeld::default(),
+        continuous: true,
     };
     for key in [recognized, end] {
         let event = NativeEvent::Hold {

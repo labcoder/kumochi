@@ -133,6 +133,8 @@ impl<T: Dormant> Watch for T {
 
     fn backdrop_stop() {}
 
+    const INPUT_COUNTER: Option<fn() -> i64> = None;
+
     fn cursor() -> Option<PhysicalPoint> {
         None
     }

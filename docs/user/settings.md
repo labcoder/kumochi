@@ -79,6 +79,10 @@ the page. Kumo and every task without a
 model of its own use the new default from their next message; a reply already under way finishes
 on its model, and a hold to talk in progress is cancelled.
 
+In NativeShell, the default model has its own tab, **Models**. **Chat** is the model Kumo uses,
+and every new task starts with it. Its button shows the model and how hard it thinks; press it
+to pick another with the same picker as the chip in Kumo's chat ([chat](chat.md#nativeshell)).
+
 **Dock position** offers the same nine anchors as the tray. Choosing one here moves the dock
 without closing Settings; the panel follows its new anchor. The choice is saved for the next
 launch. If a save is refused, the last saved position returns unless a newer choice is pending.

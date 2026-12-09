@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use kumochi_protocol::message::{DeliveryProof, HistoryFailureCause, RunId, ThreadId};
 use kumochi_shell_core::runs::Shown;
+use kumochi_shell_core::runs::{Asking, RepeatRefusal};
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
-use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
+use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Repeat, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
 use nsh_core::canvas::{LineCap, LineJoin};
@@ -198,15 +199,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     if writing.is_some() {
         content = content.w(relative(answer::READING_WIDTH));
     }
-    if let Some(status) = status {
-        content = content.child(caption(status));
-    }
-    if let Row::Mine(Mine {
-        cause: Some(cause), ..
-    }) = row
-    {
-        content = content.child(cause_line(list, &strings, cause));
-    }
+    content = status_lines(content, list, &strings, (key, row), status, body);
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
         content = content.child(actions(&strings, body, assistant, current, row));
     }
@@ -277,6 +270,93 @@ fn bubble(row: Row, current: Memo<bool>) -> View {
                 fill
             }
         })
+}
+
+/// What a message says of itself under its words: its status, then for the person's own message
+/// the cause its failure recorded and whether a later message repeated it.
+fn status_lines(
+    mut content: View,
+    list: List,
+    strings: &Strings,
+    (key, row): (RowKey, Row),
+    status: Option<String>,
+    body: Option<Memo<(SharedString, bool)>>,
+) -> View {
+    if let Some(status) = status {
+        content = content.child(match (key, row) {
+            (RowKey::Event(event), Row::Mine(mine)) => {
+                delivery_line(list, strings, (event, mine), status, body)
+            }
+            _ => view().child(caption(status)),
+        });
+    }
+    let Row::Mine(mine) = row else {
+        return content;
+    };
+    if let Some(cause) = mine.cause {
+        content = content.child(cause_line(list, strings, cause));
+    }
+    if mine.asked_below {
+        content = content.child(caption(strings.get(Text::ChatAskedAgainBelow)));
+    }
+    content
+}
+
+/// A failed message's delivery line: its status, then the repeat its page offers, which reads
+/// Sending… and can't be pressed while it goes, so a press hands the focus to the message box as a
+/// send does. A refusal's reason shows beside it, or alone once the page no longer offers it.
+fn delivery_line(
+    list: List,
+    strings: &Strings,
+    (event, mine): (kumochi_protocol::message::EventId, Mine),
+    status: String,
+    body: Option<Memo<(SharedString, bool)>>,
+) -> View {
+    let line = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .child(caption(status));
+    let reason = match mine.asking {
+        Asking::Refused(why) => Some(strings.get(match why {
+            RepeatRefusal::Offline => Text::TurnOffline,
+            RepeatRefusal::Busy => Text::TurnBusy,
+            RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
+            RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+        })),
+        _ => None,
+    };
+    let reason = reason.map(|reason| {
+        view()
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .child(caption(reason))
+    });
+    let Some(how) = mine.repeat.how() else {
+        return line.children(reason);
+    };
+    let sending = mine.asking == Asking::Sending;
+    let label = strings.get(match mine.repeat {
+        _ if sending => Text::ChatSending,
+        Repeat::AskAgain => Text::ChatAskAgain,
+        _ => Text::ChatTryAgain,
+    });
+    let name = body.map_or_else(
+        || label.clone(),
+        |body| body.with_untracked(|(words, _)| strings.chat_message(&label, words)),
+    );
+    let visit = list.visit.get();
+    line.child(
+        compact(label, Kind::Link, move || sending || !list.active.get())
+            .accessibility_label(move || Some(SharedString::from(name.clone())))
+            .on_press(move || {
+                if !sending && list.accepts(visit) {
+                    list.send(Input::Repeat(event, how));
+                    list.field.focus();
+                }
+            }),
+    )
+    .children(reason)
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
