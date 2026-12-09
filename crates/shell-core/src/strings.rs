@@ -10,6 +10,7 @@ use unic_langid::LanguageIdentifier;
 const ENGLISH: &str = include_str!("../../../locales/en/shell.ftl");
 mod claude;
 mod issues;
+pub use issues::IssueRowText;
 mod work;
 
 /// Declares [`Text`] from one table. Each line names a string and its ID in
@@ -298,6 +299,7 @@ texts! {
     IssueCheckAgain => "issue-check-again",
     IssueReplacement => "issue-replacement",
     IssueListRepositories => "issue-list-repositories",
+    IssueConnectGitHub => "issue-connect-github",
     IssuePending => "issue-pending",
     IssueQueueFailed => "issue-queue-failed",
     IssueActionUnavailable => "issue-action-unavailable",

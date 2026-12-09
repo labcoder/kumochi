@@ -1542,3 +1542,21 @@ fn a_model_change_is_its_own_notice_between_messages() {
         ]
     );
 }
+
+#[test]
+fn an_issue_event_projects_its_own_draft() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let mut issue = event(4, 5);
+    issue.kind = PageEventKind::Issue { draft: DraftId(9) };
+    page(&mut threads, id, vec![issue], None);
+    update(&mut chat, &threads);
+    assert_eq!(
+        chat.rows().last(),
+        Some(&(
+            RowKey::Notice(Notice::Issue, Some(EventId(4))),
+            Row::Issue(DraftId(9))
+        ))
+    );
+}

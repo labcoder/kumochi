@@ -1,11 +1,11 @@
 //! The screen surface: its stamp, what it admits, its dressing, its placement and its stored form.
 use kumochi_scene::{
-    Admission, Begin, ErrorCode, Frame, GlobalBudget, Op, Record, SceneState, SceneView, Step,
-    StepError, WireId,
+    Admission, Begin, Budget, ErrorCode, Frame, GlobalBudget, Op, Record, SceneState, SceneView,
+    Step, StepError, WireId,
     display::{Item, MeasureError, Paint, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, PrepareError, PrepareInput, PreparedStep, SurfaceGeometry, prepare},
-    limits::{MAX_MARKER_OPACITY, MAX_SPOTLIGHT_DIM},
+    limits::{MAX_SCREEN_MARKS, MAX_SPOTLIGHT_DIM},
     parse_draw_record, parse_screen_draw_record,
     record::{ScreenDisplay, Surface},
     screen::{self, LABEL_GAP, MARK_RGB, PLACEHOLDER_BOX, SPOTLIGHT_RGB},
@@ -677,18 +677,34 @@ fn rings_underlines_markers_and_spotlights_keep_their_numbers() {
         ring[0].0
     );
     assert!((ring[0].1 - 18.970_56).abs() < 1e-3, "a loop: round ends");
+    // At two logical pixels a canvas unit: an underline 2 px below the thing, as wide as it.
     let underline = mark("underline");
-    assert!(near(underline[0].0, [100.0, 122.0, 40.0, 2.0]));
-    assert!(near(underline[1].0, [100.5, 122.5, 39.0, 1.0]));
+    assert!(near(underline[0].0, [100.0, 121.0, 40.0, 2.0]));
+    assert!(near(underline[1].0, [100.5, 121.5, 39.0, 1.0]));
     assert_eq!((underline[0].1, underline[1].1), (1.0, 0.5));
+    // A marker is violet at 28% over the thing plus 2 px, corners 3, with no edge.
     let marker = mark("marker");
     assert_eq!(marker.len(), 1);
-    assert!(near(marker[0].0, [98.0, 98.0, 44.0, 24.0]));
+    assert!(near(marker[0].0, [99.0, 99.0, 42.0, 22.0]));
     assert_eq!(
-        marker[0].2.map(|paint| paint.opacity),
-        Some(MAX_MARKER_OPACITY)
+        (
+            marker[0].1,
+            marker[0].2.map(|paint| (paint.rgb.get(), paint.opacity)),
+            marker[0].3
+        ),
+        (1.5, Some((MARK_RGB, 0.28)), None)
     );
+    // A spotlight's hole is 6 px outside the thing with corners of 8 px. Its outline's inner edge
+    // grows by 8(1 − 1/√2) ≈ 2.34 px more, to ≈ 8.34 px out, and its 4 px outline lies outside
+    // that, to ≈ 12.34 px: 6.17 canvas units.
     let spotlight = mark("spotlight");
+    let ring = outline(&spotlight, 0x00FF_FFFF);
+    assert!(
+        near(ring.0, [93.828_43, 93.828_43, 52.343_15, 32.343_15]),
+        "{:?}",
+        ring.0
+    );
+    assert!((ring.1 - 6.0).abs() < 1e-3, "{}", ring.1);
     let dims: Vec<_> = spotlight.iter().filter(|drawn| drawn.3.is_none()).collect();
     assert_eq!(dims.len(), 4);
     for dim in dims {
@@ -700,27 +716,77 @@ fn rings_underlines_markers_and_spotlights_keep_their_numbers() {
     }
 }
 
+/// Everything a mark draws, as rects: a stroke's points grown by half its width.
+fn extents(item: &Item) -> Vec<Rect> {
+    let around = |points: &[Vec2], half: f32| {
+        let (mut low, mut high) = (points[0], points[0]);
+        for point in points {
+            low = Vec2::new(low.x.min(point.x), low.y.min(point.y));
+            high = Vec2::new(high.x.max(point.x), high.y.max(point.y));
+        }
+        Rect {
+            origin: low - Vec2::new(half, half),
+            size: high - low + Vec2::new(half * 2.0, half * 2.0),
+        }
+    };
+    item.primitives
+        .iter()
+        .map(|primitive| match primitive {
+            Prim::Rect { rect, .. } => *rect,
+            Prim::Fill { points, .. } => around(points, 0.0),
+            Prim::Line { points, width, .. } => around(points, width * 0.5),
+            Prim::Text { .. } => panic!("a highlight writes no text"),
+        })
+        .collect()
+}
+
+/// Every style keeps off its thing's padded box: a box's, ring's or spotlight's outline at its
+/// stroke's inner edge, corners included, and an arrow's tail and head whole. A spotlight's scrim
+/// lies outside its outline. A marker's wash is the one mark the design lays over its thing.
 #[test]
-fn no_outline_ever_covers_its_target_whatever_its_shape_or_pad() {
+fn no_mark_ever_covers_its_target_whatever_its_shape_or_pad() {
     for target in [
         [600.0, 300.0, 4.0, 4.0],
         [100.0, 100.0, 400.0, 12.0],
         [200.0, 200.0, 300.0, 200.0],
     ] {
         for pad in [None, Some(0.1)] {
-            for style in ["box", "ring", "spotlight"] {
+            for (style, default) in [
+                ("box", 2.0),
+                ("ring", 2.0),
+                ("spotlight", 3.0),
+                ("arrow", 2.0),
+            ] {
                 let mut highlight = json!({"id":"h","target":{"box":target},"style":style});
                 if let Some(pad) = pad {
                     highlight["pad"] = json!(pad);
                 }
+                let padded = rect(target);
+                let by = pad.unwrap_or(default);
+                let padded = Rect {
+                    origin: padded.origin - Vec2::new(by, by),
+                    size: padded.size + Vec2::new(by * 2.0, by * 2.0),
+                };
                 let result = prepared(&[json!([{ "highlight": highlight }])]).expect("prepared");
-                let outlines: Vec<_> = rects(&item(&result, "h"))
+                let mark = item(&result, "h");
+                if style == "arrow" {
+                    let drawn = extents(&mark);
+                    assert_eq!(drawn.len(), 4, "two tones of a tail and a head");
+                    for extent in drawn {
+                        assert!(!extent.intersects(padded), "{style} {target:?} {pad:?}");
+                    }
+                    continue;
+                }
+                let outlines: Vec<_> = rects(&mark)
                     .into_iter()
                     .filter(|drawn| drawn.3.is_some())
                     .collect();
                 assert_eq!(outlines.len(), 2);
-                for outline in outlines {
-                    assert!(clears(rect(target), outline), "{style} {target:?} {pad:?}");
+                for outline in &outlines {
+                    assert!(clears(padded, *outline), "{style} {target:?} {pad:?}");
+                }
+                for scrim in rects(&mark).into_iter().filter(|drawn| drawn.3.is_none()) {
+                    assert!(!scrim.0.intersects(outlines[0].0), "{target:?} {pad:?}");
                 }
             }
             let mut underline = json!({"id":"h","target":{"box":target},"style":"underline"});
@@ -898,39 +964,404 @@ fn an_earlier_label_with_no_side_left_sits_out_until_one_frees() {
     );
 }
 
-#[test]
-fn a_screen_scene_holds_one_spotlight() {
-    let spot = |id: &str, at: u32| json!({"highlight":{"id":id,"target":{"box":[at,10,20,20]},"style":"spotlight"}});
-    assert_eq!(
-        refusal(&json!([spot("a", 10), spot("b", 40)])),
-        ("put[1].style".to_owned(), ErrorCode::Unsupported)
-    );
+/// A scene of `first`'s step, committed, and the refusal of `then` as its next step, if any.
+fn after(first: &Value, then: &Value) -> Option<(String, ErrorCode)> {
     let mut scene = SceneState::begin(header()).expect("scene");
     let mut budget = GlobalBudget::default();
-    let Admission::New(first) = scene
-        .admit(&step(&json!([spot("a", 10)])), &budget)
-        .expect("one spotlight")
+    let Admission::New(candidate) = scene.admit(&step(first), &budget).expect("first step") else {
+        panic!("new step");
+    };
+    scene.commit(candidate, &mut budget).expect("committed");
+    let Ok(Record::Step(next)) = record(&json!({"step":{"id":"t","put":then}})) else {
+        panic!("screen step");
+    };
+    let refused = scene.admit(&next, &budget).err()?;
+    Some((refused.path.as_str().to_owned(), refused.code))
+}
+
+/// A spotlight refuses every other highlight in its scene and still allows callouts, its own and
+/// another thing's. Mutation: skip the spotlit check; refuse a callout beside a spotlight.
+#[test]
+fn a_spotlight_stands_alone_in_its_scene() {
+    let spot = |id: &str, at: u32| json!({"highlight":{"id":id,"target":{"box":[at,10,20,20]},"style":"spotlight"}});
+    let ring = |id: &str, at: u32| json!({"highlight":{"id":id,"target":{"box":[at,10,20,20]},"style":"ring"}});
+    let label = json!({"callout":{"id":"c","target":{"box":[10,10,20,20]},"text":"Save"}});
+    let refused = |put: &Value| {
+        SceneState::begin(header())
+            .expect("scene")
+            .admit(&step(put), &GlobalBudget::default())
+            .err()
+            .map(|error| (error.path.as_str().to_owned(), error.code))
+    };
+    let unsupported = |path: &str| Some((path.to_owned(), ErrorCode::Unsupported));
+    assert_eq!(refused(&json!([spot("a", 10), label])), None);
+    assert_eq!(after(&json!([spot("a", 10)]), &json!([label])), None);
+    let other = json!({"callout":{"id":"d","target":{"box":[70,10,20,20]},"text":"Open"}});
+    assert_eq!(refused(&json!([spot("a", 10), other])), None);
+    assert_eq!(after(&json!([spot("a", 10)]), &json!([other])), None);
+    assert_eq!(
+        refused(&json!([spot("a", 10), ring("b", 40)])),
+        unsupported("put[1].style")
+    );
+    assert_eq!(
+        refused(&json!([ring("b", 40), spot("a", 10)])),
+        unsupported("put[1].style")
+    );
+    assert_eq!(
+        refused(&json!([spot("a", 10), spot("b", 40)])),
+        unsupported("put[1].style")
+    );
+    assert_eq!(
+        after(&json!([ring("b", 40)]), &json!([spot("a", 10)])),
+        unsupported("put[0].style")
+    );
+    assert_eq!(
+        after(&json!([spot("a", 10)]), &json!([ring("b", 40)])),
+        unsupported("put[0].style")
+    );
+}
+
+/// Kumochi chooses the marks' colour: a written one is refused where it stands. Mutation: drop
+/// the highlight's colour check.
+#[test]
+fn a_screen_mark_s_colour_is_refused_at_its_path() {
+    let target = json!({"box":[10,10,20,20]});
+    for (put, path) in [
+        (
+            json!([{"highlight":{"id":"h","target":target,"color":"red"}}]),
+            "put[0].color",
+        ),
+        (
+            json!([{"highlight":{"id":"h","target":target}},{"callout":{"id":"c","target":target,"text":"a","color":"blue"}}]),
+            "put[1].color",
+        ),
+    ] {
+        assert_eq!(
+            refusal(&put),
+            (path.to_owned(), ErrorCode::Unsupported),
+            "{path}"
+        );
+    }
+}
+
+/// A screen scene puts at most twelve marks across its steps: the twelfth is admitted, and the
+/// thirteenth is `OverBudget` at its own place. A `remove` gives no credit. Mutation: count the
+/// cap with `>`; credit a removed mark.
+#[test]
+fn a_screen_scene_holds_twelve_marks() {
+    assert_eq!(MAX_SCREEN_MARKS, 12);
+    let marks = |count: usize, from: usize| -> Value {
+        (from..from + count)
+            .map(|index| {
+                let at = 10 + index * 30;
+                if index % 2 == 0 {
+                    json!({"highlight":{"id":format!("h{index}"),"target":{"box":[at,10,20,20]}}})
+                } else {
+                    json!({"callout":{"id":format!("c{index}"),"target":{"box":[at,10,20,20]},"text":"a"}})
+                }
+            })
+            .collect()
+    };
+    let over = Some((
+        "put[12]".to_owned(),
+        ErrorCode::OverBudget(Budget::ScreenMarks),
+    ));
+    let scene = || SceneState::begin(header()).expect("scene");
+    let refused = |put: &Value| scene().admit(&step(put), &GlobalBudget::default()).err();
+    assert!(refused(&marks(12, 0)).is_none(), "twelve in one step");
+    let thirteen = refused(&marks(13, 0)).map(|error| (error.path.as_str().to_owned(), error.code));
+    assert_eq!(thirteen, over);
+    assert_eq!(after(&marks(7, 0), &marks(5, 7)), None);
+    assert_eq!(
+        after(&marks(7, 0), &marks(6, 7)),
+        Some((
+            "put[5]".to_owned(),
+            ErrorCode::OverBudget(Budget::ScreenMarks)
+        ))
+    );
+    let mut scene = scene();
+    let mut budget = GlobalBudget::default();
+    let Admission::New(candidate) = scene.admit(&step(&marks(12, 0)), &budget).expect("twelve")
     else {
         panic!("new step");
     };
-    scene.commit(first, &mut budget).expect("committed");
-    let later = |put: Value| {
-        let Ok(Record::Step(step)) = record(&json!({"step":{"id":"t","put":put}})) else {
-            panic!("screen step");
-        };
-        step
+    scene.commit(candidate, &mut budget).expect("committed");
+    let Ok(Record::Step(swap)) =
+        record(&json!({"step":{"id":"t","remove":["h0"],"put":marks(1, 12)}}))
+    else {
+        panic!("screen step");
     };
-    let error = scene
-        .admit(&later(json!([spot("b", 40)])), &budget)
-        .expect_err("a second spotlight");
+    let refused = scene.admit(&swap, &budget).err();
     assert_eq!(
-        (error.path.as_str(), error.code),
-        ("put[0].style", ErrorCode::Unsupported)
+        refused.map(|error| (error.path.as_str().to_owned(), error.code)),
+        Some((
+            "put[0]".to_owned(),
+            ErrorCode::OverBudget(Budget::ScreenMarks)
+        ))
     );
-    let boxed = json!([{"highlight":{"id":"b","target":{"box":[40,10,20,20]}}}]);
-    scene
-        .admit(&later(boxed), &budget)
-        .expect("a box after the spotlight");
+}
+
+/// The tip and the head's base of a screen arrow at `target` in a one-mark scene with `others`
+/// boxed: the outermost point of its edge's head, and its tail's end.
+fn arrow(target: [f32; 4], others: &[[f32; 4]]) -> Result<[Vec2; 2], PrepareError> {
+    let mut put = vec![json!({"highlight":{"id":"h","target":{"box":target},"style":"arrow"}})];
+    put.extend(others.iter().enumerate().map(|(index, other)| {
+        json!({"highlight":{"id":format!("o{index}"),"target":{"box":other},"style":"box"}})
+    }));
+    let result = prepared(&[Value::Array(put)])?;
+    let mark = item(&result, "h");
+    let mut fills = mark
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Fill { points, .. } => Some(points[0]),
+            _ => None,
+        });
+    let tip = fills.next().expect("an edge head");
+    let bar = rects(&mark)[0].0;
+    let tail = [
+        Vec2::new(bar.origin.x, bar.center().y),
+        Vec2::new(bar.max().x, bar.center().y),
+        Vec2::new(bar.center().x, bar.origin.y),
+        Vec2::new(bar.center().x, bar.max().y),
+    ]
+    .into_iter()
+    .max_by(|a, b| {
+        let far = |point: &Vec2| (point.x - tip.x).hypot(point.y - tip.y);
+        far(a).total_cmp(&far(b))
+    })
+    .expect("a tail");
+    Ok([tip, tail])
+}
+
+/// An arrow's tip stops 4 px (`MARK_PAD`) outside the padded box and its tail is 48 px long, from the
+/// side with the most room: a thing flush with each edge of the picture gets it from the opposite
+/// side. Mutation: aim from the side with the least room.
+#[test]
+fn an_arrow_points_at_its_thing_from_the_roomiest_side_a_pad_away() {
+    for (target, tip, tail) in [
+        ([0.0, 350.0, 40.0, 20.0], [44.0, 360.0], [68.0, 360.0]),
+        (
+            [1240.0, 350.0, 40.0, 20.0],
+            [1236.0, 360.0],
+            [1212.0, 360.0],
+        ),
+        ([620.0, 0.0, 40.0, 20.0], [640.0, 24.0], [640.0, 48.0]),
+        ([620.0, 700.0, 40.0, 20.0], [640.0, 696.0], [640.0, 672.0]),
+    ] {
+        let [got_tip, got_tail] = arrow(target, &[]).expect("prepared");
+        assert_eq!(
+            [[got_tip.x, got_tip.y], [got_tail.x, got_tail.y]],
+            [tip, tail],
+            "{target:?}"
+        );
+    }
+}
+
+/// An arrow's tail never crosses another marked thing: it turns to the next side, and with no
+/// side left it is `NoRoom` at its path. Mutation: drop the keep-out.
+#[test]
+fn an_arrow_keeps_off_other_marked_things_or_has_no_room() {
+    let target = [600.0, 350.0, 40.0, 20.0];
+    let [tip, _] = arrow(target, &[]).expect("prepared");
+    assert_eq!(
+        [tip.x, tip.y],
+        [644.0, 360.0],
+        "the right has the most room"
+    );
+    let [tip, _] = arrow(target, &[[660.0, 340.0, 100.0, 40.0]]).expect("prepared");
+    assert_eq!(
+        [tip.x, tip.y],
+        [596.0, 360.0],
+        "a box on the right sends it left"
+    );
+    let walled = [
+        [660.0, 340.0, 100.0, 40.0],
+        [520.0, 340.0, 60.0, 40.0],
+        [560.0, 280.0, 120.0, 50.0],
+        [560.0, 390.0, 120.0, 50.0],
+    ];
+    let error = arrow(target, &walled).expect_err("boxed in");
+    let PrepareError::Layout(refusal) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        (
+            refusal.step.as_ref().map(WireId::as_str),
+            refusal.path.as_str(),
+            refusal.code
+        ),
+        (Some("s0"), "put[0].highlight", ErrorCode::NoRoom)
+    );
+    let error = arrow([0.0, 0.0, 1280.0, 720.0], &[]).expect_err("the whole picture");
+    assert!(matches!(&error, PrepareError::Layout(refusal) if refusal.code == ErrorCode::NoRoom));
+}
+
+/// An arrow's violet head is 9 px long and reaches 5 px each side of its tail, at two logical
+/// pixels a canvas unit. Mutation: a 4 px reach.
+#[test]
+fn an_arrow_head_reaches_five_pixels_each_side() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[600,350,40,20]},"style":"arrow"}}
+    ])])
+    .expect("prepared");
+    let head = item(&result, "h")
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Fill { points, color } if color.rgb.get() == MARK_RGB => Some(Arc::clone(points)),
+            _ => None,
+        })
+        .expect("a violet head");
+    let reach: Vec<[f32; 2]> = head[1..]
+        .iter()
+        .map(|point| [(point.x - head[0].x).abs(), (point.y - head[0].y).abs()])
+        .collect();
+    assert_eq!(reach, [[4.5, 2.5], [4.5, 2.5]]);
+}
+
+/// An arrow keeps off a box marked in an earlier step as well as its own step's. Mutation: drop the
+/// earlier steps' boxes from its keep-out.
+#[test]
+fn an_arrow_keeps_off_a_box_marked_in_an_earlier_step() {
+    let result = prepared(&[
+        json!([{"highlight":{"id":"o","target":{"box":[660,340,100,40]},"style":"box"}}]),
+        json!([{"highlight":{"id":"h","target":{"box":[600,350,40,20]},"style":"arrow"}}]),
+    ])
+    .expect("prepared");
+    let tip = item(&result, "h")
+        .primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Fill { points, .. } => Some(points[0]),
+            _ => None,
+        })
+        .expect("a head");
+    assert_eq!(
+        [tip.x, tip.y],
+        [596.0, 360.0],
+        "the box on the right sends it left"
+    );
+}
+
+/// An arrow keeps its place, so a later mark whose box meets its drawn bounds has no room. The
+/// arrow at x 100..140 points from the right: tip at 144, tail's end at 168. Mutation: let a new
+/// mark sit under an earlier arrow.
+#[test]
+fn a_later_mark_under_an_earlier_arrow_has_no_room() {
+    let arrow = json!([{"highlight":{"id":"a","target":{"box":[100,10,40,20]},"style":"arrow"}}]);
+    for (mark, path) in [
+        (
+            json!({"highlight":{"id":"b","target":{"box":[150,10,40,20]},"style":"box"}}),
+            "put[0].highlight",
+        ),
+        (
+            json!({"callout":{"id":"b","target":{"box":[150,10,40,20]},"text":"Save"}}),
+            "put[0].callout",
+        ),
+    ] {
+        let error = prepared(&[arrow.clone(), json!([mark])]).expect_err("under the arrow");
+        let PrepareError::Layout(refusal) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            (
+                refusal.step.as_ref().map(WireId::as_str),
+                refusal.path.as_str(),
+                refusal.code
+            ),
+            (Some("s1"), path, ErrorCode::NoRoom)
+        );
+    }
+    let beside = prepared(&[
+        arrow,
+        json!([{"highlight":{"id":"b","target":{"box":[200,10,40,20]},"style":"box"}}]),
+    ])
+    .expect("clear of the arrow");
+    assert_eq!(item(&beside, "b").primitives.len(), 2);
+}
+
+/// An arrow's white edge lies 1 px, 0.5 canvas units, outside its violet stroke all round. From
+/// the right of a thing at x 600..640 its tip is at x 644. The edge's head sides are parallel to
+/// the core's and 0.5 out, so the core's tip trails by 0.5·√(4.5² + 2.5²)/2.5 ≈ 1.029 56, its
+/// base is 4.5 behind that at 649.529 56, and the edge's base is 0.5 further, reaching
+/// 6.029 56·2.5/4.5 ≈ 3.349 76 each side. The bars run from the tail's end at 668 to the core's
+/// base, 2 and 1 wide with round ends. Mutation: no lead.
+#[test]
+fn an_arrow_s_white_edge_lies_a_pixel_outside_its_stroke() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[600,350,40,20]},"style":"arrow"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h");
+    let heads: Vec<(u32, Vec<[f32; 2]>)> = mark
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Prim::Fill { points, color } => Some((
+                color.rgb.get(),
+                points.iter().map(|point| [point.x, point.y]).collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (
+            0x00FF_FFFF,
+            vec![
+                [644.0, 360.0],
+                [650.029_56, 356.650_24],
+                [650.029_56, 363.349_76],
+            ],
+        ),
+        (
+            MARK_RGB,
+            vec![
+                [645.029_56, 360.0],
+                [649.529_56, 357.5],
+                [649.529_56, 362.5],
+            ],
+        ),
+    ];
+    assert_eq!(heads.len(), 2);
+    for ((rgb, points), (want_rgb, want)) in heads.iter().zip(&expected) {
+        assert_eq!(rgb, want_rgb);
+        for (got, want) in points.iter().zip(want) {
+            assert!(
+                (got[0] - want[0]).abs() < 1e-3 && (got[1] - want[1]).abs() < 1e-3,
+                "{heads:?}"
+            );
+        }
+    }
+    let bars = rects(&mark);
+    assert_eq!(bars.len(), 2);
+    for ((rect, radius, fill, _), (want, want_radius, rgb)) in bars.iter().zip([
+        ([649.529_56, 359.0, 18.470_44, 2.0], 1.0, 0x00FF_FFFF),
+        ([649.529_56, 359.5, 18.470_44, 1.0], 0.5, MARK_RGB),
+    ]) {
+        assert!(near(*rect, want), "{rect:?}");
+        assert_eq!(
+            (*radius, fill.map(|paint| paint.rgb.get())),
+            (want_radius, Some(rgb))
+        );
+    }
+}
+
+/// A spotlight round a wide, short thing keeps corners of 8 px rather than looping. Mutation:
+/// loop it.
+#[test]
+fn a_wide_spotlight_keeps_corners_of_eight() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[100,100,400,20]},"style":"spotlight"}}
+    ])])
+    .expect("prepared");
+    let ring = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+    assert!(
+        near(ring.0, [93.828_43, 93.828_43, 412.343_15, 32.343_15]),
+        "{:?}",
+        ring.0
+    );
+    assert!((ring.1 - 6.0).abs() < 1e-3, "{}", ring.1);
 }
 
 #[test]

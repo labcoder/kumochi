@@ -46,10 +46,56 @@ impl LinkHandle {
 }
 
 fn queue(threads: &mut Threads, send: impl FnMut(DataToBrain) -> bool) -> PageSend {
+    if threads.cards_broken() {
+        return PageSend::Refused;
+    }
     let requests = threads.pump_requests();
     if threads.exhausted() || !requests.into_iter().all(send) {
         PageSend::Refused
     } else {
         PageSend::Queued
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kumochi_protocol::message::{
+        ActionState, DataToShell, DraftId, EventId, Incarnation, PageEvent, PageEventKind,
+        StateVersion, ThreadId,
+    };
+
+    use super::*;
+
+    #[test]
+    fn broken_cards_end_the_pair() {
+        let (link, sent) = LinkHandle::recording();
+        let pair = Session::detached(1, Incarnation(1));
+        let (_, mut chat) = Threads::bounded_pair();
+        chat.connected();
+        chat.show_for(Some(ThreadId(3)));
+        assert_eq!(link.try_send_pages(&pair, &mut chat), PageSend::Queued);
+        chat.apply_for_tests(DataToShell::Page {
+            request: 1,
+            thread: ThreadId(3),
+            events: vec![PageEvent {
+                id: EventId(4),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::Issue { draft: DraftId(9) },
+                text: "title".into(),
+                cut: false,
+            }],
+            next: None,
+        });
+        assert_eq!(link.try_send_pages(&pair, &mut chat), PageSend::Queued);
+        assert_eq!(std::iter::from_fn(|| sent.try_recv().ok()).count(), 2);
+        for state in [ActionState::Draft, ActionState::Sending] {
+            chat.action_state(DraftId(9), StateVersion(4), state, None, None);
+        }
+        assert!(chat.cards_broken(), "two states at one version conflict");
+        chat.events_changed(ThreadId(3));
+        assert_eq!(link.try_send_pages(&pair, &mut chat), PageSend::Refused);
+        assert!(!chat.owns_request(3), "a broken history claims no read");
+        assert!(sent.try_recv().is_err(), "and sends none");
     }
 }

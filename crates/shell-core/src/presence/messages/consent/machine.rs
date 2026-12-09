@@ -1,5 +1,5 @@
+use crate::github_connections::GitHubConnections;
 use crate::link::Session;
-use crate::settings::Settings;
 use crate::strings::Text;
 use crate::threads::{IssueEntry, Threads};
 use kumochi_protocol::message::{
@@ -10,10 +10,10 @@ use std::cell::{Cell, Ref};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// What the consent decisions read: the view's threads and the owner's connection, if any.
+/// What the consent decisions read: the view's threads and the owner's pair and GitHub, if any.
 pub struct Facts<'a> {
     pub model: &'a Threads,
-    pub connection: Option<(&'a Session, &'a Settings)>,
+    pub connection: Option<(&'a Session, &'a GitHubConnections)>,
 }
 
 /// Whether the view's window is the active one and shown.
@@ -104,7 +104,7 @@ pub enum ReviewControl {
 /// Projects review controls for the card displayed by a history surface.
 pub fn review_control(
     entry: &IssueEntry,
-    connection: Option<(&Session, &Settings)>,
+    connection: Option<(&Session, &GitHubConnections)>,
 ) -> ReviewControl {
     let Some(card) = entry.card() else {
         return ReviewControl::Hidden;
@@ -131,17 +131,19 @@ pub fn review_control(
     }
 }
 
-fn fileable(card: &IssueCard, connection: Option<(&Session, &Settings)>) -> bool {
+fn fileable(card: &IssueCard, connection: Option<(&Session, &GitHubConnections)>) -> bool {
     matches!(card.state, ActionState::Draft | ActionState::Failed(_))
         && bound_to_connection(card, connection)
 }
 
-fn bound_to_connection(card: &IssueCard, connection: Option<(&Session, &Settings)>) -> bool {
-    let Some((session, settings)) = connection else {
+fn bound_to_connection(
+    card: &IssueCard,
+    connection: Option<(&Session, &GitHubConnections)>,
+) -> bool {
+    let Some((session, github)) = connection else {
         return false;
     };
     let generation = session.generation();
-    let github = &settings.github;
     github.generation == Some(generation)
         && github.error.is_none()
         && github.allows(Some(generation), &GitHubOp::RefreshRepos)
@@ -150,19 +152,21 @@ fn bound_to_connection(card: &IssueCard, connection: Option<(&Session, &Settings
                 && card.repo.as_ref().is_some_and(|repo| repos.contains(repo)))
 }
 
+/// The guidance for a bound card the connection can't file: connect GitHub when no account is
+/// verified, or refresh the repository listing.
 fn repository_listing_hint(
     card: &IssueCard,
-    connection: Option<(&Session, &Settings)>,
+    connection: Option<(&Session, &GitHubConnections)>,
 ) -> Option<Text> {
-    let (session, settings) = connection?;
-    let github = &settings.github;
-    let GitHubView::ConnectedUnlisted { login, listing } = github.view.as_ref()? else {
+    let (session, github) = connection?;
+    let account = card.account.as_ref().filter(|_| card.repo.is_some())?;
+    let Some(login) = github.login() else {
+        return Some(Text::IssueConnectGitHub);
+    };
+    let GitHubView::ConnectedUnlisted { listing, .. } = github.view.as_ref()? else {
         return None;
     };
-    (github.generation == Some(session.generation())
-        && card.account.as_ref() == Some(login)
-        && card.repo.is_some())
-    .then_some(if *listing {
+    (github.generation == Some(session.generation()) && account == login).then_some(if *listing {
         Text::GitHubRefreshing
     } else {
         Text::IssueListRepositories
@@ -206,7 +210,7 @@ impl Opening {
             return None;
         }
         let card = eligible(facts, draft)?;
-        let (session, settings) = facts.connection.expect("eligibility checked the session");
+        let (session, github) = facts.connection.expect("eligibility checked the session");
         Some(Self {
             draft,
             thread: card.thread,
@@ -216,7 +220,7 @@ impl Opening {
             scope: facts.model.issue_scope(),
             session: session.issue_session(),
             generation: session.generation(),
-            origin: Arc::clone(&settings.github.origin),
+            origin: Arc::clone(&github.origin),
             live: Rc::new(Cell::new(true)),
         })
     }
@@ -253,10 +257,9 @@ impl<D> Pending<D> {
 
     fn matches(&self, facts: &Facts<'_>) -> bool {
         let pending = &self.opening;
-        let Some((session, settings)) = facts.connection else {
+        let Some((session, github)) = facts.connection else {
             return false;
         };
-        let github = &settings.github;
         if session.generation() != pending.generation
             || session.issue_session() != pending.session
             || !Arc::ptr_eq(&github.origin, &pending.origin)
