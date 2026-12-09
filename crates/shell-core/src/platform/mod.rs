@@ -132,6 +132,16 @@ pub(crate) fn instance_lock_path() -> Result<std::path::PathBuf, crate::instance
     }
 }
 
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(windows)]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuWindows;
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(target_os = "macos")]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuMacos;
+/// The name people know for the app's tray menu on this platform, every message's `$tray`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const TRAY_MENU: crate::strings::Text = crate::strings::Text::TrayMenuOther;
+
 pub(crate) fn logging_data_dir() -> Result<std::path::PathBuf, crate::logging::LoggingError> {
     #[cfg(windows)]
     {
