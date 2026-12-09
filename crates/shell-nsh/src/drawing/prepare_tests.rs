@@ -161,6 +161,20 @@ fn the_profile_is_sampled_in_segoe_ui() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_profile_is_sampled_in_the_mac_ui_font() {
+    let profile = probe(FAMILY, Instant::now() + Duration::from_secs(30)).expect("a profile");
+    // San Francisco's `hhea` ascent and descent, 1,980 and 432 over 2,048 units per em, padded up
+    // by a tenth in 1/1024 em. Measured on macOS 26: a failure after a system upgrade is first a
+    // sign the system's fonts changed.
+    let line = (f64::from(1980 + 432) / 2048.0 * 1024.0 * 1.1).ceil();
+    assert_eq!(
+        (profile.valid(), f64::from(profile.line_height)),
+        (true, line)
+    );
+}
+
 #[test]
 fn a_held_probe_leaves_the_attempt_with_the_family_and_answers_a_later_one() {
     let (release, probes) = (
@@ -297,11 +311,20 @@ fn a_spent_deadline_starts_no_probe_and_still_names_the_family() {
     );
 }
 
+/// The system's UI family, the one each system's drawings measure and paint in.
+#[cfg(windows)]
+const SYSTEM_UI: &str = "Segoe UI";
+
+/// The system's UI family, the one each system's drawings measure and paint in.
+#[cfg(target_os = "macos")]
+const SYSTEM_UI: &str = ".AppleSystemUIFont";
+
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
-fn the_links_snapshot_names_the_drawing_font_with_or_without_a_profile() {
+fn the_links_snapshot_names_the_systems_drawing_font_with_or_without_a_profile() {
     let spent = text_profiles()(Instant::now());
     assert_eq!(
         (spent.profile, spent.font_family.as_deref()),
-        (None, Some("Segoe UI"))
+        (None, Some(SYSTEM_UI))
     );
 }
