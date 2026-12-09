@@ -55,7 +55,8 @@ Claude Code's own process, which may keep a copy for a while
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 In NativeShell it's a switch, and the page goes on to say what stays on this computer, what
-leaves it and that Kumochi does no tracking.
+leaves it and that Kumochi does no tracking. NativeShell doesn't send screenshots yet, so there
+the switch only keeps your choice for when it does.
 
 The preference can be chosen before speech input is installed. It doesn't install models,
 start recording, reload an unloaded model or change spoken replies. **Installed · unloaded**
