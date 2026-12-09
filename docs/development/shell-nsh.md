@@ -1079,7 +1079,10 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presents a reply on the
+at it ([kumo.md](kumo.md#expressions)). Beside them, `Next::Heard` hands the root the pending
+hold's `VoiceLevel` once as the hold begins, and a fresh silent one once no hold is pending, so an
+ended hold leaves Listening's light at 0 even before its forwarder clears the hold's own level.
+Kumo is Speaking while the output presents a reply on the
 open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
 again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's

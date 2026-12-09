@@ -711,6 +711,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
                 owed,
                 Owed::Next(
                     Next::Kumo(_)
+                        | Next::Heard(_)
                         | Next::PeekCopy(_)
                         | Next::Announce(_)
                         | Next::Shortcut(_)
@@ -743,6 +744,7 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
+            Owed::Next(Next::Heard(_)) => "heard".to_owned(),
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
             Owed::Next(Next::Announce(_)) => "announce".to_owned(),
             Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),

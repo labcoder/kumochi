@@ -80,7 +80,7 @@ pub(super) fn content(
     copy: Signal<PeekCopy>,
     reveal: motion::Reveal,
     (backdrop, appearance): (Memo<Backdrop>, Signal<AppearanceSettings>),
-    spoken: VoiceLevel,
+    voices: (Signal<VoiceLevel>, VoiceLevel),
 ) -> View {
     let pill = view()
         .size_full()
@@ -156,7 +156,7 @@ pub(super) fn content(
             copy,
             appearance,
             <Os as Dock>::peek_action,
-            spoken,
+            voices,
         ))
 }
 
