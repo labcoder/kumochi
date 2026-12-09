@@ -716,6 +716,10 @@ fn a_typed_esc_drops_its_run_s_late_commit_on_a_drawing_shell() {
 /// stop goes out on the control pipe at once, then the speaker's, and the held credit is released
 /// to the brain. Mutations: leave the speaker's stop unqueued once the brain took the stop; hold
 /// the dropped scene's credit.
+///
+/// Not a twin of the GPUI test: the real-brain fixture is Windows- and debug-only, so this models
+/// credit exhaustion as held commit bytes against a scripted speaker. An exhausted data pipe is
+/// not exercised.
 #[test]
 fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
     use kumochi_shell_core::speaker::Command;
