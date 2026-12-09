@@ -9,6 +9,40 @@ use nsh_core::{Core, MountItem, NativeProps, Points, Size, WebSource};
 
 use super::*;
 
+/// A Windows Gate shell draws, flag or not; Mac first light's Dev debug shell only with it.
+#[test]
+fn the_launch_s_mode_follows_each_system_s_shell_rows() {
+    use constants::{ProductIdentity, Side, StartMode, draw_admission};
+    use kumochi_protocol::platform::Os;
+
+    let windows_gate = |asked| {
+        draw_admission(
+            Side::Shell,
+            Os::Windows,
+            ProductIdentity::GATE,
+            false,
+            false,
+            false,
+            asked,
+        )
+    };
+    let mac_first_light = |asked| {
+        draw_admission(
+            Side::Shell,
+            Os::MacOs,
+            ProductIdentity::DEV,
+            true,
+            false,
+            true,
+            asked,
+        )
+    };
+    assert_eq!(mode_for(Some(&()), windows_gate), StartMode::Draw);
+    assert_eq!(mode_for(None, windows_gate), StartMode::Draw);
+    assert_eq!(mode_for(Some(&()), mac_first_light), StartMode::Draw);
+    assert_eq!(mode_for(None, mac_first_light), StartMode::Normal);
+}
+
 #[test]
 fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
     let a = dock_window_attributes();

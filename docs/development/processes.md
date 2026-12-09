@@ -24,8 +24,12 @@ data. The detached launcher doesn't observe that status.
 
 Only a first argument of `--parent-bound` selects ParentBound. It must be the only argument;
 anything after it, even an empty or non-Unicode value, exits 64 before the support check. The one
-exception is a macOS `first-light` debug brain, which also takes `--parent-bound --draw-replay`
-to serve the offline drawing replay; every other build exits 64 for it. In
+exception is a macOS `first-light` debug Dev brain, which also takes `--parent-bound --draw-replay`
+to serve the offline drawing replay; every other build exits 64 for it. The route asks protocol's
+`draw_admission`, the one predicate whose table holds each side's drawing rows, and Windows'
+detached brain asks it for the draw mode in its environment. The Mac shell adds
+`--draw-replay` only when its own `--draw-timing` was admitted
+([shell-nsh](shell-nsh.md#the-draw-timing-flag)). In
 Detached, the first argument selects the worker or diagnostic; no flag or an unknown flag starts
 the normal brain. The bridge consumes one launch argument and ignores the rest; a missing or
 invalid launch fails rather than starting the brain. The other workers and diagnostics ignore the

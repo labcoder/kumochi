@@ -236,12 +236,16 @@ impl Shell {
         });
     }
 
-    /// Asks the draw-timing fixture's question once the pair admits turns and a drawing stage has
-    /// made its device, as a typed send would, with no box to answer.
+    /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
+    /// the replay's model, and a drawing stage has made its device, as a typed send would, with no
+    /// box to answer.
     pub(in crate::platform::shell) fn ask_fixture(&mut self) {
         let Some(ask) = self.fixture else {
             return;
         };
+        if self.replay_owed.is_some() {
+            return;
+        }
         if let Scenes::Drawn(drawings) = &self.scenes
             && !drawings.warmed()
         {

@@ -696,6 +696,7 @@ fn an_expired_attempt_starts_no_brain() {
         Instant::now(),
         |_| panic!("no metrics for an expired attempt"),
         None,
+        kumochi_protocol::constants::StartMode::Normal,
     );
     assert!(matches!(
         result,

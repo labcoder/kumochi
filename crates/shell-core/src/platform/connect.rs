@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::BUILD_ID;
 #[cfg(not(target_os = "macos"))]
 use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
+use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, DataToBrain, Hello, IssueSession, ShellTuning,
@@ -440,6 +441,11 @@ pub(crate) fn connect(
         expect(unused_variables, reason = "only the pair has a READY")
     )]
     at_ready: Option<&AtReady>,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only the pair starts a child")
+    )]
+    mode: StartMode,
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -469,13 +475,14 @@ pub(crate) fn connect(
             deadline,
             text_metrics,
             at_ready,
+            mode,
         )
         .map(|(connection, owner)| (connection, Some(owner)))
     }
 }
 
-/// Starts a parent-bound brain as the shell's child and connects over its pair, all by
-/// `deadline`: READY, then `at_ready` when there is one, then the instance item from the
+/// Starts a parent-bound brain serving `mode` as the shell's child and connects over its pair,
+/// all by `deadline`: READY, then `at_ready` when there is one, then the instance item from the
 /// Keychain, then the initiator. Returns the connection and the child's owner, which retires the
 /// child when dropped.
 ///
@@ -485,7 +492,7 @@ pub(crate) fn connect(
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pair attempt's brain, identity, deadline, metrics and first touch"
+    reason = "the pair attempt's brain, identity, deadline, metrics, first touch and replay"
 )]
 pub(crate) fn connect_pair(
     brain: &Path,
@@ -496,10 +503,11 @@ pub(crate) fn connect_pair(
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
     at_ready: Option<&AtReady>,
+    mode: StartMode,
 ) -> Result<(Connection, super::child::ChildOwner), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     connect_pair_with(
-        |by| super::macos::start_brain(brain, word, by),
+        |by| super::macos::start_brain(brain, word, mode, by),
         super::macos::limit_core_dumps,
         || at_ready.map_or(Ok(()), AtReady::run),
         super::macos::read_instance,
