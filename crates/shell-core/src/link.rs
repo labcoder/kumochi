@@ -61,6 +61,12 @@ const REPEAT_WINDOW: Duration = Duration::from_secs(60);
 /// sends a handful at a time: Stop, `ClearDrawing`, `Pong`, up to four deletes and `Quitting`.
 const CONTROL_QUEUE: usize = 64;
 const QUIT_INPUT: u64 = 1 << 32;
+
+/// Whether the input word holds a tracked hold's gesture.
+const fn tracks(input: u64) -> bool {
+    input != 0 && input < QUIT_INPUT
+}
+
 /// Marks the watched recovery gesture as revoked.
 const REVOKED: u64 = 1 << 32;
 const DEFERRED_CANCEL: u64 = 1 << 33;
@@ -930,7 +936,7 @@ impl Shared {
         let gesture = self
             .input
             .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
-                (input != 0 && input < QUIT_INPUT && tracked(input)).then_some(0)
+                (tracks(input) && tracked(input)).then_some(0)
             })
             .ok()?;
         let _marked = self.recovery.compare_exchange(
@@ -1381,6 +1387,10 @@ impl LinkHandle {
     }
     pub fn input_is(&self, gesture: GestureId) -> bool {
         self.shared.input_is(gesture)
+    }
+    /// Whether a hold's input is tracked, from its recognition until its owner clears or revokes it.
+    pub fn tracks_input(&self) -> bool {
+        tracks(self.shared.input.load(Ordering::Acquire))
     }
     pub fn clear_input(&self, gesture: GestureId) {
         self.shared.clear_input(gesture);

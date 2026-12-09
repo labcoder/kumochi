@@ -110,7 +110,8 @@ impl Shaper {
     /// `text` laid out as `measure` sizes it, aligned by `align` in a box as wide as the wrap
     /// or, unwrapped, as the text. Each line's baseline is the face's ascent below its top and
     /// lines are spaced at the face's line, as the measure counts them. A cut label's last kept
-    /// line runs on to its paragraph's end, cut to leave room for the ellipsis drawn after it.
+    /// line runs on to its paragraph's end, cut to leave room in its cell, not the box, for the
+    /// ellipsis drawn after it; the alignment box stays the wrap.
     pub(crate) fn shaped(
         &mut self,
         text: &[u16],
@@ -165,7 +166,7 @@ impl Shaper {
                     // SAFETY: a range inside the typesetter's string, not empty, so it isn't read
                     // as running to the string's end.
                     let rest = unsafe { typesetter.line(range) };
-                    let short = f64::from(room - wide(&token));
+                    let short = f64::from(kept.size[0] - wide(&token));
                     // SAFETY: no token, so the line is cut short of the room the ellipsis takes.
                     unsafe { rest.truncated_line(short, CTLineTruncationType::End, None) }
                 } else {
