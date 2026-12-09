@@ -49,14 +49,6 @@ fn step() {
     COUNTER.with(|counter| counter.set(counter.get() + 1));
 }
 
-fn primary() -> Option<(PhysicalRect, f32)> {
-    let display = PhysicalRect {
-        origin: [0, 0],
-        size: [2560, 1440],
-    };
-    Some((display, 1.0))
-}
-
 fn luna() -> ModelInfo {
     ModelInfo {
         slug: ModelSlug::new("gpt-6-luna").expect("valid"),
@@ -84,13 +76,19 @@ fn batch(shell: &mut Shell, events: impl IntoIterator<Item = LinkEvent>) {
 }
 
 /// A connected shell that draws, on a test display and input counter, with speech input ready and
-/// the brain's screen notice \`On\` for the default model.
+/// the brain's screen notice `On` for the default model.
 fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     let (mut shell, heard) = connected(now);
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark);
     drawings.cursor = || None;
-    drawings.primary = primary;
+    drawings.primary = || {
+        let display = PhysicalRect {
+            origin: [0, 0],
+            size: [2560, 1440],
+        };
+        Some((display, 1.0))
+    };
     shell.scenes = Scenes::Drawn(Box::new(drawings));
     shell.counter = Some(counter);
     shell.link.output().begin_quiet(1);
@@ -146,7 +144,7 @@ fn screen_ready(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain
     (shell, stage, heard)
 }
 
-/// A screen hold listening with the pointer at \`ORIGIN\`, and the line's host open and shown,
+/// A screen hold listening with the pointer at `ORIGIN`, and the line's host open and shown,
 /// as its first sample past the dead zone opens it.
 fn screen_hold(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> (Join, HostId) {
     let join = listening_at(shell, G1, Some(ReleasePointer(ORIGIN)), now);
@@ -167,7 +165,7 @@ fn screen_hold(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> (Join
     (join, host)
 }
 
-/// The keys release the hold at \`at\`.
+/// The keys release the hold at `at`.
 fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
     shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
@@ -201,7 +199,7 @@ fn exclusions(shell: &mut Shell) -> Vec<Out> {
     let mut asks = Vec::new();
     shell.owed.retain(|owed| match owed {
         Owed::Next(Next::Exclusion(ask, held)) => {
-            asks.push((ask.clone(), *held));
+            asks.push((*ask, *held));
             false
         }
         _ => true,
@@ -295,7 +293,7 @@ fn told(heard: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
 /// P1 and P2. The release is covered first: the windows' excludes land, the microphone's receipt
 /// joins while the drawing's is still out, and nothing goes. Its receipt then grants the cover
 /// and the watch starts: one screen release, stamped after the last exclude, then one key-up.
-/// Mutations: read the counter before the capture is asked; drop \`releasing\` from \`key_up\`.
+/// Mutations: read the counter before the capture is asked; drop `releasing` from `key_up`.
 #[test]
 fn a_release_s_screen_goes_once_after_its_last_exclude_and_its_key_up_after_it() {
     let now = Instant::now();

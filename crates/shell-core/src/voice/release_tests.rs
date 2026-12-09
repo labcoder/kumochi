@@ -107,7 +107,10 @@ fn a_release_s_words_wait_for_its_cover_and_go_once_it_settles() {
     words_wait_for(None);
 }
 
-fn words_wait_for(refused: Option<(Result<LeaseGeneration, Error>, fn() -> i64)>) {
+/// A cover's answer with the input counter it reads.
+type Answered = Option<(Result<LeaseGeneration, Error>, fn() -> i64)>;
+
+fn words_wait_for(refused: Answered) {
     let (link, _data) = LinkHandle::recording();
     let session = Session::detached(1, Incarnation(1));
     let stamp = Stamp {
@@ -124,12 +127,12 @@ fn words_wait_for(refused: Option<(Result<LeaseGeneration, Error>, fn() -> i64)>
     hold.set_released(5);
     state.screen_releasing(GestureId(1), true);
     let sent = RefCell::new(Vec::new());
-    let mut write = |_: &Session, message: ControlToBrain| {
+    let write = |_: &Session, message: ControlToBrain| {
         let key_up = matches!(message, ControlToBrain::KeyUp { chunks: 2, .. });
         sent.borrow_mut().push(key_up);
         true
     };
-    assert!(state.finish(&mut write).is_none());
+    assert!(state.finish(write).is_none());
     assert!(sent.borrow().is_empty(), "nothing while the release is out");
     let (gates, mut runs) = (Gates::default(), Runs::default());
     let mut owner = Owner {
@@ -151,6 +154,6 @@ fn words_wait_for(refused: Option<(Result<LeaseGeneration, Error>, fn() -> i64)>
     assert!(watch.is_none());
     let steps: Vec<Step> = steps.into_iter().collect();
     assert!(matches!(steps.as_slice(), [Step::Stopping(GestureId(1))]));
-    assert!(state.finish(&mut write).is_none());
+    assert!(state.finish(write).is_none());
     assert_eq!(*sent.borrow(), [true], "one KeyUp, after the settle");
 }
