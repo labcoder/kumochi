@@ -127,8 +127,6 @@ pub(super) fn picker_shown(picker: &Picker, settings: &Settings) -> PickerShown 
 
 impl Shell {
     /// Carries out `input` on Kumo's chat's picker, writing what it picks as the default.
-    // shortcut: a pick leaves no line in the conversation yet; the brain's durable model-change
-    // event (OSC-878's third pull request) adds it.
     pub(super) fn pick(&mut self, input: PickInput) {
         let mut m = self.chat.0.borrow_mut();
         let picker = &mut m.compose.picker;

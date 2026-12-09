@@ -381,6 +381,7 @@ struct Node {
     opacity: f32,
     inherited: f32,
     paint_scale: f32,
+    halo: bool,
     timing: Timing,
     /// Put by the step this view activated, so [`SceneView::delay_entrance`] moves its timing.
     fresh: bool,
@@ -445,6 +446,7 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
                 opacity: item.opacity,
                 inherited,
                 paint_scale,
+                halo: item.halo,
                 timing: timing(item),
                 fresh: false,
                 owners: [None; 10],
@@ -680,12 +682,13 @@ impl SceneView {
             .iter()
             .map(|node| (node.handle, &node.primitives[..]))
     }
-    /// Every object's handle, the composed scale its rect fallbacks were charged at, and its
-    /// primitives as the shared list its frames carry, for paint state that outlives a borrow.
-    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>)> {
+    /// Every object's handle, the composed scale its rect fallbacks were charged at, its
+    /// primitives as the shared list its frames carry, for paint state that outlives a borrow,
+    /// and whether the layout's [halo](LayoutState::halo) paints under its strokes.
+    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, bool)> {
         self.nodes
             .iter()
-            .map(|node| (node.handle, node.paint_scale, &node.primitives))
+            .map(|node| (node.handle, node.paint_scale, &node.primitives, node.halo))
     }
     /// The activated layout, which a cut freezes.
     pub fn layout(&self) -> &LayoutState {

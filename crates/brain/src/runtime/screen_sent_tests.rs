@@ -308,7 +308,7 @@ async fn page_turn(
             request: 7, events, ..
         } = shell.data().await
         {
-            return events.iter().map(|event| event.kind).find(|kind| {
+            return events.iter().map(|event| event.kind.clone()).find(|kind| {
                 matches!(
                     kind,
                     PageEventKind::User

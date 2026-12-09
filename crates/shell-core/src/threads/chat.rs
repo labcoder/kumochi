@@ -173,6 +173,7 @@ pub enum Notice {
     Unavailable,
     Issue,
     TaskDeleted,
+    ModelChanged,
     Screen,
 }
 
@@ -413,7 +414,7 @@ fn answers(event: &PageEvent, run: RunId) -> bool {
 
 /// The stored events the live preview stands for until it hands over.
 fn previewed(event: &PageEvent, run: RunId) -> bool {
-    event.run == Some(run) && (event.kind == PageEventKind::AssistantText || is_work(event.kind))
+    event.run == Some(run) && (event.kind == PageEventKind::AssistantText || is_work(&event.kind))
 }
 
 /// Pairs the run's live rows with the stored rows that replace them, newest first, text with
@@ -470,7 +471,7 @@ pub fn stored_work(threads: &Threads, run: RunId, (first, last): (EventId, Event
             .events
             .iter()
             .rev()
-            .filter(|e| e.run == Some(run) && (first..=last).contains(&e.id) && is_work(e.kind)),
+            .filter(|e| e.run == Some(run) && (first..=last).contains(&e.id) && is_work(&e.kind)),
     )
 }
 
@@ -524,7 +525,7 @@ fn project(
         let event = &group[0];
         if preview.is_some_and(|answer| previewed(event, answer.run)) {
             // The live preview stands for it until it hands over.
-        } else if is_work(event.kind) {
+        } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group) {
                 let day = day_at(event.created_ms);
                 if days.insert(day) {
@@ -593,7 +594,7 @@ fn fold_work(rows: &mut [(RowKey, Row)], group: &[PageEvent]) -> bool {
         return false;
     }
     for event in group {
-        work.tally.count(event.kind);
+        work.tally.count(&event.kind);
         *first = (*first).min(event.id);
         *last = (*last).max(event.id);
     }
@@ -704,6 +705,12 @@ fn project_event(
         PageEventKind::TaskDeleted => {
             return Some((
                 RowKey::Notice(Notice::TaskDeleted, Some(event.id)),
+                Row::Notice,
+            ));
+        }
+        PageEventKind::ModelChanged { .. } => {
+            return Some((
+                RowKey::Notice(Notice::ModelChanged, Some(event.id)),
                 Row::Notice,
             ));
         }

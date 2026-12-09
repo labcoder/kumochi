@@ -711,7 +711,8 @@ fn long_path(curves: usize, lines: usize) -> String {
 fn flattening_is_sized_before_vertices_and_all_segment_caps_are_exact() {
     let mut state = scene("s");
     let mut global = GlobalBudget::default();
-    for n in 0..4 {
+    // A path's halo strokes it again, so each of its 4,096 segments is charged twice.
+    for n in 0..2 {
         put(
             &mut state,
             &mut global,
@@ -722,7 +723,7 @@ fn flattening_is_sized_before_vertices_and_all_segment_caps_are_exact() {
     put(
         &mut state,
         &mut global,
-        vec![json!({"path":{"id":"last","d":long_path(7,32)}})],
+        vec![json!({"path":{"id":"last","d":long_path(3,272)}})],
     );
     assert_eq!(global.usage().segments, 20000);
     rejected(
@@ -746,7 +747,7 @@ fn flattening_is_sized_before_vertices_and_all_segment_caps_are_exact() {
         &mut budget,
         vec![json!({"path":{"id":"p","d":at_cap}})],
     );
-    assert_eq!(budget.usage().segments, 511);
+    assert_eq!(budget.usage().segments, 2 * 511);
     rejected(
         &empty,
         &GlobalBudget::default(),
@@ -935,7 +936,8 @@ fn diagram_caps_accept_their_exact_limits_without_charging_failed_additions() {
             state.usage().segments,
             state.usage().tracks
         ),
-        (145, 1824, 0)
+        (145, 2 * 1824, 0),
+        "each edge's halo strokes its 19 segments again"
     );
     rejected(
         &state,
@@ -963,20 +965,21 @@ fn a_parent_scale_replacement_keeps_old_descendant_path_charges_until_activation
             json!({"path":{"id":"p","in":"g","d":"M0 0 Q0 4 4 4"}}),
         ],
     );
-    assert_eq!(budget.usage().segments, 4);
+    // The path's halo doubles its four segments.
+    assert_eq!(budget.usage().segments, 8);
     put(
         &mut state,
         &mut budget,
         vec![json!({"anim":{"target":"g","track":"scale","keys":[[0,4]]}})],
     );
     state.retire(1, &mut budget).expect("scale four shown");
-    assert_eq!(budget.usage().segments, 8);
+    assert_eq!(budget.usage().segments, 16);
     put(
         &mut state,
         &mut budget,
         vec![json!({"anim":{"target":"g","track":"scale","keys":[[0,1]]}})],
     );
-    assert_eq!(budget.usage().segments, 8);
+    assert_eq!(budget.usage().segments, 16);
     state
         .stop(
             &cut(
@@ -986,15 +989,15 @@ fn a_parent_scale_replacement_keeps_old_descendant_path_charges_until_activation
             &mut budget,
         )
         .expect("unactivated shrink is discarded");
-    assert_eq!(budget.usage().segments, 8);
+    assert_eq!(budget.usage().segments, 16);
     put(
         &mut state,
         &mut budget,
         vec![json!({"anim":{"target":"g","track":"scale","keys":[[0,1]]}})],
     );
-    assert_eq!(budget.usage().segments, 8);
+    assert_eq!(budget.usage().segments, 16);
     state.retire(3, &mut budget).expect("shrink shown");
-    assert_eq!(budget.usage().segments, 4);
+    assert_eq!(budget.usage().segments, 8);
     let replay =
         SceneState::replay(header("scales"), state.recovery_log()).expect("scaled path recovery");
     assert_eq!(replay.usage(), state.usage());
@@ -1227,20 +1230,21 @@ fn detaching_a_scaled_path_preserves_its_future_charge_and_coordinate_basis() {
         vec![json!({"anim":{"target":"g","track":"scale","keys":[[0,4]]}})],
     );
     state.retire(1, &mut budget).expect("scaled parent shown");
-    assert_eq!(budget.usage().segments, 8);
+    // Eight segments at scale four, which the path's halo doubles.
+    assert_eq!(budget.usage().segments, 16);
     let p = state.handle(&id("p")).expect("path");
     state
         .stop(&cut(2, vec![p]), &mut budget)
         .expect("retain path without parent");
     put(&mut state, &mut budget, texts(0, 1));
     state.retire(2, &mut budget).expect("unrelated step shown");
-    assert_eq!(budget.usage().segments, 8);
+    assert_eq!(budget.usage().segments, 16);
     put(
         &mut state,
         &mut budget,
         vec![json!({"anim":{"target":"p","track":"scale","keys":[[0,4]]}})],
     );
-    assert_eq!(budget.usage().segments, 16);
+    assert_eq!(budget.usage().segments, 32);
     let replay =
         SceneState::replay(header("detached"), state.recovery_log()).expect("frozen basis replays");
     assert_eq!(replay.usage(), state.usage());
@@ -1287,7 +1291,11 @@ fn line_waypoints_and_composed_coordinates_accept_their_exact_boundaries() {
             &mut budget,
             vec![json!({kind:{"id":"l","from":[0,0],"to":[1,1],"via":vec![[0,0];510]}})],
         );
-        assert_eq!(state.usage().segments, segments);
+        assert_eq!(
+            state.usage().segments,
+            2 * segments,
+            "its halo strokes it again"
+        );
         let error = rejected(
             &state,
             &budget,
@@ -1382,7 +1390,8 @@ fn four_scenes_jointly_fill_every_global_work_cap() {
         put(
             state,
             &mut budget,
-            vec![json!({"path":{"id":"p","d":long_path(6,494)}})],
+            // 1,783 segments, which its halo charges twice.
+            vec![json!({"path":{"id":"p","d":long_path(3,247)}})],
         );
         put(state, &mut budget, texts(0, 233));
         assert_eq!(

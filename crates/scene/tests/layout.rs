@@ -1148,7 +1148,7 @@ fn kept_recovery_failures_report_the_revision_and_layout_checks_full_envelopes()
         matches!(error,PrepareError::Layout(error) if error.code==kumochi_scene::ErrorCode::OutOfRange)
     );
     // A shrinking track charges its rect at the envelope's 4, not the resting 1: 7 pieces per
-    // corner, so 4 · 8 + 1 points, live and recovered.
+    // corner, so 4 · 8 + 1 points, live and recovered, its border banded twice with its halo.
     let mut scene = SceneState::begin(header()).expect("scene");
     let mut budget = GlobalBudget::default();
     let before = LayoutState::new(&scene);
@@ -1172,7 +1172,7 @@ fn kept_recovery_failures_report_the_revision_and_layout_checks_full_envelopes()
     )
     .expect("recovered under the cap");
     for work in [live.after.paint_work(), recovered.paint_work()] {
-        assert_eq!((work.fill_vertices, work.outline_points), (33, 33));
+        assert_eq!((work.fill_vertices, work.outline_points), (33, 2 * 33));
     }
 }
 
@@ -1548,19 +1548,22 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
     )
     .expect("input");
     let first = prepare(input, &mut measure, &AtomicBool::new(false)).expect("procedural geometry");
-    assert_eq!(scene.usage().segments, 261);
-    for (name, expected) in [
-        ("rect", 28),
-        ("circle", 48),
-        ("polygon", 3),
-        ("arrow", 22),
-        ("path", 8),
-        ("diamond", 4),
-        ("cylinder", 32),
-        ("note", 7),
-        ("edge", 19),
-        ("underline", 1),
-        ("callout", 1),
+    // 261 reserved, and again for the lines halos stroke: the dashed rect's 29, the circle's 48,
+    // the polygon's 3, the arrow's 22, the path's 8, the edge's 19, the underline's and the
+    // callout's 1. Box and ring highlights band their borders, so their 29 each count once.
+    assert_eq!(scene.usage().segments, 261 + 131);
+    for (name, expected, halo) in [
+        ("rect", 28, true),
+        ("circle", 48, true),
+        ("polygon", 3, true),
+        ("arrow", 22, true),
+        ("path", 8, true),
+        ("diamond", 4, false),
+        ("cylinder", 32, false),
+        ("note", 7, false),
+        ("edge", 19, true),
+        ("underline", 1, true),
+        ("callout", 1, true),
     ] {
         let item = first
             .display
@@ -1568,6 +1571,7 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
             .iter()
             .find(|item| Some(item.handle) == first.after.handle(&id(name)))
             .expect("prepared item");
+        assert_eq!(item.halo, halo, "{name}'s halo");
         let stroked: std::collections::HashSet<_> = item
             .primitives
             .iter()
@@ -3448,14 +3452,15 @@ fn preparation_counts_paint_work_once_and_refuses_an_unbuildable_fill() {
     );
     let first = picture(&scene, first, &before, &mut measure).expect("buildable paint work");
     // The dash: floor(100 / 10) + 2. The rect: radius 10 at the inline scale needs 4 pieces per
-    // corner, so 4 · 5 + 1 points, filled and bordered. The pentagram: 5 points and 5 crossings.
+    // corner, so 4 · 5 + 1 points, filled and bordered, its border banded again by its halo.
+    // The pentagram: 5 points and 5 crossings.
     assert_eq!(
         first.after.paint_work(),
         kumochi_scene::display::PaintWork {
             dash_pieces: 12,
             fill_vertices: 21 + 10,
             largest_fill: 21,
-            outline_points: 21,
+            outline_points: 2 * 21,
             largest_outline: 21,
         }
     );
@@ -3588,12 +3593,13 @@ fn a_later_ancestor_track_recharges_shared_rects_and_refuses_growth_past_the_cap
     // The envelope's 4 at the inline limit of 1, with the 2⁻¹⁶ allowance.
     assert_eq!(charges, vec![(4.0_f32 + 1.0 / 16_384.0).to_bits(); 8]);
     // Radius 8 needs 4 pieces per corner at 1 and 7 at 4: 4 · 5 + 1 and 4 · 8 + 1 points, filled
-    // and bordered. At 64 it needs 26, so eight rects of 109 points pass the outline cap.
+    // and bordered, each border banded again by its halo. At 64 it needs 26, so eight rects of
+    // 109 points pass the outline cap.
     let work = |points: usize| PaintWork {
         dash_pieces: 0,
         fill_vertices: 8 * points,
         largest_fill: points,
-        outline_points: 8 * points,
+        outline_points: 2 * 8 * points,
         largest_outline: points,
     };
     assert_eq!(first.after.paint_work(), work(21));

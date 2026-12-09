@@ -143,6 +143,9 @@ pub struct Item {
     pub transform: Affine,
     /// Base opacity.
     pub opacity: f32,
+    /// Whether its layout's halo paints under its strokes: ink with no backing of its own, so
+    /// it reads over any desktop. An item that paints its own backing has none.
+    pub halo: bool,
 }
 /// Prepared object replacements for one step.
 #[derive(Default, Clone, PartialEq)]
@@ -250,6 +253,15 @@ impl PaintWork {
             fill_vertices: vertices,
             largest_fill: vertices,
             ..Self::default()
+        }
+    }
+    /// This work with its border bands charged twice, for an item whose halo bands each border
+    /// again under it; one band's outline is still the largest single build.
+    #[must_use]
+    pub fn haloed(self) -> Self {
+        Self {
+            outline_points: self.outline_points.saturating_mul(2),
+            ..self
         }
     }
     /// The componentwise larger charge, for states that may each become the painted one.

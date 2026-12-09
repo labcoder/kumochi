@@ -2,8 +2,8 @@
 //! read table stays bounded through cancellation, and a read of a new chat waits for its row.
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ControlToShell, Effort, MAX_PENDING_MODEL_READS, ModelChoice, ModelSlug,
-    SavedChoice, ThreadId, ThreadOp, WorkingTask,
+    ChoiceRead, ChoiceRev, ControlToShell, DataToShell, Effort, MAX_PENDING_MODEL_READS,
+    ModelChoice, ModelSlug, SavedChoice, ThreadId, ThreadOp, WorkingTask,
 };
 
 use super::{R, T, ack, draw_step, fresh, started};
@@ -76,8 +76,50 @@ fn a_write_is_stamped_and_its_answer_reaches_only_the_session_that_asked() {
             thread: T,
             result: found,
         }),
-        Ok(Vec::new()),
-        "an earlier pair's answer with the same request and thread isn't delivered"
+        Ok(vec![Effect::Data(DataToShell::EventsChanged { thread: T })]),
+        "an earlier pair's answer with the same request and thread isn't delivered; its stored \
+         line is news to any pair"
+    );
+}
+
+/// A committed choice's line, and the default's note, reach any open view of their chat; a
+/// write that committed nothing left no line to read.
+#[test]
+fn a_committed_choice_or_default_tells_the_shell_its_chat_changed() {
+    let mut core = fresh();
+    let session = core.model_session();
+    let set = |result| Input::ModelSet {
+        session,
+        request: 7,
+        thread: T,
+        result,
+    };
+    let answer = |result| {
+        Effect::Control(ControlToShell::ThreadModelSet {
+            request: 7,
+            thread: T,
+            result,
+        })
+    };
+    let found = ChoiceRead::Found {
+        choice: SavedChoice::Inherit,
+        revision: ChoiceRev(1),
+    };
+    assert_eq!(
+        core.handle(set(found.clone())),
+        Ok(vec![
+            Effect::Data(DataToShell::EventsChanged { thread: T }),
+            answer(found)
+        ])
+    );
+    for refused in [ChoiceRead::Failed, ChoiceRead::Missing] {
+        assert_eq!(core.handle(set(refused.clone())), Ok(vec![answer(refused)]));
+    }
+    assert_eq!(
+        core.handle(Input::DefaultModelNoted { thread: MAIN }),
+        Ok(vec![Effect::Data(DataToShell::EventsChanged {
+            thread: MAIN
+        })])
     );
 }
 

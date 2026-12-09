@@ -170,7 +170,7 @@ fn a_reopened_note_is_not_a_reply_search_hit_recall_event_or_summary_input() {
     assert_eq!(next, None);
     assert_eq!(
         page.iter()
-            .map(|event| (event.kind, event.text.as_str()))
+            .map(|event| (event.kind.clone(), event.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (PageEventKind::AssistantText, "Answer."),

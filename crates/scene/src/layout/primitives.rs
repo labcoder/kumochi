@@ -130,6 +130,7 @@ impl Build<'_> {
                 bounds: geometry.bounds,
                 transform: Affine::default(),
                 opacity: visual.opacity.map_or(1.0, crate::Finite::get),
+                halo: visual.kind.haloed() && self.screen.is_none(),
             },
             Arc::clone(source),
             cached,
