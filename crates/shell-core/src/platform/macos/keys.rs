@@ -132,6 +132,14 @@ impl MacKeys {
         admit(granted, || Self::make(deliver, lost))
     }
 
+    /// Keys with no tap, timer or observer: only `reset` and dropping them deliver anything.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn portless(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Self {
+        Self {
+            tap: Tap::new(deliver, lost, Flags::default()),
+        }
+    }
+
     fn make(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Result<Self, KeysRefused> {
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         let keys = Self {

@@ -12,10 +12,10 @@ use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::{Edge, Event, Key};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
-use kumochi_shell_core::platform::macos::keys::KeysRefused;
+use kumochi_shell_core::platform::macos::keys::{KeysRefused, MacKeys};
 use kumochi_shell_core::presence::role::{Capability, Role};
 
-use super::{Mac, arm, watch_with};
+use super::{DOCK, Mac, arm, talk_pressed, watch_with};
 use crate::platform::Host;
 use crate::platform::keys::{ChordKeys, Hold, Legacy};
 use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
@@ -198,4 +198,46 @@ fn a_hold_s_end_is_continuous_only_after_a_trusted_give_back() {
             .collect();
         assert_eq!(ends, [trusted]);
     }
+}
+
+/// A talk Esc press ends the tracked hold through the keys, and a loss meanwhile drops them.
+/// Mutations: an empty `talk_pressed`; an empty `drop_keys`.
+#[test]
+fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
+    let link = ready();
+    let (route, heard) = async_channel::unbounded();
+    watch_with(
+        link.clone(),
+        route,
+        Capability::Available,
+        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+    );
+    let dock = || {
+        DOCK.with(|cell| {
+            cell.get()
+                .map(|dock| (dock.keys.borrow().is_some(), dock.hold.lost()))
+        })
+    };
+    link.track_input(GestureId(1));
+    talk_pressed();
+    assert!(matches!(
+        told(&heard)[..],
+        [NativeEvent::Hold {
+            key: HoldKey::End {
+                gesture: GestureId(1),
+                cancelled: true,
+                ..
+            },
+            ..
+        }]
+    ));
+    assert_eq!(dock(), Some((true, false)));
+    link.track_input(GestureId(2));
+    heard.close();
+    talk_pressed();
+    assert_eq!(
+        dock(),
+        Some((false, true)),
+        "the lost hold dropped the keys"
+    );
 }
