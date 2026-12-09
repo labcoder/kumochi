@@ -1792,9 +1792,12 @@ not send a request, and the draft never enters the pump, logs or storage.
 
 ### Keyboard and accessibility
 
-Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+Double-tapping the shortcut or choosing Open Kumochi in the tray menu opens Chat.
 The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
-pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+pointer actions without advertising a keyboard stop or a separate Invoke action. Its hints name the
+tray menu through `$tray`, which `Strings` fills in for every message from shell-core's
+`platform::TRAY_MENU`: the notification area menu on Windows, the app's menu in the menu bar on
+macOS. The native menu
 offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
 still requires its live offer. The tray callback receiver does not own the popup: either the
 confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.

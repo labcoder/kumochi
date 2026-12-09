@@ -969,17 +969,15 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 #[test]
 fn the_passive_peek_names_its_keyboard_counterparts() {
     let (_, items) = mount("", &[]);
+    let strings = Strings::english();
+    let retry_hint = strings.get(Text::PeekKeyboardRetry);
     for (role, name, hint) in [
         (
             AccessibilityRole::Group,
             "Open Kumochi",
-            "Double-tap the shortcut, or choose Open Kumochi in the notification area menu.",
+            strings.with_app(Text::PeekKeyboardOpen),
         ),
-        (
-            AccessibilityRole::Text,
-            "Retry",
-            "Choose Retry in the notification area menu.",
-        ),
+        (AccessibilityRole::Text, "Retry", retry_hint.clone()),
     ] {
         let (id, props) = items
             .iter()
@@ -1002,13 +1000,13 @@ fn the_passive_peek_names_its_keyboard_counterparts() {
         assert!(!press, "a passive node must not report Invoke");
         assert_eq!(props.accessibility.actions.as_slice(), &[]);
         assert!(!props.focus_stop(press));
-        assert_eq!(props.accessibility.hint.as_deref(), Some(hint));
+        assert_eq!(props.accessibility.hint.as_deref(), Some(hint.as_str()));
     }
     let (_, without_offer) = mount("failed", &[]);
     assert!(!without_offer.iter().any(|item| matches!(
         item, MountItem::ViewProps { props, .. }
             if props.accessibility.label.as_deref() == Some("Retry")
-                || props.accessibility.hint.as_deref() == Some("Choose Retry in the notification area menu.")
+                || props.accessibility.hint.as_deref() == Some(retry_hint.as_str())
     )));
 }
 
