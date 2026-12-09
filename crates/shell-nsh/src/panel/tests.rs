@@ -443,10 +443,10 @@ thread_local! {
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
-/// what the final button hands on.
-struct OfferedPrivacy;
+/// what the final button hands on; `OFFLINE` has no connection and no settings view.
+struct OfferedPrivacy<const OFFLINE: bool = false>;
 
-impl Component for OfferedPrivacy {
+impl<const OFFLINE: bool> Component for OfferedPrivacy<OFFLINE> {
     type Props = ();
     type Event = NoEvent;
 
@@ -457,10 +457,14 @@ impl Component for OfferedPrivacy {
         let settings = Settings {
             screen: signal(Screen {
                 status: EraseStatus::Available,
-                link: kumochi_shell_core::link::LinkState::Connected,
+                link: if OFFLINE {
+                    kumochi_shell_core::link::LinkState::Reconnecting
+                } else {
+                    kumochi_shell_core::link::LinkState::Connected
+                },
                 offered: true,
                 opening: Some(7),
-                appearance_generation: Some(1),
+                appearance_generation: (!OFFLINE).then_some(1),
                 assistant: "Kumo".to_owned(),
                 privacy: std::sync::Arc::new(PrivacyDisplay {
                     show_screen: Preference {
@@ -2227,5 +2231,23 @@ fn clear_asks_first_with_cancel_focused_and_sends_its_opening() {
     assert_eq!(
         PRIVACY_PRESSES.take(),
         [(1, PrivacyPress::ClearChat { opening: 7 })]
+    );
+}
+
+/// Without a connection Clear… waits and the row says why, so its question can't close unanswered.
+#[test]
+fn an_offline_clear_waits_and_says_to_connect() {
+    let (_core, items) = mount::<OfferedPrivacy<true>>();
+    let clear = labelled(&items, "Clear Kumo’s chat, Clear…");
+    let disabled = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == clear => {
+            Some(props.accessibility.state.disabled)
+        }
+        _ => None,
+    });
+    assert_eq!(disabled, Some(true));
+    items_text(
+        &items,
+        "Connect to the background process to clear the chat.",
     );
 }

@@ -2,11 +2,12 @@
 
 use std::time::Instant;
 
+use kumochi_protocol::message::Incarnation;
 use kumochi_protocol::message::{
     ClearChatOutcome, ControlToBrain, DockPosition, ErrorKey, RunId, SettingsOp, ThreadId,
     UserError,
 };
-use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::strings::Text;
 
 use super::erase_tests::sent;
@@ -178,4 +179,57 @@ fn a_refused_clear_says_why_and_the_next_one_can_go() {
     assert_eq!(sent(&heard), [clear(2)]);
     cleared(&mut shell, 1, 2, ClearChatOutcome::Failed);
     assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatFailed));
+}
+
+/// A Clear still waiting when its connection goes reads as never answered: the next connection
+/// shows no Clearing…, and a late reply from the old one changes nothing and grants nothing.
+#[test]
+fn a_reconnect_drops_a_waiting_clear_and_its_late_reply() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [clear(1)]);
+    let pair = Session::detached(2, Incarnation(1));
+    shell.apply(LinkEvent::Connected(pair.clone()));
+    shell.apply(settings_at(2, DockPosition::Center));
+    shell.erase_screen();
+    assert!(!shell.screen.privacy.clearing);
+
+    let last_run = Some(RunId(1));
+    cleared(
+        &mut shell,
+        1,
+        1,
+        ClearChatOutcome::CleanupPending { last_run },
+    );
+    assert_eq!(
+        (
+            shell.screen.privacy.clearing,
+            shell.screen.privacy.clear_said
+        ),
+        (false, None)
+    );
+    assert_eq!(pair.granted(), 0);
+}
+
+/// While Delete everything is asked, Clear sends nothing.
+#[test]
+fn clear_sends_nothing_while_an_erase_is_asked() {
+    let now = Instant::now();
+    let (mut shell, heard) = active_panel(now);
+    let opening = shell.opening.expect("the visit's opening");
+    let erase = SettingsPress::ConfirmErase {
+        opening,
+        remove_models: false,
+    };
+    shell.native(NativeEvent::Typing(TypingEvent::Settings(1, erase)), now);
+    assert!(matches!(
+        sent(&heard).as_slice(),
+        [ControlToBrain::EraseProfile { .. }]
+    ));
+    let opening = shell.opening.expect("a new opening");
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), []);
+    assert!(!shell.screen.privacy.clearing);
 }

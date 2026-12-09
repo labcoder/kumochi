@@ -50,8 +50,8 @@ impl Shell {
         self.issue_opening();
         self.clear_said = match sent {
             Ok(()) => None,
-            Err(Refused::Offline) => Some(Text::ClearChatOffline),
-            Err(_) => Some(Text::ClearChatBusy),
+            Err(Refused::Busy) => Some(Text::ClearChatBusy),
+            Err(_) => Some(Text::ClearChatFailed),
         };
     }
 

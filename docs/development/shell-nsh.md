@@ -2012,8 +2012,9 @@ folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
   Settings, and the final **Clear chat** sends `PrivacyPress::ClearChat` under it once. The pump
   admits it from a Settings view it admits now and under the current opening, then sends
   `Runs::confirm_clear_main_chat` and issues a new opening (`Shell::confirm_clear`).
-- The row reads Clearing… while the brain hasn't answered, and the button waits. A `Busy` or
-  `Failed` answer, or a Clear with no connection to go to, says so in red and deletes nothing.
+- The row reads Clearing… while the brain hasn't answered, and the button waits; it waits too
+  with no settings view to send under, and without a connection the row says to connect. A
+  `Busy` or `Failed` answer, or a Clear the link won't take, says so in red and deletes nothing.
   `CleanupPending` returns its credit to the pair, invalidates both history views
   (`Chat::main_cleared`) and says the chat was cleared. Each line lasts until the next Settings
   visit's opening.

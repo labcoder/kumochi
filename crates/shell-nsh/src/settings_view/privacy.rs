@@ -1,5 +1,6 @@
 //! Settings → Privacy: whether Kumo sees your screen, what stays and what leaves, then Your data.
 
+use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
 use kumochi_shell_core::strings::{Strings, Text};
@@ -149,12 +150,13 @@ fn your_data(
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = Strings::english();
-    let (status, link, clearing, clear_said) = screen.with(|screen| {
+    let (status, link, clearing, clear_said, generation) = screen.with(|screen| {
         (
             screen.status,
             screen.link,
             screen.privacy.clearing,
             screen.privacy.clear_said,
+            screen.appearance_generation,
         )
     });
     let row_state = row(status, link);
@@ -186,6 +188,9 @@ fn your_data(
     let clear_title = strings.with_names(Text::ClearChatTitle, assistant);
     let clear_under = match (clearing, clear_said) {
         (true, _) => muted(strings.get(Text::ClearChatClearing)).into_element(),
+        (false, None) if link != LinkState::Connected => {
+            muted(strings.get(Text::ClearChatOffline)).into_element()
+        }
         (false, Some(Text::ClearChatDone)) => {
             muted(strings.with_names(Text::ClearChatDone, assistant)).into_element()
         }
@@ -195,7 +200,8 @@ fn your_data(
     let clear_button = action(
         strings.get(Text::ClearChatOpen),
         Kind::Destructive,
-        move || clearing,
+        // Without a settings view to send under, its question could only close unanswered.
+        move || clearing || generation.is_none(),
         clear,
     )
     .accessibility_label(format!(
