@@ -11,7 +11,7 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
+    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
 };
 
 use crate::platform::shell::{DockGeometry, Told};
@@ -23,6 +23,10 @@ mod mounted_tests;
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;
+
+/// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
+/// the peek still blinks.
+const HEADER_BLINKS: bool = false;
 
 /// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
 /// this is the points in one unit.
@@ -423,6 +427,8 @@ impl Stage {
         };
         // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
         // without following the voice; pass the level once the audio route lands here.
+        let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
+        self.presenter.set_idle_blink(idle_blink);
         let shown = self.presenter.present(input.told, now, motion, 0.0);
         Shown {
             state: shown.state,

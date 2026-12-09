@@ -256,7 +256,10 @@ shows Quiet only when there's nothing else to show; otherwise the fallback is Re
 1.5 seconds from completion. Needs you and Something failed remain until cleared, but stop moving
 after four and five seconds respectively. These intervals start with the event, not when the
 surface first draws it, so a hold can't restart them. Reduced motion still wakes once to retire
-Done. With full motion a Ready presenter sleeps between short blinks.
+Done. With full motion a Ready presenter sleeps between short blinks, every `IDLE_BLINK`; a
+surface can stop that blink at rest with `set_idle_blink(None)`. NativeShell does while Kumo sits
+in the panel's header (`HEADER_BLINKS` in `ui/kumo.rs`, off for now), so a header Kumo at rest
+wakes nothing; the peek still blinks.
 
 A presentation steps motion only across a gap the one before it asked a frame for. After a rest,
 whether a deadline's wake or new facts after no wake at all, it steps nothing, so a state that
