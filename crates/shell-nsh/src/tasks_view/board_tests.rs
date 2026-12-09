@@ -344,6 +344,7 @@ fn trip_open() -> Cards {
             id: ThreadId(2),
             title: "Trip to Lisbon".into(),
             group: Some(Group::NeedsYou),
+            stopped: None,
         },
         ..board_cards()
     }

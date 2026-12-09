@@ -36,6 +36,19 @@ pub struct Opening {
     live: Rc<Cell<bool>>,
 }
 
+/// Made only by `Pending::consent`: a confirmed press on a live offer for the exact card shown.
+/// It closes the `Reviews` path only; the brain's offer set and the store stay the final gates.
+pub struct Confirmed {
+    review: u64,
+    op: IssueOp,
+}
+
+impl Confirmed {
+    pub(crate) fn into_parts(self) -> (u64, IssueOp) {
+        (self.review, self.op)
+    }
+}
+
 pub struct Pending<D> {
     opening: Opening,
     review: u64,
@@ -122,7 +135,7 @@ pub fn review_control(
         ActionState::Unknown { .. } => !bound_to_connection(card, connection),
         _ => false,
     };
-    if needs_guidance && !entry.pending() {
+    if needs_guidance && !entry.pending() && reported(connection) {
         ReviewControl::Unavailable {
             listing_hint: repository_listing_hint(card, connection),
         }
@@ -152,8 +165,14 @@ fn bound_to_connection(
                 && card.repo.as_ref().is_some_and(|repo| repos.contains(repo)))
 }
 
+/// Whether the pair's brain has said what GitHub's state is: until it has, no guidance shows,
+/// since an unknown state isn't a disconnected one.
+fn reported(connection: Option<(&Session, &GitHubConnections)>) -> bool {
+    connection.is_none_or(|(_, github)| github.view.is_some())
+}
+
 /// The guidance for a bound card the connection can't file: connect GitHub when no account is
-/// verified, or refresh the repository listing.
+/// verified, sign in again when its saved sign-in can't be used, or refresh the repository listing.
 fn repository_listing_hint(
     card: &IssueCard,
     connection: Option<(&Session, &GitHubConnections)>,
@@ -163,14 +182,17 @@ fn repository_listing_hint(
     let Some(login) = github.login() else {
         return Some(Text::IssueConnectGitHub);
     };
-    let GitHubView::ConnectedUnlisted { listing, .. } = github.view.as_ref()? else {
+    if github.generation != Some(session.generation()) || account != login {
         return None;
-    };
-    (github.generation == Some(session.generation()) && account == login).then_some(if *listing {
-        Text::GitHubRefreshing
-    } else {
-        Text::IssueListRepositories
-    })
+    }
+    match github.view.as_ref()? {
+        GitHubView::ConnectedUnlisted { listing: true, .. } => Some(Text::GitHubRefreshing),
+        GitHubView::ConnectedUnlisted { .. } => Some(Text::IssueListRepositories),
+        GitHubView::NeedsSignIn { .. }
+        | GitHubView::NotVerified { .. }
+        | GitHubView::NotInstalled { .. } => Some(Text::IssueSignInGitHub),
+        _ => None,
+    }
 }
 
 /// Discard and check again apply only to a current card in a state that offers them.
@@ -251,8 +273,20 @@ impl<D> Pending<D> {
         self.review
     }
 
+    pub fn draft(&self) -> DraftId {
+        self.opening.draft
+    }
+
     pub fn awaiting(&self) -> bool {
         matches!(self.stage, Stage::Awaiting)
+    }
+
+    /// The dialog this intent was offered with, once it was.
+    pub fn dialog(&self) -> Option<&D> {
+        match &self.stage {
+            Stage::Offered { dialog, .. } => Some(dialog),
+            Stage::Awaiting => None,
+        }
     }
 
     fn matches(&self, facts: &Facts<'_>) -> bool {
@@ -315,7 +349,7 @@ impl<D> Pending<D> {
         confirmed: bool,
         window: &Window,
         facts: &Facts<'_>,
-    ) -> Option<(u64, IssueOp)> {
+    ) -> Option<Confirmed> {
         let Stage::Offered { approval, .. } = self.stage else {
             return None;
         };
@@ -328,15 +362,15 @@ impl<D> Pending<D> {
             return None;
         }
         self.opening.live.set(false);
-        Some((
-            self.review,
-            IssueOp::Consent {
+        Some(Confirmed {
+            review: self.review,
+            op: IssueOp::Consent {
                 draft: self.opening.draft,
                 hash: self.opening.hash,
                 approval,
                 decision: Decision::File,
             },
-        ))
+        })
     }
 
     /// Ignore unrelated or duplicate replies; retire a matching reply that can no longer be

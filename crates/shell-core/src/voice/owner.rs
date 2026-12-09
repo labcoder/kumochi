@@ -6,7 +6,7 @@ use std::time::Instant;
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
     AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, LeaseGeneration,
-    ModelName, Phase, RunId, ThreadId,
+    ModelName, Phase, RunId, ThreadId, WorkingTask,
 };
 
 use super::gates::Gates;
@@ -112,6 +112,8 @@ pub struct Ticket {
     audio: AudioSession,
     spoken: Option<(u64, RunId)>,
     refused: Option<Refused>,
+    /// The task this hold stops once its words are sent, as the host's warning named it.
+    working: Option<WorkingTask>,
 }
 
 /// The link, session and runs a call reads and writes, borrowed from the host.
@@ -135,6 +137,8 @@ pub struct Facts {
     pub hold_to_talk: Option<Text>,
     pub view: bool,
     pub show_pending: bool,
+    /// The host warns, in the peek, about the task a hold would stop.
+    pub warns: bool,
 }
 
 /// The hold owner over the host's state and gates.
@@ -212,7 +216,12 @@ impl Owner<'_> {
             }
             return steps;
         };
-        if let Some(notice) = cx.runs.task_replacement_notice() {
+        let working = cx.runs.hold_warning().filter(|_| facts.warns);
+        if let Some(notice) = cx
+            .runs
+            .task_replacement_notice()
+            .filter(|_| working.is_none())
+        {
             unused(self.gates, cx.link, &token, None);
             cx.link.clear_input(gesture);
             steps.push(self.notice(notice));
@@ -252,6 +261,7 @@ impl Owner<'_> {
             audio,
             spoken,
             refused: None,
+            working,
         }));
         steps
     }
@@ -344,11 +354,22 @@ impl Owner<'_> {
             pointer,
             session,
             audio,
+            working,
             ..
         } = ticket;
-        let request =
-            cx.runs
-                .begin_screen_hold(gesture, qpc, own_model, default, offer.map(|o| o.revision));
+        let revision = offer.map(|o| o.revision);
+        let request = match working {
+            Some(working) => cx.runs.begin_warned_screen_hold(
+                gesture,
+                qpc,
+                default.filter(|_| !own_model),
+                revision,
+                working,
+            ),
+            None => cx
+                .runs
+                .begin_screen_hold(gesture, qpc, own_model, default, revision),
+        };
         let recognition = Recognition::new(&session, &request);
         cx.link.watch_revoke(gesture, stamp.session);
         let sent = match request {

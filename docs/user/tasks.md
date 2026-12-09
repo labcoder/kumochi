@@ -51,6 +51,13 @@ dismiss the focused panel. Stopping or clearing doesn't cancel the edit; another
 Switching away hides the panel. It reloads after reconnecting to the background process. If a
 new task hadn't been confirmed as stored when that process restarted, input returns to Kumo.
 
+One task works at a time. If a task is working when you send to Kumo or another task, Kumo asks
+first: Not now keeps your words; Send and stop it sends them and stops the task. Holding to talk
+while a task works doesn't ask: the peek says "Asking now stops <task> · Esc cancels", and the
+task stops only once your words are sent. Esc, or a hold with no words, leaves it working. A
+stopped task waits under Needs you; open it to see why it stopped, and choose **Carry on** to
+send it "Carry on." as a new message. If another task is working by then, Kumo asks first.
+
 To delete the open task, choose **Delete** and confirm. It stays in the list, marked
 Deleting…, until it's removed. If it was your input target, input immediately returns to Kumo;
 deleting a task you were only reading doesn't change the target. The copy on disk is

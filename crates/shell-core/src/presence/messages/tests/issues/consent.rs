@@ -306,12 +306,12 @@ impl Fixture {
             return;
         };
         let consent = pending.consent(confirmed, window, &self.facts(at));
-        let Some((review, op)) = consent else {
+        let Some(confirmed) = consent else {
             self.pending[at] = Some(pending);
             self.retire(at);
             return;
         };
-        self.review(|reviews| reviews.confirm(review, op));
+        self.review(|reviews| reviews.confirm(confirmed));
     }
 
     fn escape(&mut self, at: usize) {

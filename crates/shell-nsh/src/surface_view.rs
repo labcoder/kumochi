@@ -665,6 +665,7 @@ impl Mount {
         let wide = move || wide.get();
         let tasks = state.tasks.for_host();
         let stays = Owner::current();
+        let carry = overview.clone();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -727,6 +728,9 @@ impl Mount {
                                     .flex_col()
                                     .child(when(task_open, move || {
                                         tasks_view::task_header(tasks, wide, heading.clone())
+                                    }))
+                                    .child(when(task_open, move || {
+                                        tasks_view::stopped_line(tasks, carry.clone(), field)
                                     }))
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
