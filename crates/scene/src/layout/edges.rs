@@ -125,7 +125,7 @@ pub(super) fn build(
             bounds,
             transform: Affine::default(),
             opacity: edge.opacity.map_or(1.0, crate::Finite::get),
-            halo: Some(build.halo()),
+            halo: crate::state::object::Kind::Edge.haloed(),
         },
         Arc::clone(source),
         cached,

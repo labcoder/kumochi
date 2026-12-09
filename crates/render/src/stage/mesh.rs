@@ -22,7 +22,6 @@ use crate::limits::{
 };
 
 /// How far a halo reaches past the ink on each side, in primitive units.
-// shortcut: a halo's geometry isn't in the scene's charge, so a drawing near the mesh's caps can fail its build; charge it before this ships (OSC-1492).
 const HALO: f32 = 2.0;
 
 /// A hold's line, as the shell's sampler and the brain paint it: its white edge at its width,

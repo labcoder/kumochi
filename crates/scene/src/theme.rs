@@ -1,5 +1,8 @@
 //! Palette resolution shared by preparation and the renderer.
-use crate::record::{Color, Rgb, Token};
+use crate::{
+    display::Paint,
+    record::{Color, Rgb, Token},
+};
 
 /// How opaque the palette's surface is in the halo under ink with no backing: the least that keeps
 /// every ink at AA over a black or a white desktop in both palettes.
@@ -59,7 +62,7 @@ impl Default for Theme {
 impl Theme {
     /// Day's palette: dark ink on light surfaces, each hue deepened to keep AA contrast on the
     /// backings drawings paint. The spotlight's scrim stays the dark default's.
-    // shortcut: ink with no backing (free text, lines, paths) meets whatever is behind the overlay, so its contrast isn't measured; give it a halo or outline (OSC-1492).
+    // shortcut: free text has no halo yet, so it meets whatever is behind the overlay unmeasured; the label raster's halo closes it (OSC-1492 A2).
     pub fn light() -> Self {
         Self {
             fg: rgb(0x001b_1a2b),
@@ -105,6 +108,11 @@ impl Theme {
             Token::Gray => self.line,
             Token::Black => rgb(0x0015_141b),
         }
+    }
+    /// The halo under strokes with no backing: the surface, faded so it softens rather than boxes
+    /// what it meets.
+    pub(crate) fn ink_halo(&self) -> Paint {
+        Paint::from(self.surface).faded(HALO_OPACITY)
     }
     /// Deterministic categorical color, cycling after the eight series colors.
     pub fn series(&self, index: usize) -> Rgb {
@@ -169,6 +177,7 @@ mod tests {
                 .into_iter()
                 .chain(theme.series.map(|hue| (hue, 4.5)))
                 .chain([(theme.line, 3.0)]);
+            let halo = theme.ink_halo();
             for (ink, least) in inks {
                 let ink = channels(ink);
                 for desktop in [black, white] {
@@ -179,7 +188,7 @@ mod tests {
                         over(channels(theme.surface), 0.92, desktop),
                         over(channels(theme.surface_raised), 0.95, desktop),
                         over(ink, 0.1, table),
-                        over(channels(theme.surface), f64::from(HALO_OPACITY), desktop),
+                        over(channels(halo.rgb), f64::from(halo.opacity), desktop),
                     ] {
                         let ratio = contrast(ink, backing);
                         assert!(

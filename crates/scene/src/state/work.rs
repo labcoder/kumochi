@@ -79,6 +79,17 @@ pub(crate) struct Work {
     /// Prim-unit length bound of a dashed stroke whose geometry the record fixes.
     pub dash: Option<f64>,
     pub solid: Option<SolidWork>,
+    /// Whether its halo strokes its path segments again, so admission charges them twice.
+    pub halo: bool,
+}
+impl Work {
+    /// What admission charges: its usage, with the segments its halo strokes again twice.
+    pub(super) fn charged(&self) -> Usage {
+        Usage {
+            segments: self.usage.segments * if self.halo { 2 } else { 1 },
+            ..self.usage
+        }
+    }
 }
 
 /// A solid's authored placement, sized before any tessellation.
@@ -131,6 +142,7 @@ pub(super) fn make(op: &Op, index: usize, step: &Step) -> Result<Work, StepError
         inherited_scale: 1.0,
         inherited_min_scale: 1.0,
         enter: entrance(op),
+        halo: halo_strokes(op),
         ..Work::default()
     };
     let name = super::object::model(op)
@@ -249,6 +261,21 @@ fn solid_work(
         end: [None; 2],
     });
     Ok(())
+}
+
+/// Whether a haloed object's path segments are lines, which its halo strokes again. A shape of
+/// width 0 strokes none, and a rect shape's, unless dashed, and a box or ring highlight's are a
+/// border band, whose halo paint work charges.
+fn halo_strokes(op: &Op) -> bool {
+    super::object::visual(op).is_some_and(|visual| visual.kind.haloed())
+        && match op {
+            Op::Shape(r) => {
+                r.width.is_none_or(|width| width.get() > 0.0)
+                    && (r.kind != crate::record::ShapeKind::Rect || r.dash)
+            }
+            Op::Highlight(r) => r.style == crate::record::HighlightStyle::Underline,
+            _ => true,
+        }
 }
 
 fn fixed_segments(op: &Op) -> usize {

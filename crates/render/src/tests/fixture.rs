@@ -125,9 +125,10 @@ pub(crate) fn fills() -> String {
     )
 }
 
-/// Geometry at the global paint caps: 2,048 fill points in four 512-point polygons, 756
-/// outline points in 36 bordered boxes, and 19,955 of the 20,000 path segments. It doesn't reach
-/// the dash cap.
+/// Geometry at the global paint caps, halos included: 2,048 fill points in four 512-point
+/// polygons, 756 outline points in 18 bordered boxes and their halos, and the 20,000 path
+/// segments, 17,430 of them the 8,715 segments of 18 lines and their halos. It doesn't reach the
+/// dash cap.
 pub(crate) fn at_limits() -> Vec<String> {
     let mut steps = Vec::new();
     let fills: Vec<String> = (0..4)
@@ -145,11 +146,11 @@ pub(crate) fn at_limits() -> Vec<String> {
         })
         .collect();
     steps.push(format!(r#"{{"id":"fills","put":[{}]}}"#, fills.join(",")));
-    for chunk in 0..11 {
+    for chunk in 0..6 {
         let lines: Vec<String> = (chunk * 3..chunk * 3 + 3)
             .map(|n| {
                 let mut via = String::new();
-                for at in 0..510_u16 {
+                for at in 0..if n == 17 { 27 } else { 510_u16 } {
                     let x = f64::from(at + 1) * 2.0;
                     let y = f64::from(n) * 12.0 + f64::from(at % 2) * 6.0;
                     let comma = if at == 0 { "" } else { "," };
@@ -167,7 +168,7 @@ pub(crate) fn at_limits() -> Vec<String> {
             lines.join(",")
         ));
     }
-    let boxes: Vec<String> = (0..36)
+    let boxes: Vec<String> = (0..18)
         .map(|n| {
             format!(
                 r#"{{"shape":{{"id":"b{n}","kind":"rect","box":[{},{},40,24],"radius":4,"width":2}}}}"#,

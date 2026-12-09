@@ -51,6 +51,21 @@ impl Kind {
     pub(crate) fn three_dimensional(self) -> bool {
         matches!(self, Self::View3d | Self::Solid)
     }
+    /// Whether its ink has no backing of its own, so a halo strokes its lines and bands its
+    /// borders again under it: preparation sets its items' halo, admission charges the segments
+    /// it strokes twice and paint work its bands, so the painter's caps hold both.
+    pub(crate) fn haloed(self) -> bool {
+        matches!(
+            self,
+            Self::Line
+                | Self::Path
+                | Self::Shape
+                | Self::Text
+                | Self::Callout
+                | Self::Highlight
+                | Self::Edge
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

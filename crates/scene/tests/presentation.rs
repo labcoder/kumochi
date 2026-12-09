@@ -470,8 +470,9 @@ fn the_drift_allowance_comes_before_the_64_clamp() {
         json!({"diagram":{"id":"d"}}),
         json!({"anim":{"target":"d","track":"scale","keys":[[0,32]]}}),
     ];
+    // Borderless, so the fill cap alone decides: a border's halo would double its outline.
     put.extend((0..11).map(|index| {
-        json!({"shape":{"id":format!("r{index}"),"in":"d","kind":"rect","box":[index * 4,0,3,3],"radius":1.267_166_f32,"fill":"blue"}})
+        json!({"shape":{"id":format!("r{index}"),"in":"d","kind":"rect","box":[index * 4,0,3,3],"radius":1.267_166_f32,"fill":"blue","width":0}})
     }));
     let layout = picture(header(Some([520.0, 320.0])), &json!(put));
     let frame = at_rest(&layout);

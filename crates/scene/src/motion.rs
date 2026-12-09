@@ -381,7 +381,7 @@ struct Node {
     opacity: f32,
     inherited: f32,
     paint_scale: f32,
-    halo: Option<Paint>,
+    halo: bool,
     timing: Timing,
     /// Put by the step this view activated, so [`SceneView::delay_entrance`] moves its timing.
     fresh: bool,
@@ -688,9 +688,10 @@ impl SceneView {
     pub fn shared_sources(
         &self,
     ) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, Option<Paint>)> {
-        self.nodes
-            .iter()
-            .map(|node| (node.handle, node.paint_scale, &node.primitives, node.halo))
+        self.nodes.iter().map(move |node| {
+            let halo = self.layout.halo().filter(|_| node.halo);
+            (node.handle, node.paint_scale, &node.primitives, halo)
+        })
     }
     /// The activated layout, which a cut freezes.
     pub fn layout(&self) -> &LayoutState {

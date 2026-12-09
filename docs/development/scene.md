@@ -977,10 +977,10 @@ Prepared residency remains the preparation layer's separate limit.
 | Diagram | 48 nodes, 96 edges | — |
 | Table | 8 columns × 40 rows | 4,000 cells |
 | Chart | 8 series × 500 points, 40 categories | 20,000 marks |
-| Path | 512 points, 4,096 flattened segments | 20,000 segments |
+| Path | 512 points, 4,096 flattened segments | 20,000 segments, a haloed line's twice |
 | Dash pieces | Explicit geometry preflighted; generated geometry counted at preparation | 512 |
 | Fill vertices | Points, or the vertices and half the triangles lyon's fill emits when more; at most 21,845 per build | 2,048 |
-| Bordered-rect outline points | Rounded fallback at the object's charged scale | 768 |
+| Bordered-rect outline points | Rounded fallback at the object's charged scale | 768, a haloed border's twice |
 | Motion | 256 tracks, 32 keys/track, 60 s/track and after last activation | — |
 | Object graph | Depth 16 | — |
 | Coordinates | Finite, absolute value ≤20,000 after composition | — |
@@ -1004,9 +1004,20 @@ or a charge. The named hues are the palette's eight series colors, deepened in t
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
 and the spotlight's scrim stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
-tinted with the ink's own hue, each over a black and a white desktop. Ink with no backing meets
-whatever is behind the overlay (OSC-1492). Host foreground/accent overrides don't change the
-named hues.
+tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
+overrides don't change the named hues.
+
+Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
+(OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds
+(`Kind::haloed`); nodes, tables, charts and their rows and series paint their own backing. A
+haloed item sets `Item::halo`, and its layout holds one halo paint for all of them, from the
+palette its items were prepared in: the surface at `HALO_OPACITY`, 0.9, the least that keeps
+every ink at AA over a black or a white desktop. The contrast test checks each ink on that halo
+too. The painter strokes a haloed line again under it, wider, and bands a haloed border again, so
+admission charges a haloed object's line segments twice and paint work its outline points twice.
+A rect shape's segments, unless it is dashed, and a box or ring highlight's are a band, so they
+count once, as does a shape of width 0. Round lines and fills take no halo, and free text has
+none yet.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead

@@ -1656,7 +1656,8 @@ fn full_object_caps_with_sixty_four_prefixes_fit_the_residency_budget() {
     let rectangles: Vec<_> = (0..600).map(|n| rect(&format!("r{n}"))).collect();
     for (name, scenes, shapes, objects, segments) in [
         ("single", 1, rectangles, 600, 17_400),
-        ("global", 4, polygons(375), 1500, 6000),
+        // The polygons' halos stroke their 6,000 segments again.
+        ("global", 4, polygons(375), 1500, 12_000),
     ] {
         let mut budget = GlobalBudget::default();
         let histories: Vec<_> = (0..scenes)

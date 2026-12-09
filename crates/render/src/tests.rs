@@ -59,7 +59,8 @@ use kumochi_shell_core::presenter::{
 };
 
 use crate::{
-    BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
+    BuildInput, Built, Cursor, Failure, FrameBuf, Layer, Mesh, Record, RenderCache, Shape, Sheet,
+    Stager,
     limits::{
         BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
         RECORDS, ROUND_POINTS, TESSELLATOR_BYTES, UPLOADED,
@@ -515,14 +516,22 @@ fn four_views_at_the_global_object_cap_and_the_paint_caps_fit_one_batch_and_buil
     let view = fixture::view("limits", &fixture::at_limits(), &mut budget);
     assert_eq!(
         budget.usage().segments,
-        19_955,
-        "the fixture's 19,955 of the 20,000 path segments"
+        20_000,
+        "the fixture's lines and their halos reach the path-segment cap"
     );
     let boxed = stager.stage(&view);
     assert_eq!(
         build(&mut input, &mut mesh, render(&*boxed)),
         Ok(1),
-        "geometry at the paint caps fits one batch and the mesh's reservation"
+        "geometry at the paint caps, halos included, fits one batch and the mesh's reservation"
+    );
+    assert_eq!(
+        mesh.pieces()
+            .iter()
+            .filter(|piece| piece.layer == Layer::Halo)
+            .count(),
+        18 + 18,
+        "a halo under each line and each box"
     );
     let fills = fixture::view("fills", &[fixture::fills()], &mut GlobalBudget::default());
     let boxed = stager.stage(&fills);

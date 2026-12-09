@@ -104,6 +104,12 @@ triangle, and reads `skip` flat from the triangle's first index:
   the inner edge. Don't divide: where the inset collapses a corner, the inner edge has length
   0, so `reveal` and `weight` are both 0 there and every cut meets at the inner corner. Draw a
   full reveal whole and an empty one not at all, without the comparison.
+- **Halos.** A line or border whose shape carries a halo colour is built twice over the same
+  points, its halo first: the stroke 2 units wider on each side, or the band grown 2 units each
+  way, as a piece of `Layer::Halo` with the line's dash and reveal. A colour track fades a halo
+  piece but never recolours it. Round lines take none. The scene charges a haloed line's
+  segments and a haloed border's outline points twice, so the mesh's reservation, derived from
+  its caps, holds both.
 
 Known differences from main's painter:
 

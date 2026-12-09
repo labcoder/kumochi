@@ -87,12 +87,6 @@ impl Build<'_> {
         }
         Ok(size)
     }
-    /// The halo under ink with no backing: the palette's surface, faded so it softens rather
-    /// than boxes what it meets.
-    pub(super) fn halo(&self) -> crate::display::Paint {
-        crate::display::Paint::from(self.theme.surface).faded(crate::theme::HALO_OPACITY)
-    }
-
     pub(super) fn color(&self, color: Option<&Color>) -> crate::display::Paint {
         color
             .map_or(self.theme.accent, |color| self.theme.resolve(color))
@@ -136,7 +130,7 @@ impl Build<'_> {
                 bounds: geometry.bounds,
                 transform: Affine::default(),
                 opacity: visual.opacity.map_or(1.0, crate::Finite::get),
-                halo: Some(self.halo()),
+                halo: visual.kind.haloed(),
             },
             Arc::clone(source),
             cached,

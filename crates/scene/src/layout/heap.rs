@@ -442,7 +442,7 @@ mod tests {
                 bounds: crate::geom::Rect::default(),
                 transform: crate::geom::Affine::default(),
                 opacity: 1.0,
-                halo: None,
+                halo: false,
             };
             (id(i), Placed::new(item, Arc::clone(&source), None))
         });

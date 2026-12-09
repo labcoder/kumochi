@@ -2,7 +2,7 @@ use super::{PrepareError, heap, primitives};
 use crate::{
     ErrorCode, Handle, Op, SceneState, WireId,
     deferred::Deferred,
-    display::{Item, PaintWork},
+    display::{Item, Paint, PaintWork},
     geom::{Affine, Rect, Vec2},
     mermaid::Extra,
     record::{Direction, KeyValue, Rgb, Track},
@@ -141,6 +141,9 @@ pub struct LayoutState {
     /// Shrink-to-fit scales inside placed transforms: each fitted diagram's own, and the product
     /// a cut composed into an object it re-rooted. Paint work divides them out.
     pub(super) fits: BTreeMap<Handle, f32>,
+    /// The halo under its haloed items, from the palette they were prepared in; none before
+    /// its first preparation.
+    pub(super) halo: Option<Paint>,
 }
 impl fmt::Debug for LayoutState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -164,6 +167,7 @@ impl LayoutState {
             views: BTreeMap::new(),
             held: BTreeMap::new(),
             fits: BTreeMap::new(),
+            halo: None,
             canvas: Rect {
                 origin: Vec2::default(),
                 size: scene.header().size.map_or(
@@ -176,6 +180,10 @@ impl LayoutState {
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
         }
+    }
+    /// The halo under its haloed items' strokes; none before its first preparation.
+    pub(crate) fn halo(&self) -> Option<Paint> {
+        self.halo
     }
     /// Prepared 3D views by view id.
     pub fn views(&self) -> &BTreeMap<WireId, Arc<ViewGeometry>> {
@@ -448,6 +456,7 @@ impl LayoutState {
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
             held: BTreeMap::new(),
+            halo: self.halo,
             fits,
         });
         after.prune_extras();
