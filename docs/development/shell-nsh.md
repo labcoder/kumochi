@@ -80,7 +80,8 @@ in a debug Dev build with this crate's `first-light` feature, which turns on she
 other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
-`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker. Its first
+`Mac::link` is shell-core's `prepare_first_light` with the ordinary queued speaker, on the
+drawing replay when `--draw-timing` was given ([the flag](#the-draw-timing-flag)). Its first
 touch runs on the link's worker at the brain's READY: it takes the lock in the product folder the
 brain made (`InstanceLock::try_acquire_existing`, which never creates it), starts the shell's log
 in the lock's storage, keeps both (`Admitted`) in the backend's slot and logs `shell started`
@@ -240,6 +241,22 @@ with fixed text and exit 1; no argument value reaches the log or an error.
 feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: that long after the
 root mounts, it sends the pump the one explicit request to type, the one a later shortcut will
 send. Any other build refuses it as an unknown flag.
+
+### The draw-timing flag
+
+`--draw-timing`, at most once, asks the brain's offline drawing replay once the pair admits turns.
+Protocol's `draw_admission` decides who takes it: one plain function of the side, the system,
+the identity and the build's switches, whose table states the brain's rows and the shell's
+(`launch::draw_admission` passes the shell's). On Windows the shell's answer is the Gate identity
+alone, in every profile, so a release Gate shell (`xtask gate draw-timing --nsh --prebuilt`) takes
+the flag and draws, with or without it. On the Mac only a `first-light` Dev debug build takes it,
+and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. First light keeps no
+settings file and its catalog is empty while signed out, so that shell also sends
+`SetDefaultModel` for `draw-replay` at low effort on ChatGPT on each open connection
+(`Host::replay_model`); Windows' gate writes the same choice into its settings file instead. Any other build
+refuses it as an unknown flag. A build draws only when the admission answers yes and its platform
+reports the Drawing role available (`drawing::draws`). The Mac reports only Surfaces, so it still
+draws nothing, flag or not, until the Mac's Drawing role is wired.
 
 ## The app
 

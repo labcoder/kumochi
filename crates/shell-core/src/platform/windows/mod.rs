@@ -42,6 +42,7 @@ mod first_light_tests {
             events,
             kumochi_protocol::message::AudioSession::QueuedRequired,
             crate::link::AtReady::new(|| Ok(())),
+            kumochi_protocol::constants::StartMode::Normal,
         );
         assert_eq!(
             prepared.map(drop).map_err(|error| error.kind()),

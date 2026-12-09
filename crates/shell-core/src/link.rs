@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
+use kumochi_protocol::constants::StartMode;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
@@ -2058,6 +2059,8 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
+    /// What a child brain is started to serve; only first light asks for the drawing replay.
+    mode: StartMode,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -2088,12 +2091,20 @@ pub fn prepare(
     audio: AudioSession,
     narration: Narration,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
-    prepare_with(events, audio, narration, Relaunch::Ordinary, None)
+    prepare_with(
+        events,
+        audio,
+        narration,
+        Relaunch::Ordinary,
+        None,
+        StartMode::Normal,
+    )
 }
 
 /// Prepares first light's link in the caller's `audio` session: `at_ready` runs at the child's
 /// READY, before the instance item is read, and the first failure or loss ends the link with its
-/// [`Refusal`] instead of relaunching or waiting for Retry.
+/// [`Refusal`] instead of relaunching or waiting for Retry. Its child brain serves `mode`:
+/// the configured engines, or the offline drawing replay.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this is the Dev edition on a platform whose pair runs
@@ -2103,6 +2114,7 @@ pub fn prepare_first_light(
     events: Sender<LinkEvent>,
     audio: AudioSession,
     at_ready: AtReady,
+    mode: StartMode,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     prepare_with(
         events,
@@ -2110,6 +2122,7 @@ pub fn prepare_first_light(
         Narration::Plain,
         Relaunch::Never,
         Some(at_ready),
+        mode,
     )
 }
 
@@ -2119,6 +2132,7 @@ fn prepare_with(
     narration: Narration,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
+    mode: StartMode,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     // A link that never relaunches is first light's, so it refuses before any worker elsewhere.
     if relaunch == Relaunch::Never
@@ -2143,6 +2157,7 @@ fn prepare_with(
         shared: Arc::new(Shared::prepared(narration)),
         relaunch,
         at_ready,
+        mode,
     };
     Ok(start(link, events))
 }
@@ -2214,6 +2229,7 @@ pub(crate) fn start_scripted_with(
         shared: Arc::new(Shared::default()),
         relaunch,
         at_ready: None,
+        mode: StartMode::Normal,
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -2302,6 +2318,7 @@ impl Link {
                 },
                 &mut text_metrics,
                 self.at_ready.as_ref(),
+                self.mode,
             )
         });
     }

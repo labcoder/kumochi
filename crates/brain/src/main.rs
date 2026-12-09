@@ -49,11 +49,10 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == PARENT_BOUND => match (args.next(), args.next()) {
             (None, _) => Route::ParentBound(StartMode::Normal),
             (Some(mode), None)
-                if cfg!(all(
-                    target_os = "macos",
-                    feature = "first-light",
-                    debug_assertions
-                )) && mode == constants::DRAW_REPLAY_ARG =>
+                if mode == constants::DRAW_REPLAY_ARG
+                    && supports(Mode::ParentBound)
+                    && kumochi_brain::draw_replay(StartMode::Draw, ProductIdentity::ACTIVE)
+                        == Ok(StartMode::Draw) =>
             {
                 Route::ParentBound(StartMode::Draw)
             }

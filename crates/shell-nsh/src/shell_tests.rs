@@ -122,6 +122,34 @@ fn pumped(link: Option<LinkHandle>, events: Vec<LinkEvent>) -> Vec<&'static str>
     acts
 }
 
+#[test]
+fn a_replay_shell_sends_its_model_on_each_open_connection_and_no_other_shell_does() {
+    let choice = ModelChoice {
+        model: kumochi_protocol::message::ModelSlug::new("draw-replay").expect("slug"),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+    };
+    let closed = session(1);
+    closed.close();
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    shell.replay = Some(choice.clone());
+    applied(&mut shell, [LinkEvent::Connected(closed)]);
+    assert_eq!(controls(&heard), [], "a closed connection is sent nothing");
+    applied(&mut shell, [LinkEvent::Connected(session(2))]);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetDefaultModel(
+            choice
+        ))]
+    );
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    assert_eq!(shell.replay, None, "this backend starts no replay brain");
+    applied(&mut shell, [LinkEvent::Connected(session(1))]);
+    assert_eq!(controls(&heard), []);
+}
+
 // The plan's row "killed and not coming back".
 #[test]
 fn a_lost_link_that_fails_quits_once() {

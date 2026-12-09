@@ -313,52 +313,38 @@ pub fn run_parent_bound(
     ended
 }
 
-/// What a brain serves: the configured engines, or the offline drawing replay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StartMode {
-    /// The configured engines.
-    Normal,
-    /// The offline drawing replay, in a build that compiles it in.
-    Draw,
+pub use kumochi_protocol::constants::StartMode;
+
+/// What this build serves as `identity` when a start asks for `asked`: the shared predicate's
+/// brain rows, given this build's switches.
+///
+/// # Errors
+/// The predicate's refusal.
+pub fn draw_replay(
+    asked: StartMode,
+    identity: kumochi_protocol::constants::ProductIdentity,
+) -> Result<StartMode, kumochi_protocol::constants::DrawRefusal> {
+    kumochi_protocol::constants::draw_admission(
+        kumochi_protocol::constants::Side::Brain,
+        kumochi_protocol::platform::Os::CURRENT,
+        identity,
+        cfg!(debug_assertions),
+        cfg!(feature = "gate-draw-replay"),
+        cfg!(feature = "first-light"),
+        asked,
+    )
 }
 
 fn draw_admission(
     mode: Option<&str>,
     identity: kumochi_protocol::constants::ProductIdentity,
 ) -> Result<StartMode, BrainError> {
-    use kumochi_protocol::constants::ProductIdentity;
-
-    let draw = mode == Some("draw");
-    let refusal = if draw && !cfg!(draw_replay) {
-        Some("drawing replay is not compiled in")
-    } else if (draw
-        || cfg!(all(
-            windows,
-            feature = "gate-draw-replay",
-            not(debug_assertions)
-        )))
-        && identity != ProductIdentity::GATE
-    {
-        Some("drawing replay requires Gate identity")
-    } else if !draw
-        && cfg!(all(
-            windows,
-            feature = "gate-draw-replay",
-            not(debug_assertions)
-        ))
-    {
-        Some("release drawing replay requires draw mode")
-    } else {
-        None
-    };
-    if let Some(refusal) = refusal {
-        return Err(BrainError::Fixture(io::Error::other(refusal)));
-    }
-    Ok(if draw {
+    let asked = if mode == Some("draw") {
         StartMode::Draw
     } else {
         StartMode::Normal
-    })
+    };
+    draw_replay(asked, identity).map_err(|refusal| BrainError::Fixture(io::Error::other(refusal)))
 }
 
 /// Gives screen holds the brain's one screen worker. One that can't start leaves screen holds
@@ -681,6 +667,18 @@ async fn direct_dev_draw_refuses_before_store_or_vault_startup() {
         draw_admission(Some("1"), ProductIdentity::DEV),
         Ok(StartMode::Normal)
     ));
+}
+
+#[test]
+fn the_predicate_compiles_the_replay_in_where_the_alias_does() {
+    use kumochi_protocol::constants::{DrawRefusal, ProductIdentity};
+
+    for identity in [ProductIdentity::DEV, ProductIdentity::GATE] {
+        assert_eq!(
+            draw_replay(StartMode::Draw, identity) != Err(DrawRefusal::NotCompiledIn),
+            cfg!(draw_replay)
+        );
+    }
 }
 
 #[cfg(all(test, not(windows)))]
