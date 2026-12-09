@@ -33,7 +33,7 @@ impl Shell {
 
     /// Clear's final press, only under the opening its question was asked in.
     fn confirm_clear(&mut self, opening: u64) {
-        if self.inert() || self.opening != Some(opening) {
+        if self.opening != Some(opening) {
             return;
         }
         let Self {

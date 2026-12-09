@@ -148,6 +148,8 @@ fn clear_sends_under_its_opening_and_says_what_it_came_to() {
     );
     cleared(&mut shell, 1, 1, ClearChatOutcome::Complete);
     assert_eq!(shell.screen.privacy.clear_said, Some(Text::ClearChatDone));
+    press(&mut shell, 1, PrivacyPress::ClearChat { opening }, now);
+    assert_eq!(sent(&heard), [], "its opening stays spent once answered");
 
     shell.issue_opening();
     shell.erase_screen();
