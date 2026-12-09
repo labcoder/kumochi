@@ -61,6 +61,7 @@ fn without_a_shaper_the_system_names_no_family() {
 }
 
 /// The system's UI family under an English UI: the message font.
+// Holds under an English Windows UI, where the message font is Segoe UI; OSC-1549 tracks others.
 #[cfg(windows)]
 const SYSTEM_UI: &str = "Segoe UI";
 

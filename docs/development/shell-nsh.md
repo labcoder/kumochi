@@ -366,7 +366,7 @@ question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
-couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
+couldn't start, a refused scene refusal, a drawing build whose system names no UI font family, `the hidden window's bind answered` and `the hidden
 window's marker or proxy was destroyed before its binding retired` (both below).
 The dock's proxy and hit mask return typed cleanup failures. The root records them on the
 blocking pool (operation and Win32 code, where available), through a route that outlives the
