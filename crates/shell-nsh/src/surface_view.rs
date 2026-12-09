@@ -5,7 +5,9 @@ use std::rc::Rc;
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, SettingsTarget};
+use kumochi_shell_core::presence::navigation::{
+    Focus, Intent, Navigation, Section, SettingsTarget,
+};
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -316,7 +318,7 @@ impl ChatMount {
         }
     }
 
-    fn content(self, header: Header) -> impl IntoElement {
+    fn content(self, header: Header, connections: impl Fn() + 'static) -> impl IntoElement {
         let Self {
             conversation,
             visit,
@@ -344,6 +346,7 @@ impl ChatMount {
                 move |visit, input| {
                     drop(natives.try_send(NativeEvent::Chat(visit, input)));
                 },
+                connections,
             ))
     }
 }
@@ -702,7 +705,15 @@ impl Mount {
                                     move || wide.get(),
                                     view()
                                         .size_full()
-                                        .children(chat.map(|mount| mount.content(header)))
+                                        .children(chat.map(|mount| {
+                                            mount.content(header, move || {
+                                                header.navigate(Some(field), state, |n| {
+                                                    n.settings(Some(SettingsTarget::Section(
+                                                        Section::Connections,
+                                                    )))
+                                                });
+                                            })
+                                        }))
                                         .child(when(
                                             move || fresh.is_some_and(|fresh| fresh.get()),
                                             tasks_view::new_prompt,
@@ -733,6 +744,9 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         settings_view::PreferencePress::Voice(press) => SettingsPress::Voice { generation, press },
         settings_view::PreferencePress::General(press) => {
             SettingsPress::General { generation, press }
+        }
+        settings_view::PreferencePress::Privacy(press) => {
+            SettingsPress::Privacy { generation, press }
         }
     })
 }

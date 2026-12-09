@@ -5,6 +5,8 @@ use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::settings::AppearanceChange;
+#[cfg(windows)]
+use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
@@ -15,7 +17,9 @@ use nsh_core::{
 
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::settings_view::{GeneralDisplay, GeneralPress, NameDisplay, NameInput};
+use crate::platform::settings_view::{
+    GeneralDisplay, GeneralPress, NameDisplay, NameInput, Preference, PrivacyDisplay, PrivacyPress,
+};
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -319,6 +323,105 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
     );
 }
 
+/// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
+#[cfg(windows)]
+struct FailedChatPanel;
+
+#[cfg(windows)]
+impl Component for FailedChatPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::chat_view::{Conversation, tests};
+        use kumochi_protocol::message::HistoryFailureCause;
+        let (send, _reports) = async_channel::unbounded();
+        let chat = tests::stored_chat(&[(
+            tests::not_accepted(HistoryFailureCause::ChatGptSignIn),
+            "Put that in my notes",
+        )]);
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(Settings::new(crate::platform::shortcut_section)),
+            ViewState::with_chat(Conversation::new(chat)),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_messages_fix_opens_settings_at_connections() {
+    let (mut core, mut items) = mount::<FailedChatPanel>();
+    for _ in 0..24 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            break;
+        }
+        items.extend(batch.into_iter().flat_map(|b| b.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => core.component_layout(host, id, &listener, frame),
+                _ => {}
+            }
+        }
+    }
+    let fix = path_from_root(&items, items_text(&items, "Sign in again"))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("the cause's move is a button");
+    let (settings, connections) = (
+        tab_node(&items, "Settings"),
+        tab_node(&items, "Connections"),
+    );
+    assert!(core.component_event(
+        fix,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default())
+    ));
+    let next = core.commit().expect("Settings shown").items;
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if *id == settings && props.accessibility.state.selected
+        )),
+        "the Settings tab is selected"
+    );
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == connections
+        )),
+        "the focus lands on Connections"
+    );
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
@@ -437,6 +540,7 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
 
 thread_local! {
     static CONFIRMED: std::cell::RefCell<Vec<(u64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PRIVACY_PRESSES: std::cell::RefCell<Vec<(u64, PrivacyPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The shared Settings content on Privacy, in a build that may send a confirmation, recording
@@ -458,6 +562,13 @@ impl Component for OfferedPrivacy {
                 offered: true,
                 opening: Some(7),
                 appearance_generation: Some(1),
+                assistant: "Kumo".to_owned(),
+                privacy: std::sync::Arc::new(PrivacyDisplay {
+                    show_screen: Preference {
+                        choice: Some(true),
+                        ..Preference::default()
+                    },
+                }),
                 ..Screen::default()
             }),
             ..Settings::new(crate::platform::shortcut_section)
@@ -467,7 +578,11 @@ impl Component for OfferedPrivacy {
             || Section::Privacy,
             (px(160.0), settings_view::section_refs()),
             |_| {},
-            |_, _| {},
+            |generation, press| {
+                if let settings_view::PreferencePress::Privacy(press) = press {
+                    PRIVACY_PRESSES.with(|all| all.borrow_mut().push((generation, press)));
+                }
+            },
             |opening, remove_models| {
                 CONFIRMED.with(|c| c.borrow_mut().push((opening, remove_models)));
             },
@@ -2121,5 +2236,47 @@ fn general_sends_its_presses_under_their_settings_view() {
             ),
             (1, GeneralPress::Quit),
         ]
+    );
+}
+
+/// Privacy reads as Paper lays it out: the screen switch, what stays, what leaves and no tracking,
+/// then Your data. The switch sends its press under the settings view it was made on.
+#[test]
+fn privacy_shows_paper_s_rows_and_its_switch_sends_under_its_settings_view() {
+    use nsh_core::Checked;
+    PRIVACY_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<OfferedPrivacy>();
+    let switch = labelled(&items, "Kumo can see what you see");
+    let checked = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props } if *id == switch => props.accessibility.state.checked,
+        _ => None,
+    });
+    assert_eq!(checked, Some(Checked::True));
+    let tops: Vec<f32> = [
+        "It all stays here",
+        "What leaves",
+        "No tracking",
+        "Your data",
+    ]
+    .into_iter()
+    .map(|text| top(&items, items_text(&items, text)))
+    .collect();
+    assert!(top(&items, switch) < tops[0], "the switch comes first");
+    assert!(
+        tops.is_sorted_by(|a, b| a < b),
+        "in Paper's order: {tops:?}"
+    );
+
+    assert!(core.component_event(
+        switch,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        PRIVACY_PRESSES.take(),
+        [(1, PrivacyPress::ShowScreen(false))]
     );
 }

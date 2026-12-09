@@ -137,6 +137,8 @@ pub(crate) use hold::{Join, Listen, MicEvent};
 pub(crate) mod peek;
 #[path = "shell/pointer.rs"]
 pub(crate) mod pointer;
+#[path = "shell/privacy.rs"]
+mod privacy;
 #[path = "shell/tray.rs"]
 pub(crate) mod tray;
 #[path = "shell/voice_settings.rs"]
@@ -405,6 +407,10 @@ pub(crate) enum SettingsPress {
     General {
         generation: u64,
         press: crate::platform::settings_view::GeneralPress,
+    },
+    Privacy {
+        generation: u64,
+        press: crate::platform::settings_view::PrivacyPress,
     },
     /// Delete everything's final button, under the erase opening its dialog was made for.
     ConfirmErase { opening: u64, remove_models: bool },

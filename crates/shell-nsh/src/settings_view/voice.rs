@@ -35,12 +35,12 @@ pub(crate) enum VoicePress {
     StopSample,
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-struct Preference<T> {
-    choice: Option<T>,
-    pending: bool,
-    error: Option<UserError>,
-    send_error: Option<Text>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Preference<T> {
+    pub(crate) choice: Option<T>,
+    pub(crate) pending: bool,
+    pub(crate) error: Option<UserError>,
+    pub(crate) send_error: Option<Text>,
 }
 
 impl<T> From<VoicePreference<'_, T>> for Preference<T> {
@@ -218,7 +218,7 @@ pub(super) fn content(
             screen.with(|s| s.voice.as_ref().and_then(|v| v.link_notice).map(local))
         }))
         .child(toggle(
-            Text::VoiceUse,
+            local(Text::VoiceUse),
             caption(local(Text::VoiceUseHelp)),
             move || {
                 screen.with(|s| {
@@ -240,7 +240,7 @@ pub(super) fn content(
         ))
         .child(microphone(screen, mic))
         .child(toggle(
-            Text::SpeakAnswersAloud,
+            local(Text::SpeakAnswersAloud),
             view()
                 .child(caption(local(Text::SpeakAnswersHelp)))
                 .child(line(move || {
@@ -429,18 +429,18 @@ fn feedback<T>(value: &Preference<T>) -> Option<String> {
     }
 }
 
-fn toggle(
-    label: Text,
+pub(super) fn toggle(
+    label: String,
     note: impl IntoElement,
     read: impl Fn() -> Preference<bool> + Copy + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoElement {
     row(
-        local(label),
+        label.clone(),
         view().child(note).child(line(move || feedback(&read()))),
         |notes| {
             switch(
-                local(label),
+                label,
                 move || read().choice == Some(true),
                 move || {
                     let state = read();
@@ -681,7 +681,7 @@ mod tests {
                 .child(microphone(screen, |_| {}))
                 .child(idle(screen, |_| {}))
                 .child(toggle(
-                    Text::SpeakAnswersAloud,
+                    local(Text::SpeakAnswersAloud),
                     caption(local(Text::SpokenRepliesRestartToHear)),
                     saving,
                     |_| {},

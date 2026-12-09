@@ -1268,6 +1268,21 @@ Local day keys and the live-to-stored handoff keep row identity stable. The view
 streamed text and its caret together on the next display frame. Arrow keys move the message
 cursor without adding a Tab stop per row.
 
+Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
+none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
+otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
+a tap under a message copies nothing. Only the cursor's Copy is a
+Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
+not its drawing) through Copy code's write and outcome, and for 1.4 s reads Copied with a tick
+when the clipboard took them, or Couldn't copy when it didn't. Its name says whose message it
+copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
+recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
+one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
+refused or out of credit). Both open Settings › Connections through the header's navigation.
+A plan used up says so with no move until Manage usage and Pick another model have pages, and
+no recorded cause adds nothing. The cause never offers a resend. The list's row estimate, 82
+points, is a one-line message with its Copy row.
+
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
 live run's `Pacing` starts unpaced; `ReplySpeech { spoken: true }` before its first text makes
 it paced, and from then `Shown::part` shows text up to the end of the furthest segment playback
@@ -2025,8 +2040,15 @@ stateDiagram-v2
 - What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
 - The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
 
-**Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
-isn't built here), and the Delete everything row.
+**Settings → Privacy.** `settings_view::privacy` draws Paper's rows: the screen switch, then It
+all stays here, What leaves and No tracking, then "Your data". The switch reads a `PrivacyDisplay`
+built from the shared settings and saves `Save::ShowScreen` through `Shell::privacy_pressed`, one
+save at a time, under the settings view it was pressed on; a refusal returns it to the saved
+choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
+refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
+Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
+folder yet. "Your data" holds Clear's row, placed with an inert **Clear…** (its flow isn't built
+here), and the Delete everything row.
 
 - **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
