@@ -118,6 +118,8 @@ pub(crate) enum TasksInput {
         thread: ThreadId,
         title: String,
     },
+    /// The open task's Carry on.
+    CarryOn,
 }
 
 impl fmt::Debug for TasksInput {
@@ -139,6 +141,7 @@ impl fmt::Debug for TasksInput {
                 .field("thread", thread)
                 .field("len", &title.len())
                 .finish(),
+            Self::CarryOn => f.write_str("CarryOn"),
         }
     }
 }
@@ -438,6 +441,19 @@ impl Chat {
         Ref::map(self.0.borrow(), |m| &m.runs)
     }
 
+    /// The working task a hold stops once its words are sent, by name; empty when unnamed.
+    pub(super) fn hold_stops(&self) -> Option<String> {
+        let m = self.0.borrow();
+        let working = m
+            .runs
+            .hold_replacement()
+            .filter(|working| m.runs.hold_warning() == Some(*working))?;
+        let row = m.threads.row(working.thread);
+        let title = row
+            .and_then(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row));
+        Some(title.unwrap_or_default().to_owned())
+    }
+
     pub(super) fn runs_mut(&self) -> RefMut<'_, Runs> {
         RefMut::map(self.0.borrow_mut(), |m| &mut m.runs)
     }
@@ -531,7 +547,10 @@ impl Chat {
                 m.intend(Tab::Tasks);
             }
             // The Shell answers these, since they send on the pair.
-            TasksInput::Answer { .. } | TasksInput::Delete(_) | TasksInput::Rename { .. } => {
+            TasksInput::Answer { .. }
+            | TasksInput::Delete(_)
+            | TasksInput::Rename { .. }
+            | TasksInput::CarryOn => {
                 return None;
             }
         }
@@ -700,6 +719,11 @@ impl Shell {
             TasksInput::Answer { thread, words } => self.answer_in_place(&visit, thread, words),
             TasksInput::Delete(thread) => self.task_delete(&visit, thread, now),
             TasksInput::Rename { thread, title } => self.task_rename(&visit, thread, &title),
+            TasksInput::CarryOn => {
+                if self.chat.0.borrow().tasks.as_ref() == Some(&visit) {
+                    self.carry_on();
+                }
+            }
             input => {
                 if let Some(at) = self.chat.tasks_input(visit, input, now) {
                     self.owed.push(Owed::Next(Next::Wake(at)));

@@ -5,15 +5,15 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, EventId, RepeatHow, WorkingTask};
+use kumochi_protocol::message::{Content, EventId, RepeatHow, ThreadId, WorkingTask};
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::kumo::task::working_title;
 use kumochi_shell_core::presence::typing::{self, Decision, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{RepeatDecision, Target, TaskReplacement};
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::runs::{CarryOn, Refused, RepeatDecision, Target, TaskReplacement};
+use kumochi_shell_core::strings::{Strings, Text};
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
@@ -154,12 +154,14 @@ enum Question {
     Send(TaskReplacement),
     /// A message's repeat, which `Runs` holds.
     Repeat(WorkingTask),
+    /// The open task's Carry on, spent with the question's answer.
+    CarryOn(ThreadId, CarryOn, TaskReplacement),
 }
 
 impl Question {
     fn working(&self) -> WorkingTask {
         match self {
-            Self::Send(offer) => offer.working(),
+            Self::Send(offer) | Self::CarryOn(_, _, offer) => offer.working(),
             Self::Repeat(working) => *working,
         }
     }
@@ -270,6 +272,11 @@ impl Shell {
                 self.decide_repeat(visit.clone(), Some(working));
                 return;
             }
+            Question::CarryOn(thread, action, offer) => {
+                drop(m);
+                self.carry_on_with(thread, action, Some(offer));
+                return;
+            }
         };
         let to = m.runs.target();
         let audio = self.link.audio_session();
@@ -284,6 +291,82 @@ impl Shell {
             sent: words,
             submission: result.into(),
             to,
+        });
+    }
+
+    /// The open task's Carry on: a new turn in its stopped conversation, asking first, as a send
+    /// does, when another task is working.
+    pub(in crate::platform::shell) fn carry_on(&mut self) {
+        let visit = self.chat.0.borrow().visit.clone();
+        let Some(visit) = visit.filter(|visit| self.admits_chat(visit.host())) else {
+            return;
+        };
+        let mut m = self.chat.0.borrow_mut();
+        let Target::Task(thread) = m.runs.target() else {
+            return;
+        };
+        // Runs refuses a latest run that wasn't stopped.
+        let latest = m.browse.row(thread).and_then(|row| row.task?.latest_run);
+        let words = Strings::english().get(Text::TaskCarryOnWords);
+        let offered = m
+            .browse
+            .row(thread)
+            .zip(latest)
+            .map_or(Err(Refused::Busy), |(row, latest)| {
+                m.runs.offer_carry_on(row, latest.id)
+            });
+        let action = match offered {
+            Ok(action) => action,
+            Err(refused) => {
+                m.compose.told.push(Told::Answered {
+                    sent: words,
+                    submission: Err(refused).into(),
+                    to: Target::Task(thread),
+                });
+                return;
+            }
+        };
+        match m.runs.offer_task_replacement(&words) {
+            Ok(Some(offer)) => {
+                m.compose.asking = Some((visit, Question::CarryOn(thread, action, offer)));
+            }
+            Ok(None) => {
+                drop(m);
+                self.carry_on_with(thread, action, None);
+            }
+            Err(refused) => m.compose.told.push(Told::Answered {
+                sent: words,
+                submission: Err(refused).into(),
+                to: Target::Task(thread),
+            }),
+        }
+    }
+
+    fn carry_on_with(
+        &mut self,
+        thread: ThreadId,
+        action: CarryOn,
+        consent: Option<TaskReplacement>,
+    ) {
+        let session = self.open_session();
+        let audio = self.link.audio_session();
+        let words = Strings::english().get(Text::TaskCarryOnWords);
+        let mut m = self.chat.0.borrow_mut();
+        let m = &mut *m;
+        let result = match m.browse.row(thread) {
+            Some(row) => m
+                .runs
+                .carry_on(row, action, &words, consent, audio, |turn| {
+                    session
+                        .as_ref()
+                        .is_some_and(|session| self.link.send_data(session, turn))
+                }),
+            None => Err(Refused::Busy),
+        };
+        m.compose.told.push(Told::Answered {
+            sent: words,
+            submission: result.into(),
+            to: Target::Task(thread),
         });
     }
 
@@ -480,7 +563,9 @@ impl Shell {
             let asking = m.compose.asking.as_ref().is_some_and(|(visit, question)| {
                 current(visit)
                     && match question {
-                        Question::Send(offer) => m.runs.replacement_stands(offer),
+                        Question::Send(offer) | Question::CarryOn(_, _, offer) => {
+                            m.runs.replacement_stands(offer)
+                        }
                         Question::Repeat(working) => {
                             m.runs.repeat_asked().is_some()
                                 && m.runs.hold_warning() == Some(*working)
