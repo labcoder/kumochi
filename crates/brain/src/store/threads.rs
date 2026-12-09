@@ -106,10 +106,10 @@ impl Store {
     /// Stores a live thread's model and effort, or clears them with `None` so each later run
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task, and a change leaves a line in it. Answers what was
-    /// committed: `Missing` for a missing,
-    /// hidden or unrepresentable thread, and `Failed` with nothing written once the revision
-    /// can't advance, or for a thread whose saved route is the local server: no build serves it
-    /// yet, so it stays, and a turn typed under it never meets another route at the store.
+    /// committed: `Missing` for a missing, hidden or unrepresentable thread, and `Failed` with
+    /// nothing written once the revision can't advance, or for a thread whose saved route is the
+    /// local server: no build serves it yet, so it stays, and a turn typed under it never meets
+    /// another route at the store.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -198,10 +198,9 @@ impl Store {
 
     /// Stores a local task's turn bound to the local server `tag` names, in one transaction:
     /// a task with no binding takes `tag` only while it has no runs or events beyond model-change
-    /// lines, and a bound one
-    /// only under the same tag. Answers false, with nothing written, for anything else: a thread
-    /// that isn't a live task with a valid saved local choice, an unbound task with history, or
-    /// another server's tag.
+    /// lines, and a bound one only under the same tag. Answers false, with nothing written, for
+    /// anything else: a thread that isn't a live task with a valid saved local choice, an unbound
+    /// task with history, or another server's tag.
     ///
     /// # Errors
     /// As [`Store::begin_turn`].
