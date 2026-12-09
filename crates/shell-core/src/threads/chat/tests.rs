@@ -1143,6 +1143,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                 calls: 2,
                 errors: 1,
                 notes: 1,
+                drawing_unfinished: true,
                 ..Tally::default()
             },
             now,
@@ -1163,6 +1164,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                     calls: 3,
                     errors: 1,
                     notes: 1,
+                    drawing_unfinished: true,
                     ..Tally::default()
                 },
                 now: Some(Tool::Draw),
@@ -1241,6 +1243,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
             errors: 1,
             stopped: 0,
             notes: 1,
+            drawing_unfinished: true,
         },
         now: None,
         opens: false,
@@ -1461,6 +1464,7 @@ fn an_older_page_never_rekeys_a_later_work_row() {
                 tally: Tally {
                     calls: 1,
                     errors: 1,
+                    drawing_unfinished: true,
                     ..Tally::default()
                 },
                 now: None,

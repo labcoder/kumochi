@@ -1,4 +1,6 @@
-use kumochi_protocol::message::{CallOutcome, DataToShell, Phase, RunId, ThreadId, Tool, Work};
+use kumochi_protocol::message::{
+    CallOutcome, DataToShell, PageEventKind, Phase, RunId, ThreadId, Tool, Work,
+};
 
 use super::{Entry, Tally, Turn};
 use crate::runs::Runs;
@@ -277,5 +279,41 @@ fn an_opened_row_has_something_to_list_only_with_a_note_or_a_call() {
             lists(3, 1, 1)
         ],
         [false, false, true, true, true]
+    );
+}
+
+/// A drawing call that stopped or ended in an error leaves its steps a prefix of the picture; one
+/// that finished, or any other tool's, does not. Mutation: flag every tool's stopped call.
+#[test]
+fn only_a_stopped_or_failed_drawing_call_marks_its_steps_unfinished() {
+    let unfinished = |tool, outcome| {
+        let mut tally = Tally::default();
+        tally.count(&PageEventKind::SceneStep);
+        tally.count(&PageEventKind::ToolCall {
+            call: 0,
+            tool,
+            outcome,
+        });
+        tally.drawing_unfinished
+    };
+    assert_eq!(
+        [
+            unfinished(Tool::Draw, CallOutcome::Stopped),
+            unfinished(Tool::Draw, CallOutcome::Error),
+            unfinished(Tool::Draw, CallOutcome::Done),
+            unfinished(Tool::Other, CallOutcome::Stopped),
+        ],
+        [true, true, false, false]
+    );
+    let mut group = Turn::default();
+    group.work(Work::CallStarted {
+        call: 0,
+        tool: Tool::Draw,
+    });
+    assert!(!group.groups()[0].1.tally().drawing_unfinished);
+    group.end();
+    assert!(
+        group.groups()[0].1.tally().drawing_unfinished,
+        "stopped by the turn's end"
     );
 }

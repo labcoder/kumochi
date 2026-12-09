@@ -155,6 +155,10 @@ work-steps = { $count ->
     [one] 1 drawing step
    *[other] { $count } drawing steps
 }
+work-steps-unfinished = { $count ->
+    [one] 1 drawing step, unfinished
+   *[other] { $count } drawing steps, unfinished
+}
 work-calls = { $count ->
     [one] 1 tool call
    *[other] { $count } tool calls

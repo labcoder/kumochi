@@ -62,7 +62,11 @@ flowchart LR
   fold into one row keyed by its newest event, which an older page never changes, with counted
   facts (`Tally`) and its first and last event; `stored_work` reads its notes and calls again
   when it opens. Steps are only counted, so an opened row never repeats its line, and a row of
-  steps alone (`Tally::lists` is false) has nothing to open. Stored order can differ from live
+  steps alone (`Tally::lists` is false) has nothing to open. A drawing call that stopped or ended
+  in an error sets `Tally::drawing_unfinished`, live or stored, and the line then reads "3 drawing
+  steps, unfinished": the steps kept are a prefix of the picture. The brain's `NoVisual` control
+  message is a legacy advisory the link consumes; a step's history availability is the stored
+  `PageEventKind::NoVisual`. Stored order can differ from live
   order around a drawing's steps, and live rows don't count steps, which the shell draws apart
   from the chat.
 - **Handoff.** When storage proves the run, `AnswerHandoff` pairs each live row key with the
