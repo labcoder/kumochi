@@ -1761,9 +1761,6 @@ impl Shell {
             return;
         }
         let started = !matches!(watch.phase, WatchPhase::Covering(..));
-        // A watch that listened and still holds is left running for the marks; a failure after it
-        // drops it through `marks_dropped`.
-        let ended = matches!(watch.phase, WatchPhase::Listening) && self.watch_holds(&watch);
         match watch.phase {
             WatchPhase::Covering(_, Some(ticket)) => {
                 self.hold_covered(ticket, Err(Error::Busy), now);
@@ -1780,14 +1777,8 @@ impl Shell {
                 changed.set();
                 self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
             }
-            // The presenter's watch outlives the capture, for the marks.
-            Unchanged::Presenter if started && !ended => {
-                #[expect(
-                    clippy::redundant_closure_for_method_calls,
-                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
-                )]
-                self.drive(|driver| driver.marks_changed());
-            }
+            // The presenter's watch outlives the capture, for the marks: a change already reached
+            // it, and a failed release, capture or picture drops it.
             Unchanged::Own(_) | Unchanged::Presenter => {}
         }
         if self.capture.stand() == Stand::Granted {

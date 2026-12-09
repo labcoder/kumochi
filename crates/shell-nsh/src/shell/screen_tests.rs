@@ -1209,18 +1209,24 @@ fn a_failure_after_the_watch_listened_ends_it() {
     assert_eq!(watch_asks(&mut shell).len(), 0, "the watch keeps listening");
 }
 
-/// A first state of the hold's run that a stop fenced off ends the watch. Mutation: name the run
-/// whatever its visibility.
+/// A state of the hold's named run that a stop fenced off ends the watch. Mutation: ignore the
+/// state's visibility.
 #[test]
-fn a_fenced_first_state_of_the_hold_s_run_ends_the_watch() {
+fn a_fenced_state_of_the_hold_s_run_ends_the_watch() {
     let now = Instant::now();
     let (mut shell, _heard, _, _) = marks_released(now);
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    assert_eq!(
+        watch_asks(&mut shell).len(),
+        0,
+        "the named run keeps the watch"
+    );
     let stop = shell.chat.runs_mut().fence_run(RunId(2));
     assert!(matches!(
         stop,
         Some(ControlToBrain::Stop { run: RunId(2), .. })
     ));
-    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    run_state(&mut shell, 2, None);
     ended(&mut shell);
 }
 

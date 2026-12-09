@@ -2278,7 +2278,7 @@ sources depends on the build:
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
 | Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
 | The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
-| Any other exit | sets its bit and asks `Stop` | `marks_changed`: the presenter's watch has seen a change; a shown mark goes, an expected one will be skipped |
+| Any other exit | sets its bit and asks `Stop` | nothing: a change that ended it already reached the presenter's watch |
 | Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
 
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
