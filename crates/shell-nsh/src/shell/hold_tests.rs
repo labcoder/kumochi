@@ -534,10 +534,6 @@ fn heard_level(shell: &mut Shell) -> Option<VoiceLevel> {
 /// level wasn't cleared, whether its keys cancel it while it listens or the brain is lost under
 /// it. Mutation: never hand the root a silent level at a hold's end.
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "a full-scale chunk and silence are exactly 1 and 0"
-)]
 fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
     const SHOUT: [i16; 64] = [i16::MAX; 64];
     let now = Instant::now();
