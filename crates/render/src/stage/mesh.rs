@@ -80,7 +80,9 @@ pub struct Piece {
 /// What a piece paints: the drawing's ink, or the halo under ink with no backing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
+    /// The drawing's own ink.
     Ink,
+    /// The halo under ink with no backing.
     Halo,
 }
 
