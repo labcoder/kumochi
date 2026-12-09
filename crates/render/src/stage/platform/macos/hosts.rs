@@ -2,8 +2,8 @@
 //! on the main thread, in [`Hosts`]. A stage thread names its host by a generation, posts each op
 //! to main with a ticket, and waits a bounded time for the answer in its [`Lane`]. An op for a
 //! generation the stage retired is dropped unrun, but a `Destroy`, which answers `Gone` only once
-//! main no longer finds the panel. D5b adds the panel and the main-queue post, and extends the op
-//! set: `Show`, `Stack`, an anchored `Place`, a richer answer, and handing back the layer.
+//! main no longer finds the panel. Main answers a show with what the system reads of the panel
+//! straight after, into the stage's [`Occlusion`]. The main-queue post is D5b2's.
 
 use std::{
     cell::RefCell,
@@ -14,29 +14,43 @@ use std::{
     time::Instant,
 };
 
+use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
+
+use crate::stage::Stack;
 
 #[cfg(test)]
 mod tests;
 
 /// What main does to one host's panel.
 pub(crate) trait Panel {
-    /// Orders the panel behind its anchor and reads it back.
-    fn place(&mut self) -> bool;
+    /// Keeps `behind` as the panel's anchor, or none, and orders a shown panel behind it; where
+    /// the panel reads, which before a show is where the show will put it.
+    fn place(&mut self, behind: Option<WindowRef>) -> Stack;
+    /// Orders the panel in behind its anchor, or in front with none; none when it doesn't read
+    /// ordered in, else whether the system reads it visible straight after.
+    fn show(&mut self) -> Option<bool>;
+    /// Where the panel reads in the window list against `behind`.
+    fn stack(&mut self, behind: Option<WindowRef>) -> Stack;
     /// Hides the panel and reads it back.
     fn hide(&mut self) -> bool;
     /// Orders the panel out and closes it, then whether main no longer finds it.
     fn close(&mut self) -> bool;
 }
 
-/// Makes a host's panel on main; none when it can't, with nothing left.
-pub(crate) type Opener = Box<dyn FnOnce() -> Option<Box<dyn Panel>> + Send>;
+/// Makes a host's panel on main, which the marker proves; none when it can't, with nothing left.
+pub(crate) type Opener = Box<dyn FnOnce(MainThreadMarker) -> Option<Box<dyn Panel>> + Send>;
 
-/// One op on a host's panel: the set D5a's tests drive, which D5b extends.
+/// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
     /// Makes the panel, unless the lane already holds one.
     Open(Opener),
-    Place,
+    /// Anchors the panel; answered `Stacked`.
+    Place(Option<WindowRef>),
+    /// Orders the panel in, and keeps what the system reads of it in the stage's occlusion.
+    Show,
+    /// Reads the panel's place against an anchor; answered `Stacked`.
+    Stack(Option<WindowRef>),
     /// Takes the panel off screen.
     Hide,
     /// Closes the panel; never dropped, so a retire always gets its answer.
@@ -46,8 +60,12 @@ pub(crate) enum Op {
 /// Main's answer to one op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reply {
-    /// The op ran: whether it did what was asked.
+    /// Main holds the op's panel: whether the op did what was asked. An op dropped unrun while
+    /// the panel is still held answers false, a place or a stack read included.
     Ran(bool),
+    /// A place or a stack read ran: where the panel reads. The stage reads any other answer to
+    /// one, `Ran(false)` or `Gone`, as `Wrong`.
+    Stacked(Stack),
     /// Main holds no panel of the op's generation, checked.
     Gone,
 }
@@ -75,6 +93,38 @@ pub(crate) struct Lane {
     /// The newest answer: the ticket it answers, and the reply.
     answer: Mutex<Option<(u64, Reply)>>,
     answered: Condvar,
+    /// Whether the stage's host shows, as main last read it.
+    occlusion: Occlusion,
+}
+
+/// Whether a stage's host shows, as main last read it: one word holding the generation it was
+/// read for and the answer, so a read for any other generation answers hidden, and a late write
+/// for an older generation, such as a stale notification's, changes nothing.
+#[derive(Default)]
+pub(crate) struct Occlusion(AtomicU64);
+
+impl Occlusion {
+    /// Keeps `visible` for `generation`, unless a newer generation's answer is already kept.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "what the system reads of a host is one yes or no"
+    )]
+    pub(crate) fn write(&self, generation: u64, visible: bool) {
+        let word = generation << 1 | u64::from(visible);
+        let newest = |kept: u64| (kept >> 1 <= generation).then_some(word);
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, newest)
+            .ok();
+    }
+
+    /// Whether `generation`'s host reads visible.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "D5b2's window reads it for the stage")
+    )]
+    pub(crate) fn visible(&self, generation: u64) -> bool {
+        self.0.load(Ordering::Acquire) == generation << 1 | 1
+    }
 }
 
 impl Lane {
@@ -195,7 +245,7 @@ pub(crate) struct Hosts {
 impl Hosts {
     /// Runs one op main took from its queue, and answers it in its lane. A dropped op answers
     /// `Gone` when main holds no panel of its generation, and `Ran(false)` while it holds one.
-    pub(crate) fn run(&mut self, posted: Posted) {
+    pub(crate) fn run(&mut self, mtm: MainThreadMarker, posted: Posted) {
         let Posted {
             lane,
             generation,
@@ -236,10 +286,20 @@ impl Hosts {
                 );
                 None
             }
-            Op::Open(opener) => Some(Reply::Ran(self.open(&lane, generation, opener))),
-            Op::Place => {
-                Some(held.map_or(Reply::Gone, |(_, entry)| Reply::Ran(entry.panel.place())))
-            }
+            Op::Open(opener) => Some(Reply::Ran(self.open(mtm, &lane, generation, opener))),
+            Op::Place(behind) => Some(held.map_or(Reply::Gone, |(_, entry)| {
+                Reply::Stacked(entry.panel.place(behind))
+            })),
+            Op::Show => Some(held.map_or(Reply::Gone, |(_, entry)| {
+                let shown = entry.panel.show();
+                if let Some(visible) = shown {
+                    lane.occlusion.write(generation, visible);
+                }
+                Reply::Ran(shown.is_some())
+            })),
+            Op::Stack(behind) => Some(held.map_or(Reply::Gone, |(_, entry)| {
+                Reply::Stacked(entry.panel.stack(behind))
+            })),
             Op::Hide => Some(held.map_or(Reply::Gone, |(_, entry)| Reply::Ran(entry.panel.hide()))),
         };
         if let Some(reply) = reply {
@@ -248,8 +308,14 @@ impl Hosts {
     }
 
     /// Makes `generation`'s panel for `lane`; whether it did.
-    fn open(&mut self, lane: &Arc<Lane>, generation: u64, opener: Opener) -> bool {
-        let Some(panel) = opener() else {
+    fn open(
+        &mut self,
+        mtm: MainThreadMarker,
+        lane: &Arc<Lane>,
+        generation: u64,
+        opener: Opener,
+    ) -> bool {
+        let Some(panel) = opener(mtm) else {
             return false;
         };
         self.entries.push(Entry {
