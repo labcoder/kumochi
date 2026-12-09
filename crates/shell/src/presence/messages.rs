@@ -223,7 +223,7 @@ impl Messages {
                 row(
                     ("live", answer.run.0),
                     Some(answer.run),
-                    PageEventKind::AssistantText,
+                    &PageEventKind::AssistantText,
                     &answer.text,
                     answer.cut.then_some(Text::ChatLiveCut),
                     state,
@@ -390,14 +390,16 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
         .filter(|event| {
             !matches!(
                 event.kind,
-                PageEventKind::Note | PageEventKind::ToolCall { .. }
+                PageEventKind::Note
+                    | PageEventKind::ToolCall { .. }
+                    | PageEventKind::ModelChanged { .. }
             )
         })
         .map(|event| {
             row(
                 ("event", event.id.0),
                 event.run,
-                event.kind,
+                &event.kind,
                 &event.text,
                 event.cut.then_some(Text::ThreadCut),
                 state,
@@ -417,7 +419,7 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
         let mut line = row(
             ("note", after),
             None,
-            PageEventKind::TaskDeleted,
+            &PageEventKind::TaskDeleted,
             "",
             None,
             state,
@@ -442,14 +444,14 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
 fn row(
     id: (&'static str, u64),
     run: Option<RunId>,
-    kind: PageEventKind,
+    kind: &PageEventKind,
     text: &str,
     cut: Option<Text>,
     state: &Threads,
     cx: &App,
 ) -> Row {
     let strings = cx.global::<Strings>();
-    if let PageEventKind::Issue { draft } = kind {
+    if let PageEventKind::Issue { draft } = *kind {
         let issue = state.issue(draft);
         let current = issue.as_ref().and_then(|entry| entry.state());
         let card = issue.as_ref().and_then(|entry| entry.card());
@@ -523,7 +525,7 @@ fn row(
             pictured: None,
         };
     }
-    let label = match kind {
+    let label = match *kind {
         PageEventKind::User
         | PageEventKind::HeldTurn { .. }
         | PageEventKind::FailedUser
@@ -539,13 +541,14 @@ fn row(
         PageEventKind::Issue { .. }
         | PageEventKind::TaskDeleted
         | PageEventKind::Note
-        | PageEventKind::ToolCall { .. } => None,
+        | PageEventKind::ToolCall { .. }
+        | PageEventKind::ModelChanged { .. } => None,
     };
-    let text = match kind {
+    let text = match *kind {
         PageEventKind::TaskDeleted => strings.get(Text::ThreadDeleted),
         _ => text.to_owned(),
     };
-    let screen = match kind {
+    let screen = match *kind {
         PageEventKind::HeldTurn { screen } | PageEventKind::FailedHeldTurn { screen } => {
             Some(screen)
         }
@@ -556,7 +559,7 @@ fn row(
         id,
         draft: None,
         run,
-        assistant: kind == PageEventKind::AssistantText,
+        assistant: *kind == PageEventKind::AssistantText,
         label: label.map(Into::into),
         text: text.into(),
         details: None,
@@ -1100,8 +1103,8 @@ mod tests {
                         cx,
                     )
                 };
-                let ordinary = make(normal);
-                let failure = make(failed);
+                let ordinary = make(&normal);
+                let failure = make(&failed);
                 assert!(!failure.assistant);
                 assert_eq!(failure.run, Some(RunId(2)));
                 assert_eq!(failure.label, ordinary.label);

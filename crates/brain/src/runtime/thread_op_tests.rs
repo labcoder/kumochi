@@ -180,12 +180,14 @@ async fn a_tasks_rename_and_model_reach_the_list_and_kumos_rename_changes_nothin
         };
         let frame = frame::encode(&page, Pipe::Data).expect("encodes");
         shell.data_out.write_all(&frame).await.expect("sent");
+        let changed = shell.data().await;
         let reply = shell.data().await;
         drop(shell);
-        reply
+        (changed, reply)
     };
-    let (ended, reply) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    let (ended, (changed, reply)) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
+    assert_eq!(changed, DataToShell::EventsChanged { thread: task });
     brain.close().await;
     drop(tap);
     let DataToShell::ThreadList { threads, next, .. } = reply else {

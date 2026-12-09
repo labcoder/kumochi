@@ -1763,6 +1763,7 @@ impl Shell {
                 .is_some_and(|session| session.generation() == generation) =>
             {
                 self.prefs.set_models(connection, models.clone());
+                self.chat.set_models(self.prefs.model_choices());
             }
             LinkEvent::VoiceHold {
                 generation,

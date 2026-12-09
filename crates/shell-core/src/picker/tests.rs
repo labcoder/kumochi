@@ -4,8 +4,9 @@ use kumochi_protocol::message::{
     EffortSet, ModelChoice, ModelInfo, ModelName, ModelSlug,
 };
 
-use super::{Chip, Click, Key, Outcome, Picker, chip};
+use super::{Chip, Click, Key, Outcome, Picker, changed_line, chip};
 use crate::settings::Settings;
+use crate::strings::Strings;
 
 fn info(slug: &str, name: &str, levels: &[Effort]) -> ModelInfo {
     ModelInfo {
@@ -379,4 +380,25 @@ fn the_debug_never_prints_the_search() {
         !printed.contains(as_list.trim_matches(['[', ']'])),
         "{printed}"
     );
+}
+
+#[test]
+fn a_change_line_names_the_catalogs_model_and_its_level_else_the_id() {
+    let settings = offered();
+    let strings = Strings::english();
+    let line =
+        |choice: Option<&ModelChoice>| changed_line(&strings, settings.model_choices(), choice);
+    assert_eq!(
+        line(Some(&choice("gpt-b", High, ChatGpt))),
+        "Now on Terra · High"
+    );
+    assert_eq!(
+        line(Some(&choice("plain", Low, ClaudeCode))),
+        "Now on Plain"
+    );
+    assert_eq!(
+        line(Some(&choice("gpt-b", XHigh, ClaudeCode))),
+        "Now on gpt-b · Extra high"
+    );
+    assert_eq!(line(None), "Now on the default model");
 }
