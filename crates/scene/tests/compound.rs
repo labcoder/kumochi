@@ -411,6 +411,14 @@ fn a_diagram_can_rank_48_direct_nodes_alongside_child_clusters() {
     );
 }
 
+/// A step of `count` texts, which charge no path segments.
+fn texts(count: usize) -> Value {
+    let put: Vec<_> = (0..count)
+        .map(|n| json!({"text":{"id":format!("t{n:x}"),"at":[0,0],"text":"T"}}))
+        .collect();
+    json!({"id":"caps","put":put})
+}
+
 #[test]
 fn compound_cap_fixtures_share_the_global_object_budget() {
     for fixture in [fixtures::Fixture::Local, fixtures::Fixture::CrossGroup] {
@@ -425,10 +433,7 @@ fn compound_cap_fixtures_share_the_global_object_budget() {
             let step = if compound {
                 fixtures::capped_step(count, fixture)
             } else {
-                let texts: Vec<_> = (0..count)
-                    .map(|n| json!({"text":{"id":format!("t{n:x}"),"at":[0,0],"text":"T"}}))
-                    .collect();
-                json!({"id":"caps","put":texts})
+                texts(count)
             };
             let prepared = picture(&mut scene, &mut budget, &before, step);
             assert_eq!(scene.usage().objects, count);
