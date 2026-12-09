@@ -345,6 +345,24 @@ fn a_ready_blink_sleeps_between_bursts_and_reduced_motion_disarms_it() {
 }
 
 #[test]
+fn a_ready_kumo_with_no_idle_blink_rests_until_given_one_again() {
+    let at = Instant::now();
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    let ready = Told::only(Facts::READY);
+    presenter.set_idle_blink(None);
+    assert_eq!(
+        presenter.present(ready, at, Motion::Full, 0.0).next_wake,
+        Wake::None
+    );
+    let later = at + Duration::from_secs(5);
+    presenter.set_idle_blink(Some(Duration::from_millis(900)));
+    assert_eq!(
+        presenter.present(ready, later, Motion::Full, 0.0).next_wake,
+        Wake::At(later + Duration::from_millis(900))
+    );
+}
+
+#[test]
 fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
     use crate::voice::level::VoiceLevel;
 

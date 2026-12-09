@@ -200,6 +200,7 @@ fn mounted(
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
+            input.header = true;
         }
         input
     };
