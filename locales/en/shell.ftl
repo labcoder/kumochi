@@ -443,7 +443,8 @@ voice-use-help = Off sticks to text. Downloads stay.
 voice-hearing-you = Hearing you
 voice-talking-back = Talking back
 voice-remove-model = Remove model
-# A model row's install and remove buttons in NativeShell Settings; the row's model name is their hint.
+# A model row's install and remove buttons in NativeShell Settings.
+# The row's model name is their accessibility hint.
 voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
