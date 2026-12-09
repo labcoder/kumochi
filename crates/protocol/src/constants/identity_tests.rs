@@ -68,6 +68,10 @@ fn identities_preserve_stored_names_and_profile_aliases() {
         (false, false) => release,
     };
     assert_eq!(ProductIdentity::ACTIVE, expected);
+    assert_eq!(
+        [release.display_name, dev.display_name],
+        ["Kumochi", "Kumochi Dev"]
+    );
     assert_eq!(DATA_DIR, expected.data_dir);
     assert_eq!(CREDENTIAL_SERVICE, expected.credential_service);
     assert_eq!(INSTANCE_SERVICE, expected.instance_service);
