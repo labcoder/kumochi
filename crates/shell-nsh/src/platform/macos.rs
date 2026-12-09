@@ -1,21 +1,25 @@
 //! The Mac's backend, for first light's Dev build only. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
-//! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel; every
-//! other role answers dormant until its own step.
+//! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and has
+//! dock keys that stay unarmed until `REPORT` wires them; every other role answers dormant until
+//! its own step.
 
 use std::process::ExitCode;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_channel::Sender;
 use kumochi_protocol::constants::{self, ProductIdentity, StartMode};
-use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug};
 use kumochi_shell_core::escape::EscapeAsk;
+use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::instance::FirstTouchError;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::platform::macos::Admitted;
 use kumochi_shell_core::platform::macos::desktop::{DisplayWatch, KeyWatch};
 use kumochi_shell_core::presence::role::{Report, Role};
+use nsh_core::NodeId;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -24,12 +28,14 @@ use nsh_platform_macos::{
     ActivationPolicy, AppOptions, AppSource, CacheOptions, Components, run_app,
 };
 
-use super::dormant::{Dormant, DormantKeys};
-use super::{Host, Scheme, Timers};
+use super::dormant::Dormant;
+use super::shell::NativeEvent;
+use super::{EscapeSource, Host, Keys, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
 mod dock;
+mod keys;
 mod pointer;
 mod tray;
 mod typing;
@@ -41,10 +47,37 @@ pub(crate) struct Mac;
 
 impl Dormant for Mac {}
 
-/// No dock keys yet: plain Esc is the pointer's one lease, shared with the bar's drag.
-impl DormantKeys for Mac {
+/// The dock keys, unarmed until `REPORT` wires them; plain Esc is the pointer's one lease, shared
+/// with the bar's drag. No shortcut listener yet.
+impl Keys for Mac {
+    const PLAIN_ESCAPE: EscapeSource = EscapeSource::Own;
+
+    fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
+        keys::watch(link, route);
+    }
+
+    /// Nothing listens for shortcuts, so nothing is wired.
+    fn wire(_route: Sender<NativeEvent>) {}
+
+    /// No lease becomes current here, so shortcut opens are refused.
+    fn route(_to: Route) {}
+
     fn escape(ask: EscapeAsk) {
         pointer::draw(ask);
+    }
+
+    fn release_talk(gesture: GestureId) {
+        keys::release_talk(gesture);
+    }
+
+    /// Dropped: no key listener is wired here.
+    fn press(
+        _opening: u64,
+        _node: Option<NodeId>,
+        _serial: u64,
+        _action: Action,
+        _live: Option<Arc<AtomicBool>>,
+    ) {
     }
 }
 

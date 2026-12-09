@@ -66,6 +66,13 @@ pub(crate) fn keyboard_ticks() -> u64 {
     unsafe { clock_gettime_nsec_np(libc::CLOCK_UPTIME_RAW) }
 }
 
+/// The input stamp the brain reads with a hold's edges: `CLOCK_MONOTONIC_RAW` nanoseconds, a clock
+/// of its own that is never compared with the keyboard's.
+pub fn input_stamp() -> u64 {
+    // SAFETY: takes a clock id by value and touches no memory of ours.
+    unsafe { clock_gettime_nsec_np(libc::CLOCK_MONOTONIC_RAW) }
+}
+
 /// Why the keys couldn't be heard, or stopped being heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum KeysRefused {
@@ -168,6 +175,11 @@ impl MacKeys {
         main.add_timer(Some(timer), modes);
         keys.tap.observe();
         Ok(keys)
+    }
+
+    /// Ends the gesture with a `Reset`, as a press of the talk Esc does, unless the keys are lost.
+    pub fn reset(&self) {
+        self.tap.hear(Raw::Lifecycle, None);
     }
 }
 

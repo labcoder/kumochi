@@ -242,6 +242,13 @@ from the root's mount, while the link is still starting.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
+- **The dock's keys** are built but unarmed: `REPORT` lacks `Keys`, so `macos/keys.rs` arms no
+  event tap and the pump fails the keys. Once wired, shell-core's `MacKeys` feeds the shared
+  `Hold` (see [the dock's keys](#the-docks-keys)), whose talk Esc is a Carbon hot key on
+  Control+Option+Esc (`MacEscape::register_talk`); its press ends the gesture with a `Reset`. A
+  refused or lost tap tells the pump `KeysLost` and loses the hold, and a lost hold drops the tap.
+  Plain Esc stays the pointer's own lease (`EscapeSource::Own`). There's no shortcut listener, so
+  the talk shortcut reads `Legacy::Unwired`.
 - **Every other role** answers dormant (below).
 
 **One lock and one log.** It uses the GPUI shell's `SHELL_LOCK` and `SHELL_LOG` on purpose: the
@@ -361,8 +368,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
-menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`, both
-of them, whose `escape` is the backend's own plain Esc lease if it has one: the Mac's pointer. A dormant `REPORT` wires none of those roles, so the pump fails the
+menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
+`Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
@@ -2177,8 +2184,9 @@ thread:
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
   newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
   `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,
-  the talk shortcut's state (`Legacy`), the pointer and the input stamp. Plain Esc, its press and
-  its release when the hold is lost, and the deferred rebuild stay in `platform/windows/keys.rs`;
+  the talk shortcut's state (`Legacy`), the pointer and the input stamp. The hold runs the hook
+  its keys gave it once, at the first loss: Windows' gives plain Esc back, the Mac's drops its tap.
+  Plain Esc, its press, and the deferred rebuild stay in `platform/windows/keys.rs`;
   `deliver` returns a double tap's open so the keys tell the pump the hold's effects, then a plain
   Esc, then the open. A hold is admitted as in the GPUI shell: on the link's generation, when
   `can_start_voice_gesture` allows it, and with both presses queued after the link's voice was

@@ -72,11 +72,17 @@ pub(crate) struct Hold<K: ChordKeys> {
     stamp: Cell<u64>,
     /// The route to the pump failed: final.
     lost: Cell<bool>,
+    /// What the system's keys let go of beside the hold when it is lost.
+    on_lost: Box<dyn Fn()>,
 }
 
 impl<K: ChordKeys> Hold<K> {
-    /// Keeps the link and the route to the pump.
-    pub(crate) fn new(link: LinkHandle, route: Sender<NativeEvent>) -> Self {
+    /// Keeps the link and the route to the pump, and runs `on_lost` once, as the hold is lost.
+    pub(crate) fn new(
+        link: LinkHandle,
+        route: Sender<NativeEvent>,
+        on_lost: impl Fn() + 'static,
+    ) -> Self {
         Self {
             fence: RefCell::new(Fence::new(link.microphone_gate())),
             link,
@@ -88,6 +94,7 @@ impl<K: ChordKeys> Hold<K> {
             warm: Cell::new(false),
             stamp: Cell::new(0),
             lost: Cell::new(false),
+            on_lost: Box::new(on_lost),
         }
     }
 
@@ -268,12 +275,16 @@ impl<K: ChordKeys> Hold<K> {
         self.lose();
     }
 
-    /// Gives the talk Esc back; the hold delivers nothing more, and no later keys get a stamp.
+    /// Gives the talk Esc back; the hold delivers nothing more, no later keys get a stamp, and the
+    /// first loss runs `on_lost`.
     pub(crate) fn lose(&self) {
-        self.lost.set(true);
+        let first = !self.lost.replace(true);
         self.link.revoke_tracked_input();
         self.link.microphone_gate().cancel_current();
         self.give_talk_back();
+        if first {
+            (self.on_lost)();
+        }
     }
 
     /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that
@@ -305,6 +316,7 @@ impl<K: ChordKeys> Hold<K> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     use async_channel::Receiver;
@@ -361,7 +373,7 @@ mod tests {
 
     fn wired(link: LinkHandle) -> (Hold<Fake>, Receiver<NativeEvent>) {
         let (route, told) = async_channel::unbounded();
-        (Hold::new(link, route), told)
+        (Hold::new(link, route, || {}), told)
     }
 
     fn ready() -> LinkHandle {
@@ -497,5 +509,19 @@ mod tests {
             };
             assert_eq!(told, expected);
         }
+    }
+
+    /// The hold tells its keys once, at the first loss. Mutation: tell them at every loss.
+    #[test]
+    fn a_lost_hold_tells_its_keys_once() {
+        let lost = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&lost);
+        let (route, heard) = async_channel::unbounded();
+        let hold = Hold::<Fake>::new(ready(), route, move || counted.set(counted.get() + 1));
+        assert!(heard.close());
+        chord(&hold, &Fake { refuse: false }, Edge::Down, Instant::now());
+        assert_eq!(lost.get(), 1, "the chord's failed send lost it");
+        hold.lose();
+        assert_eq!(lost.get(), 1);
     }
 }
