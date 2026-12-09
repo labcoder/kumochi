@@ -5,6 +5,8 @@ use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::settings::AppearanceChange;
+#[cfg(windows)]
+use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
@@ -15,6 +17,7 @@ use nsh_core::{
 
 use super::*;
 use crate::platform::TextEngine;
+use crate::platform::settings_view::{GeneralDisplay, GeneralPress, NameDisplay, NameInput};
 
 #[test]
 fn a_queued_shortcut_open_loses_authority_before_it_can_take_focus() {
@@ -318,6 +321,105 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
     );
 }
 
+/// An active panel on Chat whose one message `ChatGPT` turned down for a lapsed sign-in.
+#[cfg(windows)]
+struct FailedChatPanel;
+
+#[cfg(windows)]
+impl Component for FailedChatPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::chat_view::{Conversation, tests};
+        use kumochi_protocol::message::HistoryFailureCause;
+        let (send, _reports) = async_channel::unbounded();
+        let chat = tests::stored_chat(&[(
+            tests::not_accepted(HistoryFailureCause::ChatGptSignIn),
+            "Put that in my notes",
+        )]);
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(Settings::new(crate::platform::shortcut_section)),
+            ViewState::with_chat(Conversation::new(chat)),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_messages_fix_opens_settings_at_connections() {
+    let (mut core, mut items) = mount::<FailedChatPanel>();
+    for _ in 0..24 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            break;
+        }
+        items.extend(batch.into_iter().flat_map(|b| b.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => core.component_layout(host, id, &listener, frame),
+                _ => {}
+            }
+        }
+    }
+    let fix = path_from_root(&items, items_text(&items, "Sign in again"))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("the cause's move is a button");
+    let (settings, connections) = (
+        tab_node(&items, "Settings"),
+        tab_node(&items, "Connections"),
+    );
+    assert!(core.component_event(
+        fix,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default())
+    ));
+    let next = core.commit().expect("Settings shown").items;
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if *id == settings && props.accessibility.state.selected
+        )),
+        "the Settings tab is selected"
+    );
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == connections
+        )),
+        "the focus lands on Connections"
+    );
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
@@ -355,6 +457,8 @@ struct BareSettings<const OFFLINE: bool = false, const GENERAL: bool = false>;
 thread_local! {
     /// The appearance changes `BareSettings` was asked to save.
     static CHOSEN: std::cell::Cell<Vec<AppearanceChange>> = const { std::cell::Cell::new(Vec::new()) };
+    /// General's presses in `BareSettings`, with the settings view each was made on.
+    static GENERAL_PRESSES: std::cell::RefCell<Vec<(u64, GeneralPress)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLINE, GENERAL> {
@@ -368,6 +472,19 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
             opening: Some(1),
             window: 1,
             appearance_generation: (!OFFLINE).then_some(1),
+            general: std::sync::Arc::new(GeneralDisplay {
+                assistant: NameDisplay {
+                    value: "Kumo".to_owned(),
+                    ..NameDisplay::default()
+                },
+                user: NameDisplay {
+                    value: String::new(),
+                    saving: true,
+                    status: Some("Saving…".to_owned()),
+                },
+                position: Some(1),
+                position_notice: None,
+            }),
             ..Screen::default()
         });
         let settings = Settings {
@@ -394,7 +511,10 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
                 section.set(target);
                 settings_view::focus_section(refs, target);
             },
-            move |_, press| {
+            move |generation, press| {
+                if let PreferencePress::General(press) = &press {
+                    GENERAL_PRESSES.with(|all| all.borrow_mut().push((generation, press.clone())));
+                }
                 if let PreferencePress::Appearance(change) = press {
                     CHOSEN.with(|chosen| {
                         let mut all = chosen.take();
@@ -1941,4 +2061,166 @@ fn the_voice_page_fits_the_panel_without_scrolling() {
             "with {models}, the Voice page is {content:?} tall in a {viewport:?} view"
         );
     }
+}
+
+/// A node's distance from the top of the window, from the frames along its path.
+fn top(items: &[MountItem], id: NodeId) -> f32 {
+    path_from_root(items, id)
+        .into_iter()
+        .filter_map(|node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == node => Some(frame.origin.y.0),
+                _ => None,
+            })
+        })
+        .sum()
+}
+
+/// General's two name fields, Kumo's first.
+fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
+    let mut inputs: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Input { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    inputs.sort_by(|a, b| top(items, *a).total_cmp(&top(items, *b)));
+    inputs.try_into().expect("two name fields")
+}
+
+/// General as Paper lays it out: both names as fields, then Language, Bar position, the frame
+/// rate and Quit.
+#[test]
+fn general_shows_paper_s_rows_with_both_names_as_fields() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    let (core, items) = mount::<BareSettings<false, true>>();
+    let quit = Strings::english().with_app(Text::QuitApp);
+    let rows = [
+        "Kumo’s name",
+        "Your name",
+        "Language",
+        "Bar position",
+        "Kumo’s frame rate",
+        quit.as_str(),
+    ];
+    let mut shown: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if rows.contains(&&*text.text) => {
+                Some((top(&items, *id), &*text.text))
+            }
+            _ => None,
+        })
+        .collect();
+    shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        shown.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+        rows
+    );
+    let [kumo, user] = name_fields(&items);
+    let value = |input| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::InputValue { id, text, .. } if *id == input => Some(text.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!((value(kumo).as_deref(), value(user)), (Some("Kumo"), None));
+    assert!(
+        [kumo, user].into_iter().all(|input| {
+            !core.listens(input, EventKind::KeyPress) && !core.listens(input, EventKind::KeyDown)
+        }),
+        "a name field keeps no Esc of its own: the panel's Esc goes to Esc's shared order"
+    );
+    let editable = |input| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == input => Some(config.editable),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (editable(kumo), editable(user)),
+        (Some(true), Some(false)),
+        "a name takes no typing while its save is in flight"
+    );
+    let notes = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == user => props.accessibility.described_by,
+            _ => None,
+        })
+        .expect("Your name's notes describe its field");
+    let described: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+                Some(&*text.text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(described, ["Leave it blank if you like", "Saving…"]);
+    let position = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("Bar position") =>
+            {
+                props.accessibility.value.as_ref()?.text.clone()
+            }
+            _ => None,
+        })
+        .expect("the bar position dropdown");
+    assert_eq!(&*position, "Top center");
+}
+
+/// Typing in a name and pressing Quit each send their press under the settings view it was made
+/// on.
+#[test]
+fn general_sends_its_presses_under_their_settings_view() {
+    use kumochi_shell_core::settings::Field;
+    use kumochi_shell_core::strings::{Strings, Text};
+    GENERAL_PRESSES.with(|all| all.borrow_mut().clear());
+    let (mut core, items) = mount::<BareSettings<false, true>>();
+    let [kumo, _] = name_fields(&items);
+    core.input_changed(kumo, "Momo", 1);
+    assert!(core.component_event(
+        kumo,
+        EventKind::ChangeText,
+        &EventPayload::Text {
+            text: "Momo".into(),
+            count: 1,
+        }
+    ));
+    let quit = Strings::english().with_app(Text::QuitApp);
+    let quit_button = path_from_root(&items, items_text(&items, &quit))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("Quit is a button");
+    assert!(core.component_event(
+        quit_button,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent {
+            clicks: 1,
+            ..PressEvent::default()
+        })
+    ));
+    assert_eq!(
+        GENERAL_PRESSES.take(),
+        [
+            (
+                1,
+                GeneralPress::Name(Field::Assistant, NameInput::Change("Momo".to_owned()))
+            ),
+            (1, GeneralPress::Quit),
+        ]
+    );
 }

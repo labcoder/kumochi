@@ -632,7 +632,7 @@ fn serve_op(
                 .reconnect()
                 .and_then(|()| store.drawing_write(&write))
                 .map_err(|_| ());
-            #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+            #[cfg(draw_replay)]
             if let (
                 Ok(crate::drawing::Reply::Step(scene)),
                 crate::drawing::Write::Step { run, step, .. },

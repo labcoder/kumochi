@@ -994,6 +994,23 @@ pub(super) mod tests {
         });
     }
 
+    #[test]
+    fn a_kumochi_window_in_front_that_leaves_escape_uncertain_retires_the_bound_proxy() {
+        use kumochi_shell_core::escape::Front;
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, _| {
+            while told.try_recv().is_ok() {}
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
+            super::super::keys::foreground(Front::Ours);
+            assert!(!alive(proxy), "keys that kept Esc retire their proxy");
+            let events: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+            assert_eq!(noted(&events), 1);
+        });
+    }
+
     fn noted(events: &[NativeEvent]) -> usize {
         events
             .iter()

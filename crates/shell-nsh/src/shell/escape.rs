@@ -1,13 +1,16 @@
-//! Esc's one decision, owned by the pump. The typing panel and the pop-out are its sources, and
-//! shell-core's order says what a press does: stop what moves, then clear a drawing, then dismiss
-//! the panel. The stop and the clear reach the presenter before the brain is told.
+//! Esc's one decision, owned by the pump. The typing panel, the pop-out and Welcome are its
+//! sources, and shell-core's order says what a press does: stop what moves, then clear a drawing,
+//! then dismiss the panel. The stop and the clear reach the presenter before the brain is told.
 
 use std::time::Instant;
 
 use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::settings::Field;
 
 use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
+
+const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
@@ -21,13 +24,28 @@ impl Shell {
         if self.close_question() || self.stop_sample() {
             return false;
         }
+        // An unsaved name in either Settings host is the host's edit, which Esc's order cancels
+        // before it dismisses anything; one already saving can't be cancelled, so it isn't one.
+        let panel = if NAMES
+            .into_iter()
+            .any(|field| self.prefs.editing(field) && !self.prefs.field(field).saving)
+        {
+            Panel::SettingsEdit
+        } else {
+            panel
+        };
         match self.escape_decision(panel, Instant::now()) {
             Escape::Stop => {
                 self.stop_moving();
             }
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,
-            Escape::CancelPull | Escape::CancelEdit | Escape::Ignore => {}
+            Escape::CancelEdit => {
+                for field in NAMES {
+                    self.prefs.cancel(field);
+                }
+            }
+            Escape::CancelPull | Escape::Ignore => {}
         }
         false
     }
@@ -36,7 +54,10 @@ impl Shell {
     /// pop-out's, which never dismisses.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
-            Some(panel) => self.typed(TypingEvent::Escape(panel.opening.id()), now),
+            Some(panel) => {
+                let placed = self.typed(TypingEvent::Escape(panel.opening.id()), now);
+                debug_assert!(placed.is_none(), "an Escape never places the dock");
+            }
             None => {
                 self.escape(Panel::Closed);
             }

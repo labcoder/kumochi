@@ -39,18 +39,27 @@ const PROSE: [TextViewPart; 2] = [TextViewPart::Paragraph, TextViewPart::Heading
 
 /// What an answer says about the last press in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Note {
+pub(super) enum Note {
     Copied,
     CopyFailed,
     LinkRefused,
     OpenFailed,
 }
 
-/// An answer's note and how many it has shown, so an older note's timer can't clear a newer one.
+/// A note, how many have shown, so an older note's timer can't clear a newer one, and how long
+/// each lasts.
 #[derive(Clone, Copy)]
-struct Notes(Signal<(u64, Option<Note>)>);
+pub(super) struct Notes(Signal<(u64, Option<Note>)>, Duration);
 
 impl Notes {
+    pub(super) fn new(lasts: Duration) -> Self {
+        Self(signal((0, None)), lasts)
+    }
+
+    pub(super) fn note(self) -> Option<Note> {
+        self.0.with(|(_, note)| *note)
+    }
+
     fn show(self, note: Note) {
         let mut shown = 0;
         self.0.update(|(n, current)| {
@@ -58,7 +67,7 @@ impl Notes {
             shown = *n;
             *current = Some(note);
         });
-        drop(set_timeout(NOTE_FOR, move || {
+        drop(set_timeout(self.1, move || {
             if self.0.with_untracked(|(n, _)| *n == shown) {
                 self.0.update(|(_, current)| *current = None);
             }
@@ -160,7 +169,7 @@ pub(super) fn document(body: Memo<(SharedString, bool)>) -> Memo<Document> {
 /// as its text, a picture as a line of text, and a link or picture press only reports, to
 /// Kumochi's opener.
 pub(super) fn rich(document: Memo<Document>, strings: &Rc<Strings>) -> impl IntoElement + use<> {
-    let notes = Notes(signal((0, None)));
+    let notes = Notes::new(NOTE_FOR);
     let parts = PROSE.into_iter().fold(TextViewParts::new(), |parts, part| {
         parts.part(part, |style| style.max_w(relative(READING_WIDTH)))
     });
@@ -329,8 +338,8 @@ fn open(url: &str, notes: Notes) {
     }));
 }
 
-fn copy(code: String, notes: Notes) {
-    let written = set_clipboard(code);
+pub(super) fn copy(words: String, notes: Notes) {
+    let written = set_clipboard(words);
     drop(spawn(async move {
         notes.show(match written.await {
             ClipboardWrite::Failed => Note::CopyFailed,

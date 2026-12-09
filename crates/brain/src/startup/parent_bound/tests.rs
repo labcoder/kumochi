@@ -878,6 +878,17 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     }
 }
 
+/// Every build but the macOS `first-light` debug one refuses the draw mode before anything opens.
+#[cfg(not(all(target_os = "macos", draw_replay)))]
+#[test]
+fn only_a_mac_first_light_debug_build_opens_the_draw_replay() {
+    assert!(matches!(replay(StartMode::Normal), Ok(None)));
+    assert!(matches!(
+        replay(StartMode::Draw),
+        Err(BrainError::Fixture(error)) if error.to_string() == "drawing replay is not compiled in"
+    ));
+}
+
 /// First light's own prerequisites on scratch custody: only a macOS `first-light` build has them.
 #[cfg(all(target_os = "macos", feature = "first-light"))]
 mod first_light {
@@ -1322,6 +1333,66 @@ mod first_light {
             Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
         ));
         assert!(!acquired);
+    }
+
+    /// A draw start on a custody that lends nothing opens no replay and no receipt.
+    #[test]
+    fn a_draw_start_on_a_token_custody_opens_no_replay() {
+        use crate::connections::model::text_observation::Observation;
+
+        let mut acquired = false;
+        let opened = FirstLight {
+            mode: StartMode::Draw,
+            ..FirstLight::new()
+        }
+        .open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
+        assert!(matches!(
+            opened,
+            Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
+        assert!(!acquired);
+        assert!(Observation::current().is_none());
+    }
+
+    /// A lent profile serves the drawing replay in draw mode and nothing extra otherwise. Run
+    /// alone in a child, since the draw receipt is process-wide.
+    #[cfg(draw_replay)]
+    #[test]
+    fn a_lent_profile_opens_the_replay_only_in_draw_mode() {
+        use crate::runtime::Selected;
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::first_light::a_lent_profile_opens_the_replay_only_in_draw_mode",
+        ) {
+            return;
+        }
+        for (mode, draws) in [(StartMode::Normal, false), (StartMode::Draw, true)] {
+            let scratch = Scratch::new("fl-lent");
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(scratch.dir())
+                .expect("a private scratch folder");
+            let dir = scratch
+                .dir()
+                .canonicalize()
+                .expect("the scratch folder resolves");
+            let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
+            let mut acquired = false;
+            let opened = FirstLight {
+                mode,
+                ..FirstLight::new()
+            }
+            .open_lent(profile, &mut acquired)
+            .expect("a lent profile opens");
+            assert!(acquired, "{mode:?}");
+            assert_eq!(opened.replay.is_some(), draws, "{mode:?}");
+            assert_eq!(
+                matches!(opened.replay, Some(Selected::DrawReplay(_))),
+                draws,
+                "{mode:?}"
+            );
+        }
     }
 
     const INIT_CHILD: &str = "KUMOCHI_TEST_FIRST_LIGHT_INIT_CHILD";

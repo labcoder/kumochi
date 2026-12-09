@@ -22,8 +22,8 @@ use crate::connections::model::budget::Budget;
 use crate::platform::credential::CredentialStoreError;
 use crate::platform::shell_process::Committed;
 use crate::platform::{self, Job, Mode, SessionLock, ShellProcess};
-use crate::runtime::{Brain, Ended, Quit, Shutdown, Stage, Terminal, account::Accounts};
-use crate::{BrainError, ParentBoundError};
+use crate::runtime::{Brain, Ended, Quit, Selected, Shutdown, Stage, Terminal, account::Accounts};
+use crate::{BrainError, ParentBoundError, StartMode};
 
 /// How long admission and the stages have, from before the first bootstrap action. Settlement
 /// has no admission deadline.
@@ -79,6 +79,8 @@ pub(in crate::startup) struct ProcessInit {
 pub(in crate::startup) struct FirstLight {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
+    /// The drawing replay, which only the macOS `first-light` debug build opens.
+    mode: StartMode,
     /// Set by the first `open`, so a refused root stays refused.
     opened: bool,
     /// The latched legacy check: the platform's, or a test's.
@@ -86,9 +88,20 @@ pub(in crate::startup) struct FirstLight {
 }
 
 impl FirstLight {
+    /// Opens the profile custody lent, once its root passed the checks, with this start's replay.
+    fn open_lent(
+        &self,
+        profile: Arc<SessionLock>,
+        acquired: &mut bool,
+    ) -> Result<OpenedState, BrainError> {
+        let replay = replay(self.mode)?;
+        super::open_state_held(profile, replay, self.budget.clone(), acquired)
+    }
+
     pub(in crate::startup) fn new() -> Self {
         Self {
             budget: Budget::limited(Some(1)),
+            mode: StartMode::Normal,
             opened: false,
             legacy: platform::credential::legacy_preflight,
         }
@@ -139,7 +152,7 @@ impl Prerequisites for FirstLight {
         if !custody.fresh_root() || !untouched(profile.data_dir()) {
             return Err(refused());
         }
-        super::open_state_held(profile, None, self.budget.clone(), acquired)
+        self.open_lent(profile, acquired)
     }
 
     fn accounts(
@@ -153,6 +166,23 @@ impl Prerequisites for FirstLight {
 
     fn containment(&mut self) -> Result<Option<Arc<Job>>, BrainError> {
         Ok(None)
+    }
+}
+
+/// What a first-light start serves in `mode`: the configured engines, or the drawing replay on
+/// its own receipt, which only the macOS `first-light` debug build compiles in.
+pub(crate) fn replay(mode: StartMode) -> Result<Option<Selected>, BrainError> {
+    match mode {
+        StartMode::Normal => Ok(None),
+        #[cfg(all(target_os = "macos", draw_replay))]
+        StartMode::Draw => {
+            crate::connections::model::text_observation::Observation::prepare_draw();
+            crate::draw_engine().map(Some)
+        }
+        #[cfg(not(all(target_os = "macos", draw_replay)))]
+        StartMode::Draw => Err(BrainError::Fixture(io::Error::other(
+            "drawing replay is not compiled in",
+        ))),
     }
 }
 
@@ -223,12 +253,16 @@ pub(crate) async fn run_production(
     pair: platform::InheritedPair,
     shell: &ShellProcess,
     by: Instant,
+    mode: StartMode,
 ) -> Result<(), ParentBoundError> {
     Box::pin(run::<platform::InstanceItem, _>(
         pair,
         shell,
         by,
-        &mut FirstLight::new(),
+        &mut FirstLight {
+            mode,
+            ..FirstLight::new()
+        },
         SessionCustody::bootstrap,
         platform::InstanceItem::admit,
     ))
