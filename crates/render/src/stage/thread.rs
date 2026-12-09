@@ -14,7 +14,7 @@ use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
     Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
-    Tick, View, extent,
+    Tick, View, Visibility, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     show::Geometry,
 };
@@ -38,6 +38,20 @@ struct Live {
     surface: Option<Surface>,
     cover: Option<Cover>,
     ended: bool,
+    /// Hidden once a present found the window so, until a turn reads it visible; it counts only
+    /// while the host hasn't ended.
+    visibility: Visibility,
+}
+
+/// What a present came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presented {
+    /// Direct3D took the image.
+    Shown,
+    /// The window can't be seen, so nothing was taken: not a loss, and the host stands.
+    Hidden,
+    /// Nothing was taken, or the device failed: the host ends.
+    Failed,
 }
 
 /// The lease a window is kept out of capture under, and the affinity the cover replaced. It has
@@ -79,9 +93,14 @@ thread_local! {
     /// The steps this thread's stage took, recorded only once a test sets it.
     pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
         const { std::cell::RefCell::new(None) };
-    /// A test's one change to the window: after its show, or just before its cover or hide.
+    /// A test's one change to the window: after its show, just before its cover or hide, or
+    /// between a present's two reads of whether it can be seen.
     pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
         const { std::cell::Cell::new(None) };
+    /// A test's word that the window can't be seen, in place of its own read.
+    pub(crate) static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test's next present answers `NoImage` without presenting, as a surface with no image.
+    pub(crate) static NO_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -195,7 +214,7 @@ impl Stage {
     }
 
     /// One turn: the thread's messages, the owner's warm wish once it is made, every control in
-    /// the order sent, the holds that ran out,
+    /// the order sent, a hidden host's present once it reads visible, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
@@ -232,8 +251,12 @@ impl Stage {
                 Err(TryRecvError::Disconnected) => return Turn::End,
             }
         }
-        if !self.cut_short && self.show.expire(clock()) && self.redraw() == Some(false) {
-            self.end(HostEnd::Device);
+        self.reveal();
+        if !self.cut_short && self.show.expire(clock()) {
+            match self.redraw() {
+                Some(Presented::Failed) => self.end(HostEnd::Device),
+                Some(Presented::Shown | Presented::Hidden) | None => {}
+            }
         }
         #[cfg(test)]
         let flying = self.gpu.as_ref().map_or(0, Gpu::in_flight);
@@ -260,7 +283,7 @@ impl Stage {
         }
         let retry = full.then(|| clock() + Duration::from_millis(1));
         let due = [
-            self.wanted.map(|tick| tick.at),
+            self.wanted.filter(|_| !self.hidden()).map(|tick| tick.at),
             self.show.next_expiry(),
             retry,
         ];
@@ -399,6 +422,7 @@ impl Stage {
             surface: Some(surface),
             cover,
             ended: false,
+            visibility: Visibility::Visible,
         });
         Ok(opened)
     }
@@ -414,6 +438,7 @@ impl Stage {
                 surface: None,
                 cover: None,
                 ended: true,
+                visibility: Visibility::Visible,
             });
         }
         OpenFailure { kind, gone }
@@ -658,7 +683,8 @@ impl Stage {
     /// Every queued frame is answered `Dropped` before the receipt, so none is drawn after it.
     /// Then the unfinished mesh and label sheet are dropped, the keep-list and the swap cut the
     /// shown list, and the cut is presented. With no host to draw to nothing is presented, so
-    /// `cleared` is false.
+    /// `cleared` is false; a hidden host shows nothing, so it is true, and the cut is presented
+    /// once the host reads visible.
     fn barrier(
         &mut self,
         request: RequestId,
@@ -673,12 +699,13 @@ impl Stage {
         }
         self.cancel_build();
         self.show.keep(keep, swap, clock());
-        let shown = self.redraw();
-        self.post(Report::Barrier {
-            request,
-            cleared: shown == Some(true),
-        });
-        if shown == Some(false) {
+        let (cleared, failed) = match self.redraw() {
+            Some(Presented::Shown | Presented::Hidden) => (true, false),
+            Some(Presented::Failed) => (false, true),
+            None => (false, false),
+        };
+        self.post(Report::Barrier { request, cleared });
+        if failed {
             self.end(HostEnd::Device);
         }
     }
@@ -692,16 +719,26 @@ impl Stage {
     }
 
     /// Presents the shown list to the host when it can be drawn to, then gives back the
-    /// geometries no list names. Whether Direct3D took it; none with no host to draw to.
-    fn redraw(&mut self) -> Option<bool> {
+    /// geometries no list names. What the present came to; none with no host to draw to.
+    fn redraw(&mut self) -> Option<Presented> {
         let shown = self.drawing().map(|_| self.present(Show::shown));
         self.release_unneeded();
         shown
     }
 
-    /// Presents the list `pick` chooses with exactly the geometries it draws from. Whether
-    /// Direct3D took it.
-    fn present(&mut self, pick: fn(&Show) -> &FrameBuf) -> bool {
+    /// Presents the list `pick` chooses with exactly the geometries it draws from. A host found
+    /// hidden is marked so, and the owner told once.
+    fn present(&mut self, pick: fn(&Show) -> &FrameBuf) -> Presented {
+        let presented = self.present_list(pick);
+        if presented == Presented::Hidden {
+            self.note(Visibility::Hidden);
+        }
+        presented
+    }
+
+    /// Presents the list unless the window reads hidden first. An image refused while it reads
+    /// hidden after is `Hidden` too: the system gives no image to a window it doesn't show.
+    fn present_list(&mut self, pick: fn(&Show) -> &FrameBuf) -> Presented {
         #[cfg(test)]
         step(Step::Present);
         let Self {
@@ -712,11 +749,20 @@ impl Stage {
             ..
         } = self;
         let (Some(live), Some(gpu)) = (live.as_ref(), gpu.as_mut()) else {
-            return false;
+            return Presented::Failed;
         };
         let Some(surface) = &live.surface else {
-            return false;
+            return Presented::Failed;
         };
+        if !visible(&live.window) {
+            return Presented::Hidden;
+        }
+        #[cfg(test)]
+        hook(Step::Present, &live.window);
+        #[cfg(test)]
+        if NO_IMAGE.take() {
+            return answered(Some(GpuFailure::NoImage), &live.window);
+        }
         let list = pick(show);
         let view = View {
             origin: [0.0; 2],
@@ -730,7 +776,7 @@ impl Stage {
         // shortcut: wgpu allocates inside every present (A2 counts 74 allocations and 43 frees a
         // frame on wgpu 29.0.4), so a frame isn't allocation-free; recount A2 on each wgpu upgrade.
         let Some(first) = named.next() else {
-            return gpu.present(surface, list, &[], view).is_ok();
+            return answered(gpu.present(surface, list, &[], view).err(), &live.window);
         };
         let mut lent = [first; UPLOADED];
         let mut used = 1;
@@ -738,7 +784,49 @@ impl Stage {
             *place = built;
             used += 1;
         }
-        gpu.present(surface, list, &lent[..used], view).is_ok()
+        answered(
+            gpu.present(surface, list, &lent[..used], view).err(),
+            &live.window,
+        )
+    }
+
+    /// Whether the held host stands hidden: a present found it so, and it hasn't ended.
+    fn hidden(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.visibility == Visibility::Hidden && !live.ended)
+    }
+
+    /// The held host was read hidden, or visible again: on a change, the shared state takes it,
+    /// and a report names the host unless one is still unsettled. Only a host that stands is
+    /// presented to, so an ended one is never read.
+    fn note(&mut self, seen: Visibility) {
+        let Some(live) = self.live.as_mut().filter(|live| live.visibility != seen) else {
+            return;
+        };
+        live.visibility = seen;
+        let host = live.id;
+        if self.inbox.sighted(seen) {
+            self.post(Report::Visibility { host });
+        }
+    }
+
+    /// A hidden host that reads visible again, after the turn's controls so a barrier taken in
+    /// the same wake cuts first: the owner is told, then the shown list, the cut a barrier made,
+    /// is presented once before any frame, as the barrier would have. The tick held while it was
+    /// hidden is due again from here.
+    fn reveal(&mut self) {
+        if self.cut_short
+            || !self.hidden()
+            || !self.live.as_ref().is_some_and(|live| visible(&live.window))
+        {
+            return;
+        }
+        self.note(Visibility::Visible);
+        match self.redraw() {
+            Some(Presented::Failed) => self.end(HostEnd::Device),
+            Some(Presented::Shown | Presented::Hidden) | None => {}
+        }
     }
 
     /// Gives back each geometry neither list draws from.
@@ -759,7 +847,8 @@ impl Stage {
     /// One frame for the host it can be drawn to: unlist, present the cut first when a batch
     /// rides, build, compose, present the candidate, adopt it, give back what no list names and
     /// answer. A failed present or upload leaves nothing `Presented` and ends the host after the
-    /// answer. A frame for any other host is dropped.
+    /// answer. A present that finds the host hidden stops the frame there, its pictures
+    /// `Dropped`, and ends nothing. A frame for any other host is dropped.
     fn frame(&mut self, submission: Submission, clock: &impl Fn() -> Instant) {
         if self.drawing() != Some(submission.host) {
             return self.drop_frame(submission, clock());
@@ -770,12 +859,15 @@ impl Stage {
             buf,
             mut input,
         } = submission;
-        let mut drawn =
-            !(self.show.unlist(&buf, clock()) && input.is_some()) || self.redraw() == Some(true);
+        let mut drawn = if self.show.unlist(&buf, clock()) && input.is_some() {
+            self.redraw().unwrap_or(Presented::Failed)
+        } else {
+            Presented::Shown
+        };
         let mut failed = None;
         let mut taken = None;
         if let Some(batch) = input.as_mut() {
-            let took = if drawn {
+            let took = if drawn == Presented::Shown {
                 self.build(batch)
             } else {
                 Took {
@@ -785,12 +877,14 @@ impl Stage {
                 }
             };
             batch.wipe();
-            drawn &= !took.lost;
+            if took.lost {
+                drawn = Presented::Failed;
+            }
             failed = took.failed;
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
-        if drawn {
+        if drawn == Presented::Shown {
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -807,12 +901,13 @@ impl Stage {
             });
             drawn = self.present(Show::candidate);
         }
-        if drawn {
-            self.show.adopt();
-        } else {
-            for outcome in outcomes.iter_mut().flatten() {
-                if *outcome == Outcome::Presented {
-                    *outcome = Outcome::Dropped;
+        match drawn {
+            Presented::Shown => self.show.adopt(),
+            Presented::Hidden | Presented::Failed => {
+                for outcome in outcomes.iter_mut().flatten() {
+                    if *outcome == Outcome::Presented {
+                        *outcome = Outcome::Dropped;
+                    }
                 }
             }
         }
@@ -829,8 +924,9 @@ impl Stage {
         };
         let event = Event::frame(&self.inbox, report, buf, input);
         self.deliver(event);
-        if !drawn {
-            self.end(HostEnd::Device);
+        match drawn {
+            Presented::Failed => self.end(HostEnd::Device),
+            Presented::Shown | Presented::Hidden => {}
         }
     }
 
@@ -957,9 +1053,11 @@ impl Stage {
         });
     }
 
-    /// The wanted tick, taken if it is due at `at`.
+    /// The wanted tick, taken if it is due at `at`. It is held while the host stands hidden,
+    /// so nothing of it is drawn on a refresh.
     fn due(&mut self, at: Instant) -> Option<Tick> {
-        self.wanted.take_if(|tick| tick.at <= at)
+        let hidden = self.hidden();
+        self.wanted.take_if(|tick| !hidden && tick.at <= at)
     }
 
     /// A due tick with no frame to ride on.
@@ -1030,6 +1128,24 @@ impl Stage {
             &self.slots,
         )
     }
+}
+
+/// What a present's answer comes to: an image refused while the window reads hidden is no loss.
+fn answered(failure: Option<GpuFailure>, window: &Window) -> Presented {
+    match failure {
+        None => Presented::Shown,
+        Some(GpuFailure::NoImage) if !visible(window) => Presented::Hidden,
+        Some(_) => Presented::Failed,
+    }
+}
+
+/// Whether the window can be seen, unless a test says it can't.
+fn visible(window: &Window) -> bool {
+    #[cfg(test)]
+    if HIDDEN.get() {
+        return false;
+    }
+    window.visible()
 }
 
 /// Shows the window, as a test reads the step back.

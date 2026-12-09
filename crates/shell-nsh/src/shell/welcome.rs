@@ -59,7 +59,7 @@ impl Shell {
             WelcomeInput::Continue => {
                 let field = step.field();
                 if let Some(field) = field {
-                    self.save_welcome_name(field);
+                    self.save_name(field);
                 }
                 if self.welcome_name_advance.requested(field, &self.prefs) {
                     self.advance_welcome(step);
@@ -68,7 +68,7 @@ impl Shell {
             WelcomeInput::Back => {
                 if let Some(next) = step.previous() {
                     if let Some(field) = step.field() {
-                        self.save_welcome_name(field);
+                        self.save_name(field);
                         self.prefs.cancel(field);
                     }
                     self.show(Page::Welcome(next));
@@ -83,7 +83,7 @@ impl Shell {
             }
             WelcomeInput::SaveName => {
                 if let Some(field) = step.field() {
-                    self.save_welcome_name(field);
+                    self.save_name(field);
                 }
             }
             WelcomeInput::Finish if step == Welcome::Ready => {
@@ -126,7 +126,7 @@ impl Shell {
         self.welcome_finish = FinishOffer::Idle;
         for action in step.leave(exit, &self.prefs) {
             match action {
-                Leave::Save(field) => self.save_welcome_name(field),
+                Leave::Save(field) => self.save_name(field),
                 Leave::CancelEdit => {
                     if let Some(field) = step.field() {
                         self.prefs.cancel(field);
@@ -139,7 +139,7 @@ impl Shell {
         }
     }
 
-    fn save_welcome_name(&mut self, field: Field) {
+    pub(super) fn save_name(&mut self, field: Field) {
         let send = sender(&self.link, self.session.as_ref());
         self.prefs
             .save(field, |op| send.is_some_and(|send| send(op)));

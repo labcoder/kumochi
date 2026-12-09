@@ -551,6 +551,11 @@ voice-request-pending = Waiting for the request answer…
 settings-assistant-name = Assistant's name
 settings-user-name = Your name
 settings-user-name-help = Leave blank to unset.
+# NativeShell's General rows, as Paper words them.
+settings-kumo-name = Kumo’s name
+settings-user-name-hint = Leave it blank if you like
+settings-bar-position = Bar position
+settings-bar-position-help = Or drag the bar along any edge
 settings-save-help = Press Enter, Tab, or click outside a name field to save it.
 settings-field-saved = Saved
 settings-field-unsaved = Unsaved

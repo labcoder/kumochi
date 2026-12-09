@@ -5,7 +5,9 @@
 //! dispatcher that made it, over a route of its own; once that route fails, the hold gives its Esc
 //! back and delivers nothing more. Plain Esc is one registration on the proxy, held while a drawing is shown
 //! or the dock's drag is held, so neither refuses the other; its press goes to the pump's Esc, and
-//! the drawing's refusal goes to the pump too, which offers Esc's control on the peek instead.
+//! the drawing's refusal goes to the pump too, which offers Esc's control on the peek instead. A
+//! drawing gives the registration back while a Kumochi window is in front ([`foreground`]), so that
+//! window's own Esc, an editor's composition or a shortcut capture, sees the key.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -13,7 +15,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::GestureId;
-use kumochi_shell_core::escape::{self, TalkEscape};
+use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::{Effect, Event, Gesture};
 use kumochi_shell_core::link::LinkHandle;
@@ -41,6 +43,8 @@ struct Hold {
     warm: Cell<bool>,
     /// The pump's last ask, which the newest keys follow.
     drawing: Cell<EscapeAsk>,
+    /// Which window is in front, which the newest keys follow.
+    front: Cell<Front>,
     /// The newest keys' plain Esc.
     escape: RefCell<Weak<EscapeLease>>,
     /// The newest dispatcher's stamp.
@@ -65,6 +69,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>) {
         talking: Cell::new(None),
         warm: Cell::new(false),
         drawing: Cell::new(EscapeAsk::Release),
+        front: Cell::new(Front::Other),
         escape: RefCell::default(),
         stamp: Cell::new(0),
         lost: Cell::new(false),
@@ -79,6 +84,21 @@ pub(super) fn escape(ask: EscapeAsk) {
             hold.draw(ask);
         }
     });
+    super::dock::escape_given_back();
+}
+
+/// The window in front changed: while it is a Kumochi window, it takes plain Esc itself, and a shown
+/// drawing gives the registration back to it.
+pub(super) fn foreground(front: Front) {
+    HOLD.with(|cell| {
+        if let Some(hold) = cell.get() {
+            hold.front.set(front);
+            if let Some(escape) = hold.escape.borrow().upgrade() {
+                escape.front(front);
+            }
+        }
+    });
+    super::dock::escape_given_back();
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
@@ -328,6 +348,7 @@ impl KeysUi {
             told.send(NativeEvent::Keys { stamp, effect });
         });
         escape.draw(hold.drawing.get());
+        escape.front(hold.front.get());
         hold.escape.replace(Rc::downgrade(&escape));
         Some(Self {
             keys,
@@ -968,5 +989,34 @@ pub(super) mod tests {
         let _marker = panel_under(panel.0);
         assert_eq!(binding::panel(), Some(panel.0));
         assert!(!panel_owns_escape(), "a panel that isn't in front");
+    }
+
+    #[test]
+    fn a_window_of_ours_in_front_gives_the_drawing_s_escape_back_and_another_app_takes_it_again() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        keys.escape.arm(HWND::default());
+        escape(EscapeAsk::Hold);
+        assert!(plain_id(&keys.keys).is_some());
+        foreground(Front::Ours);
+        assert!(
+            plain_id(&keys.keys).is_none(),
+            "ours in front takes Esc itself"
+        );
+        foreground(Front::Other);
+        assert!(plain_id(&keys.keys).is_some(), "another app in front");
+        foreground(Front::Ours);
+        let later = KeysUi::new().expect("wired");
+        later.escape.arm(HWND::default());
+        assert!(
+            plain_id(&later.keys).is_none(),
+            "keys made while ours is in front follow it"
+        );
+        foreground(Front::Other);
+        assert!(
+            plain_id(&later.keys).is_some(),
+            "and follow another app in front"
+        );
+        assert!(heard(&told).is_empty(), "no refusal");
     }
 }

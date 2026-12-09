@@ -18,7 +18,7 @@ use nsh_core::element::{
     scroll, signal, text, view, when, window,
 };
 
-use super::settings_view::{Settings, VoiceDisplay, VoicePress};
+use super::settings_view::{GeneralDisplay, Settings, VoiceDisplay, VoicePress};
 use super::welcome_view::{Detail, WelcomeInput, welcome};
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
@@ -61,6 +61,7 @@ pub(crate) struct Screen {
     pub(crate) appearance_saving: AppearanceFields,
     pub(crate) appearance_error: AppearanceFields,
     pub(crate) voice: Option<Arc<VoiceDisplay>>,
+    pub(crate) general: Arc<GeneralDisplay>,
 }
 
 impl Default for Screen {
@@ -80,6 +81,7 @@ impl Default for Screen {
             appearance_saving: AppearanceFields::default(),
             appearance_error: AppearanceFields::default(),
             voice: None,
+            general: Arc::default(),
         }
     }
 }
@@ -100,6 +102,7 @@ impl fmt::Debug for Screen {
             .field("appearance_generation", &self.appearance_generation)
             .field("appearance_saving", &self.appearance_saving)
             .field("appearance_error", &self.appearance_error)
+            .field("general", &self.general)
             .finish_non_exhaustive()
     }
 }
@@ -118,6 +121,10 @@ pub(crate) enum Press {
         input: connections::Input,
     },
     FinishLater {
+        window: u64,
+    },
+    /// Esc in the Welcome window: Esc's one order decides it, with Welcome as the panel it closes.
+    WelcomeEscape {
         window: u64,
     },
     /// Try again on the retry offer the page showed.

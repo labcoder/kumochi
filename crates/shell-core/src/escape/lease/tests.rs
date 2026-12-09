@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{EscapeAsk, EscapeLease};
+use super::{EscapeAsk, EscapeLease, Front};
 
 /// The fake system: each registration attempt's target, the registrations held now, and whether
 /// it refuses.
@@ -226,5 +226,74 @@ fn disarming_gives_esc_back_and_only_a_drag_arms_it_again() {
         (system.tries(), system.held.get()),
         (vec![1, 3, 3, 5], 1),
         "re-arming with a holder in registers at once"
+    );
+}
+
+#[test]
+fn a_kumochi_window_in_front_takes_plain_esc_from_the_drawing() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(system.held.get(), 1);
+    lease.front(Front::Ours);
+    assert_eq!(system.held.get(), 0, "ours in front gets the key itself");
+    lease.front(Front::Ours);
+    lease.draw(EscapeAsk::Hold);
+    assert_eq!(
+        (system.held.get(), system.tries()),
+        (0, vec![1]),
+        "no try while ours is in front"
+    );
+    lease.front(Front::Other);
+    assert_eq!(
+        (system.held.get(), system.tries()),
+        (1, vec![1, 1]),
+        "another app in front holds it again"
+    );
+    lease.front(Front::Other);
+    assert_eq!(system.tries(), [1, 1], "only a change registers");
+    assert_eq!(system.told(), [false; 0]);
+}
+
+#[test]
+fn a_drag_holds_plain_esc_whichever_window_is_in_front() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    lease.front(Front::Ours);
+    let drag = lease.drag(2).expect("Esc for the drag");
+    assert_eq!(system.held.get(), 1);
+    lease.draw(EscapeAsk::Hold);
+    drop(drag);
+    assert_eq!(
+        system.held.get(),
+        0,
+        "the drawing yields to ours in front once the drag drops"
+    );
+    lease.front(Front::Other);
+    assert_eq!(system.held.get(), 1);
+}
+
+#[test]
+fn a_refused_hold_on_leaving_kumochi_is_told_once_and_not_retried_until_the_next_change() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    lease.front(Front::Ours);
+    lease.draw(EscapeAsk::Hold);
+    system.refuses.set(true);
+    lease.front(Front::Other);
+    assert_eq!((system.tries(), system.told()), (vec![1], vec![true]));
+    lease.front(Front::Other);
+    assert_eq!(
+        (system.tries(), system.told()),
+        (vec![1], vec![]),
+        "the same front tries nothing"
+    );
+    lease.front(Front::Ours);
+    assert_eq!(system.told(), [false], "ours in front doesn't need it");
+    system.refuses.set(false);
+    lease.front(Front::Other);
+    assert_eq!(
+        (system.held.get(), system.tries(), system.told()),
+        (1, vec![1, 1], vec![])
     );
 }

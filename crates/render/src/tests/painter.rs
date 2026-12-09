@@ -37,7 +37,7 @@ use crate::{
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
-    stage::{Control, Inbox, Submission},
+    stage::{Control, Inbox, Submission, Visibility},
 };
 
 const OTHER: SceneId = SceneId(10);
@@ -1309,4 +1309,145 @@ fn the_painter_passes_unproved_exclude_and_restore_through() {
     assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
     assert!(matches!(inbox.control(), Ok(Control::Exclude { .. })));
     assert!(matches!(inbox.control(), Ok(Control::Restore { .. })));
+}
+
+/// The fake stage reads `host` as `seen`: the report it posts, none while one is unsettled.
+fn sighted(inbox: &Inbox, host: HostId, seen: Visibility) -> Option<Event> {
+    inbox
+        .sighted(seen)
+        .then(|| Event::report(inbox, Report::Visibility { host }))
+}
+
+#[test]
+fn a_hidden_host_owes_and_submits_nothing_until_it_reads_visible_then_owes_one_frame() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let hidden = sighted(&inbox, host, Visibility::Hidden).expect("the first read is posted");
+    painter.take(hidden, &frames.borrow(), now);
+    painter.take(answer(&inbox, Outcome::Dropped), &frames.borrow(), now);
+    let while_hidden = (painter.owed(), painter.paint(&frames.borrow(), now));
+    let submitted = inbox.frame().is_ok();
+    let shown = sighted(&inbox, host, Visibility::Visible).expect("posted again once settled");
+    painter.take(shown, &frames.borrow(), now);
+    let owed = painter.owed();
+    let pass = painter.paint(&frames.borrow(), now);
+    assert_eq!(
+        (while_hidden, submitted),
+        ((false, Pass::default()), false),
+        "a dropped answer owes nothing while the host is hidden"
+    );
+    assert_eq!(
+        (owed, pass.submitted, painter.owed()),
+        (true, true, false),
+        "visible again, exactly one frame is owed"
+    );
+}
+
+#[test]
+fn a_host_that_ends_or_is_retired_hidden_leaves_the_next_host_owing_one_frame() {
+    for ends in [true, false] {
+        let (_presenter, frames, now) = presenter(&[LIVE]);
+        let (mut painter, inbox) = painter();
+        let host = shown_host(&mut painter, &inbox, &frames, now);
+        let hidden = sighted(&inbox, host, Visibility::Hidden).expect("the first read is posted");
+        painter.take(hidden, &frames.borrow(), now);
+        if ends {
+            let ended = Report::Ended {
+                host,
+                why: HostEnd::Window,
+            };
+            painter.take(Event::report(&inbox, ended), &frames.borrow(), now);
+        }
+        retired(&mut painter, &inbox, host, &frames, now);
+        shown_host(&mut painter, &inbox, &frames, now);
+        let owed = painter.owed();
+        let pass = painter.paint(&frames.borrow(), now);
+        assert_eq!(
+            (owed, pass.submitted, painter.owed()),
+            (true, true, false),
+            "the hidden host's state went with it (ended first: {ends})"
+        );
+    }
+}
+
+#[test]
+fn a_visibility_report_for_a_host_no_longer_held_changes_nothing() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let old = shown_host(&mut painter, &inbox, &frames, now);
+    let stale = sighted(&inbox, old, Visibility::Hidden).expect("the first read is posted");
+    retired(&mut painter, &inbox, old, &frames, now);
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    painter.take(stale, &frames.borrow(), now);
+    let owed = painter.owed();
+    let pass = painter.paint(&frames.borrow(), now);
+    assert_eq!(
+        (owed, pass.submitted),
+        (true, true),
+        "the new host's show stands"
+    );
+    assert!(
+        sighted(&inbox, host, Visibility::Hidden).is_some(),
+        "the stale report was settled all the same"
+    );
+}
+
+#[test]
+fn however_often_the_host_flips_one_visibility_report_is_unsettled_and_reads_the_last() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    let flips = [
+        Visibility::Hidden,
+        Visibility::Visible,
+        Visibility::Hidden,
+        Visibility::Visible,
+    ];
+    let posted: Vec<bool> = flips.into_iter().map(|seen| inbox.sighted(seen)).collect();
+    let report = Report::Visibility { host };
+    painter.take(Event::report(&inbox, report), &frames.borrow(), now);
+    let owed = painter.owed();
+    let pass = painter.paint(&frames.borrow(), now);
+    let again = inbox.sighted(Visibility::Hidden);
+    assert_eq!(posted, [true, false, false, false]);
+    assert_eq!(
+        (owed, pass.submitted),
+        (true, true),
+        "the settle reads the last flip, visible, not the first, hidden"
+    );
+    assert!(again, "once settled, the next flip posts again");
+}
+
+#[test]
+fn a_host_not_shown_owes_nothing_when_it_reads_visible_again() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    painter.hidden(host);
+    let hidden = sighted(&inbox, host, Visibility::Hidden).expect("the first read is posted");
+    painter.take(hidden, &frames.borrow(), now);
+    let shown = sighted(&inbox, host, Visibility::Visible).expect("posted again once settled");
+    painter.take(shown, &frames.borrow(), now);
+    assert!(
+        !painter.owed(),
+        "reading visible owes a frame only to a host whose show stands"
+    );
+}
+
+#[test]
+fn a_host_that_reads_visible_again_owes_one_frame_though_none_was_dropped() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    let hidden = sighted(&inbox, host, Visibility::Hidden).expect("the first read is posted");
+    painter.take(hidden, &frames.borrow(), now);
+    let shown = sighted(&inbox, host, Visibility::Visible).expect("posted again once settled");
+    painter.take(shown, &frames.borrow(), now);
+    let owed = painter.owed();
+    let pass = painter.paint(&frames.borrow(), now);
+    assert_eq!((owed, pass.submitted, painter.owed()), (true, true, false));
 }

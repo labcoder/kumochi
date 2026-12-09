@@ -401,8 +401,17 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
-Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
-shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
+Privacy. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
+reads from the shared settings: both names as fields, which edit, save and cancel through
+shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
+shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
+order (stop, clear, then dismiss); Language, English alone; Bar position, which takes the
+tray's position path and so moves the dock; and Quit, the tray's quit with its working-task
+question. A `GeneralPress` carries a name's text, so Settings presses aren't `Copy`, and its Debug
+prints only lengths. Show in the taskbar and Open when Windows starts aren't drawn: NativeShell has
+no taskbar entry to show, and starting with the system waits on its own work. Kumo's frame rate is
+a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
+notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
 still hear which model a button acts on. A ready model says Installed, and Install and Remove
@@ -1414,16 +1423,25 @@ sequenceDiagram
   A hold's keys never meet it: with Ctrl and Alt down, Esc is the hold's own chord. A refused hold
   is logged and tried again on the next change. The lease itself (its two holders, a drag that
   arms it on its own target, and the refusal rule) is shell-core's `escape::lease`, with
-  conformance tests that run on every system; each system supplies only the registration. As in
-  D1, the held Esc comes before a focused editor's own: an IME composition or a shortcut capture
-  sees it only once the drawing is gone. The pump asks for the hold only while `Role::Escape` is
-  wired and no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives
-  plain Esc without the hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
+  conformance tests that run on every system; each system supplies only the registration. Unlike
+  D1, a drawing holds Esc only while another app is in front (OSC-1486): while a Kumochi window
+  that can activate is in front, the lease gives the registration back, so that window's own Esc
+  comes first (an IME composition, a shortcut capture, a dialog's Cancel, the tray menu's owned
+  popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
+  watch's foreground event tells the keys which window is in front (`escape::Front`); the dock,
+  the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
+  window is in front. A press that beats the foreground event still takes the panel route above;
+  one queued behind it is lost, as a press queued behind a drawing's release already is. Every
+  event the watch passes reads the window in front again, so one of ours that hides gives Esc back
+  to the drawing. The pump asks for the hold only while `Role::Escape` is wired and no `KeysLost`
+  came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc without the
+  hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
-  give-backs check afterwards, the drag's release and each drawing ask from the pump
-  (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line and lose the bound
-  proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold Esc again.
+  give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
+  the window in front (`dock::escape_given_back`). Keys that kept Esc are noted as one fixed line
+  and lose the bound proxy, as a refused drag cleanup does, so the rebuilt dock's fresh keys hold
+  Esc again.
 - **Refused Esc.** D1 shows Stop in its status panel when Windows refuses the held Esc; NativeShell
   has no status panel, so the peek offers it. The lease tells each change of the drawing's refusal,
   which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc and the newest keys' last answer was a
