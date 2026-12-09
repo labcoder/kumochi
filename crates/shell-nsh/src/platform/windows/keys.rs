@@ -84,6 +84,7 @@ pub(super) fn escape(ask: EscapeAsk) {
             hold.draw(ask);
         }
     });
+    super::dock::escape_given_back();
 }
 
 /// The window in front changed: while it is a Kumochi window, it takes plain Esc itself, and a shown
@@ -97,6 +98,7 @@ pub(super) fn foreground(front: Front) {
             }
         }
     });
+    super::dock::escape_given_back();
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
