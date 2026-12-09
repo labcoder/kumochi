@@ -305,7 +305,7 @@ pub struct Runs {
     /// The typed run a newer run replaced as the live one. Its end isn't told, but a view it
     /// starts late must still know whether its state ended.
     superseded: Option<Live>,
-    /// The run the newest confirmed replacement stopped, and where its words went.
+    /// The run the newest replacement whose run was named stopped, and where its words went.
     stopped_by: Option<(RunId, Target)>,
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
@@ -752,13 +752,28 @@ impl Runs {
         {
             return Err(Refused::Busy);
         }
-        match consent {
+        let result = match consent {
             Some(offer) => self.confirm_task_replacement(offer, text, audio, send),
             None => self.submit_with_audio(text, audio, send),
+        };
+        // Carry on's words aren't a draft: a refusal gives nothing back to the box.
+        if result.is_ok() {
+            self.forget_confirmed_draft(|_| true);
+        }
+        result
+    }
+
+    /// The target that addresses `thread`.
+    fn addressed(&self, thread: ThreadId) -> Target {
+        if Some(thread) == self.main {
+            Target::Kumo
+        } else {
+            Target::Task(thread)
         }
     }
 
-    /// Where the send that stopped `run` went, when one of this connection's replacements did.
+    /// Where the send that stopped `run` went, once its replacing run was named on this
+    /// connection.
     pub fn stopped_by(&self, run: RunId) -> Option<Target> {
         self.stopped_by
             .filter(|(stopped, _)| *stopped == run)
@@ -1115,9 +1130,6 @@ impl Runs {
         if !send(message) {
             return Err(Refused::Offline);
         }
-        if let Some(working) = working {
-            self.stopped_by = Some((working.run, self.target));
-        }
         if working.is_some() || audio == AudioSession::QueuedRequired {
             self.forget_texts(|_| true);
         }
@@ -1443,6 +1455,9 @@ impl Runs {
                     });
                 }
                 submitted.thread = Some(thread);
+                if let Some(stopped) = submitted.replaces {
+                    self.stopped_by = Some((stopped, self.addressed(thread)));
+                }
                 self.named = (run > self.fence).then_some((run, submitted));
             }
             if self.target == Target::Task(thread) && !deleted {

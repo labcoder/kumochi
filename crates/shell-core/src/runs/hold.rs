@@ -437,12 +437,7 @@ impl Runs {
                 };
             }
             if let Some(working) = self.hold.and_then(|hold| hold.working) {
-                let to = if Some(thread) == self.main {
-                    Target::Kumo
-                } else {
-                    Target::Task(thread)
-                };
-                self.stopped_by = Some((working.run, to));
+                self.stopped_by = Some((working.run, self.addressed(thread)));
             }
             if ends {
                 self.hold = None;

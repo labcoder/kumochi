@@ -1353,6 +1353,115 @@ fn carry_on_for_a_run_that_wasnt_stopped_is_refused() {
     assert_eq!(typed(&sent), []);
 }
 
+/// Task 4's run 2 interrupted and listed so, then opened: what its stopped line says stopped it.
+fn task_4_stopped(
+    shell: &mut Shell,
+    visit: &Visit,
+    sent: &Receiver<DataToBrain>,
+    out: Option<u32>,
+) -> Option<StoppedBy> {
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Interrupted,
+        error: None,
+        origin: None,
+    });
+    let mut four = task(4, TaskState::NeedsYou, wall_ms());
+    four.task.as_mut().expect("a task").latest_run = Some(TaskRun {
+        id: RunId(2),
+        outcome: TaskRunOutcome::Interrupted,
+    });
+    relist(shell, sent, out, vec![stopped_task(5), four]);
+    match intend(shell, visit, TasksInput::Open(Open::Task(ThreadId(4)))) {
+        Some(Opened::Task {
+            stopped: Some(Stopped { run: RunId(2), by }),
+            ..
+        }) => Some(by),
+        _ => None,
+    }
+}
+
+/// Task 3's Carry on, confirmed over working task 4 and sent; the frames sent since.
+fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToBrain>) {
+    let (mut shell, visit, sent) = stopped_open();
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(2),
+        thread: ThreadId(4),
+        phase: Phase::Thinking,
+        error: None,
+        origin: None,
+    });
+    let _ = shell.native(
+        NativeEvent::Tasks(visit.clone(), TasksInput::CarryOn),
+        Instant::now(),
+    );
+    let _ = shell.native(
+        NativeEvent::Compose(visit.clone(), compose::Input::Replace("box words".into())),
+        Instant::now(),
+    );
+    assert_eq!(box_told(&mut shell).0, [Submission::Sent]);
+    let frames = reads(&sent);
+    (shell, visit, sent, frames)
+}
+
+/// A Carry on the brain refuses gives nothing back to the box, and the task it would have
+/// stopped, stopped later some other way, says only that it stopped. Mutations: drop the forget
+/// in `Runs::carry_on`, or record the replacement when it's sent.
+#[test]
+fn a_refused_carry_on_gives_nothing_back_and_records_no_stop() {
+    let (mut shell, visit, sent, frames) = carried_on_over_task_4();
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+    });
+    shell.chat_settle(Instant::now());
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Compose(Told::Restore { .. })))),
+        "no Carry on words in the box"
+    );
+    shell.owed.clear();
+    // StoppedBy carries a title, so it has no Debug to compare with.
+    assert!(
+        task_4_stopped(&mut shell, &visit, &sent, list_read(&frames)) == Some(StoppedBy::Unknown)
+    );
+}
+
+/// A hold's warning names the working task only while it still works. Mutation: drop the
+/// `hold_warning` filter in `Chat::hold_stops`.
+#[test]
+fn the_hold_warning_goes_once_the_task_it_names_ends() {
+    let (shell, _visit, _sent) = tasks_shown();
+    let working = kumochi_protocol::message::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(7),
+    };
+    {
+        let mut runs = shell.chat.runs_mut();
+        runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+        runs.begin_warned_screen_hold(
+            kumochi_protocol::message::GestureId(1),
+            0,
+            None,
+            None,
+            working,
+        )
+        .expect("a warned hold");
+    }
+    assert_eq!(shell.chat.hold_stops(), Some(String::new()));
+    shell
+        .chat
+        .runs_mut()
+        .apply_state(working.run, working.thread, Phase::Done, None);
+    assert_eq!(shell.chat.hold_stops(), None);
+}
+
 /// While another task works, Carry on asks the box's question first: Not now sends nothing, and
 /// Send and stop it replaces that task with the carry-on turn, which the stopped task's line then
 /// names. Mutations: send Carry on without the question, or spend the box's words instead.
@@ -1405,38 +1514,16 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
     );
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
-        run: RunId(2),
-        thread: ThreadId(4),
-        phase: Phase::Interrupted,
+        run: RunId(9),
+        thread: ThreadId(3),
+        phase: Phase::Thinking,
         error: None,
-        origin: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
     });
-    let mut four = task(4, TaskState::NeedsYou, wall_ms());
-    four.task.as_mut().expect("a task").latest_run = Some(TaskRun {
-        id: RunId(2),
-        outcome: TaskRunOutcome::Interrupted,
-    });
-    relist(
-        &mut shell,
-        &sent,
-        list_read(&frames),
-        vec![stopped_task(5), four],
-    );
-    assert_eq!(
-        intend(
-            &mut shell,
-            &visit,
-            TasksInput::Open(Open::Task(ThreadId(4)))
-        ),
-        Some(Opened::Task {
-            id: ThreadId(4),
-            title: "task 4".into(),
-            group: Some(Group::NeedsYou),
-            stopped: Some(Stopped {
-                run: RunId(2),
-                by: StoppedBy::Task("task 3".into()),
-            }),
-        })
+    // StoppedBy carries a title, so it has no Debug to compare with.
+    assert!(
+        task_4_stopped(&mut shell, &visit, &sent, list_read(&frames))
+            == Some(StoppedBy::Task("task 3".into()))
     );
     let debug = format!(
         "{:?}",

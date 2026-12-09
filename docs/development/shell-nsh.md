@@ -1799,6 +1799,11 @@ stateDiagram-v2
   return. `Pump.acknowledged` keeps each task's latest run, and run ids only grow, so each completed
   run is acknowledged once and a stale row sends nothing.
 - **Away.** A task deleted while the tab is away won't open on return.
+- **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
+  task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
+
+shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
+task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
 
 #### One task at a time
 
@@ -1811,20 +1816,18 @@ with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line t
 the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
 sets `warns: false` and keeps refusing such a hold.
 
-`Runs` records the run a replacement stopped and where its words went (`stopped_by`), set when a
-replacing turn is sent or a warned hold's run is adopted, and dropped with the pair. A task open
+`Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
+brain names the replacing run: a typed turn's first state, or a warned hold's adopted run. A
+replacement the brain refused records nothing, and the record goes with the pair. A task open
 whose latest run was stopped shows a polite line under its head, from Browse's row:
 "Stopped when you sent to <task>.", "Stopped when you asked in chat." or, for a stop this
 connection didn't make, "Stopped before it finished.", with **Carry on**. Carry on posts
 `TasksInput::CarryOn`; the pump pins it with `Runs::offer_carry_on` and sends "Carry on." as a new
 turn in that task, or, while another task works, opens the box's question with the same
-`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice.
-The button is spent once per stopped run and hands the focus to the box.
-- **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
-  task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
-
-shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
-task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
+`CarryOn` (`Question::CarryOn`), which Send and stop it spends. A refusal is the box's notice, and
+gives nothing back to the box: `Runs::carry_on` forgets the sent words. The button is spent once
+per projection and hands the focus to the box. The peek's warning goes as soon as the task it
+names stops working (`Chat::hold_stops` checks `hold_warning`).
 
 #### Rename and delete
 

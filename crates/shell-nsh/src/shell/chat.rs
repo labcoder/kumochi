@@ -428,7 +428,10 @@ impl Chat {
     /// The working task a hold stops once its words are sent, by name; empty when unnamed.
     pub(super) fn hold_stops(&self) -> Option<String> {
         let m = self.0.borrow();
-        let working = m.runs.hold_replacement()?;
+        let working = m
+            .runs
+            .hold_replacement()
+            .filter(|working| m.runs.hold_warning() == Some(*working))?;
         let row = m.threads.row(working.thread);
         let title = row
             .and_then(|row| kumochi_shell_core::presence::kumo::task::working_title(working, row));

@@ -88,11 +88,11 @@ fn task_replacement_consent_is_exact_and_one_use() {
     );
 }
 
-/// The replacement that stopped a run says where its words went, until the pair goes; a send
-/// that didn't leave records nothing. Mutations: record before the send, or keep it past
-/// `disconnected`.
+/// The replacement that stopped a run says where its words went once the brain names its run,
+/// until the pair goes; a send that didn't leave, or one the brain refused, records nothing.
+/// Mutations: record when the turn is sent, or keep it past `disconnected`.
 #[test]
-fn a_sent_replacement_records_where_it_went_until_the_pair_goes() {
+fn a_replacement_records_where_it_went_once_its_run_is_named_until_the_pair_goes() {
     use kumochi_protocol::message::{AudioSession, WorkingTask};
 
     let mut runs = answering(1);
@@ -109,9 +109,21 @@ fn a_sent_replacement_records_where_it_went_until_the_pair_goes() {
         Err(Refused::Offline),
     );
     assert_eq!(runs.stopped_by(working.run), None);
+    let refused = runs.offer_task_replacement("go").unwrap().unwrap();
+    runs.confirm_task_replacement(refused, "go", AudioSession::Legacy, |_| true)
+        .unwrap();
+    assert_eq!(runs.stopped_by(working.run), None, "sent, not admitted");
+    assert!(runs.refused(1, Some(other)).is_some());
+    assert_eq!(runs.stopped_by(working.run), None);
     let offer = runs.offer_task_replacement("go").unwrap().unwrap();
     runs.confirm_task_replacement(offer, "go", AudioSession::Legacy, |_| true)
         .unwrap();
+    runs.apply_state(
+        RunId(3),
+        other,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 2 }),
+    );
     assert_eq!(runs.stopped_by(working.run), Some(Target::Task(other)));
     assert_eq!(runs.stopped_by(RunId(1)), None);
     runs.disconnected();

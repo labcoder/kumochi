@@ -471,7 +471,7 @@ impl Shell {
                     }
                     Decision::Refused(text) => Submission::Refused(text),
                     // shortcut: a reply while another task works says so rather than asking to
-                    // stop it; cards get the one-task question with OSC-945.
+                    // stop it; see the follow-up for card replies.
                     Decision::Ask(_) => Submission::Refused(Text::TasksOneAtATime),
                     Decision::Wait => Submission::Refused(Text::TurnBusy),
                     Decision::Ignore => Submission::Blank,
