@@ -52,6 +52,8 @@ pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 /// authentication docs say.
 // shortcut: a renamed file reads as no sign-in; recheck it with each Claude Code version bump.
 const SIGN_IN_FILE: &str = ".credentials.json";
+/// The Anthropic profile store's folders that hold a profile sign-in's secrets and its profiles.
+const PROFILE_STORE: [&str; 2] = ["credentials", "configs"];
 
 /// What the lane starts. `prefix` comes before the entry point's own arguments; only the tests'
 /// fake has one.
@@ -472,16 +474,19 @@ impl Worker {
         platform::unmark(marker).map_err(|_| Failure::Cleanup)
     }
 
-    /// Whether Claude Code's sign-in file is in Kumochi's folder, from its metadata, never its
-    /// contents. Anything but a confirmed absence counts as one.
+    /// Whether a sign-in is in Kumochi's folder: Claude Code's own file, or the Anthropic profile
+    /// store `policy` pins there. From metadata, never contents; only a confirmed absence counts.
+    // shortcut: valid only for `FileWithDacl` on the Windows-only lane; macOS keeps Claude Code's
+    // sign-in in the Keychain, so this needs its own check before the lane runs there.
     fn sign_in_file(&self) -> bool {
-        let file = self
-            .host
-            .base
-            .join(CLAUDE_CODE_DIR)
-            .join("config")
-            .join(SIGN_IN_FILE);
-        !matches!(std::fs::symlink_metadata(file), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        let root = self.host.base.join(CLAUDE_CODE_DIR);
+        let store = root.join("appdata").join(policy::ANTHROPIC_DIR);
+        std::iter::once(root.join("config").join(SIGN_IN_FILE))
+            .chain(PROFILE_STORE.map(|folder| store.join(folder)))
+            .any(|path| match std::fs::symlink_metadata(path) {
+                Ok(_) => true,
+                Err(error) => error.kind() != io::ErrorKind::NotFound,
+            })
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs

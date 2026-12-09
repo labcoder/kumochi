@@ -101,12 +101,23 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
     }
     let config = std::env::var("CLAUDE_CONFIG_DIR").expect("the lane sets it");
     let token = Path::new(&config).join(".credentials.json");
+    // `profile` signs in as a Console sign-in without an API key: an Anthropic profile only.
+    let store = PathBuf::from(std::env::var_os("ANTHROPIC_CONFIG_DIR").expect("the lane pins it"));
+    let profile = store.join("credentials").join("default.json");
     match rest.get(1).map(String::as_str) {
         Some("login") => {
             if kind == "loginhang" {
                 std::thread::sleep(Duration::from_secs(60));
             }
-            fs::write(&token, b"").expect("sign in");
+            if kind == "profile" {
+                for folder in ["credentials", "configs"] {
+                    fs::create_dir_all(store.join(folder)).expect("the profile store");
+                }
+                fs::write(store.join("configs").join("default.json"), b"{}").expect("a profile");
+                fs::write(&profile, b"{}").expect("sign in");
+            } else {
+                fs::write(&token, b"").expect("sign in");
+            }
             return 0;
         }
         Some("logout") => {
@@ -122,7 +133,8 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         stdout.flush().expect("stdout");
         return 0;
     }
-    let signed_in = kind == "in" || kind == "newer" || kind == "replay" || token.exists();
+    let signed_in =
+        kind == "in" || kind == "newer" || kind == "replay" || token.exists() || profile.exists();
     let method = if signed_in { "claude.ai" } else { "none" };
     let mut json = format!(
         r#"{{"loggedIn":{signed_in},"authMethod":"{method}","apiProvider":"firstParty","configDirectory":{}}}"#,
@@ -1323,6 +1335,27 @@ async fn disconnect_deletes_the_local_sign_in_without_logout() {
     );
     assert!(!base.owned().exists());
     assert!(!base.marker().exists());
+}
+
+/// A link at the sign-in file's name counts as a sign-in even when its target is gone.
+#[tokio::test]
+async fn a_dangling_link_at_the_sign_in_file_counts_as_a_sign_in() {
+    let base = Base::new("sign-in-link");
+    let (host, _switches) = host(&base, "out");
+    let mut lane = Lane::start(host).expect("lane");
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    let link = base.owned().join("config").join(".credentials.json");
+    fs::create_dir_all(&link).expect("an empty folder");
+    set_junction(&link, &base.0.join("gone")).expect("a junction to nothing");
+    assert_eq!(
+        call(&mut lane, Work::Disconnect).await,
+        Ok(Outcome::Removed { sign_in_file: true })
+    );
+    assert!(lane.close(soon()).await);
+    assert!(!base.owned().exists());
 }
 
 #[tokio::test]

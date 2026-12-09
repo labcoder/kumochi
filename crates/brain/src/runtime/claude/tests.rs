@@ -466,6 +466,62 @@ async fn an_erase_whose_deletion_fails_is_unconfirmed() {
     assert!(claude.close(soon()).await);
 }
 
+/// A Console sign-in without an API key keeps only an Anthropic profile, which the pinned store
+/// holds in Kumochi's folder: the erase deletes it and stays unconfirmed.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_after_a_profile_only_sign_in_is_unconfirmed() {
+    let base = Base::new("erase-profile-sign-in");
+    let mut claude = signed_out(&base, "profile").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    let store = base.owned().join("appdata").join("Anthropic");
+    assert!(store.join("credentials").join("default.json").exists());
+    assert!(
+        !base
+            .owned()
+            .join("config")
+            .join(".credentials.json")
+            .exists()
+    );
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert!(!store.exists());
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// An erase that stops a running sign-in can't know whether it made a session yet.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_that_stops_a_sign_in_is_unconfirmed() {
+    let base = Base::new("erase-during-sign-in");
+    let mut claude = signed_out(&base, "loginhang").await;
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    started(&base, "auth login").await;
+    assert!(!claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert!(!base.marker().exists());
+    assert!(claude.close(soon()).await);
+}
+
+/// What a Disconnect found says nothing about a sign-in asked for after it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_sign_in_after_a_disconnect_clears_what_it_found() {
+    let base = Base::new("sign-in-after-disconnect");
+    let mut claude = signed_out(&base, "out").await;
+    claude.op(ConnectionOp::DisconnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(true));
+    claude.op(ConnectionOp::ConnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn connect_signs_in_once_however_often_it_is_asked() {

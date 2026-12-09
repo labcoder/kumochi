@@ -78,8 +78,8 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
-    /// Whether the last deletion found Claude Code's sign-in file in Kumochi's folder; `None`
-    /// while one is out, after one failed, or before the first.
+    /// Whether the last deletion found a sign-in in Kumochi's folder; `None` while one is out,
+    /// after one failed, before the first, or once a sign-in was asked for since.
     sign_in_file: Option<bool>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
@@ -269,7 +269,7 @@ impl Claude {
             .is_some_and(|lane| lane.submit(self.generation, work));
         let drained = admitted && self.full && self.view == ClaudeCodeView::Unavailable;
         self.out = admitted.then_some(work);
-        if matches!(work, Work::Disconnect | Work::Cleanup) {
+        if matches!(work, Work::Disconnect | Work::Cleanup | Work::Login) {
             self.sign_in_file = None;
         }
         self.full = !admitted;
@@ -341,12 +341,16 @@ impl Claude {
     }
 
     /// Delete everything's local Disconnect, which runs with Claude Code off too, so its
-    /// deletion tells whether there was a sign-in. False when there's no lane or it refused cleanup.
+    /// deletion tells whether there was a sign-in. False when there's no lane, it refused cleanup,
+    /// or it stopped a sign-in, which may have made a session before saving anything.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
+        let signing_in = self.out == Some(Work::Login);
         if self.sign_in == SignInStore::FileWithDacl && !self.cleaning {
             self.disconnect();
         }
-        self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
+        !signing_in
+            && self.lane.is_some()
+            && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
     fn disconnect(&mut self) {

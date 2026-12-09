@@ -158,7 +158,10 @@ run: there's no list of versions.
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
   `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and `CLAUDE_CODE_TMPDIR` point at Kumochi's own
   folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA` and
-  `LOCALAPPDATA` (see Connect below). Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
+  `LOCALAPPDATA` (see Connect below). `ANTHROPIC_CONFIG_DIR` is `appdata\Anthropic` in
+  Kumochi's folder for every entry point, `auth login` included: a Console sign-in without an
+  API key keeps an Anthropic profile there instead of `.credentials.json`, and by default that
+  store is the user's own `%APPDATA%\Anthropic`, which the `ant` CLI shares. Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
   `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
   `CLAUDE_CODE_SKIP_PROMPT_HISTORY` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
@@ -328,8 +331,9 @@ stateDiagram-v2
   then a Status. Only this call gets the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
   from the profile, roaming and local application data Known Folders, never the brain's
   environment, so the browser it opens uses the user's real profile instead of making one in
-  Kumochi's folder. `CLAUDE_CONFIG_DIR`, the switches and the temporary folders stay Kumochi's, so
-  the sign-in still lands in Kumochi's `config`. If a Known Folder can't be read, nothing starts
+  Kumochi's folder. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, the switches and the temporary
+  folders stay Kumochi's, so the sign-in still lands in Kumochi's `config`, or as a profile in its
+  `appdata\Anthropic`. If a Known Folder can't be read, nothing starts
   and the call fails as a spawn failure. So during sign-in Claude Code may leave its own logs or
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
@@ -357,13 +361,15 @@ stateDiagram-v2
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
   Delete everything uses the same local cleanup. Neither route invokes `auth logout`: a copied
   config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
-  the provider session. Before deleting, the lane checks whether Claude Code's sign-in file
-  (`.credentials.json` in the config folder) exists, from its metadata alone, and the
+  the provider session. Before deleting, the lane checks, from metadata alone, for a sign-in in
+  either place Claude Code documents keeping one under Kumochi's settings: `.credentials.json`
+  in `config`, and the `credentials` or `configs` folder of the pinned profile store. The
   deletion's result carries that. The erase's deletion runs with Claude Code turned off too, so
   a profile that never used it still gets the check. An erase reports its Claude Code sign-out
-  confirmed only when that deletion finished and found no file, because then there was no
-  session to end. A sign-in file that was deleted, a deletion that failed or never ran (no
-  lane), or a check that couldn't rule the file out leaves it unconfirmed.
+  confirmed only when that deletion finished and found neither: Kumochi then holds no sign-in
+  it could have ended. That isn't proof no session exists elsewhere, only that none was saved
+  here. A sign-in that was deleted, a deletion that failed or never ran (no lane), an erase that
+  stopped a running sign-in, or a check that couldn't rule a path out leaves it unconfirmed.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything
