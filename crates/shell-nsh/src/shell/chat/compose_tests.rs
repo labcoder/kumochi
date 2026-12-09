@@ -549,6 +549,53 @@ fn the_draw_fixture_asks_once_its_pair_admits_turns() {
 }
 
 #[test]
+fn the_draw_fixture_waits_for_the_answer_to_the_replays_model() {
+    let (mut link, sent) = LinkHandle::recording();
+    let controls = link.record_controls();
+    let (mut shell, _) = placed(link, Instant::now());
+    shell.fixture = Some("Draw the timing fixture.");
+    shell.replay = Some(kumochi_protocol::message::ModelChoice {
+        model: kumochi_protocol::message::ModelSlug::new("draw-replay").expect("slug"),
+        effort: kumochi_protocol::message::Effort::Low,
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+    });
+    let typed = |sent: &Receiver<DataToBrain>| -> Vec<DataToBrain> {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .collect()
+    };
+    let answered = |generation| {
+        let mut event = settings_at(generation, DockPosition::Center);
+        if let LinkEvent::Settings { answer, .. } = &mut event {
+            *answer = true;
+        }
+        event
+    };
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    assert_eq!(
+        typed(&sent),
+        [],
+        "turns are admitted, but the model is in flight"
+    );
+    assert_eq!(controls.len(), 1, "the model was sent");
+    let _ = shell.apply(answered(2));
+    assert_eq!(typed(&sent), [], "another pair's answer isn't this one's");
+    let _ = shell.apply(answered(1));
+    assert_eq!(
+        typed(&sent),
+        [DataToBrain::TextSubmit {
+            turn: 1,
+            screen: ScreenChoice::None,
+            thread: Some(ThreadId(1)),
+            text: "Draw the timing fixture.".into(),
+        }],
+        "the answer asks it"
+    );
+}
+
+#[test]
 fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed_or_stopped() {
     for (report, why) in [
         (StageReport::Warmed, "the warm's report asks it"),

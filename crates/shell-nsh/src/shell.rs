@@ -600,6 +600,9 @@ pub(crate) struct Shell {
     /// The default model sent on each open connection, for a brain started on the drawing replay
     /// ([`crate::platform::Host::replay_model`]).
     replay: Option<ModelChoice>,
+    /// The connection whose answer to [`Self::replay`] the draw-timing fixture waits for: a turn
+    /// doesn't wait for a model change still in flight. A refusal leaves the fixture unasked.
+    replay_owed: Option<u64>,
     /// Asked to quit: final.
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
@@ -675,6 +678,7 @@ impl Shell {
             scenes: Scenes::Refused(Refuser::default()),
             fixture: None,
             replay: Os::replay_model(),
+            replay_owed: None,
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
@@ -1683,6 +1687,11 @@ impl Shell {
                 self.hold_cancel();
             }
             LinkEvent::Connected(_) => self.hold_cancel(),
+            LinkEvent::Settings {
+                generation,
+                answer: true,
+                ..
+            } if self.replay_owed == Some(generation) => self.replay_owed = None,
             LinkEvent::VoiceHold {
                 generation,
                 gesture,
@@ -1729,9 +1738,11 @@ impl Shell {
                     // shortcut: its answer isn't a pending setting, so a setting changed before it
                     // lands takes it; first light's replay only, until the replay keeps a model.
                     let op = ControlToBrain::Settings(SettingsOp::SetDefaultModel(choice.clone()));
-                    if !self.link.send_control(&session, op) {
+                    let sent = self.link.send_control(&session, op);
+                    if !sent {
                         tracing::warn!("the drawing replay's model wasn't sent");
                     }
+                    self.replay_owed = sent.then_some(session.generation());
                 }
                 self.session = Some(session);
                 #[expect(

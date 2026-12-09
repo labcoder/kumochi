@@ -253,8 +253,9 @@ the flag and draws, with or without it. On the Mac only a `first-light` Dev debu
 and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. First light keeps no
 settings file and its catalog is empty while signed out, so that shell also sends
 `SetDefaultModel` for `draw-replay` at low effort on ChatGPT on each open connection
-(`Host::replay_model`); Windows' gate writes the same choice into its settings file instead. Any other build
-refuses it as an unknown flag. A build draws only when the admission answers yes and its platform
+(`Host::replay_model`). It asks its question only once the brain has answered that op, since a
+turn doesn't wait for a model change still in flight. Windows' gate writes the same choice into
+its settings file instead. Any other build refuses it as an unknown flag. A build draws only when the admission answers yes and its platform
 reports the Drawing role available (`drawing::draws`). The Mac reports only Surfaces, so it still
 draws nothing, flag or not, until the Mac's Drawing role is wired.
 
