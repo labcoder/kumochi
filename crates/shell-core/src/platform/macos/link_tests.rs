@@ -418,6 +418,44 @@ fn a_quit_taken_by_a_child_that_exits_0_is_clean() {
 }
 
 #[test]
+fn a_hold_pressed_after_the_link_connected_finds_the_voice_ready() {
+    use crate::input::hold::HoldPresses;
+    use crate::input::{Edge, Event, Key};
+    use crate::platform::delivery::EventTime;
+
+    let pressed = |presses: &mut HoldPresses, queued| {
+        for key in [Key::LeftControl, Key::LeftAlt] {
+            let at = EventTime::new(Instant::now()).with_queued_press(queued);
+            presses.record(
+                Event::Key {
+                    key,
+                    edge: Edge::Down,
+                },
+                &at,
+            );
+        }
+    };
+    let child = Child::default();
+    let early = super::keyboard_ticks();
+    let (link, states) = link(&child, Then::QuitExits(0), refused);
+    until(&states, connected);
+    let (mut before, mut after) = (HoldPresses::default(), HoldPresses::default());
+    pressed(&mut before, early);
+    pressed(&mut after, super::keyboard_ticks());
+    assert!(
+        !before.ready(|press| link.voice_ready_before(press)),
+        "a press queued before the voice was ready doesn't count"
+    );
+    assert!(
+        after.ready(|press| link.voice_ready_before(press)),
+        "a press queued after Connected does"
+    );
+    assert!(link.begin_quit());
+    link.finish_quit();
+    assert_eq!(link.quit_end(), ended(Some(1), QuitOutcome::Clean));
+}
+
+#[test]
 fn a_quit_is_unclean_unless_the_live_child_exits_0() {
     for (then, exit, kills) in [
         (Then::QuitExits(1), Exit::Code(1), 0),
