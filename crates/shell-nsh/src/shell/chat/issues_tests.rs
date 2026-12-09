@@ -704,6 +704,14 @@ fn an_open_question_carries_no_title_or_body_into_debug() {
     let printed = format!("{:?}", s.shell);
     assert!(!printed.contains(MARKER));
     assert!(!printed.contains("Crash on resume"));
+    for secret in [MARKER, "Crash on resume"] {
+        assert!(
+            !printed
+                .as_bytes()
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes())
+        );
+    }
 }
 
 #[test]

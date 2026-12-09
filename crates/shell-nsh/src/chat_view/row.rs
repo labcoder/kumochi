@@ -389,7 +389,8 @@ fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
 }
 
 /// A saved issue's card: its state, title, details and notes, Review to file… (or Cancel while
-/// its review is saved), Check again and Dismiss, and what would let it be filed. The card is plain text; nothing in it is read as Markdown.
+/// its review is saved), Check again and Dismiss, and what would let it be filed. The card is
+/// plain text; nothing in it is read as Markdown.
 fn issue(list: List, event: EventId, draft: DraftId) -> View {
     let c = list.conversation;
     let strings = c.strings.get();

@@ -1549,10 +1549,11 @@ from the row's snapshot.
   its own, checks the binding, and calls `consent(true, ..)` then `Reviews::confirm`, which sends
   the one `Consent{draft, hash, approval, File}`. A second press, a press before the offer or one
   from a closed question finds nothing; a failed check cancels the review instead.
-- Esc goes to `EscapeTaker::Consent`, right after a pending hold, while the question shows; it and
-  the question's own Esc and Cancel (`IssueCancel(t)`) call `issue_cancel`, which sends
+- Esc goes to `EscapeTaker::Consent`, right after a pending hold, whenever a question is offered
+  (`issue_consent_open`), which can be just before the view has drawn it; it and the question's
+  own Esc and Cancel (`IssueCancel(t)`) call `issue_cancel`, which sends
   `CancelReview{draft, review}` by the original rearm id. Esc never reaches the panel's dismissal
-  then.
+  while a question is offered.
 - `issues_settle` runs at the start of each chat settle, before a hidden host drops the chat's
   visit, and cancels the confirmation when its host stops admitting chat, its visit or surface
   changes, or `stale` finds its card, scope, pair or GitHub origin moved on.
