@@ -843,12 +843,13 @@ flowchart LR
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
-  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
-  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
-  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
-  back for the release's path. The keys read the pointer at a recognition and at each end they
-  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
+  the refresh clock however late the pump handles the tick, and hands the painter a changed line
+  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
+  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
+  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` offers no screen until screen holds are admitted
   (OSC-953 PR 11), so no line starts yet.
 - **Not wired yet.** Narration, the plain escape, activity and run changes do nothing: this shell asks for plain narration and has no run state to update. Outside a Gate
