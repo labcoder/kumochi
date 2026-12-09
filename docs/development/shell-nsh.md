@@ -425,8 +425,13 @@ Settings is drawn as Paper lays it out, from five more:
   and Solid's stripes are `preview-*` tokens. The picture dims while the choice can't be made.
   `ui::tab::section_tab` is the section list's row.
 
-The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
-Privacy, About. About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
+The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
+Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
+that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
+global default, so a pick there and in Kumo's chat write the same value. The settings picker is
+its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
+dropped once that settings host is no longer admitted. Drawing's row waits on its setting
+(OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
@@ -1525,7 +1530,7 @@ sequenceDiagram
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. The tray menu mirrors it for keyboard and screen-reader users, and the
   peek's hint points there ([the tray](#the-tray)).
-- **Projection.** The pump tells the box `Composer { online, working, asking, model, picker }`
+- **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip }`
   only while a visit shows it, and again on each visit, so a box never shows what was true before
   it was hidden.
 - **The model chip** (`ui::picker`, `shell::chat::pick`). Row two starts with the chip: the
