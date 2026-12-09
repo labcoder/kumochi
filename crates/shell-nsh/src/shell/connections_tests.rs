@@ -20,11 +20,12 @@ use nsh_core::element::{
     Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, element_ref, px,
     signal, spawn, view,
 };
+use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
 use nsh_core::time::{Clock, ClockGuard};
 use nsh_core::{
-    AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, Points,
-    PressEvent, Size,
+    AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue,
+    Points, PressEvent, ROOT_ID, Size,
 };
 
 use super::{
@@ -282,14 +283,15 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
         Ok(ControlToBrain::GitHub(GitHubOp::ListReposIfUnlisted))
     );
     assert!(app.controls.is_empty(), "one list on entry");
-    assert!(words(&checking).contains(&"Checking…"));
+    assert!(words(&checking).contains(&"Refreshing repositories…"));
     let connected = app.event(listed());
     assert!(words(&connected).contains(&"Connected"));
-    assert!(words(&connected).contains(&"example/repository"));
+    assert!(words(&connected).contains(&"Default repository"));
+    assert!(words(&connected).contains(&"Choose a repository"));
     app.press(named(
         &connected,
         AccessibilityRole::Button,
-        "GitHub, Check connection",
+        "GitHub, Refresh",
     ));
     assert_eq!(
         app.controls.try_recv(),
@@ -299,7 +301,10 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
         generation: 1,
         error: ErrorKey::RequestRefused.into(),
     });
-    assert!(words(&failed).contains(&"Failed"));
+    assert!(
+        words(&failed)
+            .contains(&"GitHub refused that operation. Check the connection and try again.")
+    );
     assert_eq!(
         failed
             .iter()
@@ -313,11 +318,7 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
         item, MountItem::AccessibilityLabel { id, label }
         if *id == tab && label.as_deref() == Some("Settings, a connection needs you")
     )));
-    let cleared = app.press(named(
-        &failed,
-        AccessibilityRole::Button,
-        "GitHub, Check connection",
-    ));
+    let cleared = app.press(named(&failed, AccessibilityRole::Button, "GitHub, Refresh"));
     assert_eq!(
         app.controls.try_recv(),
         Ok(ControlToBrain::GitHub(GitHubOp::RefreshRepos))
@@ -327,6 +328,8 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
         if *id == tab && label.as_deref() == Some("Settings")
     )));
 }
+
+const EXPIRED: &str = "This code is no longer available. Cancel and connect again for a new code.";
 
 #[test]
 fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() {
@@ -338,6 +341,11 @@ fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() 
         expires_in_s: 60,
     }));
     assert!(words(&shown).contains(&code));
+    let verify = named(
+        &shown,
+        AccessibilityRole::Button,
+        "Open GitHub verification",
+    );
     let copy = named(&shown, AccessibilityRole::Button, "GitHub, Copy code");
     assert_eq!(
         app.clipboard.text().as_deref(),
@@ -355,7 +363,8 @@ fn connections_mount_copies_a_live_code_but_refuses_the_same_button_at_expiry() 
         Some("clipboard after copy")
     );
     assert!(!app.core.listens(copy, EventKind::Press));
-    assert!(words(&expired).contains(&"Failed"));
+    assert!(!app.core.listens(verify, EventKind::Press));
+    assert!(words(&expired).contains(&EXPIRED));
     assert!(app.controls.is_empty(), "Copy sends no IPC");
 }
 
@@ -388,7 +397,7 @@ fn connections_mount_reports_denied_copy_and_hides_an_expired_code_while_idle() 
         !app.core.listens(copy, EventKind::Press),
         "timer retires Copy"
     );
-    assert!(words(&removed).contains(&"Failed"));
+    assert!(words(&removed).contains(&EXPIRED));
 }
 
 #[test]
@@ -808,4 +817,144 @@ fn leaving_welcome_connect_forward_hands_over_its_sign_in() {
     shell.native(NativeEvent::Erase(Press::FinishLater { window }), now);
     assert_eq!(shell.page, Page::Hidden);
     assert_eq!(sent(&controls), []);
+}
+
+fn github_kinds(shell: &Shell, now: Instant) -> Vec<ActionKind> {
+    shell.connections.model.rows(now)[3]
+        .actions
+        .iter()
+        .map(kumochi_shell_core::connections::Action::kind)
+        .collect()
+}
+
+/// The browser takes the foreground to enter the code, which hides the panel: the device flow and
+/// its code outlive that visit.
+#[test]
+fn panel_hide_keeps_a_device_flow_and_its_code() {
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    shell.apply(github(GitHubView::SignedOut { cleanup: None }));
+    let visit = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
+    let connect = shell.connections.model.rows(now)[3]
+        .actions
+        .iter()
+        .find(|action| action.kind() == ActionKind::SignIn)
+        .expect("GitHub Connect")
+        .clone();
+    shell.connections_input(PANEL, Input::Press(visit, connect), now);
+    assert_eq!(sent(&controls), [ControlToBrain::GitHub(GitHubOp::Connect)]);
+    shell.apply(github(GitHubView::Requesting));
+    shell.apply(github(GitHubView::AwaitingUser {
+        user_code: UserCode::new("ABCD-1234").expect("fixture device code"),
+        expires_in_s: 60,
+    }));
+    let challenge = |shell: &Shell| {
+        shell
+            .connections
+            .model
+            .device_challenge(now)
+            .map(|(code, until)| (code.as_str().to_owned(), until))
+    };
+    let shown = challenge(&shell).expect("the live code");
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    shell.connections_settle(now);
+    assert_eq!(challenge(&shell), None, "the section closed");
+    shell.native(NativeEvent::OpenTyping, now);
+    for event in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+    assert_eq!(challenge(&shell), Some(shown));
+    assert_eq!(
+        github_kinds(&shell, now),
+        [ActionKind::CancelSignIn, ActionKind::CopyCode]
+    );
+    assert_eq!(sent(&controls), []);
+}
+
+#[test]
+fn a_repository_choice_from_a_replaced_visit_sends_nothing() {
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    shell.apply(listed());
+    let retired = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(retired.clone()), now);
+    let choices = shell
+        .connections
+        .model
+        .repo_choices()
+        .expect("a complete listing");
+    let repo = RepoName::new("example/repository").expect("fixture repository");
+    let current = Visit::default();
+    shell.connections_input(PANEL, Input::Enter(current.clone()), now);
+    let choose = |visit| Input::ChooseRepository(visit, choices.clone(), repo.clone());
+    shell.connections_input(PANEL, choose(retired), now);
+    assert_eq!(sent(&controls), []);
+    shell.connections_input(PANEL, choose(current), now);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::GitHub(GitHubOp::SetDefaultRepo(repo))]
+    );
+}
+
+#[test]
+fn connections_mount_saves_the_repository_picked_in_its_dropdown() {
+    let (mut app, first) = Mounted::new();
+    app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+    let repo = |name| RepoName::new(name).expect("fixture repository");
+    let mut items = app.event(github(GitHubView::Connected {
+        login: GitHubLogin::new("example").expect("fixture login"),
+        repos: Bounded::new(vec![repo("alpha/one"), repo("beta/two")])
+            .expect("two repositories fit"),
+        truncated: false,
+        default: Some(repo("alpha/one")),
+    }));
+    let trigger = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Default repository") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the default-repository dropdown");
+    assert!(
+        app.core
+            .component_event(trigger, EventKind::Focus, &EventPayload::None)
+    );
+    items.extend(app.flush());
+    let b = Keystroke::parse("b", Os::Windows).expect("a key");
+    let binding = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Keymap(map) => match map.find(b, false, false) {
+                KeyMatch::Fire(id) => Some(id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the focused trigger takes typeahead");
+    assert!(app.core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    let saving = app.flush();
+    assert_eq!(
+        sent(&app.controls),
+        [ControlToBrain::GitHub(GitHubOp::SetDefaultRepo(repo(
+            "beta/two"
+        )))]
+    );
+    assert!(words(&saving).contains(&"Saving the default repository…"));
 }

@@ -1,12 +1,13 @@
 //! The shared Connections page and its Cancel-first consent.
 
-use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, Row};
+use kumochi_protocol::message::{RepoName, VERIFICATION_URI};
+use kumochi_shell_core::connections::{Action, ActionKind, Line, Provider, RepoChoices, Row};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, Accessible, Element, IntoElement, ParentElement, Signal, Styled, computed,
-    dynamic, effect, element_ref, px, signal, view, when,
+    dynamic, effect, element_ref, open_url, px, signal, spawn, view, when,
 };
 
 use crate::platform::shell::connections::{Input, Projection, Visit};
@@ -14,6 +15,7 @@ use crate::ui::theme::Size;
 
 use super::Settings;
 use crate::ui::button::{Kind, action, action_button, compact};
+use crate::ui::dropdown::dropdown;
 use crate::ui::setting::title;
 use crate::ui::text::{body, heading, muted};
 use crate::ui::theme::length;
@@ -66,6 +68,7 @@ impl Mount {
     ) -> impl IntoElement {
         let strings = Strings::english();
         let manage = mode == Mode::Settings;
+        let choose = send.clone();
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
             .children(manage.then(|| title(strings.get(Text::Connections))))
@@ -77,8 +80,9 @@ impl Mount {
                     let rendered = self.visit.get();
                     let mut row = row.get();
                     if !manage {
+                        let github = row.provider == Provider::GitHub;
                         row.actions
-                            .retain(|action| action.kind() != ActionKind::Disconnect);
+                            .retain(|action| !github && action.kind() != ActionKind::Disconnect);
                     }
                     provider_row(row, move |provider, action: Action| {
                         if active()
@@ -100,7 +104,20 @@ impl Mount {
                     })
                 })
             }))
-            .child(dynamic(move || github_details(settings)))
+            .children(manage.then(|| {
+                dynamic(move || {
+                    let send = choose.clone();
+                    let rendered = self.visit.get();
+                    github_details(settings, move |choices, repo| {
+                        if active()
+                            && let Some(visit) = &rendered
+                            && self.visit.get_untracked().as_ref() == Some(visit)
+                        {
+                            send(Input::ChooseRepository(visit.clone(), choices, repo));
+                        }
+                    })
+                })
+            }))
     }
 
     pub(super) fn confirmation(
@@ -207,42 +224,79 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
         )
 }
 
-fn github_details(settings: Settings) -> impl IntoElement {
+fn github_details(
+    settings: Settings,
+    choose: impl Fn(RepoChoices, RepoName) + 'static,
+) -> impl IntoElement {
     let strings = Strings::english();
-    let (repos, challenge) = settings
+    let (choices, challenge) = settings
         .connections
-        .with(|p| (p.repositories.clone(), p.challenge.clone()));
+        .with(|p| (p.repo_choices.clone(), p.challenge.clone()));
+    let link_failed = signal(false);
     view()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .px(px(8.0))
         .children(challenge.map(|challenge| {
+            let verify = strings.get(Text::GitHubVerification);
             view()
                 .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(muted(strings.get(Text::GitHubAwaiting)))
                 .child(body(challenge.code.as_str().to_owned()))
-                .child(when(
-                    move || settings.copy_failed.get() == Some(challenge.expires),
-                    move || {
-                        view()
-                            .accessibility_live_region(|| LiveRegion::Polite)
-                            .child(muted(Strings::english().get(Text::ConnectionCopyFailed)))
+                .child(
+                    action(
+                        verify.clone(),
+                        Kind::Link,
+                        || false,
+                        move || {
+                            link_failed.set(false);
+                            let opened = open_url(VERIFICATION_URI);
+                            drop(spawn(async move {
+                                if !opened.await {
+                                    link_failed.set(true);
+                                }
+                            }));
+                        },
+                    )
+                    .accessibility_label(verify),
+                )
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(when(
+                            move || settings.copy_failed.get() == Some(challenge.expires),
+                            || muted(Strings::english().get(Text::ConnectionCopyFailed)),
+                        ))
+                        .child(when(
+                            move || link_failed.get(),
+                            || muted(Strings::english().get(Text::AboutOpenFailed)),
+                        )),
+                )
+        }))
+        .children(choices.map(|choices| {
+            let titles = choices
+                .repos
+                .iter()
+                .map(|repo| repo.as_str().to_owned())
+                .collect();
+            let chosen = choices
+                .default
+                .as_ref()
+                .and_then(|default| choices.repos.iter().position(|repo| repo == default));
+            let label = strings.get(Text::GitHubDefaultRepository);
+            view()
+                .gap(|| px(length(Size::GapCard, 6.0)))
+                .child(body(label.clone()))
+                .child(dropdown(
+                    label,
+                    titles,
+                    Some(strings.get(Text::GitHubChooseRepository)),
+                    move || chosen,
+                    || false,
+                    move |place| {
+                        if let Some(repo) = choices.repos.get(place) {
+                            choose(choices.clone(), repo.clone());
+                        }
                     },
                 ))
-        }))
-        .children(repos.map(|repos| {
-            view()
-                .gap(|| px(length(Size::GapCard, 6.0)))
-                .child(body(strings.get(Text::ConnectionRepositories)))
-                .children(
-                    repos
-                        .is_empty()
-                        .then(|| muted(strings.get(Text::ConnectionNoRepositories))),
-                )
-                .children(
-                    repos
-                        .into_iter()
-                        .map(|repo| muted(repo.as_str().to_owned())),
-                )
         }))
 }
 

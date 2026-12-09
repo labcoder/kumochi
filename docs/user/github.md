@@ -47,6 +47,13 @@ draft you intend to file or reviewing an already bound draft.
 credential cleanup fails, the section explains the problem and offers a retry.
 Closing Settings or reconnecting the background process is not sign-out.
 
+In NativeShell, GitHub is in Settings' **Connections** section. **Connect** shows the
+code with **Copy code**, **Open GitHub verification** and **Cancel**. Your browser coming to
+the front hides the panel but doesn't cancel the sign-in; open Connections again to see the
+same code and finish. Choose the default under **Default repository**. If you decline on
+GitHub's page, Connections reads "Couldn't complete the GitHub operation. Try again." Welcome's
+Connect step doesn't offer GitHub.
+
 Connecting does not create or file an issue. Ask Kumochi to save a local draft;
 [saved issue cards](issues.md) offer explicit filing confirmation,
 dismissal and GET-only checks of uncertain outcomes.
