@@ -20,6 +20,18 @@ use crate::platform::microphone::{Finalization, Generation, MicError, Mode};
 use crate::runs::{Applied, HoldState, Refused as RunRefused, RunTail};
 use crate::strings::Text;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "NativeShell's pump hosts the drain once its keys read the cut"
+    )
+)]
+#[expect(
+    unreachable_pub,
+    reason = "public for NativeShell's host, which makes the module public"
+)]
+mod barge;
 mod failure;
 pub mod gates;
 pub mod level;
