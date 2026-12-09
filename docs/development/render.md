@@ -979,6 +979,128 @@ nothing, need a look at the screen, which no test here takes. The cover is check
 reading the affinity back, which shows the system took the flag. No capture has been looked at
 to see the host left out of it; that is S2 of the native session.
 
+### The Mac's host panels, owned on main
+
+`AppKit` objects belong to the main thread, so on the Mac the stage thread never holds one. The
+registry in `platform/macos/hosts.rs` keeps every host panel on main, and the stage thread names
+its host by a generation number. The panel (`platform/macos/panel.rs`) is built; the stage-side
+`Window`, the main-queue post, the occlusion observer and the configure transaction are still to
+come, so `Window` has no value on the Mac yet and only the quit's sweep below is reached.
+
+- **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener,
+  until)`, `ask(op, until)` and `destroy(until)`. Each posts the op with its lane, the
+  generation and a ticket. The ops are `Open` (with the opener that makes the panel on main),
+  `Place` and `Stack` with the anchor they read against, answered with where the panel reads,
+  `Show`, `Hide` and `Destroy`. Main answers in the lane's one reply slot, which holds the
+  newest answer and the ticket it answers. A wait takes only its own ticket's answer, so a late
+  answer to an op that timed out is never read as a newer op's.
+- **Bound.** One op gets `MAIN_OP_DEADLINE` (250 ms). A retire's teardown waits for three at
+  most under one deadline across them: the hide its blank also is, a destroy after that hide
+  fails, and the last destroy, which gets whatever the deadline has left. `limits.rs` asserts
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), the three ops and
+  `TEARDOWN_SLACK` fit `RETIRE_DEADLINE`.
+- **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
+  its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
+  drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
+  when main holds no panel of its generation, and `Ran(false)` at once while one is still held.
+  An open that isn't answered in time retires its generation the same way, so a late open makes
+  nothing and the queued `Destroy` closes one already made, as Windows destroys the window of a
+  failed open.
+- **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
+  every build, and a debug assertion then names the invariant; a second host would need a
+  watermark per host.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
+  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
+  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
+  not gone, as on Windows.
+- **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
+  calls it on every system in the quit's last UI-thread barrier, before the backend's release,
+  and skips it with the rest of that barrier when the pump doesn't settle in time. It does
+  nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
+  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
+  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
+  thread, and nothing joins main.
+
+Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
+`VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
+newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
+opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
+a wait that ends at its deadline or at its answer. Beside them: a show keeps what the system
+reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
+read each answer their own read, given their anchor; and an older generation's write never
+overwrites a newer one's.
+
+- **Occlusion.** Each lane holds one word, `Occlusion`: the generation main last read the host
+  for, and whether it read visible. A `Show` keeps what the system reads straight after the
+  panel is ordered in (`occlusionState` has `Visible`), so a panel ordered in while the screen is
+  locked or the display asleep reads hidden, never a constant visible. A write for an older
+  generation than the one kept changes nothing, and a read for any generation but the kept one
+  answers hidden, so a stale host's late notification can't speak for a newer host.
+- **The panel.** `AppPanel` is a borderless, non-activating, click-through, clear panel over the
+  primary display, on every Space, made ordered out; an empty size or a scale that isn't a
+  positive number makes none. Its content view hosts a plain root `CALayer`, and the stage's
+  `CAMetalLayer` is the root's sublayer. Main sets the metal layer's `opaque = NO`,
+  `contentsScale`, frame, `pixelFormat` (render's `Bgra8Unorm`) and `framebufferOnly` before it
+  joins the root, inside an explicit transaction with implicit actions off. Ordered behind an
+  anchor it takes the anchor's level, and unanchored the status level.
+- **Close.** The panel isn't released by its close, so the entry holds it until then. `close`
+  takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
+  then lets go of it and reads a weak reference to it: the panel is gone only once that reads
+  nil, which proves it deallocated, and this app no longer finds a window by its number. One
+  still held stays in the registry, and the next `Destroy` reads both again.
+- **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
+  delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
+  `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
+  one per process, in a static, made once and never let go, because a layer holds its delegate
+  weakly; with no ivars it is safe on any thread. The open reads the delegate back and fails,
+  with the panel closed, unless it is that object.
+- **Order by window numbers.** `NSApp.orderedWindows` leaves panels out, so the panel's place is
+  read from `+[NSWindow windowNumbersWithOptions:]` with every app's windows, front to back on
+  the active Space. `Behind` means the anchor's number comes right before the host's; any window
+  between them, another app's included, is `Wrong`; an unanchored host listed is `Unanchored`.
+  `Place` keeps an anchor only when it is a live window of this app on the active Space, and
+  orders the panel only when it is already shown; `Show` orders it in behind the anchor at the
+  anchor's level, or in front with none.
+
+Its tests (`platform/macos/panel/tests.rs`) read the order rule over number lists, check that
+only the immortal `NoWindow` reads back as itself, read it back from a real `CALayer`, check the
+frame's guard and the unanchored level, and check that a release is proved only once nothing else
+holds the object. No test makes a window or a panel.
+
+#### First-light checklist
+
+These need the window server, so no test here takes them. They run in the first-light session,
+before the Mac's drawing role is wired, and each records what it saw.
+
+1. **The delegate chain.** Under root-layer hosting, record every layer's delegate from the metal
+   layer up; the metal layer's reads back as `NoWindow` and wgpu-hal's probe never reaches a view.
+2. **Alpha by pixels, transactions recorded.** Draw known translucent pixels (50% white, 50%
+   black, 25% red, a 1-pixel premultiplied edge) over a light and a dark backdrop window the
+   check owns, with `CA_DEBUG_TRANSACTIONS=1`. Read the composite back with
+   `CGWindowListCreateImage` restricted to the check's own windows and compare against the
+   premultiplied blend within ±1 code value. Any implicit transaction from the stage thread is
+   recorded. The readback names its permission state; refused reads "unreadable" and doesn't pass.
+3. **Bounded acquire.** An acquire under occlusion (the panel ordered out), drawable exhaustion
+   (holding `maximumDrawableCount` drawables) and quit returns within 1.1 s, inside
+   `PRESENT_DEADLINE`.
+4. **Marker order.** A marker's completion implies the earlier present's buffer completed: two
+   buffers on one queue, with their completion timestamps.
+5. **Occlusion.** The published word follows `occlusionState` through ordering out, another app
+   going full screen and a Space switch. The first acquire after a show reads the seed before any
+   notification arrives, and the check records how long the seed lags the order-in. It also
+   covers order-in while the screen is locked, order-in with the display asleep, and a stale
+   generation's notification after a newer seed.
+6. **Pacing.** The presented interval's distribution at 60 and 120 Hz, timer only, against
+   Windows' pacing budget.
+
+Also recorded there: that right after `close`, inside its autorelease pool and once the entry
+lets go, the panel's weak reference reads nil and its number finds no window, so `Destroy`
+answers `Gone` on its first try (if AppKit keeps it a run-loop turn longer, the first answer is
+`Ran(false)` and the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level reads `Behind`; and that the
+panel hosts the layer at the display's scale with no stale size. And measured there: the Mac's
+surface release time and each main op's latency, against `TEARDOWN_SLACK`, since the budget
+`limits.rs` asserts counts the release's floor, not its ceiling.
+
 ## The stage thread
 
 `stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. `run` is the

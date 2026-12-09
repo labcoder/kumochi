@@ -645,6 +645,12 @@ impl Presenter {
         }
     }
 
+    /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
+    /// once, as every frame does uncapped.
+    pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
+        kumo_cap(rate, focus).and_then(|cap| self.frames.request_at(cap))
+    }
+
     /// What shows at `at` of the way from the last change's accent to `target`.
     fn shown(&self, target: Accent, at: Instant) -> Accent {
         let k = self.changed_at.map_or(1.0, |changed| {

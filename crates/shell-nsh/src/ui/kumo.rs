@@ -450,6 +450,11 @@ impl Stage {
         }
     }
 
+    /// When to ask for the next display frame, so refreshes the cap passes over wake nothing.
+    pub(crate) fn request_at(&self, input: Input) -> Option<Instant> {
+        self.presenter.request_at(self.rate, input.focus)
+    }
+
     /// Whether the display's frame at `now` is one to step on: every frame when uncapped, else
     /// those the cap admits at this `refresh`.
     pub(crate) fn admits(&mut self, input: Input, now: Instant, refresh: Option<Duration>) -> bool {
