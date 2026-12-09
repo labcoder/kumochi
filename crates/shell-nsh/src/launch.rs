@@ -8,7 +8,6 @@ use std::time::Duration;
 use kumochi_protocol::constants::{
     self, DrawRefusal, GATE_IDENTITY, ProductIdentity, Side, StartMode,
 };
-use kumochi_protocol::platform::Os;
 use kumochi_shell_core::startup::quit_after_ms;
 
 use crate::ui::kumo::Preset;
@@ -108,7 +107,7 @@ impl Launch {
 pub(crate) fn draw_admission(asked: StartMode) -> Result<StartMode, DrawRefusal> {
     constants::draw_admission(
         Side::Shell,
-        Os::CURRENT,
+        kumochi_protocol::platform::Os::CURRENT,
         ProductIdentity::ACTIVE,
         cfg!(debug_assertions),
         false,

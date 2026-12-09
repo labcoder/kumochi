@@ -196,13 +196,21 @@ static DRAW_TIMING: OnceLock<()> = OnceLock::new();
 /// What the shell's drawing admission admits this launch to: on the Mac, `Draw` only for one given
 /// `--draw-timing`, so first light without it draws nothing.
 pub(crate) fn start_mode() -> constants::StartMode {
-    let asked = if DRAW_TIMING.get().is_some() {
+    mode_for(DRAW_TIMING.get(), crate::launch::draw_admission)
+}
+
+/// What `admit` admits a launch to, `flag` set when it took `--draw-timing`. A refusal can't come
+/// back: the flag is taken only where the admission answers `Draw`.
+fn mode_for(
+    flag: Option<&()>,
+    admit: impl FnOnce(constants::StartMode) -> Result<constants::StartMode, constants::DrawRefusal>,
+) -> constants::StartMode {
+    let asked = if flag.is_some() {
         constants::StartMode::Draw
     } else {
         constants::StartMode::Normal
     };
-    // A refusal can't come back: the flag is taken only where the admission answers `Draw`.
-    crate::launch::draw_admission(asked).unwrap_or(constants::StartMode::Normal)
+    admit(asked).unwrap_or(constants::StartMode::Normal)
 }
 
 /// What a draw-timing launch asks; the brain's offline replay answers with its recorded drawing.

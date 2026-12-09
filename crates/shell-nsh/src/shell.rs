@@ -601,7 +601,8 @@ pub(crate) struct Shell {
     /// ([`crate::platform::Host::replay_model`]).
     replay: Option<ModelChoice>,
     /// The connection whose answer to [`Self::replay`] the draw-timing fixture waits for: a turn
-    /// doesn't wait for a model change still in flight. A refusal leaves the fixture unasked.
+    /// doesn't wait for a model change still in flight. A refusal releases the question too (the
+    /// brain's as an error then its answer, the link's as nothing owed), and it then starts no run.
     replay_owed: Option<u64>,
     /// Asked to quit: final.
     quit: bool,

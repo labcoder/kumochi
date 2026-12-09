@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{
-    ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, GATE_EDITION,
+    ACCOUNT_MAX_CHUNKS, AUTHORITY_FILE, BRAIN_EXE, CONFIG_FILE, DRAW_REPLAY_MODEL, GATE_EDITION,
     LOCAL_APPDATA_OVERRIDE, NSH_SHELL_EXE, ProductIdentity, ROAMING_APPDATA_OVERRIDE, SHELL_EXE,
     anthropic_key_target, anthropic_staging_target, generation_hex, generation_target,
     instance_target,
@@ -310,7 +310,7 @@ impl Folders {
         fs::write(
             self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
             format!(
-                "default_model = {{ connection = \"ChatGpt\", model = \"draw-replay\", effort = \"Low\" }}\nmax_frame_rate = {max_frame_rate}\n{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\ntalk_back = true\n",
+                "default_model = {{ connection = \"ChatGpt\", model = \"{DRAW_REPLAY_MODEL}\", effort = \"Low\" }}\nmax_frame_rate = {max_frame_rate}\n{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\ntalk_back = true\n",
                 kumochi_protocol::voice::VoicePart::SpokenReplies.dir()
             ),
         )
