@@ -290,3 +290,50 @@ fn native_a_folder_keeps_its_name_while_its_link_count_changes() {
     assert_eq!(folder, Ok(()), "a folder whose link count moved");
     assert_eq!(gained, Err(Untrusted::Unsafe), "a file that gained a name");
 }
+
+#[test]
+#[ignore = "requires a fixture parent: STORAGE_ADMISSION_FIXTURE_PARENT=<dir> cargo test -p kumochi-storage --lib dropping_the_lock_owner_releases_it_while_a_copy_of_the_descriptor_lives -- --ignored"]
+fn dropping_the_lock_owner_releases_it_while_a_copy_of_the_descriptor_lives() {
+    use crate::platform::macos::protected::tests::Scratch;
+    use crate::{ProductFolder, admit_support};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let mut scratch = Scratch::new();
+    let parent = std::env::var_os("STORAGE_ADMISSION_FIXTURE_PARENT")
+        .expect("an explicitly commissioned fixture parent");
+    let support =
+        std::path::PathBuf::from(parent).join(OsStr::from_bytes(scratch.residual.to_bytes()));
+    let product = scratch.directory(c"product");
+    let held = || match admit_support(&support)
+        .expect("admit the fixture anchor")
+        .product_folder("product")
+    {
+        Ok(ProductFolder::Held(product)) => product,
+        other => panic!("expected the product folder held, not {other:?}"),
+    };
+    let owner = held()
+        .into_lock("shell.lock")
+        .expect("open the fixture lock");
+    scratch
+        .record(&product, c"shell.lock")
+        .expect("record the lock");
+    owner.try_lock().expect("the owner holds it");
+    let child_copy = owner
+        .file
+        .try_clone()
+        .expect("a descriptor a child would inherit");
+
+    let contender = held().into_lock("shell.lock").expect("second handle");
+    assert!(
+        matches!(contender.try_lock(), Err(TryLockError::WouldBlock)),
+        "the owner holds it"
+    );
+    drop(owner);
+    contender
+        .try_lock()
+        .expect("released although a copy of the descriptor is still open");
+
+    drop((contender, child_copy, product));
+    scratch.cleanup().expect("remove recorded fixture objects");
+}
