@@ -47,7 +47,7 @@ mod publication_tests;
 mod answer_tests;
 #[cfg(all(test, windows))]
 #[path = "chat_view/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;

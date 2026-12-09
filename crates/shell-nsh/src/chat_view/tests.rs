@@ -29,7 +29,8 @@ use nsh_core::platform::Os;
 use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, KeyEvent,
-    ListScrollPosition, MountItem, NodeId, PayloadValue, Points, PressEvent, Size, ViewProps,
+    ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents, Points, PressEvent, Size,
+    ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
@@ -700,11 +701,16 @@ impl Mounted {
         self.settle();
     }
 
-    /// The opacity of the view that holds a Copy, and the row group around its message.
-    fn copy_row(&self, copy: NodeId) -> (f32, NodeId) {
+    /// The opacity and pointer of the view that holds a Copy (a view never given props takes
+    /// pointers), and the row group around its message.
+    fn copy_row(&self, copy: NodeId) -> (f32, PointerEvents, NodeId) {
         let row = self.parents[&copy];
         let group = self.parents[&self.parents[&row]];
-        (self.styles[&row].0, group)
+        let pointer = self
+            .props
+            .get(&row)
+            .map_or(PointerEvents::Auto, |p| p.pointer_events);
+        (self.styles[&row].0, pointer, group)
     }
 
     /// The fill behind a message's words, found by the message's name.
@@ -2216,39 +2222,57 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
 const MINE: &str = "What changed in the release notes?";
 const ANSWER: &str = "**Two** things.";
 const ANSWER_NAME: &str = "Kumo: Two things.";
+const COPY_MINE: &str = "Copy your message";
+const COPY_ANSWER: &str = "Copy Kumo’s message";
+
+/// Answers the list's first page with these stored events, oldest first.
+fn page(threads: &mut Threads, events: &[(PageEventKind, &str)]) {
+    let request = request(threads, &older(None));
+    let mut page: Vec<PageEvent> = (1..)
+        .zip(events)
+        .map(|(id, (kind, text))| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: None,
+            kind: *kind,
+            text: (*text).into(),
+            cut: false,
+        })
+        .collect();
+    page.reverse();
+    threads.receive(
+        DataToShell::Page {
+            request,
+            thread: MAIN,
+            events: page,
+            next: None,
+        },
+        1,
+    );
+}
 
 /// A conversation of stored events, oldest first.
 fn stored(events: &[(PageEventKind, &str)]) -> Mounted {
     let mut m = Mounted::new(0);
-    m.chat.fixture_update(|threads, _| {
-        let request = request(threads, &older(None));
-        let mut page: Vec<PageEvent> = (1..)
-            .zip(events)
-            .map(|(id, (kind, text))| PageEvent {
-                id: EventId(id),
-                created_ms: 0,
-                run: None,
-                kind: *kind,
-                text: (*text).into(),
-                cut: false,
-            })
-            .collect();
-        page.reverse();
-        threads.receive(
-            DataToShell::Page {
-                request,
-                thread: MAIN,
-                events: page,
-                next: None,
-            },
-            1,
-        );
-    });
+    m.chat.fixture_update(|threads, _| page(threads, events));
     m.change(Change::Publish);
     m
 }
 
-fn not_accepted(cause: HistoryFailureCause) -> PageEventKind {
+/// A chat whose page shows these stored events, oldest first, for a host mounted elsewhere.
+pub(crate) fn stored_chat(events: &[(PageEventKind, &str)]) -> Chat {
+    let chat = Chat::default();
+    chat.fixture_update(|threads, runs| {
+        runs.settings(MAIN);
+        threads.connected();
+        threads.show_for(Some(MAIN));
+    });
+    chat.fixture_input(Input::Enter);
+    chat.fixture_update(|threads, _| page(threads, events));
+    chat
+}
+
+pub(crate) fn not_accepted(cause: HistoryFailureCause) -> PageEventKind {
     PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
             cause,
@@ -2278,8 +2302,6 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
         })
     };
     m.core.set_access(access(true));
-    let mine_name = format!("Copy: You: {MINE}");
-    let answer_name = format!("Copy: {ANSWER_NAME}");
     let ticks = |m: &Mounted| {
         m.text
             .iter()
@@ -2288,7 +2310,7 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
     };
     assert_eq!(ticks(&m), 0);
 
-    let mine = m.control(&mine_name).expect("Copy under my message");
+    let mine = m.control(COPY_MINE).expect("Copy under my message");
     m.press_node(mine);
     assert_eq!(clipboard.text().as_deref(), Some(MINE));
     assert_eq!(m.control("Copied"), Some(mine));
@@ -2298,11 +2320,11 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
     assert_eq!(m.control("Copied"), Some(mine), "still at 1.399 s");
     clock.advance_to(clock.now() + Duration::from_millis(1));
     m.settle();
-    assert_eq!(m.control(&mine_name), Some(mine), "back to Copy at 1.4 s");
+    assert_eq!(m.control(COPY_MINE), Some(mine), "back to Copy at 1.4 s");
     assert_eq!(m.control("Copied"), None);
     assert_eq!(ticks(&m), 0);
 
-    let answer = m.control(&answer_name).expect("Copy under Kumo's answer");
+    let answer = m.control(COPY_ANSWER).expect("Copy under Kumo's answer");
     m.press_node(answer);
     assert_eq!(
         clipboard.text().as_deref(),
@@ -2314,7 +2336,7 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
     m.settle();
 
     m.core.set_access(access(false));
-    let mine = m.control(&mine_name).expect("Copy under my message");
+    let mine = m.control(COPY_MINE).expect("Copy under my message");
     m.press_node(mine);
     assert_eq!(
         clipboard.text().as_deref(),
@@ -2326,7 +2348,7 @@ fn copy_puts_the_words_as_written_on_the_clipboard_and_says_what_it_did_for_1_4_
     assert_eq!(ticks(&m), 0);
     clock.advance_to(clock.now() + Duration::from_millis(1400));
     m.settle();
-    assert_eq!(m.control(&mine_name), Some(mine));
+    assert_eq!(m.control(COPY_MINE), Some(mine));
 }
 
 #[test]
@@ -2335,30 +2357,33 @@ fn copy_shows_under_the_pointer_or_the_message_cursor_and_the_keyboard_reaches_i
         (PageEventKind::User, MINE),
         (PageEventKind::AssistantText, ANSWER),
     ]);
-    let mine_name = format!("Copy: You: {MINE}");
-    let answer_name = format!("Copy: {ANSWER_NAME}");
-    let shown = |m: &Mounted, name: &str| m.copy_row(m.control(name).expect("Copy is mounted"));
-    let (at_rest, group) = shown(&m, &mine_name);
-    assert_eq!(at_rest, 0.0);
-    assert_eq!(shown(&m, &answer_name).0, 0.0);
+    let shown = |m: &Mounted, name: &str| {
+        let (opacity, pointer, _) = m.copy_row(m.control(name).expect("Copy is mounted"));
+        (opacity, pointer)
+    };
+    let hidden = (0.0, PointerEvents::None);
+    let visible = (1.0, PointerEvents::Auto);
+    let group = m.copy_row(m.control(COPY_MINE).expect("Copy is mounted")).2;
+    assert_eq!(shown(&m, COPY_MINE), hidden, "faded out and untouchable");
+    assert_eq!(shown(&m, COPY_ANSWER), hidden);
     assert_eq!(m.focus_stops(), [m.list()], "Copy is no Tab stop at rest");
 
     m.core.set_states(group, state::HOVERED);
     m.settle();
-    assert_eq!(shown(&m, &mine_name).0, 1.0, "under the pointer");
+    assert_eq!(shown(&m, COPY_MINE), visible, "under the pointer");
     assert_eq!(
-        shown(&m, &answer_name).0,
-        0.0,
+        shown(&m, COPY_ANSWER),
+        hidden,
         "only under the hovered message"
     );
     m.core.set_states(group, 0);
     m.settle();
-    assert_eq!(shown(&m, &mine_name).0, 0.0);
+    assert_eq!(shown(&m, COPY_MINE), hidden);
 
     m.key("ArrowUp");
     assert_eq!(m.selected_message(), ANSWER_NAME);
-    assert_eq!(shown(&m, &answer_name).0, 1.0, "with the message cursor");
-    assert_eq!(shown(&m, &mine_name).0, 0.0);
+    assert_eq!(shown(&m, COPY_ANSWER), visible, "with the message cursor");
+    assert_eq!(shown(&m, COPY_MINE), hidden);
     let copies: Vec<&str> = m
         .focus_stops()
         .into_iter()
@@ -2367,7 +2392,7 @@ fn copy_shows_under_the_pointer_or_the_message_cursor_and_the_keyboard_reaches_i
         .collect();
     assert_eq!(
         copies,
-        [answer_name.as_str()],
+        [COPY_ANSWER],
         "Tab from the list reaches the cursor's Copy alone"
     );
     assert!(m.focus_stops().contains(&m.list()));
@@ -2396,7 +2421,7 @@ fn a_writing_answer_has_no_copy() {
         .filter_map(|(_, p)| p.accessibility.label.as_deref())
         .filter(|name| name.starts_with("Copy"))
         .collect();
-    assert_eq!(copies, [format!("Copy: You: {MINE}")]);
+    assert_eq!(copies, [COPY_MINE]);
 }
 
 #[test]

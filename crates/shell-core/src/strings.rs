@@ -169,6 +169,8 @@ texts! {
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
     ChatCopiedMark => "chat-copied-mark",
+    ChatCopyMine => "chat-copy-mine",
+    ChatCopyAssistant => "chat-copy-assistant",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",

@@ -9,13 +9,13 @@ use kumochi_shell_core::threads::HistoryEdge;
 use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
 use nsh_base::text_view::Document;
 use nsh_base::theme;
-use nsh_core::LiveRegion;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
     ElementRef, Interactive, IntoElement, IntoReactive, Memo, ParentElement, SharedString, Signal,
     Styled, TextUpdate, View, append_text, cleanup, computed, effect, element_ref, px, relative,
     signal, text, view, when,
 };
+use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, List};
@@ -136,7 +136,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     let current = computed(move || list.cursor.get() == Some(key));
     let rich = body.filter(|_| !mine).map(answer::document);
     let focus = signal(0_u64);
-    let (said, name) = names(&strings, speaker, writing, rich, body, focus, current);
+    let name = names(&strings, speaker, writing, rich, body, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -201,13 +201,18 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         content = content.child(cause_line(list, &strings, cause));
     }
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
-        content = content.child(copy(&strings, body, said, current));
+        let copy_name = if mine {
+            strings.get(Text::ChatCopyMine)
+        } else {
+            strings.with_names(Text::ChatCopyAssistant, assistant)
+        };
+        content = content.child(copy(&strings, body, copy_name, current));
     }
     view().group_named(MESSAGE).child(content)
 }
 
-/// The message's name as stored (an answer by its drawn words), and its name now, which a live
-/// answer takes from its shown text on the accessibility clock.
+/// The message's name: a settled answer by its drawn words, a live one by its shown text on the
+/// accessibility clock.
 fn names(
     strings: &Rc<Strings>,
     speaker: String,
@@ -216,28 +221,10 @@ fn names(
     body: Option<Memo<(SharedString, bool)>>,
     focus: Signal<u64>,
     current: Memo<bool>,
-) -> (
-    impl Fn() -> String + Clone + 'static,
-    impl Fn() -> String + 'static,
-) {
-    let said = {
-        let (strings, speaker) = (Rc::clone(strings), speaker.clone());
-        move || {
-            if let Some(document) = rich {
-                document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
-            } else {
-                body.map_or_else(String::new, |body| {
-                    body.with(|(s, _)| strings.chat_message(&speaker, s))
-                })
-            }
-        }
-    };
-    let name = {
-        let (strings, said) = (Rc::clone(strings), said.clone());
-        move || {
-            let Some(live) = writing else {
-                return said();
-            };
+) -> impl Fn() -> String + 'static {
+    let strings = Rc::clone(strings);
+    move || {
+        if let Some(live) = writing {
             live.c.life.get();
             live.c.spoken.get();
             focus.get();
@@ -247,9 +234,14 @@ fn names(
                     strings.chat_message(&speaker, s.part(live.part).0)
                 })
             })
+        } else if let Some(document) = rich {
+            document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
+        } else {
+            body.map_or_else(String::new, |body| {
+                body.with(|(s, _)| strings.chat_message(&speaker, s))
+            })
         }
-    };
-    (said, name)
+    }
 }
 
 /// The ground behind a message's words: the cursor's ring, and for the person's own message the
@@ -328,12 +320,13 @@ fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> Vi
 }
 
 /// Copy under a settled message. It shows under the pointer, with the message cursor or the focus
-/// and while it reads what the clipboard did; otherwise it fades out but keeps its height, so
-/// nothing moves. The keyboard reaches it from the message cursor.
+/// and while it reads what the clipboard did; otherwise it fades out, keeping its height so nothing
+/// moves and taking no pointer so a tap under the message copies nothing. The keyboard reaches it
+/// from the message cursor.
 fn copy(
     strings: &Rc<Strings>,
     body: Memo<(SharedString, bool)>,
-    said: impl Fn() -> String + 'static,
+    name: String,
     current: Memo<bool>,
 ) -> View {
     let notes = Notes::new(COPIED_FOR);
@@ -346,20 +339,24 @@ fn copy(
     };
     let (shown, named) = (Rc::clone(strings), Rc::clone(strings));
     let mark = strings.get(Text::ChatCopiedMark);
+    let showing = move || current.get() || notes.note().is_some();
     view()
         .flex_row()
         .items_center()
         .gap(px(4.0))
         .transition_opacity()
-        .opacity(move || {
-            if current.get() || notes.note().is_some() {
-                1.0_f32
+        .opacity(move || if showing() { 1.0_f32 } else { 0.0 })
+        .pointer_events(move || {
+            if showing() {
+                PointerEvents::Auto
             } else {
-                0.0
+                PointerEvents::None
             }
         })
-        .group_hover_named(MESSAGE, |s| s.opacity(1.0))
-        .focus_within(|s| s.opacity(1.0))
+        .group_hover_named(MESSAGE, |s| {
+            s.opacity(1.0).pointer_events(PointerEvents::Auto)
+        })
+        .focus_within(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
         .child(when(
             move || notes.note() == Some(Note::Copied),
             move || {
@@ -381,7 +378,7 @@ fn copy(
                 Some(SharedString::from(if notes.note().is_some() {
                     word(&named)
                 } else {
-                    named.chat_message(&named.get(Text::ChatCopy), &said())
+                    name.clone()
                 }))
             })
             .on_press(move || answer::copy(body.with(|(s, _)| s.to_string()), notes))

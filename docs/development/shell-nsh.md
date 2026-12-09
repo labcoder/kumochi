@@ -1235,11 +1235,12 @@ cursor without adding a Tab stop per row.
 
 Every settled message, yours or Kumo's, has a Copy link under it; the answer still writing has
 none. Its row fades in under the pointer, with the message cursor or the focus, and fades out
-otherwise without giving up its height, so nothing under it moves. Only the cursor's Copy is a
+otherwise without giving up its height, so nothing under it moves; faded, it takes no pointer, so
+a tap under a message copies nothing. Only the cursor's Copy is a
 Tab stop, so Tab from the list reaches it. It copies the words as stored (an answer's Markdown,
 not its drawing) through Copy code's write and outcome, and for 1.4 s reads Copied with a tick
-when the clipboard took them, or Couldn't copy when it didn't; its name is "Copy:" and the
-message's own name. A failed message's fill dims to half, and its words keep their contrast. Its
+when the clipboard took them, or Couldn't copy when it didn't. Its name says whose message it
+copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.

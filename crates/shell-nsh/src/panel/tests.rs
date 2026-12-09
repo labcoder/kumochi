@@ -5,6 +5,8 @@ use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
 use kumochi_shell_core::settings::AppearanceChange;
+#[cfg(windows)]
+use nsh_core::element::JsEvent;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
@@ -315,6 +317,105 @@ fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
             }
         )),
         "Chat showing first spent the press"
+    );
+}
+
+/// An active panel on Chat whose one message ChatGPT turned down for a lapsed sign-in.
+#[cfg(windows)]
+struct FailedChatPanel;
+
+#[cfg(windows)]
+impl Component for FailedChatPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::chat_view::{Conversation, tests};
+        use kumochi_protocol::message::HistoryFailureCause;
+        let (send, _reports) = async_channel::unbounded();
+        let chat = tests::stored_chat(&[(
+            tests::not_accepted(HistoryFailureCause::ChatGptSignIn),
+            "Put that in my notes",
+        )]);
+        let panel = Panel::make(
+            send,
+            Owner::current(),
+            None,
+            None,
+            Some(Settings::new(crate::platform::shortcut_section)),
+            ViewState::with_chat(Conversation::new(chat)),
+        );
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        bodies
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_messages_fix_opens_settings_at_connections() {
+    let (mut core, mut items) = mount::<FailedChatPanel>();
+    for _ in 0..24 {
+        core.run_component_tasks();
+        let batch = core.commit();
+        let mut events = Vec::new();
+        core.take_events(&mut events);
+        if batch.is_none() && events.is_empty() {
+            break;
+        }
+        items.extend(batch.into_iter().flat_map(|b| b.items));
+        for event in events {
+            match event {
+                JsEvent::Event(id, kind, payload) => {
+                    core.component_event(id, kind, &payload);
+                }
+                JsEvent::LayoutListener {
+                    host,
+                    id,
+                    listener,
+                    frame,
+                } => core.component_layout(host, id, &listener, frame),
+                _ => {}
+            }
+        }
+    }
+    let fix = path_from_root(&items, items_text(&items, "Sign in again"))
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("the cause's move is a button");
+    let (settings, connections) = (
+        tab_node(&items, "Settings"),
+        tab_node(&items, "Connections"),
+    );
+    assert!(core.component_event(
+        fix,
+        EventKind::Press,
+        &EventPayload::Press(PressEvent::default())
+    ));
+    let next = core.commit().expect("Settings shown").items;
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props }
+                if *id == settings && props.accessibility.state.selected
+        )),
+        "the Settings tab is selected"
+    );
+    assert!(
+        next.iter().any(|item| matches!(
+            item, MountItem::Command { id, command: Command::Focus } if *id == connections
+        )),
+        "the focus lands on Connections"
     );
 }
 
