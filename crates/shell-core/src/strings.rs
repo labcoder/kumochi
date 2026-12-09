@@ -451,6 +451,7 @@ texts! {
     VoiceDefaultModel => "voice-default-model",
     VoiceSpeechToText => "voice-speech-to-text",
     VoiceJuniperVoice => "voice-juniper-voice",
+    VoiceSpokenRepliesName => "voice-spoken-replies-name",
     VoiceInstallModel => "voice-install-model",
     VoiceRetryModel => "voice-retry-model",
     VoiceLoadModel => "voice-load-model",

@@ -123,13 +123,14 @@ impl VoiceDisplay {
     /// Both models installed and ready, beside one connected microphone: Paper's Voice page.
     pub(crate) fn installed(bytes: [u64; 2]) -> Self {
         use kumochi_protocol::message::MicrophoneId;
-        use kumochi_shell_core::settings::MicrophoneDevice;
-        let model = |bytes| Model {
+        use kumochi_protocol::voice::VoicePart;
+        use kumochi_shell_core::settings::{MicrophoneDevice, VoiceAction};
+        let model = |bytes, part| Model {
             bytes,
             state: Some(PartState::Ready),
             status: Text::VoiceReady,
             setup: None,
-            remove: None,
+            remove: Some(VoiceIntent::for_tests(part, VoiceAction::Remove)),
             pending: false,
             request_error: None,
             failure: None,
@@ -142,7 +143,7 @@ impl VoiceDisplay {
         Self {
             link_notice: None,
             use_voice: on(),
-            hearing_you: model(bytes[0]),
+            hearing_you: model(bytes[0], VoicePart::SpeechInput),
             microphone: MicrophoneView {
                 observed: Observation::Available {
                     devices: std::sync::Arc::new([MicrophoneDevice {
@@ -158,7 +159,7 @@ impl VoiceDisplay {
             },
             speak_answers: on(),
             speak_restart_needed: false,
-            talking_back: model(bytes[1]),
+            talking_back: model(bytes[1], VoicePart::SpokenReplies),
             sample: SampleView::default(),
             can_play: true,
             idle: Preference {
@@ -233,7 +234,7 @@ pub(super) fn content(
         .child(model(
             Text::VoiceTalkingBack,
             Text::VoiceJuniperVoice,
-            Text::SpokenRepliesModel,
+            Text::VoiceSpokenRepliesName,
             screen,
             |v| &v.talking_back,
             talking,
@@ -432,7 +433,7 @@ fn toggle(
 }
 
 /// A voice model's row: one line with what it does, its status and its size, which carries the
-/// model's name for screen readers.
+/// model's name for screen readers. Its buttons name the model they act on as their hint.
 fn model(
     label: Text,
     does: Text,
@@ -507,7 +508,9 @@ fn model(
                 }))
                 .map(move |(intent, button)| {
                     let press = press.clone();
-                    button.on_press(move || press(VoicePress::Model(intent)))
+                    button
+                        .accessibility_hint(Some(local(name).into()))
+                        .on_press(move || press(VoicePress::Model(intent)))
                 }),
         )
     });
@@ -882,7 +885,7 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             let screen = signal(Screen {
                 appearance_generation: Some(1),
-                voice: Some(Arc::new(VoiceDisplay::installed([669_500_000, 64_499_999]))),
+                voice: Some(Arc::new(VoiceDisplay::installed([670_478_772, 65_051_089]))),
                 ..Screen::default()
             });
             content(screen, |_| {}, Mode::Settings)
@@ -894,7 +897,9 @@ mod tests {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
         core.set_tokens(tokens::tokens().expect("the theme reads"));
         core.mount_root(&Root::new::<Page>(|| ()));
-        let items = core.commit().map_or_default(|batch| batch.items);
+        let mut items = core.commit().map_or_default(|batch| batch.items);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
         let description = |words: &str| {
             let id = text_id(&items, words);
             items.iter().rev().find_map(|item| match item {
@@ -914,8 +919,8 @@ mod tests {
             ),
             (
                 Text::VoiceTalkingBack,
-                "Juniper’s voice · Installed · ready · 64 MB",
-                "Phonon 31M (Q8) · Juniper · 65 MB",
+                "Juniper’s voice · Installed · ready · 65 MB",
+                "Phonon 31M (Q8) · Juniper",
             ),
         ] {
             let row = parent(&items, text_id(&items, &local(label))).expect("the label's column");
@@ -923,6 +928,23 @@ mod tests {
             assert_eq!(shown, [local(label).as_str(), line], "{line}");
             assert_eq!(description(line).as_deref(), Some(name));
         }
+        let removes: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.role == AccessibilityRole::Button
+                        && texts_under(&items, *id) == [local(Text::VoiceRemoveModel)] =>
+                {
+                    props.accessibility.hint.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            removes,
+            ["Parakeet TDT 0.6B v3 · int8", "Phonon 31M (Q8) · Juniper"],
+            "each Remove model names the model it removes"
+        );
         assert!(
             items.iter().all(|item| !matches!(
                 item,

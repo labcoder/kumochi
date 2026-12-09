@@ -531,6 +531,8 @@ voice-not-installed-failed = Not installed · speech input unavailable
 voice-default-model = Parakeet TDT 0.6B v3 · int8
 voice-speech-to-text = Speech to text
 voice-juniper-voice = Juniper’s voice
+# The spoken replies model's name for screen readers, beside its line that gives the size.
+voice-spoken-replies-name = Phonon 31M (Q8) · Juniper
 # A voice model's Settings line: what it does, its status, and its download size.
 voice-model-line = { $does } · { $status } · { $megabytes } MB
 voice-install-model = Install model
