@@ -9,8 +9,9 @@ pub enum Section {
     General,
     #[default]
     Appearance,
-    Voice,
     Connections,
+    Models,
+    Voice,
     Shortcut,
     Privacy,
     About,

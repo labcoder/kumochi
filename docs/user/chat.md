@@ -83,10 +83,10 @@ The chip at the start of the box's second row shows Kumo's model and how hard it
 **Luna · High**. Press it to pick another: type to search, pick a model (the picker stays open
 and keeps its thinking level if the model has it), then a level, which closes the picker; a
 double-click or Enter on a model picks it and closes. Esc closes and keeps what you picked. This is
-the same choice as Settings' **Model**, and it applies from your next message; an answer already
-under way finishes on the model it started with. Each change leaves a line in the conversation,
-such as **Now on Luna · High**. If your accounts no longer offer the model, the chip says **Pick
-another**.
+the same choice as Settings' **Model** (**Models › Chat** in NativeShell), and it applies from
+your next message; an answer already under way finishes on the model it started with. Each change
+leaves a line in the conversation, such as **Now on Luna · High**. If your accounts no longer
+offer the model, the chip says **Pick another**.
 
 While the box is empty, its corner shows the keys to hold to talk instead (Ctrl and Alt by
 default); **Send** takes their place once you type. Type in the box under the conversation and

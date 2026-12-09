@@ -22,6 +22,7 @@ use super::settings_view::{
     AboutDisplay, GeneralDisplay, PrivacyDisplay, Settings, VoiceDisplay, VoicePress,
 };
 use super::welcome_view::{Detail, WelcomeInput, welcome};
+use crate::platform::shell::chat::pick::ChipShown;
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
@@ -65,6 +66,8 @@ pub(crate) struct Screen {
     pub(crate) appearance_error: AppearanceFields,
     pub(crate) voice: Option<Arc<VoiceDisplay>>,
     pub(crate) general: Arc<GeneralDisplay>,
+    /// Settings › Models' chip and its picker.
+    pub(crate) models: Arc<ChipShown>,
     pub(crate) privacy: Arc<PrivacyDisplay>,
     pub(crate) about: AboutDisplay,
 }
@@ -87,6 +90,7 @@ impl Default for Screen {
             appearance_error: AppearanceFields::default(),
             voice: None,
             general: Arc::default(),
+            models: Arc::default(),
             privacy: Arc::default(),
             about: AboutDisplay::default(),
         }

@@ -16,6 +16,7 @@ use nsh_core::element::{
 use nsh_core::geometry::Axis;
 
 use super::erase::Screen;
+use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
 use crate::ui::dropdown::dropdown;
 use crate::ui::radio::card;
@@ -30,6 +31,8 @@ mod about;
 mod connections_view;
 #[path = "settings_view/general.rs"]
 mod general;
+#[path = "settings_view/models.rs"]
+mod models;
 #[path = "settings_view/preview.rs"]
 mod preview;
 #[path = "settings_view/privacy.rs"]
@@ -53,6 +56,7 @@ pub(super) enum PreferencePress {
     Voice(VoicePress),
     General(GeneralPress),
     Privacy(PrivacyPress),
+    Pick(PickInput),
     Open(Document),
 }
 
@@ -80,10 +84,11 @@ impl Settings {
 
 pub(super) type SectionRefs = [ElementRef; SECTIONS.len()];
 
-const SECTIONS: [(Section, Text); 7] = [
+const SECTIONS: [(Section, Text); 8] = [
     (Section::General, Text::General),
     (Section::Appearance, Text::Appearance),
     (Section::Connections, Text::Connections),
+    (Section::Models, Text::Models),
     (Section::Voice, Text::Voice),
     (Section::Shortcut, Text::ShortcutSection),
     (Section::Privacy, Text::Privacy),
@@ -104,6 +109,7 @@ pub(super) fn focus_section(refs: SectionRefs, section: Section) {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per Settings section")]
 pub(super) fn content(
     settings: Settings,
     section: impl Fn() -> Section + Copy + 'static,
@@ -194,6 +200,10 @@ pub(super) fn content(
                         Section::Connections => connections
                             .section(settings, active, connect.clone(), Mode::Settings)
                             .into_element(),
+                        Section::Models => {
+                            models::content(screen, displayed_generation.get(), preference.clone())
+                                .into_element()
+                        }
                         Section::Shortcut => when(visible, shortcut).into_element(),
                         Section::About => about_section(screen, preference.clone()),
                         Section::Privacy => {

@@ -425,6 +425,11 @@ pub(crate) enum SettingsPress {
         generation: u64,
         press: crate::platform::settings_view::PrivacyPress,
     },
+    /// Settings › Models' chip and picker.
+    Pick {
+        generation: u64,
+        input: crate::platform::shell::chat::pick::PickInput,
+    },
     /// One of About's documents, to open in the system's viewer.
     OpenDocument {
         generation: u64,
@@ -701,6 +706,11 @@ pub(crate) struct Shell {
     onboarding_run: ThisRun,
     welcome_finish: welcome::FinishOffer,
     welcome_name_advance: NameAdvance,
+    /// Settings › Models' picker, while it's open, and the host and view it was opened from.
+    settings_picker: Option<(
+        voice_settings::Admission,
+        kumochi_shell_core::picker::Picker,
+    )>,
     /// What the root was last told the app window shows.
     screen: Screen,
     connections: connections::Mounted,
@@ -766,6 +776,7 @@ impl Shell {
             onboarding_run: ThisRun::Owed,
             welcome_finish: welcome::FinishOffer::Idle,
             welcome_name_advance: NameAdvance::default(),
+            settings_picker: None,
             screen: Screen::default(),
             connections: connections::Mounted::default(),
             consent: erase::Consent::SHIPPED,
@@ -2561,6 +2572,10 @@ mod erase_tests;
 #[cfg(test)]
 #[path = "shell_general_tests.rs"]
 mod general_tests;
+
+#[cfg(test)]
+#[path = "shell_models_tests.rs"]
+mod models_tests;
 
 #[cfg(test)]
 #[path = "shell_privacy_tests.rs"]
