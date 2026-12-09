@@ -204,19 +204,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         content = content.child(cause_line(list, &strings, cause));
     }
     if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
-        let copy = copy(&strings, body, (!mine).then_some(assistant), current);
-        content = content.child(match row {
-            Row::Mine(Mine {
-                screenshot_left: true,
-                ..
-            }) => view()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .child(copy)
-                .child(screen_mark(&strings, current)),
-            _ => copy,
-        });
+        content = content.child(actions(&strings, body, assistant, current, row));
     }
     view().group_named(MESSAGE).child(content)
 }
@@ -398,6 +386,32 @@ fn copy(
             .on_press(move || answer::copy(body.with(|(s, _)| s.to_string()), notes))
             .focusable(move || current.get()),
         )
+}
+
+/// What a settled message has under it: Copy, then the screen mark when its screenshot left.
+fn actions(
+    strings: &Rc<Strings>,
+    body: Memo<(SharedString, bool)>,
+    assistant: &str,
+    current: Memo<bool>,
+    row: Row,
+) -> View {
+    let Row::Mine(Mine {
+        screenshot_left, ..
+    }) = row
+    else {
+        return copy(strings, body, Some(assistant), current);
+    };
+    let copy = copy(strings, body, None, current);
+    if !screenshot_left {
+        return copy;
+    }
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .child(copy)
+        .child(screen_mark(strings, current))
 }
 
 /// The mark under a message whose screenshot left the machine. It always shows; its note is its
