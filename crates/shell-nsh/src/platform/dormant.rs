@@ -31,6 +31,12 @@ use super::{Aids, Dock, Keys, Log, Panels, Surfaces, Watch};
 /// `REPORT` wires none of them: the pump fails the keys, plain Esc and the screen watch.
 pub(crate) trait Dormant {}
 
+/// A backend with no dock keys yet, whose plain Esc, if `REPORT` wires it, is a lease of its own.
+pub(crate) trait DormantKeys {
+    /// Holds or gives back plain Esc for a shown drawing; nothing is held by default.
+    fn escape(_ask: EscapeAsk) {}
+}
+
 /// A backend that binds no window yet.
 pub(crate) trait DormantSurfaces {}
 
@@ -146,7 +152,7 @@ impl<T: Dormant> Aids for T {
     }
 }
 
-impl<T: Dormant> Keys for T {
+impl<T: DormantKeys> Keys for T {
     /// Nothing listens: Keys isn't in `REPORT`, so the pump has failed the keys.
     fn watch(_link: LinkHandle, _route: Sender<NativeEvent>) {}
 
@@ -156,8 +162,10 @@ impl<T: Dormant> Keys for T {
     /// No lease becomes current here, so shortcut opens are refused.
     fn route(_to: Route) {}
 
-    /// Nothing listens, so no Esc is held.
-    fn escape(_ask: EscapeAsk) {}
+    /// The backend's own plain Esc, if any.
+    fn escape(ask: EscapeAsk) {
+        <T as DormantKeys>::escape(ask);
+    }
 
     /// Nothing listens, so no talk Esc is held.
     fn release_talk(_gesture: GestureId) {}
@@ -308,14 +316,8 @@ mod tests {
     impl DormantPanels for Idle {}
 
     #[test]
-    fn no_role_but_the_docks_window_is_wired() {
-        for role in [
-            Role::Pointer,
-            Role::Dock,
-            Role::Tray,
-            Role::Keys,
-            Role::Escape,
-        ] {
+    fn no_dormant_role_is_wired() {
+        for role in [Role::Pointer, Role::Dock, Role::Tray, Role::Keys] {
             assert_eq!(
                 Os::REPORT.get(role),
                 Capability::Unavailable(Reason::NoBackend),

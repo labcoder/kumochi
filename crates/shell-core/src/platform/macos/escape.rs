@@ -32,6 +32,8 @@ const EVENT_PARAM_DIRECT_OBJECT: u32 = code(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = code(*b"hkid");
 const EVENT_HOT_KEY_EXCLUSIVE: u32 = 1;
 const EVENT_NOT_HANDLED: OsStatus = -9874;
+/// `eventHotKeyInvalidErr`: the hot key isn't registered.
+const HOT_KEY_INVALID: OsStatus = -9879;
 /// `kVK_Escape`.
 const ESCAPE: u32 = 53;
 /// The signature of Kumochi's hot keys' ids.
@@ -159,10 +161,15 @@ impl Drop for MacEscape {
         }
         // SAFETY: a hot key `RegisterEventHotKey` gave, unregistered once, on the main thread.
         let status = unsafe { UnregisterEventHotKey(self.hot_key) };
-        if status != 0 {
+        if !given_back(status) {
             tracing::warn!(status, "UnregisterEventHotKey failed");
         }
     }
+}
+
+/// Whether an unregister's `status` leaves plain Esc given back: done, or not registered any more.
+fn given_back(status: OsStatus) -> bool {
+    matches!(status, 0 | HOT_KEY_INVALID)
 }
 
 /// What a hot-key press is to Kumochi.
@@ -254,6 +261,14 @@ unsafe extern "C" fn pressed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unregistered_hot_key_counts_as_given_back_and_any_other_failure_keeps_it() {
+        assert_eq!(
+            [0, -9879, -9878, -50, 1].map(given_back),
+            [true, true, false, false, false]
+        );
+    }
 
     #[test]
     fn only_the_registration_held_now_is_pressed_and_another_signature_passes_on() {

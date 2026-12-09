@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::role::Report;
 use nsh_core::desktop::QuitRequestOptions;
 use nsh_core::element::Root;
 
-use super::dormant::{Dormant, DormantDock, DormantPanels, DormantSurfaces};
+use super::dormant::{Dormant, DormantDock, DormantKeys, DormantPanels, DormantSurfaces};
 use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
@@ -35,6 +35,8 @@ impl Scheme for Unsupported {
         true
     }
 }
+
+impl DormantKeys for Unsupported {}
 
 impl DormantSurfaces for Unsupported {}
 
