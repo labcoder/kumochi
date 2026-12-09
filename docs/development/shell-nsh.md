@@ -1830,7 +1830,8 @@ and the lease's own lifetime bounds it. The link's `ScreenHolds` for the current
 catalog are kept for the offer, and every link batch ends with `hold_screen_changed`, which
 republishes it and stops a hold's line once the notice isn't `On`. The keys mark an end continuous
 only when they read it in the layout still in front with the talk Esc trusted once it went back;
-`NshLive` checks that mark with the keys' stamp, and doesn't read the Esc trust again later.
+`NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
+later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
 For an admitted request, the first dock snapshot prepares core's mouse worker without
 registering for input. Only after exclusion is granted does the UI thread synchronously start

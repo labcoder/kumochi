@@ -164,9 +164,9 @@ struct NshLive<'a> {
 }
 
 impl Live for NshLive<'_> {
-    // shortcut: the talk Esc's trust is read once, as the keys come up; one lost while covering
-    // or starting is seen only as the keys' next event resets them, where GPUI reads it fresh.
-    // Tell the pump when the keys stop trusting Esc.
+    // shortcut: the talk Esc's trust is read once, as the keys come up; a release already covering
+    // or starting never sees it lost later, since only rebuilt keys move the stamp. GPUI reads it
+    // fresh; tell the pump when the keys stop trusting Esc.
     fn input_continuous(&self) -> bool {
         !self.keys.failed && self.stamp == Some(self.keys.stamp)
     }
