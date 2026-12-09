@@ -892,7 +892,7 @@ fn recorded(sent: &mut Vec<ControlToBrain>) -> impl FnOnce(ControlToBrain) -> bo
 }
 
 #[test]
-fn only_the_mac_acceptance_build_offers_paste_by_default() {
+fn only_windows_and_the_mac_acceptance_build_offer_paste_by_default() {
     let now = Instant::now();
     let mut model = Connections::default();
     model.set_session(Some(CURRENT));
@@ -902,12 +902,15 @@ fn only_the_mac_acceptance_build_offers_paste_by_default() {
         now,
         unexpected,
     );
-    let acceptance = cfg!(all(
-        target_os = "macos",
-        feature = "first-light",
-        feature = "key-paste-acceptance"
+    let admitted = cfg!(any(
+        windows,
+        all(
+            target_os = "macos",
+            feature = "first-light",
+            feature = "key-paste-acceptance"
+        )
     ));
-    let paste: &[ActionKind] = if acceptance {
+    let paste: &[ActionKind] = if admitted {
         &[ActionKind::PasteKey]
     } else {
         &[]
@@ -2015,4 +2018,228 @@ fn an_unverified_github_account_offers_check_again_not_refresh() {
         action(&model, now, Provider::GitHub, ActionKind::Check).label(),
         Text::GitHubRefresh
     );
+}
+
+/// Whether the key row offers Paste, and whether it warns that a paste can replace a saved key.
+fn paste_offered(model: &Connections, now: Instant) -> (bool, bool) {
+    let row = &model.rows(now)[Provider::ClaudeKey.index()];
+    (
+        row.actions
+            .iter()
+            .any(|action| action.kind() == ActionKind::PasteKey),
+        row.notes.contains(&Text::AnthropicReplaceNote),
+    )
+}
+
+/// An admitted row offers Paste only once the live link has told what the vault holds, always
+/// with the replace note, and never on a snapshot after a save whose end went unheard: only that
+/// link's Check reading the vault unlocks it. Mutations: offer Paste whatever the key can take;
+/// let a snapshot end an unconfirmed save; offer Paste without the replace note.
+#[test]
+fn paste_waits_for_the_live_link_s_vault_read_and_always_warns_it_can_replace() {
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let mut model = opened();
+    model.admit_key_paste();
+    assert_eq!(paste_offered(&model, now), (false, false), "nothing heard");
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Checking),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        paste_offered(&model, now),
+        (false, false),
+        "the read is out"
+    );
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_eq!(paste_offered(&model, now), (true, true), "nothing saved");
+    model.set_session(None);
+    assert_eq!(
+        paste_offered(&model, now),
+        (false, false),
+        "the link is down"
+    );
+    model.set_session(Some(CURRENT));
+    assert_eq!(
+        paste_offered(&model, now),
+        (false, false),
+        "a new link not heard"
+    );
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+        now,
+        unexpected,
+    );
+    assert_eq!(paste_offered(&model, now), (true, true), "a saved key");
+
+    let read = model
+        .paste(&action(&model, now, provider, ActionKind::PasteKey), now)
+        .expect("the current Paste");
+    model.key_clipboard_read(read.attempt(), Ok(pasted()), now, |_| true);
+    let job = model
+        .receive(&key_reply(CURRENT, planned(1)), now, unexpected)
+        .expect("the plan's write");
+    model.key_written(&job.simulate_write(now), now, |_| true);
+    assert_eq!(paste_offered(&model, now), (false, false), "saving");
+    let next = CURRENT + 1;
+    model.set_session(Some(next));
+    model.receive(&claude(next, CLAUDE_OUT, KeyView::Ready), now, unexpected);
+    assert_eq!(
+        paste_offered(&model, now),
+        (false, false),
+        "a snapshot can't tell whether the unheard save landed"
+    );
+    let mut sent = Vec::new();
+    let check = action(&model, now, provider, ActionKind::Check);
+    assert!(model.check(&check, recorded(&mut sent)));
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(
+            ConnectionOp::ReconcileAnthropicKey { request: 2 }
+        )]
+    );
+    model.receive(
+        &key_reply(
+            next,
+            ControlToShell::AnthropicKeyReconciled {
+                request: 2,
+                read: Some(KeyRecoveryRead::Present {
+                    revision: 12,
+                    rejection: None,
+                }),
+            },
+        ),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        paste_offered(&model, now),
+        (true, true),
+        "the vault was read"
+    );
+}
+
+/// The marker key: valid, 100 bytes, with a marker no row, Debug, sent op or log may carry.
+const MARKER: &str = "sk-ant-api-SENTINEL";
+
+fn marked() -> Zeroizing<String> {
+    Zeroizing::new(format!("{MARKER}{}", "x".repeat(100 - MARKER.len())))
+}
+
+/// Everything the key row shows, as text: its Debug and each line rendered.
+fn shown(model: &Connections, now: Instant) -> String {
+    let strings = crate::strings::Strings::english();
+    let row = &model.rows(now)[Provider::ClaudeKey.index()];
+    let mut text = format!("{row:?}");
+    for line in row
+        .notes
+        .iter()
+        .chain([&row.heading])
+        .chain(&row.saved)
+        .chain(&row.notice)
+    {
+        text.push_str(&strings.get(*line));
+    }
+    for line in &row.lines {
+        text.push_str(&match line {
+            Line::Text(line) => strings.get(*line),
+            Line::Error(error) => strings.error(error),
+        });
+    }
+    for action in &row.actions {
+        text.push_str(&strings.get(action.label()));
+    }
+    text
+}
+
+/// A pasted key reaches no row, Debug, sent op or log line, through a save, a refused plan, a
+/// refused send and an expiry. Mutation: name the key in the key row's Debug.
+#[test]
+fn a_pasted_key_reaches_no_row_debug_op_or_log_on_save_failure_or_expiry() {
+    let dir = crate::scratch::dir("key-paste-log");
+    let subscriber = crate::logging::file_subscriber(&dir, "shell").expect("a log");
+    let now = Instant::now();
+    let provider = Provider::ClaudeKey;
+    let seen = tracing::subscriber::with_default(subscriber, || {
+        let mut seen = String::new();
+        let mut sent = Vec::new();
+        let paste = |model: &mut Connections,
+                     send: bool,
+                     seen: &mut String,
+                     sent: &mut Vec<ControlToBrain>| {
+            let read = model
+                .paste(&action(model, now, provider, ActionKind::PasteKey), now)
+                .expect("the current Paste");
+            seen.push_str(&format!("{:?}", read.attempt()));
+            model.key_clipboard_read(read.attempt(), Ok(marked()), now, |op| {
+                sent.push(op);
+                send
+            });
+            seen.push_str(&shown(model, now));
+            read.attempt()
+        };
+
+        let mut model = pasting(now, KeyView::Missing);
+        paste(&mut model, true, &mut seen, &mut sent);
+        let job = model
+            .receive(&key_reply(CURRENT, planned(1)), now, unexpected)
+            .expect("the plan's write");
+        seen.push_str(&shown(&model, now));
+        model.key_written(&job.simulate_write(now), now, |op| {
+            sent.push(op);
+            true
+        });
+        let done = ControlToShell::AnthropicKeyStageDone {
+            plan: PLAN,
+            result: Ok(()),
+        };
+        model.receive(&key_reply(CURRENT, done), now, unexpected);
+        model.receive(
+            &claude(CURRENT, CLAUDE_OUT, KeyView::Ready),
+            now,
+            unexpected,
+        );
+        seen.push_str(&shown(&model, now));
+
+        let mut model = pasting(now, KeyView::Ready);
+        paste(&mut model, true, &mut seen, &mut sent);
+        let refused = ControlToShell::AnthropicKeyStage {
+            request: 1,
+            result: Err(KeyStageFailure::Unavailable),
+        };
+        model.receive(&key_reply(CURRENT, refused), now, unexpected);
+        seen.push_str(&shown(&model, now));
+
+        let mut model = pasting(now, KeyView::Missing);
+        paste(&mut model, false, &mut seen, &mut sent);
+
+        let mut model = pasting(now, KeyView::Missing);
+        let at = paste(&mut model, true, &mut seen, &mut sent);
+        assert!(model.expire_key(at.deadline));
+        seen.push_str(&shown(&model, now));
+        seen.push_str(&format!("{sent:?}"));
+        seen
+    });
+    let log: String = std::fs::read_dir(&dir)
+        .expect("the log folder")
+        .map(|entry| std::fs::read_to_string(entry.expect("a log").path()).expect("its text"))
+        .collect();
+    for text in [&seen, &log] {
+        assert!(!text.contains(MARKER), "{text}");
+        assert!(
+            !text.contains(&format!("{:?}", MARKER.as_bytes())),
+            "{text}"
+        );
+        assert!(
+            !text.contains(&format!("{:?}", marked().as_bytes())),
+            "{text}"
+        );
+    }
+    assert!(seen.contains("BeginAnthropicKeyStage"), "{seen}");
+    assert!(seen.contains("AnthropicKeyStaged"), "{seen}");
 }

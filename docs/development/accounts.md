@@ -81,18 +81,28 @@ Only keys connected inside Kumochi are used; live checks must read the same Kumo
 credential, never another app's key.
 
 In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, offered only while
-`platform::clipboard::key_paste_admitted()` holds: a macOS Dev debug build with `first-light` and
-`key-paste-acceptance`, a feature that doesn't compile in release. No other build offers it,
-Windows included; the GPUI shell's own Paste is unchanged. The Mac reader and writer also refuse at
-runtime unless the gate holds, but never build the GPUI shell with `key-paste-acceptance`. A press
+`platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
+profile, features and identity, and a table test covers it: every Windows build admits Paste,
+release included, since its bounded reader and Credential Manager stage writer are the ones the
+GPUI row already ships. On the Mac only a Dev debug build with `first-light` and
+`key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
+paste checks (OSC-1131) pass; no other system does. The GPUI shell's own Paste doesn't ask. The
+Mac reader and writer also refuse at runtime unless the gate holds, but never build the GPUI
+shell with `key-paste-acceptance`. Even where admitted, the row offers Paste only once the live
+link has told what the vault holds, never while that read is out or the link is down, and after
+a save whose end went unheard only that link's Check reading the vault unlocks it again. Welcome
+shows the same row and notes as Settings, so the replace note always comes with Paste. A press
 owes the app a `ReadKey` and a wake at the deadline. The app captures `KeyClipboardRead` as it
 handles that effect, runs the read in the blocking pool and sends the result back as
 `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs the same way and answers
 with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
 settles at the deadline, and every carrier of the key prints only its name. `clippy.toml` disallows
 NativeShell's `clipboard_string`: it reads the whole pasteboard unbounded, with no change-count or
-item check, so it must never carry a key. The NSH row doesn't yet show the GPUI row's disclosure,
-billing, replace and per-failure notes (OSC-1438); lifting the gate in PR 6 waits for them.
+item check, so it must never carry a key. The row shows the GPUI row's disclosure, billing,
+replace and per-failure notes, and its saved line. On Windows the app samples the clipboard
+sequence when it handles the press's `ReadKey`, on the UI thread, rather than inside the click
+handler as the GPUI row does; a change in between is read as the newer text, which is validated
+as a key like any paste.
 
 The key-chat transport gives each verified authority a nonzero random tag.
 Without the transport, a readable saved key reports Unconfirmed; startup, Check
