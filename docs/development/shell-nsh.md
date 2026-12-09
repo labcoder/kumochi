@@ -262,6 +262,12 @@ role is wired.
 
 ## The app
 
+**Icons.** `build.rs` packs `assets/icon`'s PNGs into the Windows executable's icon resources,
+with nothing but the standard library: resource 1 is the app icon (16 to 256 px), which
+NativeShell's window class loads, so every window, the taskbar and Alt+Tab show it; 2 and 3 are
+the tray's white and dark outlines (16 to 32 px, see [the tray](#the-tray)). New art is new PNGs
+under the same names. The Mac's app icon and menu bar image aren't wired yet.
+
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
 The root grants NativeShell app lifecycle and five windows, including the overlay capability
@@ -1079,7 +1085,11 @@ at medium priority.
 
 ### The tray
 
-The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
+The dock's first placement adds the core's tray icon to its proxy: Kumo's outline in white on a
+dark taskbar and in dark on a light one, as `SystemUsesLightTheme` sets it, at the system's
+small-icon size. Each `WM_SETTINGCHANGE` re-reads that setting and swaps the icon, through
+`TrayIcon::set_icon`, only when the taskbar needs the other one; Explorer's re-add shows the
+current icon. If the executable lacks its icons the tray falls back to `IDI_APPLICATION`. Primary
 activation toggles the panel. The surface reducer joins a tray click and the panel's departure
 within 250 ms in either order so one click cannot close and reopen the panel. Secondary activation
 opens the system menu. **Open Kumochi** opens Chat on the dock or returns to the existing pop-out;
