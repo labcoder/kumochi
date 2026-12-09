@@ -1625,6 +1625,11 @@ impl LinkHandle {
     /// Queues the held deletes `session`'s connection hasn't been sent. False when some
     /// couldn't be: that connection has ended or its control queue is full. Never blocks.
     pub fn send_deletes(&self, session: &Session) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recording) = &self.control_recording {
+            return session.open()
+                && queue_on(recording, session.generation, 0, &mut self.shared.deletes());
+        }
         self.shared
             .outbox(session, |outbox| {
                 !self.shared.erase_fenced(outbox.generation)
