@@ -62,7 +62,6 @@ impl Default for Theme {
 impl Theme {
     /// Day's palette: dark ink on light surfaces, each hue deepened to keep AA contrast on the
     /// backings drawings paint. The spotlight's scrim stays the dark default's.
-    // shortcut: free text has no halo yet, so it meets whatever is behind the overlay unmeasured; the label raster's halo closes it (OSC-1492 A2).
     pub fn light() -> Self {
         Self {
             fg: rgb(0x001b_1a2b),
