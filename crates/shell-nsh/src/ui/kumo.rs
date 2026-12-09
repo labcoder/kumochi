@@ -11,8 +11,9 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
+    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake, voice_level,
 };
+use kumochi_shell_core::voice::level::VoiceLevel;
 
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::motion::between;
@@ -407,6 +408,10 @@ pub(crate) struct Shown {
 pub(crate) struct Stage {
     presenter: Presenter,
     rate: KumoRate,
+    /// What Kumo hears while listening; no hold's level reaches this view yet (OSC-1548).
+    heard: VoiceLevel,
+    /// What the link's speaker plays, which Kumo follows while speaking.
+    spoken: VoiceLevel,
 }
 
 impl Stage {
@@ -415,6 +420,8 @@ impl Stage {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
             rate: KumoRate::Balanced,
+            heard: VoiceLevel::default(),
+            spoken: VoiceLevel::default(),
         }
     }
 
@@ -425,11 +432,10 @@ impl Stage {
         } else {
             Motion::Reduced
         };
-        // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
-        // without following the voice; pass the level once the audio route lands here.
         let idle_blink = (HEADER_BLINKS || input.focus != Focus::Ambient).then_some(IDLE_BLINK);
         self.presenter.set_idle_blink(idle_blink);
-        let shown = self.presenter.present(input.told, now, motion, 0.0);
+        let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
+        let shown = self.presenter.present(input.told, now, motion, level);
         Shown {
             state: shown.state,
             words: words(&shown.pose),

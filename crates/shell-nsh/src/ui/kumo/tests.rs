@@ -648,3 +648,64 @@ fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
     assert!((widest - EDGE * 1.0096).abs() < 1e-4, "{widest}");
     assert!(widest <= SPREAD[0], "{widest}");
 }
+
+/// A speaker buffer of silence, and one at full scale.
+const SILENT: [f32; 64] = [0.0; 64];
+const LOUD: [f32; 64] = [1.0; 64];
+
+/// A stage for `facts` at `now` whose speaker last played `played`.
+fn speaking_stage(facts: Facts, now: Instant, played: &[f32]) -> Stage {
+    let stage = Stage::new(facts, now);
+    stage.spoken.play_for_tests(played);
+    stage
+}
+
+#[test]
+fn a_speaking_kumo_s_light_and_mouth_follow_the_spoken_level() {
+    let now = Instant::now();
+    let facts = Preset::parse("speaking")
+        .expect("speaking")
+        .facts_at_mount(now)
+        .at(now);
+    // The second frame, a second on, has eased the level all the way to the speaker's.
+    let later = now + Duration::from_secs(1);
+    let [silent, loud] = [SILENT, LOUD].map(|played| {
+        let mut stage = speaking_stage(facts, now, &played);
+        stage.step(live(facts), now);
+        stage.step(live(facts), later).words
+    });
+    // Speaking's mouth, 0.25, opens by three more of itself at full level; the light's radius
+    // grows by a quarter of its level glow, 0.9, and the rim by six tenths of it.
+    assert_eq!((silent.fx[1], loud.fx[1]), (0.25, 1.0));
+    assert!(
+        near(silent.glow, [silent.glow[0], silent.glow[1], 0.59, 1.0]),
+        "{silent:?}"
+    );
+    assert!(
+        near(
+            loud.glow,
+            [silent.glow[0], silent.glow[1], 0.59 * 1.225, 1.54]
+        ),
+        "{loud:?}"
+    );
+}
+
+#[test]
+fn only_a_speaking_kumo_follows_the_speaker() {
+    let now = Instant::now();
+    for (name, state) in STATES
+        .into_iter()
+        .filter(|(_, state)| *state != Mood::Speaking)
+    {
+        let facts = Preset::parse(name).expect(name).facts_at_mount(now).at(now);
+        let [silent, loud] = [SILENT, LOUD].map(|played| {
+            let mut stage = speaking_stage(facts, now, &played);
+            let first = stage.step(live(facts), now).words;
+            (
+                first,
+                stage.step(live(facts), now + Duration::from_secs(1)).words,
+            )
+        });
+        assert_eq!(silent, loud, "{state:?}");
+    }
+}

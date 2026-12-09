@@ -339,6 +339,9 @@ impl Component for EmptyApp {
         let copy = signal(shell::PeekCopy::default());
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
+        let spoken = link
+            .as_ref()
+            .map_or_default(|link| link.output().spoken_level());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -469,6 +472,7 @@ impl Component for EmptyApp {
                     copy,
                     reveal,
                     (backdrop, appearance.saved),
+                    spoken.clone(),
                 )
             })
     }

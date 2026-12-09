@@ -495,9 +495,9 @@ below.
 
 Known limits:
 
-- No voice level reaches this shell yet, so Listening and Speaking breathe and blink without
-  following the voice. The GPUI peek follows the hold's level and the speaker's; this shell gets
-  them with its hold owner and its output.
+- Speaking follows the link speaker's level, which the peek's Kumo takes from
+  `OutputOwner::spoken_level` once at mount. Listening's level, the hold's, doesn't reach the view
+  yet (OSC-1548), so Listening breathes and blinks without following the voice.
 - A hold, Kumo's own voice and voice-off have no source in this shell yet. Live, Kumo shows
   Offline, Ready, Working, a completion's Done and the standing notices; the other states are
   seen only through a preset.
