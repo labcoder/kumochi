@@ -76,15 +76,8 @@ pub(super) fn highlight(
         },
         None => target(state, &highlight.target, parent)?.1,
     };
-    if cached.is_none() {
-        off_arrows(
-            build,
-            state,
-            handle,
-            matches!(highlight.target, Target::Box(_)).then_some(target),
-            "highlight",
-        )?;
-    }
+    let boxed = cached.is_none() && matches!(highlight.target, Target::Box(_));
+    off_arrows(build, state, handle, boxed.then_some(target), "highlight")?;
     let pad = match highlight.style {
         HighlightStyle::Underline => UNDERLINE_GAP,
         HighlightStyle::Marker => MARKER_PAD,
