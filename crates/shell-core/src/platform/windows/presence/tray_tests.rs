@@ -501,6 +501,35 @@ fn explorer_restores_the_last_status_word_not_the_initial_tooltip() {
 }
 
 #[test]
+fn a_swapped_icon_shows_now_and_on_explorers_re_add() {
+    use windows::Win32::UI::Shell::{NIF_ICON, NIM_MODIFY};
+
+    fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        if (message == NIM_ADD || message == NIM_MODIFY) && data.uFlags.contains(NIF_ICON) {
+            SHOWN.with_borrow_mut(|shown| shown.push((message, data.hIcon.0.addr())));
+        }
+        true
+    }
+    thread_local! {
+        static SHOWN: RefCell<Vec<(NOTIFY_ICON_MESSAGE, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+    let icon = |handle| HICON(std::ptr::without_provenance_mut(handle));
+    let tray = TrayIcon::add_with(owner(), icon(1), "Ready", notify).expect("installed");
+    tray.set_icon(icon(2)).expect("swapped");
+    assert!(matches!(
+        send(&tray, tray.taskbar_created),
+        TrayMessage::ReAdded(Ok(()))
+    ));
+    assert_eq!(SHOWN.take(), [(NIM_ADD, 1), (NIM_MODIFY, 2), (NIM_ADD, 2)]);
+    tray.forget();
+    assert!(
+        tray.set_icon(icon(3)).is_err(),
+        "no icon to swap once forgotten"
+    );
+    assert_eq!(SHOWN.take(), []);
+}
+
+#[test]
 fn the_tray_kind_formats_as_fixed_text() {
     let error = WindowError::Tray;
     assert_eq!(
