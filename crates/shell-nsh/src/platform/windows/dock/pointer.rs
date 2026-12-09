@@ -25,6 +25,9 @@ use super::{KeysUi, Preview, binding};
 use crate::platform::shell::pointer::{Dragged, PeekPointer};
 use crate::platform::shell::{DockGeometry, NativeEvent};
 
+/// The note for keys that couldn't give plain Esc back, so Windows may still hold it for them.
+pub(super) const UNTRUSTED: &str = "plain Esc couldn't be given back; the dock is rebuilt";
+
 thread_local! {
     pub(super) static ACTION: RefCell<std::sync::Weak<Action>> = const { RefCell::new(std::sync::Weak::new()) };
 }
@@ -70,6 +73,8 @@ pub(super) struct Pointer {
     /// The keys' one plain Esc, which a drag holds while it lasts.
     escape: Rc<EscapeLease>,
     lease: RefCell<Option<Hold>>,
+    /// The keys' kept Esc was noted: once, though their proxy may outlive the note.
+    noted: Cell<bool>,
 }
 
 impl Pointer {
@@ -90,6 +95,7 @@ impl Pointer {
             tracked: HoverBoundary::default(),
             rules: PeekPointer::default(),
             lease: RefCell::default(),
+            noted: Cell::new(false),
         }
     }
 
@@ -165,7 +171,24 @@ impl Pointer {
     fn disarm(&self, hwnd: HWND, timer: Option<usize>, escape: DragEscape) -> bool {
         let stopped = timer.is_none_or(|timer| native::stop_timer(hwnd, timer));
         drop(escape);
-        stopped && native::escape_trusted(&self.keys)
+        stopped && self.escape_trusted()
+    }
+
+    /// Whether the keys gave plain Esc back. Keys that kept it are noted once, and their proxy is
+    /// lost by the caller, so a rebuilt dock's fresh keys hold Esc again.
+    fn escape_trusted(&self) -> bool {
+        let trusted = native::escape_trusted(&self.keys);
+        if !trusted && !self.noted.replace(true) {
+            binding::tell(NativeEvent::Noted(UNTRUSTED));
+        }
+        trusted
+    }
+
+    /// A drawing's plain Esc was given back on `proxy`: keys that kept it lose the proxy.
+    pub(super) fn escape_given_back(&self, proxy: HWND) {
+        if !self.escape_trusted() {
+            self.refuse_live_proxy(proxy);
+        }
     }
 
     fn refuse_live_proxy(&self, hwnd: HWND) {
@@ -638,6 +661,21 @@ mod tests {
 
     use super::*;
     use crate::platform::windows::keys::tests::plain_id;
+
+    #[test]
+    fn a_dock_s_kept_escape_is_noted_once() {
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let pointer = Pointer::new(DOCK_SURFACE, None);
+        for _ in 0..2 {
+            native::REFUSE_ESCAPE_RELEASE.set(true);
+            assert!(!pointer.escape_trusted());
+        }
+        let notes: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .filter(|event| matches!(event, NativeEvent::Noted(note) if *note == UNTRUSTED))
+            .collect();
+        assert_eq!(notes.len(), 1);
+    }
 
     #[test]
     fn an_unreadable_or_up_sample_only_cancels_and_stale_timers_never_sample() {

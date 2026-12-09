@@ -126,10 +126,12 @@ pass the mesh's reservation, fails its picture as `Failure::Build`.
 ## Drawing with the GPU
 
 `Gpu` (`src/stage/gpu.rs`, with drawing in `gpu/draw.rs` and its shader `gpu/draw.wgsl`) is the
-stage side's one Direct3D 12 device. Only the stage side names wgpu.
+stage side's one device: Direct3D 12's on Windows and Metal's on the Mac, the back end the
+platform module names (`platform::BACKEND`). Only the stage side names wgpu. The Mac's device is
+dormant: no Mac build opens a host or draws yet, and only its tests open one.
 
-- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no Direct3D
-  12 back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
+- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no such
+  back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
   since wgpu panics without one) or no adapter answers. It refuses as `NoDevice` when the
   adapter lacks what drawing needs: 4x multisampling and resolve of `Bgra8Unorm`,
   sample-rate shading (`DownlevelFlags::MULTISAMPLED_SHADING`) and storage buffers in the
@@ -181,8 +183,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   tracked one by one; past them a release merges into the newest, which only holds that charge
   longer.
 - **The one poll.** That poll is the one call here wired to wgpu's fatal handler, for a poll
-  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 sets no wait,
-  so its only error is reading the fence, which never fails there. It must be rechecked if
+  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 or Metal sets
+  no wait, so its only error is reading the fence, which never fails there. It must be rechecked if
   another back end is ever enabled; check-core pins the feature set.
 - **Upload.** `Gpu::upload` takes the geometry the mesh last finished, `Mesh::geometry`, and
   stages its vertices, indices and pieces for buffers created unmapped, each encoded field by
@@ -242,14 +244,17 @@ and the colour is premultiplied by it once and blended over. A full reveal draws
 whole and an empty one nothing, without the comparison; fills are never revealed. A retraced leg
 is skipped when its line is drawn whole and undashed.
 
-The device tests build on Windows only. They ask for Direct3D 12's software adapter
-(`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
-never skip. They read the resolved image back and check pixels worked by hand. The software
+The pixel and loss device tests build on Windows only. They ask for Direct3D 12's software
+adapter (`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is
+absent; they never skip. They read the resolved image back and check pixels worked by hand. The software
 adapter faults when two devices in one process work on different threads at once, so the device
 tests take turns through one lock. Product code only drops a device and never calls
 `wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
-loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
-answers `NoAdapter`.
+loss tests' helper. On the Mac, five tests beside the watch (`platform/macos/watch/tests.rs`) open
+a Metal device, and two beside the wake test the signal with none. A device test skips, printing
+`skipped: this machine has no Metal adapter`, only when wgpu lists no Metal adapter, which it
+checks apart from `Gpu::open`; with one listed, `Gpu::open` must succeed. Without a back end in
+the build, on Linux, one test checks that `Gpu::open` answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
 handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
@@ -260,7 +265,9 @@ panics in `Gpu::open`, while one caught as the queue is built returns an error. 
 in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
-that hangs without being removed. These must be closed before a shell hosts the renderer.
+that hangs without being removed. On Metal, wgpu-hal's present unwraps the queue's
+`commandBuffer()` (`metal/mod.rs:611`), so a queue that gives none panics there. These must be
+closed before a shell hosts the renderer.
 A pinned device (below) is retained for the process, never torn down. One lost at rest is torn
 down and reopened ("A device lost at rest"); one lost with work in flight is pinned at its
 surface's release and retained, and a new device opens in its place ("A device lost mid-frame").
@@ -425,11 +432,26 @@ retains the device instead ("A device lost mid-frame").
   an `Open` whose configure meets the removal. That device is retained ("A device lost
   mid-frame").
 - **Another system's watch.** The contract is the platform module's: a wake when the device
-  finished what it was handed or is gone, and one read that tells the two apart. Metal has a
-  completed handler on the present's command buffer and a removal notification for the device.
-  Vulkan has a fence for a marker but no removal notification, so a loss at rest would go unseen
-  until the next call; that limit has to be stated before such a back end is enabled. Off Windows
-  `Watch` has no value and no device opens.
+  finished what it was handed or is gone, and one read that tells the two apart. Vulkan has a
+  fence for a marker but no removal notification, so a loss at rest would go unseen until the
+  next call; that limit has to be stated before such a back end is enabled. Without Windows or
+  the Mac, `Watch` has no value and no device opens.
+- **The Mac's watch** (`platform/macos/watch.rs`). A marker is an empty command buffer committed
+  on wgpu's own queue (`Queue::as_hal`), which runs one queue's command buffers in the order
+  committed, so it completes after the work before it. Every marker runs one completion handler,
+  made once with the watch, which counts it in a shared `completed`, latches `errored` for good
+  when its status isn't `Completed`, and signals the stage thread's semaphore. The watch counts
+  the markers it committed: `reached` answers reached only while `completed` equals that count,
+  so a completion read before a newer marker never stands for it, and none once `errored` is set,
+  whatever completes later. A queue that gives no command buffer commits nothing, so the work
+  stays `Handed`. Metal reports no removal on the device itself, so `platform::removed` only
+  fails closed for a device that isn't Metal's: a removal shows as a marker's error or wgpu's
+  loss callback, and a removal at rest goes unseen until the next marker. A marker's error
+  reaches `Gpu::gone` only through the next `observe`, whose `reached` latches it as lost;
+  until then `gone` reads the device as there, and every path that tears down reads `observe`
+  first. The tests run on a real
+  device, holding the queue behind a shared event, and simulate the error by marking the next
+  completion failed, since Metal can't remove a GPU on demand.
 
 Crashes out of runs in a standalone program that follows this crate's calls, on the software
 adapter (`d3d10warp.dll` 10.0.26100.9818), the device removed through
@@ -475,15 +497,17 @@ flowchart TD
     O -->|yes| X[every Open answers Device until restart]
 ```
 
-- **Independent devices.** `Gpu::open` gives wgpu's instance Direct3D 12's independent-device
-  factory on the system's own `D3D12Core.dll` (`platform::system_runtime` reads its folder and
-  the SDK version it exports; nothing ships with the app), so its device is never the adapter's
-  per-process singleton and a new one opens while a removed one is still held. It also keeps the
+- **Independent devices.** On Windows `Gpu::open` gives wgpu's instance Direct3D 12's
+  independent-device factory on the system's own `D3D12Core.dll` (`platform::independent` points
+  the backend options at its folder and the SDK version it exports; nothing ships with the app),
+  so its device is never the adapter's per-process singleton and a new one opens while a removed
+  one is still held. It also keeps the
   stage's device apart from another component's in the same process, such as NativeShell's shader
   device. Where the factory is missing, or offers only the software adapter while the singleton
   path offers another, the singleton path is used while nothing is retained; once a device is
   retained only the factory may open the next, since the singleton path could hand back the very
-  device retained.
+  device retained. The Mac has no such factory, so there one device dropped without proved rest
+  is retained and every later open answers `NoDevice` until restart.
 - **No completion from a removed fence.** A removed device's fence reads `u64::MAX`. The carried
   wgpu-core reads that as a loss, never as completion ("The carried wgpu-core"), so no poll,
   submission or configure ever retires the frame's work or releases its resources, and every
@@ -684,11 +708,16 @@ nothing settles.
 
 ## The text measure
 
-`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. The
-NativeShell shell's preparation threads each make one on themselves, and its text profile makes
-one on its probe's thread ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM object
-crosses a thread. Its shaping is `Shaper` in
-`stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
+`Measure` (`measure.rs`) is a `TextMeasure` on the system's shaper for the preparation worker:
+DirectWrite on Windows, Core Text on the Mac. The NativeShell shell's preparation threads each
+make one on themselves, and its text profile makes one on its probe's thread
+([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM or Core Foundation object
+crosses a thread. Its shaping is `Shaper` in `stage/platform/windows/text.rs` and
+`stage/platform/macos/text.rs`, one set of names on both; on any other system `Measure::new` is
+refused. The Mac's shaper is dormant: no Mac build draws yet. The family, rule, bounds, fit,
+breaks and `shaped` below hold on both systems; the formats, DirectWrite's ellipsis and the text
+source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says what the Mac does
+instead.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
   DirectWrite would otherwise substitute one without saying so.
@@ -699,9 +728,10 @@ crosses a thread. Its shaping is `Shaper` in
   than the brain's charge is a stop, read in the text engine measurement.
 - **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
   `MAX_COORD` is refused, and so is a line past it.
-- **Fit.** Text wider than `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at
-  it, and text taller than `LABEL_HEIGHT` keeps the whole lines that fit, the last ending in
-  DirectWrite's ellipsis. The measure is that cut size, so each label fits the page on its own.
+- **Fit.** One policy, `Fit` in `stage/platform/mod.rs`, which both shapers call, so the
+  systems can't drift: a line past `LABEL_LINE` is refused, text wider than
+  `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at it, and text taller than
+  `LABEL_HEIGHT` keeps the whole lines that fit, at least one, the last ending in an ellipsis. The measure is that cut size, so each label fits the page on its own.
   The labels of one geometry together must still fit it, or the picture fails with `Label`. At
   15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
   2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
@@ -745,6 +775,44 @@ crosses a thread. Its shaping is `Shaper` in
   samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
+
+### The Mac's measure
+
+The Mac's `Shaper` keeps the same rule with Core Text, where DirectWrite's calls have no
+counterpart:
+
+- **The family.** `new` looks the family up by its family name through a font descriptor, and
+  Core Text substitutes one it lacks, so `new` checks the found font's family name, case aside,
+  and refuses any other. A family with no bold face is bold in its regular one, as DirectWrite
+  takes the nearest weight. One font per weight is kept at the last size asked.
+- **The line.** Core Text's ascent and descent at a size aren't exact (Helvetica Neue's ascent at
+  12 px reads 11.42395, not 11.424), and a face's metrics are whole design units, so each is
+  rounded back to its units before it is kept in ems: Helvetica Neue's line at 15 px is
+  (952 + 213) / 1,000 em, 17.475 px, as its `hhea` table holds it.
+- **Breaks.** `CTTypesetterSuggestLineBreak` breaks between words, and inside a word only when it
+  can't fit a line, at a cluster, so a combining mark or an emoji sequence stays whole. A line's
+  trailing spaces hang past the wrap, as DirectWrite's do. Each `\n` paragraph counts at least
+  one line, so an empty one counts as DirectWrite counts it.
+- **Coverage.** Core Text draws a character no font has in its `LastResort` face without saying
+  so, so `covers` is false when any run of the label's line is in that face.
+- **Label text.** Each call copies the label into a `CFString`; it, the attributed string, the
+  typesetter and the lines made from it, which may hold copies of their own, are let go before
+  the call answers. Like DirectWrite's layouts they are freed, not zeroed.
+- **Shaped.** `shaped` breaks the label into rows as above, keeps what `Fit` keeps and makes a
+  `CTLine` for each kept row that isn't empty, with its pen's place in the box: aligned by the
+  line's width without its trailing spaces, and its baseline the face's ascent plus a line per
+  row, so a taller fallback font never moves the next line. The measure is its size, as on
+  Windows. A cut label's last kept line runs on to its paragraph's end, is cut by
+  `CTLineCreateTruncatedLine` with no token to leave room for an ellipsis line drawn after it, so
+  it ends in the ellipsis whether the cut falls inside a paragraph or at its end.
+- **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
+  and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
+  regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
+  four glyphs that are wider in the Mac's fonts than in the Windows fonts the charge was measured
+  on: U+FDFD, the cuneiform U+1242B, the three-em dash U+2E3B and the Tamil U+0BF8. A scene
+  holding one of them is refused by the shell's guard after the call. The corpus was measured on
+  macOS 26, so a failure after a system upgrade is first a sign the fonts changed. A Mac drawing
+  build will take the UI font from `CTFontCreateUIFontForLanguage` rather than by its name.
 
 ## The painter
 
@@ -853,7 +921,16 @@ and destroys its compositor target and host window itself, on its own queue.
   a paint, so a window marked for painting can't keep the drain going: one dispatch leaves a
   shown host with no paint pending. A show leaves one paint for the next dispatch, so the first
   wait after an open returns at once.
-- **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
+- **On the Mac** (`platform/macos/wake.rs`) `Signal`, `Timer` and `wait` share one dispatch
+  semaphore, made with the signal: a raise signals it once until the wait answers it, and the
+  device watch's completion handler signals it for each marker, with no lock or allocation per
+  wake. The wait sleeps on it until the timer's due and answers `Device` for a marker completed
+  since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
+  sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
+  then is still answered, since the wait reads the count first. Nothing signals while nothing is
+  handed, so an idle stage takes no wake. The Mac has no host window yet, so `dispatch` notes
+  nothing and `Window::open` refuses as off Windows.
+- **Elsewhere** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
 
 ## The host window
@@ -1142,8 +1219,8 @@ same way.
 premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
 stage thread makes it at the first label it meets, or at the warm, in the family `Renderer::new`
 was given, the measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
-then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
-Windows there is no raster, so every label fails the same way.
+then on every label fails its picture with `Failed(Label)` and no raster is tried again. The Mac
+has its own, below; on any other system there is no raster, so every label fails the same way.
 
 - **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
   window should, and gives its count back when it goes. A thread already in the multithreaded
@@ -1171,6 +1248,26 @@ Windows there is no raster, so every label fails the same way.
   until the next one begins. The upload reads the page in place, under a WIC read lock held for
   that one call, before the wipe that follows it.
   Dropping the raster clears the page once more.
+
+The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
+Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have. It
+is dormant: no Mac build draws yet.
+
+- **The page.** A `CGBitmapContext` that allocates and holds the page's bytes: device RGB,
+  premultiplied first and 32-bit little-endian, so B, G, R, A in memory, `limits::PAGE` at one
+  pixel per logical pixel, as Windows' 96 dpi target. Font smoothing is off, so text is grey
+  coverage on the transparent page. The upload reads its bytes in place, at the context's stride.
+- **A cell.** As on Windows: `shaped`'s size through `label_cell`, the same baseline row and
+  anchor, clipped to the cell. Core Graphics counts up from the page's bottom, so each line's
+  pen is the sheet's row turned over the page's height; tests pin the lowest ink on the stored
+  baseline row and the leftmost one pixel in.
+- **Colour.** The label's attributes take the context's fill colour, set to the label's at full
+  alpha; Apple Color Emoji draws in its own. An emoji reaches the face's full ascent, which the
+  baseline row rounds, so it may shade the cell's top margin row by under a pixel; it stays in
+  the cell. Segoe UI's ascent rounds the same way on Windows.
+- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows; the
+  string, typesetter and lines made from it are let go when the label is drawn. Wipe and drop
+  clear the page with `CGContextClearRect`.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
 

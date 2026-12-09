@@ -79,10 +79,15 @@ use crate::launch::{Launch, LaunchError};
 pub(crate) struct Windows;
 
 impl super::Host for Windows {
-    /// The binding of its own windows, the dock's keys, the pointer's screen watch and the
-    /// renderer's drawing stage.
-    const REPORT: Report =
-        Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer, Role::Drawing]);
+    /// The binding of its own windows, the dock's keys and plain Esc, which fail together, the
+    /// pointer's screen watch and the renderer's drawing stage.
+    const REPORT: Report = Report::wired(&[
+        Role::Surfaces,
+        Role::Keys,
+        Role::Escape,
+        Role::Pointer,
+        Role::Drawing,
+    ]);
 
     /// The session's lock, taken before the app runs, with the log open.
     type Held = InstanceLock;
@@ -142,7 +147,10 @@ mod tests {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
+    use kumochi_shell_core::presence::role::{Capability, Reason};
+
     use super::*;
+    use crate::platform::Host as _;
 
     #[test]
     fn the_binary_has_the_name_the_staging_task_copies() {
@@ -150,6 +158,21 @@ mod tests {
             concat!(env!("CARGO_BIN_NAME"), ".exe"),
             constants::NSH_SHELL_EXE
         );
+    }
+
+    #[test]
+    fn the_keys_and_plain_esc_are_both_wired() {
+        for (role, capability) in [
+            (Role::Surfaces, Capability::Available),
+            (Role::Keys, Capability::Available),
+            (Role::Escape, Capability::Available),
+            (Role::Pointer, Capability::Available),
+            (Role::Drawing, Capability::Available),
+            (Role::Dock, Capability::Unavailable(Reason::NoBackend)),
+            (Role::Tray, Capability::Unavailable(Reason::NoBackend)),
+        ] {
+            assert_eq!(Windows::REPORT.get(role), capability, "{role:?}");
+        }
     }
 
     #[test]

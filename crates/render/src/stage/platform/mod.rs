@@ -1,8 +1,10 @@
-//! What the stage side needs from the system, one set of names on every system: a compositor
-//! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
-//! the watch that wakes the stage thread when a device finished its work or is gone,
-//! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! host window; DirectWrite's shaping for the owner side's measure; and the label raster.
+//! What the stage side needs from the system, one set of names on every system: the wgpu backend
+//! a device opens on and the options of an independent device; a compositor visual of the stage
+//! thread, the surface wgpu makes on it, the alpha mode it composites with and the step that
+//! configures it; whether the system removed a device, and the watch that wakes the stage thread
+//! when a device finished its work or is gone; the stage thread's host: its wake, timer and wait,
+//! its messages, the refresh, and the host window; DirectWrite's or Core Text's shaping for the
+//! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
 #[cfg(windows)]
@@ -14,14 +16,33 @@
 )]
 mod windows;
 
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, Core Text's \
+              layout for the measure, and Core Graphics' bitmap for the label raster"
+)]
+mod macos;
+
 #[cfg(not(windows))]
-pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::host::{Window, dispatch, refresh};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{ALPHA, BACKEND, Raster, Shaper, Watch, configure, removed};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{Signal, Timer, wait};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use self::wake::{Signal, Timer, wait};
+#[cfg(windows)]
+pub(crate) use self::windows::{ALPHA, BACKEND, configure, independent};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
-pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface, system_runtime};
+pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
+
+#[cfg(any(windows, target_os = "macos"))]
+use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +53,8 @@ pub(crate) enum Woke {
     Timer,
     /// The watched device reached a marker or was removed: there is something to read.
     #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only Windows has a device to watch")
+        not(any(windows, target_os = "macos")),
+        expect(dead_code, reason = "only Windows and the Mac have a device to watch")
     )]
     Device,
     /// The thread's queue has a message.
@@ -60,12 +81,99 @@ pub(crate) enum Weight {
     Bold,
 }
 
-/// Without DirectWrite there is no shaper: no value of this type is ever made, so every measure
-/// is refused.
-#[cfg(not(windows))]
+/// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
+
+/// Premultiplied, as on Windows; never reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const ALPHA: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMultiplied;
+
+/// Runs `configure` once, on this thread, so the caller's error scope sees its errors; never
+/// reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
+    configure();
+}
+
+/// How one label fits the page: the one policy both systems' shapers follow, so the measure and
+/// the label raster agree on every system. A line past [`LABEL_LINE`] is refused, text wider than
+/// [`LABEL_WIDTH`] wraps at it, and text taller than [`LABEL_HEIGHT`] keeps the whole lines that
+/// fit, at least one.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub(crate) struct Fit {
+    /// One line's height.
+    line: f32,
+    /// The widest line unwrapped, trailing spaces included.
+    width: f32,
+    /// Where the label wraps: as asked, or at [`LABEL_WIDTH`] when it is wider unwrapped.
+    pub(crate) wrap: Option<f32>,
+}
+
+/// What a label keeps of its laid lines, and the size the measure answers.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Kept {
+    /// The whole lines kept.
+    pub(crate) lines: f32,
+    /// Whether lines past them are cut, so the last kept one ends in an ellipsis.
+    pub(crate) cut: bool,
+    /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
+    pub(crate) size: [f32; 2],
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Fit {
+    /// Whether a label of `line`-tall lines may be laid out at all.
+    pub(crate) fn admits(line: f32) -> bool {
+        line.is_finite() && line > 0.0 && line <= LABEL_LINE
+    }
+
+    /// A label of `line`-tall lines, `width` wide unwrapped, asked to wrap at `wrap`.
+    pub(crate) fn new(line: f32, width: f32, wrap: Option<f32>) -> Self {
+        let wrap = if width > LABEL_WIDTH {
+            Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
+        } else {
+            wrap
+        };
+        Self { line, width, wrap }
+    }
+
+    /// What a label laid out in `lines` lines at the wrap keeps; none past `u16::MAX` lines.
+    pub(crate) fn kept(&self, lines: u32) -> Option<Kept> {
+        let lines = f32::from(u16::try_from(lines).ok()?);
+        let kept = lines.min((LABEL_HEIGHT / self.line).floor()).max(1.0);
+        Some(Kept {
+            lines: kept,
+            cut: kept < lines,
+            size: [
+                self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
+                (self.line * kept).min(LABEL_HEIGHT),
+            ],
+        })
+    }
+}
+
+/// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
+#[cfg(any(windows, target_os = "macos"))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole value, checked to be in range first"
+)]
+fn whole(value: f32) -> Option<u16> {
+    (0.0..=f32::from(u16::MAX))
+        .contains(&value)
+        .then_some(value as u16)
+}
+
+/// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so
+/// every measure is refused.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Shaper {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Shaper {
     /// None: this system has no shaper.
     pub(crate) fn new(_: &str) -> Option<Self> {
@@ -94,12 +202,12 @@ impl Shaper {
     }
 }
 
-/// Without Direct2D there is no label raster: no value of this type is ever made, so the first
-/// label of every geometry answers `Label`.
-#[cfg(not(windows))]
+/// Without Direct2D or Core Graphics there is no label raster: no value of this type is ever made,
+/// so the first label of every geometry answers `Label`.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Raster {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Raster {
     /// None: this system has no raster.
     pub(crate) fn new(_: &str) -> Option<Self> {
@@ -151,27 +259,27 @@ pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'s
     None
 }
 
-/// None: this system has no Direct3D runtime.
+/// False: this system gives no independent device, so `options` stay as they are.
 #[cfg(not(windows))]
-pub(crate) fn system_runtime() -> Option<(String, u32)> {
-    None
+pub(crate) fn independent(_: &mut wgpu::BackendOptions) -> bool {
+    false
 }
 
-/// True: with no Direct3D on this system, nothing can show the device is still there.
-#[cfg(not(windows))]
+/// True: with no back end on this system, nothing can show the device is still there.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn removed(_: &wgpu::Device) -> bool {
     true
 }
 
-/// Without Direct3D there is no device to watch: no value of this type is ever made, so no
+/// Without a back end there is no device to watch: no value of this type is ever made, so no
 /// device opens.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Watch {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Watch {
     /// None: this system has no watch.
-    pub(crate) fn new(_: &wgpu::Device) -> Option<Self> {
+    pub(crate) fn new(_: &wgpu::Device, _: &wgpu::Queue) -> Option<Self> {
         None
     }
 
@@ -191,19 +299,16 @@ impl Watch {
     }
 }
 
-/// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
-/// same code, and every open answers `Window` with nothing left.
-#[cfg(not(windows))]
-mod host {
+/// Without Windows' or the Mac's wake the signal, the timer and the wait are std's, so the stage
+/// thread's loop is the same code.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod wake {
     use std::{
         sync::{Condvar, Mutex, PoisonError},
-        time::{Duration, Instant},
+        time::Instant,
     };
 
-    use kumochi_protocol::geometry::WindowRef;
-
-    use super::{Seen, Visual, Watch, Woke};
-    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
+    use super::{Watch, Woke};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
     pub(crate) struct Signal {
@@ -279,6 +384,17 @@ mod host {
                 .0;
         }
     }
+}
+
+/// Off Windows every open answers `Window` with nothing left.
+#[cfg(not(windows))]
+mod host {
+    use std::time::{Duration, Instant};
+
+    use kumochi_protocol::geometry::WindowRef;
+
+    use super::{Seen, Visual};
+    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// Nothing: no window exists to note anything.
     pub(crate) fn dispatch() -> Seen {

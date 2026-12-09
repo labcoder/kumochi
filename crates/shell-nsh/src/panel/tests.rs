@@ -1,8 +1,10 @@
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
+use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::navigation::{Intent, Section, SettingsTarget};
+use kumochi_shell_core::settings::AppearanceChange;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Runtime, Scope};
 use nsh_core::keymap::{KeyMatch, Keystroke};
 use nsh_core::platform::Os;
@@ -181,6 +183,95 @@ impl<const ACTIVE: bool> Component for MountedPanel<ACTIVE> {
     }
 }
 
+/// An active panel on Tasks with no task yet, beside a field whose edit is the pump opening New.
+struct StartingPanel;
+
+impl Component for StartingPanel {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        use crate::platform::shell::chat::tasks::{Cards, Opened};
+        use nsh_core::element::Accessible as _;
+        let (send, _reports) = async_channel::unbounded();
+        let state = ViewState::new();
+        let none = Cards {
+            list: kumochi_shell_core::tasks::List::Ready,
+            ..Cards::default()
+        };
+        state.show_tasks(none.clone());
+        let panel = Panel::make(send, Owner::current(), None, None, None, state);
+        panel.window_life.set(Some(1));
+        let field = element_ref();
+        panel.field.set(Some(field));
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(1, now);
+        let bodies = panel.bodies(1, field);
+        panel.finish(1, TypingEvent::Activated(1), now);
+        view().size_full().child(bodies).child(
+            crate::ui::theme::text_input()
+                .label("pump")
+                .on_change(move |_: &str| {
+                    state.show_tasks(Cards {
+                        open: Opened::New,
+                        ..none.clone()
+                    });
+                }),
+        )
+    }
+}
+
+#[test]
+fn new_task_hands_the_box_the_focus_once_it_shows() {
+    let (mut core, mut items) = mount::<StartingPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    let words = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "New task" => Some(*id),
+            _ => None,
+        })
+        .expect("New task mounted");
+    let new_task = path_from_root(&items, words)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("New task's button");
+    activate_tab(&mut core, new_task);
+    let pressed = core.commit().map_or_else(Vec::new, |batch| batch.items);
+    let focused = |batch: &[MountItem]| {
+        batch
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::Command {
+                    id,
+                    command: Command::Focus,
+                } => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        focused(&pressed),
+        Vec::<NodeId>::new(),
+        "the box shows only once the pump opens New"
+    );
+    items.extend(pressed);
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let shown = core.commit().expect("New shown").items;
+    assert_eq!(focused(&shown), [mounted_input(&items)]);
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
@@ -213,16 +304,18 @@ impl Component for PanelWindow {
 }
 
 /// The shared Settings content in a bare host whose appearance saves stay pending or fail.
-struct BareSettings<const OFFLINE: bool = false>;
+struct BareSettings<const OFFLINE: bool = false, const GENERAL: bool = false>;
 
-impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
+thread_local! {
+    /// The appearance changes `BareSettings` was asked to save.
+    static CHOSEN: std::cell::Cell<Vec<AppearanceChange>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLINE, GENERAL> {
     type Props = ();
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        use kumochi_protocol::message::KumoRate;
-        use kumochi_shell_core::settings::AppearanceChange;
-
         use crate::platform::erase::Screen;
         use crate::platform::settings_view::{self, PreferencePress};
         let screen = signal(Screen {
@@ -241,7 +334,11 @@ impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
                 .saved
                 .update(|s| s.kumo_rate = KumoRate::Uncapped);
         }
-        let section = signal(Section::Appearance);
+        let section = signal(if GENERAL {
+            Section::General
+        } else {
+            Section::Appearance
+        });
         let refs = settings_view::section_refs();
         settings_view::content(
             settings,
@@ -253,11 +350,16 @@ impl<const OFFLINE: bool> Component for BareSettings<OFFLINE> {
             },
             move |_, press| {
                 if let PreferencePress::Appearance(change) = press {
+                    CHOSEN.with(|chosen| {
+                        let mut all = chosen.take();
+                        all.push(change);
+                        chosen.set(all);
+                    });
                     screen.update(|s| {
                         if matches!(change, AppearanceChange::KumoRate(_)) {
                             s.appearance_saving.kumo_rate = true;
                         } else {
-                            s.appearance_error = true;
+                            s.appearance_error.look = true;
                         }
                     });
                 }
@@ -395,6 +497,112 @@ fn a_save_refusal_announces_the_error_without_replacing_the_appearance_control()
     assert!(core.listens(radio, EventKind::Press), "same Look control");
 }
 
+#[test]
+fn each_theme_choice_is_a_card_whose_edge_follows_its_radio() {
+    use nsh_core::Checked;
+    /// Day's `primary` and `border` (12% of its foreground), the look a fresh core draws.
+    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
+    const DAY_BORDER: u32 = 0x1B1A_2B1F;
+    /// Dusk's and Day's `background`.
+    const DUSK_PANEL: u32 = 0x1413_1CFF;
+    const DAY_PANEL: u32 = 0xFAF9_FFFF;
+    let (_core, items) = mount::<BareSettings>();
+    let mut seen = Vec::new();
+    for label in ["Match system", "Dusk", "Day"] {
+        let radio = appearance_radio(&items, label);
+        let checked = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == radio => props.accessibility.state.checked,
+            _ => None,
+        });
+        let card = appearance_card(&items, radio);
+        let hidden = items.iter().rev().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if *id == card && props.accessibility.hidden)
+        });
+        let edge = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == card => {
+                    Some((style.borders.widths.top, style.borders.colors[0].0))
+                }
+                _ => None,
+            })
+            .expect("the card's style");
+        seen.push((label, checked, hidden, edge));
+    }
+    assert_eq!(
+        seen,
+        [
+            (
+                "Match system",
+                Some(Checked::True),
+                true,
+                (Points(2.0), DAY_PRIMARY)
+            ),
+            (
+                "Dusk",
+                Some(Checked::False),
+                true,
+                (Points(2.0), DAY_BORDER)
+            ),
+            ("Day", Some(Checked::False), true, (Points(2.0), DAY_BORDER)),
+        ]
+    );
+
+    // Each picture's panel is its own look's `background`, whatever look shows the cards.
+    let panels = |label: &str| {
+        let mut under = vec![appearance_radio(&items, label)];
+        let mut fills = Vec::new();
+        while let Some(node) = under.pop() {
+            for item in &items {
+                match item {
+                    MountItem::Insert { parent, child, .. } if *parent == node => {
+                        under.push(*child);
+                    }
+                    MountItem::ViewStyle { id, style } if *id == node => {
+                        let fill = style.background_color.0;
+                        if [DUSK_PANEL, DAY_PANEL].contains(&fill) {
+                            fills.push(fill);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fills.sort_unstable();
+        fills
+    };
+    assert_eq!(panels("Match system"), [DUSK_PANEL, DAY_PANEL]);
+    assert_eq!(panels("Dusk"), [DUSK_PANEL]);
+    assert_eq!(panels("Day"), [DAY_PANEL]);
+}
+
+#[test]
+fn an_appearance_card_dims_while_its_choice_cant_be_made() {
+    let style = |items: &[MountItem]| {
+        let card = appearance_card(items, appearance_radio(items, "Dusk"));
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == card => Some(style.opacity),
+            _ => None,
+        })
+    };
+    let (_core, offline) = mount::<BareSettings<true>>();
+    let (_core, online) = mount::<BareSettings>();
+    assert_eq!((style(&offline), style(&online)), (Some(0.5), Some(1.0)));
+}
+
+/// The card of appearance radio `radio`: its first child.
+fn appearance_card(items: &[MountItem], radio: NodeId) -> NodeId {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == radio => Some(*child),
+            _ => None,
+        })
+        .expect("the radio's first child, its card")
+}
+
 fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
     let text = items
         .iter()
@@ -417,67 +625,115 @@ fn appearance_radio(items: &[MountItem], label: &str) -> NodeId {
         .expect("radio control")
 }
 
-fn rate_radios(items: &[MountItem]) -> (NodeId, NodeId) {
-    (
-        appearance_radio(items, "Balanced (up to 60 FPS)"),
-        appearance_radio(items, "Uncapped"),
-    )
+/// The frame-rate dropdown's trigger, and what it is disabled and heard as, as last committed.
+fn rate_dropdown(items: &[MountItem]) -> (NodeId, bool, Option<String>) {
+    items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Kumo’s frame rate") =>
+            {
+                let value = props.accessibility.value.as_ref();
+                Some((
+                    *id,
+                    props.accessibility.state.disabled,
+                    value.and_then(|v| v.text.as_deref()).map(str::to_owned),
+                ))
+            }
+            _ => None,
+        })
+        .expect("the frame-rate dropdown")
 }
 
 #[test]
-fn rate_radios_show_saving_and_keep_the_confirmed_choice_until_the_reply() {
-    let (mut core, mut items) = mount::<BareSettings>();
-    let (balanced, uncapped) = rate_radios(&items);
-    let look = appearance_radio(&items, "Dusk");
-    activate_tab(&mut core, uncapped);
-    items.extend(core.commit().expect("render the pending rate save").items);
-    for (node, selected, disabled) in [
-        (balanced, true, true),
-        (uncapped, false, true),
-        (look, false, false),
-    ] {
-        let props = items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                MountItem::ViewProps { id, props } if *id == node => {
-                    Some(&props.accessibility.state)
-                }
+fn the_rate_dropdown_shows_saving_and_keeps_the_confirmed_choice_until_the_reply() {
+    let (mut core, mut items) = mount::<BareSettings<false, true>>();
+    let (trigger, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (false, Some("Balanced")));
+    let notes = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == trigger => {
+                props.accessibility.described_by
+            }
+            _ => None,
+        })
+        .expect("the rate's notes describe it");
+    let described: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if path_from_root(&items, *id).contains(&notes) => {
+                Some(&*text.text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        described,
+        ["Balanced is 60 when Kumo has your attention, 30 otherwise"]
+    );
+    assert!(core.component_event(trigger, EventKind::Focus, &EventPayload::None));
+    items.extend(core.commit().expect("the trigger takes the focus").items);
+    // Typeahead on the focused, closed trigger picks without opening the list.
+    let u = Keystroke::parse("u", Os::Windows).expect("a key");
+    let binding = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::Keymap(map) => match map.find(u, false, false) {
+                KeyMatch::Fire(id) => Some(id),
                 _ => None,
-            })
-            .expect("mounted radio properties");
-        assert_eq!((props.selected, props.disabled), (selected, disabled));
-    }
+            },
+            _ => None,
+        })
+        .expect("the focused trigger takes typeahead");
+    assert!(core.component_event(
+        ROOT_ID,
+        EventKind::KeyCommand,
+        &EventPayload::Value(PayloadValue::Number(f64::from(binding)))
+    ));
+    items.extend(core.commit().expect("render the pending rate save").items);
+    assert_eq!(
+        CHOSEN.take(),
+        [AppearanceChange::KumoRate(KumoRate::Uncapped)]
+    );
+    let (_, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (true, Some("Balanced")));
     assert!(items.iter().any(|item| matches!(
         item, MountItem::Text { text, .. } if text.text == "Saving…"
     )));
 }
 
 #[test]
-fn an_offline_rate_row_still_draws_its_saved_selection() {
-    /// Day's `primary`, the dot of the chosen radio in the look a fresh core draws.
-    const DAY_PRIMARY: u32 = 0x4F48_C9FF;
-    let (_, items) = mount::<BareSettings<true>>();
-    let (balanced, uncapped) = rate_radios(&items);
-    let fills = |node| {
-        items
-            .iter()
-            .filter_map(|item| match item {
-                MountItem::ViewStyle { id, style }
-                    if path_from_root(&items, *id).contains(&node) =>
-                {
-                    Some(style.background_color)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let dot = |node| fills(node).iter().any(|fill| fill.0 == DAY_PRIMARY);
+fn the_sidebar_lists_the_sections_in_paper_s_order() {
+    let (_, items) = mount::<BareSettings>();
+    let tabs: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. } => Some(&*text.text),
+            _ => None,
+        })
+        .take(6)
+        .collect();
     assert_eq!(
-        (dot(balanced), dot(uncapped)),
-        (false, true),
-        "Uncapped remains visible"
+        tabs,
+        [
+            "General",
+            "Appearance",
+            "Connections",
+            "Voice",
+            "Shortcut",
+            "Privacy"
+        ]
     );
+}
+
+#[test]
+fn an_offline_rate_row_still_shows_its_saved_choice() {
+    let (_, items) = mount::<BareSettings<true, true>>();
+    let (_, disabled, value) = rate_dropdown(&items);
+    assert_eq!((disabled, value.as_deref()), (true, Some("Uncapped")));
 }
 
 #[test]

@@ -6,10 +6,8 @@ use super::{
     DELETE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, Kind, READ_CONTROL, Untrusted, granted,
 };
-use crate::known_folder;
 use crate::scratch::Scratch;
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
 /// What reading an entry's attributes and security needs. Opening by name always adds
 /// SYNCHRONIZE and read-attributes.
@@ -21,10 +19,7 @@ const SANDBOX: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
 
 /// An owner-only tree under a trusted root; other accounts may change the temp folder.
 fn scratch(name: &str) -> (Scratch, PathBuf) {
-    let scratch = Scratch::under(
-        &known_folder(FOLDERID_LocalAppData).expect("local app data"),
-        name,
-    );
+    let scratch = super::super::trusted_scratch(name);
     let root = scratch.join("owner-only");
     drop(super::owner_only_dir(&root).expect("an owner-only folder"));
     fs::write(root.join("file"), b"contents").expect("a file");

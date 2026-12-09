@@ -12,7 +12,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
-use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told};
+use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
 use crate::platform::shell::chat::{self, Host, Visit};
 
 struct Opened {
@@ -124,7 +124,9 @@ impl Opened {
 fn answers(told: &[Told]) -> Vec<(&str, Submission)> {
     told.iter()
         .filter_map(|told| match told {
-            Told::Answered { sent, submission } => Some((sent.as_str(), *submission)),
+            Told::Answered {
+                sent, submission, ..
+            } => Some((sent.as_str(), *submission)),
             Told::Restore(_) | Told::Ready(_) => None,
         })
         .collect()
@@ -457,6 +459,7 @@ fn what_the_box_is_told_never_prints_its_words() {
         Next::Compose(Told::Answered {
             sent: MARK.into(),
             submission: Submission::Sent,
+            to: kumochi_shell_core::runs::Target::Kumo,
         }),
         Next::Compose(Told::Restore(MARK.into())),
         Next::Compose(Told::Ready(MARK.into())),
@@ -597,5 +600,30 @@ fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
             text: "Draw the timing fixture.".into(),
         }],
         "{why}"
+    );
+}
+
+#[test]
+fn the_box_ends_in_the_talk_keys_until_it_holds_words_and_in_stop_while_it_works() {
+    let idle = Composer::default();
+    let working = Composer {
+        working: true,
+        ..Composer::default()
+    };
+    assert_eq!(
+        [
+            idle.trailing(""),
+            idle.trailing(" \n "),
+            idle.trailing("hi"),
+            working.trailing(""),
+            working.trailing("hi"),
+        ],
+        [
+            Trailing::Keys,
+            Trailing::Keys,
+            Trailing::Send,
+            Trailing::Stop,
+            Trailing::Stop
+        ]
     );
 }

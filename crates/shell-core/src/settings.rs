@@ -22,11 +22,24 @@ mod voice;
 mod voice_section;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
+/// One flag per appearance choice: which are saving, or which a save of was refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AppearanceSaving {
+pub struct AppearanceFields {
     pub look: bool,
     pub backdrop: bool,
     pub kumo_rate: bool,
+}
+
+impl AppearanceFields {
+    /// These flags with `change`'s field set.
+    fn with(mut self, change: AppearanceChange) -> Self {
+        match change {
+            AppearanceChange::Look(_) => self.look = true,
+            AppearanceChange::Backdrop(_) => self.backdrop = true,
+            AppearanceChange::KumoRate(_) => self.kumo_rate = true,
+        }
+        self
+    }
 }
 use voice::VoiceFeedback;
 pub use voice::{STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent};
@@ -227,7 +240,7 @@ pub struct Settings {
     hold_to_talk_send_error: Option<Text>,
     talk_back_send_error: Option<Text>,
     talk_back_deferred: bool,
-    appearance_send_failed: bool,
+    appearance_send_failed: Option<AppearanceChange>,
     /// Each catalog on offer, in picker order.
     models: Vec<(ConnectionKind, Vec<ModelInfo>)>,
     /// The newest default model sent and not yet answered.
@@ -383,9 +396,16 @@ impl Settings {
         self.notice.as_ref()
     }
 
-    /// A refusal for an appearance save, not an account or another settings operation.
-    pub fn appearance_not_saved(&self) -> bool {
-        self.appearance_send_failed || matches!(self.notice_slot, Some(Slot::Appearance(_)))
+    /// The appearance choices whose save was refused, by the link or the brain.
+    pub fn appearance_not_saved(&self) -> AppearanceFields {
+        let refused = match self.notice_slot {
+            Some(Slot::Appearance(change)) => Some(change),
+            _ => None,
+        };
+        [self.appearance_send_failed, refused]
+            .into_iter()
+            .flatten()
+            .fold(AppearanceFields::default(), AppearanceFields::with)
     }
 
     pub fn microphone_saving(&self) -> bool {
@@ -415,17 +435,14 @@ impl Settings {
         true
     }
 
-    pub fn appearance_saving(&self) -> AppearanceSaving {
-        let mut saving = AppearanceSaving::default();
-        for pending in &self.pending {
-            match pending.slot {
-                Slot::Appearance(AppearanceChange::Look(_)) => saving.look = true,
-                Slot::Appearance(AppearanceChange::Backdrop(_)) => saving.backdrop = true,
-                Slot::Appearance(AppearanceChange::KumoRate(_)) => saving.kumo_rate = true,
-                _ => {}
-            }
-        }
-        saving
+    pub fn appearance_saving(&self) -> AppearanceFields {
+        self.pending
+            .iter()
+            .filter_map(|pending| match pending.slot {
+                Slot::Appearance(change) => Some(change),
+                _ => None,
+            })
+            .fold(AppearanceFields::default(), AppearanceFields::with)
     }
 
     pub fn dock_notice(&self) -> Option<Text> {
@@ -660,8 +677,8 @@ impl Settings {
         if latest.unwrap_or(saved) == change {
             return false;
         }
-        self.appearance_send_failed = !send(op);
-        if self.appearance_send_failed {
+        self.appearance_send_failed = (!send(op)).then_some(change);
+        if self.appearance_send_failed.is_some() {
             return false;
         }
         self.pending.push_back(Pending {
@@ -891,7 +908,7 @@ impl Settings {
         self.hold_to_talk_send_error = None;
         self.talk_back_send_error = None;
         self.talk_back_deferred = false;
-        self.appearance_send_failed = false;
+        self.appearance_send_failed = None;
         self.pending.clear();
         self.quit_warning_answer = None;
         self.models.clear();

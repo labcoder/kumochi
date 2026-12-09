@@ -1,5 +1,6 @@
-//! The user's known folders, beside the protected operations on a held chain, which live in
-//! kumochi-storage and are re-exported here: marker files, plain holds, deletion and model storage.
+//! The user's known folders, the Windows-only checks the host machine's files use, and the test
+//! hooks of kumochi-storage's protected operations, which the brain reaches through its shared
+//! facade in `platform::protected`.
 
 use std::io;
 use std::path::PathBuf;
@@ -12,16 +13,6 @@ use kumochi_storage::known_folder;
 use kumochi_storage::user_sid;
 #[cfg(test)]
 pub(crate) use kumochi_storage::{DaclEntry, dacl_entries, dacl_sddl, set_dacl};
-pub(crate) use kumochi_storage::{
-    check_model_final, create_model_dir, create_model_write, discard_model, hold_model_creation,
-    keep_model_final, model_file, model_final, open_model_write, publish_model, remove_model_tree,
-    resume_model_write, validate_model_path,
-};
-pub(crate) use kumochi_storage::{hold_chain, hold_chain as hold_model_chain, owner_only_dir};
-pub(crate) use kumochi_storage::{
-    hold_file, hold_or_create_plain, hold_plain, mark, mark_len, marker, private_dir, remove_tree,
-    unmark,
-};
 #[cfg(test)]
 pub(crate) use kumochi_storage::{pause_after_check, paused};
 use windows_sys::Win32::UI::Shell::{

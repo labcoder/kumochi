@@ -47,6 +47,8 @@ pub(crate) mod dock_view;
 mod dormant;
 #[path = "../erase.rs"]
 pub(crate) mod erase;
+#[path = "../hold_source.rs"]
+mod hold_source;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
@@ -139,7 +141,7 @@ use shell::{
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
-    /// The roles the pump may ask of this backend: Surfaces, Keys and Pointer.
+    /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 
     /// What `start` admitted, which `main` holds for the process's life.

@@ -95,10 +95,9 @@ mod tests {
     use kumochi_protocol::constants::{
         CLAUDE_CODE_LOCK, CONFIG_FILE, DATA_DIR, LOGS_DIR, SESSION_LOCK, STORE_FILE,
     };
-    use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
     use super::{AppDataError, Pair, admit};
-    use crate::platform::windows::protected::{known_folder, set_dacl, set_junction};
+    use crate::platform::windows::protected::{set_dacl, set_junction};
     use crate::scratch::Scratch;
 
     /// A run root with existing, separate `local` and `roaming` children, and a disposable
@@ -110,8 +109,7 @@ mod tests {
     }
 
     fn run(name: &str) -> Run {
-        let local = known_folder(FOLDERID_LocalAppData).expect("local app data");
-        let scratch = Scratch::under(&local, name);
+        let scratch = super::super::trusted_scratch(name);
         let pair = Pair {
             local: scratch.join("local"),
             roaming: scratch.join("roaming"),

@@ -62,7 +62,7 @@ impl Scheme for Mac {
 }
 
 impl Host for Mac {
-    /// The dock's window only: the pump fails the keys and the screen watch, and render has no
+    /// The dock's window only: the pump fails the keys, plain Esc and the screen watch; render has no
     /// macOS stage, so drawings stay refused.
     const REPORT: Report = Report::wired(&[Role::Surfaces]);
 

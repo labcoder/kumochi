@@ -11,7 +11,11 @@ A shortened message is labelled; reading the rest of that one message isn't supp
 Kumo is the assistant's conversation, pinned first in the recent list and never deletable. It
 uses the assistant's current name. Input starts in Kumo each time you launch Kumochi.
 Pressing a task under **Needs you** in the typing panel's Tasks tab opens a reply field; until
-the task takes a reply sent from it, holding to talk goes to that task, not Kumo.
+the task takes a reply sent from it, holding to talk goes to that task, not Kumo. **Open the
+task** under the field, or pressing any other task, opens it in the panel: what you type and say
+goes to it until you choose **All tasks** or another tab. **Next** goes to the following task
+that needs you. **New task** starts a separate conversation, saved and named from its first
+message. Each one keeps its own unsent words, so words you typed to Kumo stay with Kumo.
 
 To continue the task you're reading, choose **Switch to this task**. Double-tap left Ctrl +
 left Alt to type; the typing panel names the task you're in. **Back to Kumo** returns input to

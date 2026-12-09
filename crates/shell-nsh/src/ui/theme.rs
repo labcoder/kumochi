@@ -101,6 +101,18 @@ token_names! {
         LightError = "light-error",
         PointerLine = "pointer-line",
         PointerLineEdge = "pointer-line-edge",
+        PreviewDuskSky = "preview-dusk-sky",
+        PreviewDuskSkyMid = "preview-dusk-sky-mid",
+        PreviewDuskSkyLow = "preview-dusk-sky-low",
+        PreviewDuskGlow = "preview-dusk-glow",
+        PreviewDaySky = "preview-day-sky",
+        PreviewDaySkyMid = "preview-day-sky-mid",
+        PreviewDaySkyLow = "preview-day-sky-low",
+        PreviewDayGlow = "preview-day-glow",
+        PreviewBehind = "preview-behind",
+        PreviewBehindEnd = "preview-behind-end",
+        PreviewStripe = "preview-stripe",
+        PreviewStripeAlt = "preview-stripe-alt",
     }
 }
 

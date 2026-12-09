@@ -25,10 +25,9 @@ use kumochi_protocol::voice::{NATIVE_FILES, NativeFile};
 use sha2::{Digest as _, Sha256};
 
 use self::abi::{RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
-use super::windows::{
-    Library, RawExport, Untrusted, hold_chain, hold_file, missing_dependency, modules, open_locked,
-    owner_only_dir, system_dir,
-};
+use super::windows::{Library, RawExport, missing_dependency, modules, open_locked, system_dir};
+use super::{Untrusted, hold_chain, owner_only_dir};
+use kumochi_storage::hold_file;
 
 pub(crate) use super::speech_wire::NativeError;
 

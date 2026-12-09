@@ -24,12 +24,12 @@ mod host;
 mod label;
 mod measure;
 mod painter;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod profile;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod raster;
 mod round;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod shape;
 mod show;
 mod stack;
