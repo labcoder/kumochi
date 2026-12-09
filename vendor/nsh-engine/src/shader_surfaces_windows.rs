@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! Windows: a shader view's frames on textures Direct2D draws as they are
 //! ([`ShaderView::show_on_surfaces`]), the sibling of Apple's IOSurfaces
 //! (`shader_surfaces.rs`).
@@ -29,7 +30,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
 use windows::Win32::{
@@ -71,6 +72,7 @@ mod state {
 /// backend signals it after each frame that drew one of the view's
 /// textures.
 struct Fence {
+    device: ID3D12Device,
     fence: ID3D12Fence,
     handle: HANDLE,
     /// The value the backend signals after the next frame that draws.
@@ -88,6 +90,7 @@ impl Fence {
             .inspect_err(|e| log::debug!("shaders: the fence cannot be shared ({e})"))
             .ok()?;
         Some(Fence {
+            device: raw.clone(),
             fence,
             handle,
             next: AtomicU64::new(1),
@@ -99,6 +102,13 @@ impl Drop for Fence {
     fn drop(&mut self) {
         // SAFETY: the handle this fence made, closed once.
         let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+impl Fence {
+    fn completed(&self) -> u64 {
+        // SAFETY: read-only query on our live fence.
+        unsafe { self.fence.GetCompletedValue() }
     }
 }
 
@@ -114,7 +124,7 @@ pub(crate) fn adapter_luid(device: &wgpu::Device) -> Option<windows_sys::Win32::
     })
 }
 
-fn raw_device(device: &wgpu::Device) -> Option<ID3D12Device> {
+pub(crate) fn raw_device(device: &wgpu::Device) -> Option<ID3D12Device> {
     // SAFETY: the raw device is only used to make objects of its own, which
     // wgpu does not track, and textures handed to wgpu.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
@@ -144,6 +154,7 @@ static SETS: AtomicU64 = AtomicU64::new(0);
 
 /// A view's textures, for one size.
 pub(crate) struct Surfaces {
+    pub(crate) core_loss: Option<Arc<AtomicBool>>,
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// Tells these textures and fence from those of another size or view.
@@ -153,6 +164,50 @@ pub(crate) struct Surfaces {
     shown: Option<usize>,
     /// Made with the first texture.
     fence: Option<Fence>,
+}
+
+impl Drop for Surfaces {
+    fn drop(&mut self) {
+        if retain_submitted(
+            self.core_loss.as_deref(),
+            self.slots.iter().any(|s| s.serial != 0),
+            || {
+                self.fence.as_ref().is_some_and(|f| {
+                    // SAFETY: query the owner as well: a signal from the other API isn't rest.
+                    f.completed() == u64::MAX
+                        || unsafe { f.device.GetDeviceRemovedReason() }.is_err()
+                })
+            },
+        ) {
+            // A removed fence proves neither producer nor consumer rest. Keep both sides
+            // of the shared allocation, including the NT handles, until process exit.
+            std::mem::forget(std::mem::take(&mut self.slots));
+            std::mem::forget(self.fence.take());
+        }
+    }
+}
+
+fn retain_submitted(
+    loss: Option<&AtomicBool>,
+    submitted: bool,
+    native_loss: impl FnOnce() -> bool,
+) -> bool {
+    submitted && loss.is_some_and(|flag| flag.load(Ordering::Acquire) || native_loss())
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_producer_signal_retains_submitted_slots_with_a_healthy_native_device() {
+        let lost = AtomicBool::new(false);
+        assert!(!retain_submitted(Some(&lost), true, || false));
+        lost.store(true, Ordering::Release);
+        assert!(retain_submitted(Some(&lost), true, || false));
+        assert!(!retain_submitted(Some(&lost), false, || false));
+        assert!(!retain_submitted(None, true, || true));
+    }
 }
 
 // SAFETY: the handles are NT handles, valid in the whole process and usable
@@ -168,9 +223,20 @@ unsafe impl Send for Surfaces {}
 pub(crate) struct Unavailable;
 
 impl Surfaces {
+    fn lost(&self) -> bool {
+        self.core_loss.as_ref().is_some_and(|flag| {
+            flag.load(Ordering::Acquire)
+                || self
+                    .fence
+                    .as_ref()
+                    .is_some_and(|f| f.completed() == u64::MAX)
+        })
+    }
+
     /// Textures of `width` × `height` pixels (none made yet).
     pub(crate) fn new(width: u32, height: u32) -> Surfaces {
         Surfaces {
+            core_loss: None,
             width,
             height,
             set: SETS.fetch_add(1, Ordering::Relaxed) + 1,
@@ -184,11 +250,15 @@ impl Surfaces {
     /// with, made on `device` while there are fewer than [`SLOTS`];
     /// `Ok(None)` when all are busy.
     pub(crate) fn free(&mut self, device: &wgpu::Device) -> Result<Option<usize>, Unavailable> {
-        // SAFETY: a plain query on the live fence.
-        let completed = self
-            .fence
-            .as_ref()
-            .map_or(0, |f| unsafe { f.fence.GetCompletedValue() });
+        let completed = self.fence.as_ref().map_or(0, Fence::completed);
+        if completed == u64::MAX
+            || self
+                .core_loss
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::Acquire))
+        {
+            return Ok(None);
+        }
         let free = self.slots.iter().position(|s| {
             s.state.load(Ordering::Acquire) == state::IDLE
                 && s.released.load(Ordering::Acquire) <= completed
@@ -216,6 +286,13 @@ impl Surfaces {
         let slot = &mut self.slots[i];
         slot.serial = serial;
         slot.state.store(state::RENDERING, Ordering::Release);
+        if self
+            .core_loss
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Acquire))
+        {
+            return;
+        }
         let flag = slot.state.clone();
         queue.on_submitted_work_done(move || flag.store(state::DONE, Ordering::Release));
     }
@@ -224,6 +301,9 @@ impl Surfaces {
     /// when [`Self::shown`] changed. Older frames done go back to the pool
     /// unseen, and so does the one replaced.
     pub(crate) fn collect(&mut self) -> bool {
+        if self.lost() {
+            return false;
+        }
         let shown_serial = self.shown.map_or(0, |i| self.slots[i].serial);
         let newest = self
             .slots
@@ -274,6 +354,9 @@ impl Surfaces {
     /// returned with it, which the backend signals once that frame is
     /// submitted.
     pub(crate) fn shown(&self) -> Option<SharedTexture> {
+        if self.lost() {
+            return None;
+        }
         let slot = &self.slots[self.shown?];
         let fence = self.fence.as_ref()?;
         let value = fence.next.fetch_add(1, Ordering::AcqRel);
@@ -295,6 +378,9 @@ impl Surfaces {
 
     /// The texture of the frame shown.
     pub(crate) fn shown_texture(&self) -> Option<&wgpu::Texture> {
+        if self.lost() {
+            return None;
+        }
         self.shown.map(|i| &self.slots[i].texture)
     }
 

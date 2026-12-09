@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! Shader views: the layer [`MountItem::Shader`](nsh_core::MountItem)
 //! mounts on a view, rendered by `nsh_engine::shader` and drawn as a bitmap.
 //!
@@ -53,6 +54,8 @@
 //! Animated uniforms are written while the animation graph is borrowed
 //! ([`set_args`]), so the views they start are queued and started once it
 //! is not ([`start_pending`]).
+
+pub(crate) mod device;
 
 use std::{
     cell::RefCell,
@@ -463,6 +466,43 @@ pub(crate) fn clear_thread_cache() {
     let _ = SIGNALS.try_with(|s| s.borrow_mut().clear());
 }
 
+/// Disconnects every view from the removed generation; the replacement reattaches live layers
+/// ([`renderer_opened`]). A deletion can leave its view painting after the mounter has
+/// forgotten its id, so detach by view identity.
+pub(crate) fn detach_renderer(surface: &Rc<Surface>) {
+    UNSHARED.with(|q| {
+        q.borrow_mut()
+            .retain(|(s, _)| !s.ptr_eq(&Rc::downgrade(surface)))
+    });
+    let views: Vec<_> = surface
+        .shader_views
+        .borrow()
+        .iter()
+        .filter_map(|v| v.upgrade())
+        .collect();
+    for view in views {
+        let mut state = view.state_mut();
+        let Some(shader) = state.shader.as_mut() else {
+            continue;
+        };
+        if shader.renderer.take().is_some() {
+            shader.tick_gen += 1;
+            shader.ticking = false;
+            shader.view.reset_renderer();
+            // As `set` asked; the reset forgot it.
+            shader.view.show_on_surfaces(true);
+            *shader.opened.get_mut() = None;
+            *shader.drawn.get_mut() = None;
+            shader.start = None;
+            shader.given = [None; 4];
+            shader.pictured = None;
+        }
+        drop(state);
+        tick(&view);
+    }
+    surface.invalidate();
+}
+
 fn is_screen(role: Option<ShaderRole>) -> bool {
     matches!(
         role,
@@ -527,7 +567,12 @@ pub(crate) fn set(surface: &Rc<Surface>, view: &NshView, layer: Option<Arc<Shade
             return;
         }
         let shader = state.shader.get_or_insert_with(Default::default);
-        shader.surface = Rc::downgrade(surface);
+        if shader.surface.strong_count() == 0 {
+            let mut views = surface.shader_views.borrow_mut();
+            views.retain(|v| v.upgrade().is_some());
+            views.push(target.downgrade());
+            shader.surface = Rc::downgrade(surface);
+        }
         if layer.is_some() && shader.renderer.is_none() {
             shader.renderer = surface.shader_renderer();
             // A texture on another adapter fails to open and sends the view
@@ -834,10 +879,14 @@ fn tick(view: &NshView) {
         (surface, initial_deadline, tick_gen)
     };
     let id = view.id();
+    let registered = view.downgrade();
     surface.on_frame_at(initial_deadline, move |surface, _now| {
         let Some(view) = surface.view(id) else {
             return crate::surface::Next::Done;
         };
+        if registered.upgrade().as_ref() != Some(&view) {
+            return crate::surface::Next::Done;
+        }
         let stale = view
             .state()
             .shader

@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -42,6 +43,8 @@ use crate::{
 /// What the engine thread sends the main thread.
 enum Message {
     Batch(MountBatch),
+    /// FIFO behind the engine's turn publishing `shaders=false` to this mount sink.
+    FallbackApplied(Sender<()>),
     Error(String),
     Frame,
     HotUpdateFailed,
@@ -61,7 +64,16 @@ enum ShaderDevice {
         result: Receiver<Option<Renderer>>,
         published: Arc<AtomicBool>,
     },
+    /// A removed DX12 device's one replacement; shaders read as unavailable meanwhile.
+    Recovering {
+        result: Receiver<Option<Renderer>>,
+        published: Arc<AtomicBool>,
+    },
     Open(Option<Rc<Renderer>>),
+}
+
+fn shader_lost(renderer: &Renderer) -> bool {
+    cfg!(feature = "dx12-shader-recovery") && renderer.dx12_lost()
 }
 
 /// How long the main thread waits for the layout at a new window size
@@ -85,6 +97,7 @@ thread_local! {
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Forwards batches from the engine thread to the main thread.
+#[derive(Clone)]
 pub(crate) struct Sink {
     /// The window to wake (an `HWND` as an integer: window handles may be
     /// used from any thread, `PostMessage` is thread-safe).
@@ -199,6 +212,7 @@ pub(crate) struct Surface {
     /// ([`Surface::set_launch_links`]).
     launch_links: RefCell<Vec<String>>,
     rx: RefCell<Option<Receiver<Message>>>,
+    mount_sink: RefCell<Option<Sink>>,
     pending: RefCell<Arc<AtomicBool>>,
     /// The queue is being drained ([`Surface::drain`]).
     draining: Cell<bool>,
@@ -290,6 +304,8 @@ pub(crate) struct Surface {
     /// per-root queries prune dead readers without depending on `NodeId` reuse
     /// ([`crate::shader::backdrop_areas_in`]).
     pub(crate) backdrop_readers: RefCell<Vec<WeakView>>,
+    /// Includes views deleted from the node map but still painted by a removal animation.
+    pub(crate) shader_views: RefCell<Vec<WeakView>>,
     /// Where `asset:/` image URIs resolve ([`crate::image::set_asset_base`]).
     pub(crate) asset_base: RefCell<Option<crate::image::AssetBase>>,
     /// The engine's sounds and players ([`crate::audio`]).
@@ -367,6 +383,7 @@ impl Surface {
             recorded_events: RefCell::new(None),
             launch_links: RefCell::new(Vec::new()),
             rx: RefCell::new(None),
+            mount_sink: RefCell::new(None),
             pending: RefCell::new(Arc::new(AtomicBool::new(false))),
             draining: Cell::new(false),
             drain_deferred: Cell::new(false),
@@ -403,8 +420,13 @@ impl Surface {
             epoch: std::time::Instant::now(),
             on_error: RefCell::new(None),
             on_hot_update_failed: RefCell::new(None),
-            shader_device: RefCell::default(),
+            shader_device: RefCell::new(if Renderer::can_open_initial() {
+                ShaderDevice::Unopened
+            } else {
+                ShaderDevice::Open(None)
+            }),
             shader_retry: Cell::new(false),
+            shader_views: Default::default(),
             backdrop_readers: RefCell::default(),
             asset_base: RefCell::new(None),
             audio: Default::default(),
@@ -449,10 +471,11 @@ impl Surface {
     /// shader's current layer is started when the device arrives; navigation
     /// never replays a transition.
     pub(crate) fn shader_renderer(&self) -> Option<Rc<Renderer>> {
+        self.refuse_closed_factory();
         let mut device = self.shader_device.borrow_mut();
         match &*device {
             ShaderDevice::Open(renderer) => return renderer.clone(),
-            ShaderDevice::Opening { .. } => return None,
+            ShaderDevice::Opening { .. } | ShaderDevice::Recovering { .. } => return None,
             ShaderDevice::Unopened => {}
         }
         let (tx, result) = crossbeam_channel::bounded(1);
@@ -475,12 +498,23 @@ impl Surface {
         None
     }
 
+    fn refuse_closed_factory(&self) {
+        let mut device = self.shader_device.borrow_mut();
+        if matches!(*device, ShaderDevice::Unopened) && !Renderer::can_open_initial() {
+            *device = ShaderDevice::Open(None);
+            drop(device);
+            self.control(EngineControl::shaders_unavailable);
+        }
+    }
+
     fn collect_shader_renderer(&self) {
         if self.stop_deferred.get() {
             return;
         }
         let device = self.shader_device.borrow();
-        let ShaderDevice::Opening { result, published } = &*device else {
+        let (ShaderDevice::Opening { result, published }
+        | ShaderDevice::Recovering { result, published }) = &*device
+        else {
             return;
         };
         if !published.load(Ordering::Acquire) || self.shader_retry.get() {
@@ -508,9 +542,18 @@ impl Surface {
     }
 
     fn install_shader_renderer(&self, renderer: Option<Renderer>, views: Vec<NshView>) {
-        let renderer = renderer.map(Rc::new);
+        let recovering = matches!(
+            *self.shader_device.borrow(),
+            ShaderDevice::Recovering { .. }
+        );
+        let renderer = renderer
+            .filter(|r| !shader_lost(r) && (recovering || r.initial_shader_allowed()))
+            .map(Rc::new);
         *self.shader_device.borrow_mut() = ShaderDevice::Open(renderer.clone());
         if let Some(renderer) = renderer {
+            if recovering {
+                self.publish_environment();
+            }
             for view in views {
                 crate::shader::renderer_opened(self, &view, &renderer);
             }
@@ -527,6 +570,71 @@ impl Surface {
         }
     }
 
+    /// Starts the one replacement of a removed DX12 device.
+    pub(crate) fn refresh_shader(self: &Rc<Self>) {
+        if !matches!(&*self.shader_device.borrow(), ShaderDevice::Open(Some(r)) if shader_lost(r))
+        {
+            return;
+        }
+        // Resizing or navigation can pump messages with a view borrowed. Detach
+        // the views once this frame/batch has finished.
+        if self.is_painting()
+            || self.mounter.try_borrow_mut().is_err()
+            || self.nav.try_borrow_mut().is_err()
+        {
+            self.wake();
+            return;
+        }
+        self.lose_shader(|old, done| old.replace_dx12(done));
+    }
+
+    fn lose_shader(
+        self: &Rc<Self>,
+        replace: impl FnOnce(Rc<Renderer>, Box<dyn FnOnce(Option<Renderer>) + Send>) -> bool,
+    ) {
+        let (ack, applied) = crossbeam_channel::bounded(1);
+        let (tx, result) = crossbeam_channel::bounded(1);
+        let published = Arc::new(AtomicBool::new(false));
+        let reply = {
+            let published = published.clone();
+            let hwnd = self.hwnd.clone();
+            move |renderer| {
+                if tx.send(renderer).is_ok() {
+                    published.store(true, Ordering::Release);
+                    crate::window::wake_shader(hwnd.load(Ordering::Acquire));
+                }
+            }
+        };
+        let old = std::mem::replace(
+            &mut *self.shader_device.borrow_mut(),
+            ShaderDevice::Open(None),
+        );
+        if let ShaderDevice::Open(Some(old)) = old
+            && replace(
+                old,
+                Box::new(move |candidate| {
+                    // A successful proof runs on the device worker. A failed thread start can
+                    // call back synchronously with None, which must never wait on the UI.
+                    reply(crate::shader::device::after_fallback(
+                        candidate,
+                        &applied,
+                        std::time::Duration::from_secs(2),
+                    ));
+                }),
+            )
+        {
+            *self.shader_device.borrow_mut() = ShaderDevice::Recovering { result, published };
+            self.publish_environment();
+            if let Some(sink) = self.mount_sink.borrow().clone() {
+                self.control(|c| c.flush(move |_| sink.send(Message::FallbackApplied(ack))));
+            }
+        } else {
+            self.control(EngineControl::shaders_unavailable);
+        }
+        crate::navigation::device_lost(self);
+        crate::shader::detach_renderer(self);
+    }
+
     /// Settles [`Surface::shader_renderer`] as opened without a device, as
     /// on a machine with none (tests open no GPU device).
     #[cfg(test)]
@@ -541,9 +649,11 @@ impl Surface {
         let _ = self.shader_renderer();
         let renderer = match &*self.shader_device.borrow() {
             ShaderDevice::Open(renderer) => return renderer.is_some(),
-            ShaderDevice::Opening { result, .. } => result
-                .recv_timeout(std::time::Duration::from_secs(30))
-                .expect("device open completed"),
+            ShaderDevice::Opening { result, .. } | ShaderDevice::Recovering { result, .. } => {
+                result
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("device open completed")
+            }
             ShaderDevice::Unopened => panic!("device open did not start"),
         };
         let available = renderer.is_some();
@@ -704,6 +814,7 @@ impl Surface {
     /// Starts `config`'s app, replacing what ran.
     pub(crate) fn start(self: &Rc<Self>, mut config: EngineConfig) {
         self.stop();
+        self.refuse_closed_factory();
         // The main window's state and the displays are known from the
         // first frame on (an embedded surface's window is the host's).
         let top_level = crate::window_state::top_level(self.hwnd());
@@ -713,7 +824,7 @@ impl Surface {
         let displays = top_level.then(crate::window_state::displays);
         let env = self.environment.get();
         config.viewport = env.window;
-        config.environment = env;
+        config.environment = self.engine_environment();
         // A test session's app: the test's storage, network and trace.
         #[cfg(feature = "dev")]
         if let Some(model) = &*self.test_model.borrow() {
@@ -726,6 +837,7 @@ impl Surface {
             tx,
             pending: pending.clone(),
         };
+        *self.mount_sink.borrow_mut() = Some(sink.clone());
         *self.rx.borrow_mut() = Some(rx);
         *self.pending.borrow_mut() = pending;
         let family = crate::text::ui_family();
@@ -735,6 +847,9 @@ impl Surface {
         let tokens = self.host_tokens.borrow().clone();
         let launch = self.launch_links.take();
         let setup = |control: &EngineControl| {
+            if matches!(*self.shader_device.borrow(), ShaderDevice::Open(None)) {
+                control.shaders_unavailable();
+            }
             if tokens.is_some() {
                 control.set_tokens(tokens);
             }
@@ -784,9 +899,14 @@ impl Surface {
             return;
         }
         self.stop_deferred.set(false);
-        if matches!(*self.shader_device.borrow(), ShaderDevice::Opening { .. }) {
-            *self.shader_device.borrow_mut() = ShaderDevice::Unopened;
+        let mut device = self.shader_device.borrow_mut();
+        match *device {
+            ShaderDevice::Opening { .. } => *device = ShaderDevice::Unopened,
+            ShaderDevice::Recovering { .. } => *device = ShaderDevice::Open(None),
+            _ => {}
         }
+        drop(device);
+        self.mount_sink.take();
         crate::quit_request::stopped(self);
         // Dropping the engine joins its thread.
         self.control.borrow_mut().take();
@@ -896,9 +1016,23 @@ impl Surface {
         // The embedding app's settings over the system's.
         self.host_environment.get().apply(&mut environment);
         if self.environment.replace(environment) != environment {
-            self.control(|c| c.set_environment(environment));
+            self.publish_environment();
             crate::system::environment_applied(self);
         }
+    }
+
+    fn engine_environment(&self) -> Environment {
+        let mut env = self.environment.get();
+        env.shaders &= !matches!(
+            *self.shader_device.borrow(),
+            ShaderDevice::Recovering { .. } | ShaderDevice::Open(None)
+        );
+        env
+    }
+
+    fn publish_environment(&self) {
+        let env = self.engine_environment();
+        self.control(|c| c.set_environment(env));
     }
 
     /// Tells the engine the window size and scale the app sees
@@ -924,7 +1058,7 @@ impl Surface {
         // (`set_environment` applies it again), which a live resize would
         // otherwise do on every step.
         self.environment.set(env);
-        self.control(|c| c.set_environment(env));
+        self.publish_environment();
     }
 
     /// The window's client area is `pixels` big at `scale` pixels per point.
@@ -1193,6 +1327,7 @@ impl Surface {
                 self.0.set(false);
             }
         }
+        self.refresh_shader();
         self.invalid.set(false);
         let deferred = {
             self.painting.set(true);
@@ -1339,6 +1474,7 @@ impl Surface {
             .as_ref()
             .map(|_| std::time::Instant::now());
         self.pending.borrow().store(false, Ordering::Release);
+        self.refresh_shader();
         let messages: Vec<Message> = match &*self.rx.borrow() {
             Some(rx) => rx.try_iter().collect(),
             None => return,
@@ -1367,6 +1503,9 @@ impl Surface {
     /// Handles what the engine sent; true when it applied a batch.
     fn handle(self: &Rc<Self>, message: Message) -> bool {
         match message {
+            Message::FallbackApplied(ack) => {
+                let _ = ack.try_send(());
+            }
             Message::Batch(batch) => {
                 self.apply(&batch);
                 return true;
@@ -1699,6 +1838,7 @@ impl Surface {
         if self.mounter.try_borrow_mut().is_err() {
             return;
         }
+        self.refresh_shader();
         let started = self
             .fps
             .borrow()
@@ -2651,6 +2791,79 @@ mod tests {
     #[nsh_core::prelude::component]
     fn Still() -> impl nsh_core::prelude::IntoElement {
         nsh_core::prelude::view()
+    }
+
+    #[cfg(feature = "dx12-shader-recovery")]
+    #[nsh_core::prelude::component]
+    fn ShaderBranch() -> impl nsh_core::prelude::IntoElement {
+        use nsh_core::prelude::*;
+        view().child(
+            when(shaders_available, || view().test_id("ink")).otherwise(|| view().test_id("plain")),
+        )
+    }
+
+    #[cfg(feature = "dx12-shader-recovery")]
+    #[test]
+    fn plain_branch_mounts_during_recovery_and_ink_returns_only_after_the_reply() {
+        fn has(view: &NshView, name: &str) -> bool {
+            view.state().props.test_id.as_deref() == Some(name)
+                || view.with_children(|children| children.iter().any(|v| has(v, name)))
+        }
+        let surface = Surface::new(Environment {
+            shaders: true,
+            ..Default::default()
+        });
+        assert!(
+            surface.wait_for_shader_renderer(),
+            "this test needs a live shader renderer"
+        );
+        surface.start(EngineConfig::new(nsh_engine::App::Rust(
+            nsh_core::element::Root::new::<ShaderBranch>(|| ()),
+        )));
+        let mounted = |name, absent| {
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                surface.drain();
+                if has(&surface.root, name) && !has(&surface.root, absent) {
+                    return;
+                }
+                assert!(Instant::now() < end, "{name} did not replace {absent}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        mounted("ink", "plain");
+        let (verified, entered) = crossbeam_channel::bounded(0);
+        let mut worker = None;
+        surface.lose_shader(|old, reply| {
+            let candidate = Rc::try_unwrap(old).ok().expect("sole renderer");
+            worker = Some(std::thread::spawn(move || {
+                verified.send(()).unwrap();
+                reply(Some(candidate));
+            }));
+            true
+        });
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The proof has finished before we apply even the first fallback batch.
+        let marker = loop {
+            let rx = surface.rx.borrow().as_ref().unwrap().clone();
+            let msg = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("fallback turn");
+            if matches!(msg, Message::FallbackApplied(_)) {
+                break msg;
+            }
+            surface.handle(msg);
+        };
+        assert!(has(&surface.root, "plain") && !has(&surface.root, "ink"));
+        surface.refresh_shader();
+        assert!(!surface.engine_environment().shaders);
+        surface.handle(marker);
+        worker.unwrap().join().unwrap();
+        mounted("ink", "plain");
+        surface.lose_shader(|_, _| false);
+        mounted("plain", "ink");
+        assert!(!surface.engine_environment().shaders);
+        surface.stop();
     }
 
     /// While a resize waits for the engine's layout (`await_layout`, an

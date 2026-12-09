@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! The native backends' shader API without the renderer (feature `shader` off):
 //! no GPU is ever found ([`Renderer::new`] is `None`), so shader views draw
 //! nothing of their own, and wgpu is not linked. The backends' code stays the
@@ -33,6 +34,33 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// No renderer is built.
+    #[cfg(windows)]
+    pub fn can_open_initial() -> bool {
+        false
+    }
+
+    /// No DX12 generation to lose.
+    #[cfg(windows)]
+    pub fn dx12_lost(&self) -> bool {
+        false
+    }
+    /// No pending DX12 device in this build.
+    #[cfg(windows)]
+    pub fn initial_shader_allowed(&self) -> bool {
+        true
+    }
+    /// No Direct3D 12 device exists in this build.
+    #[cfg(windows)]
+    pub fn dx12_removed(&self) -> bool {
+        false
+    }
+
+    /// No replacement can be opened without a renderer.
+    #[cfg(windows)]
+    pub fn replace_dx12(&self, _done: impl FnOnce(Option<Renderer>) + Send + 'static) -> bool {
+        false
+    }
     /// `None`: this build has no renderer.
     pub fn new(_format: PixelFormat) -> Option<Renderer> {
         static WARNED: std::sync::Once = std::sync::Once::new();
@@ -96,6 +124,10 @@ pub struct ShaderView {
 }
 
 impl ShaderView {
+    /// No device resources to discard.
+    #[cfg(windows)]
+    pub fn reset_renderer(&mut self) {}
+
     /// Keeps `layer`.
     pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
         self.layer = layer;

@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! The native backends' shader renderer (feature `shader`): what a shader view
 //! ([`nsh_core::shader`]) draws, rendered with wgpu into pixels the backend
 //! shows the way it shows a canvas' raster.
@@ -55,6 +56,8 @@ use nsh_core::{
 use rustc_hash::FxHashMap;
 
 use crate::frames::{FrameTarget, Submission, Writes, texture_format};
+#[cfg(windows)]
+mod dx12;
 #[cfg(windows)]
 pub use crate::shader_frame::SharedTexture;
 pub use crate::shader_frame::{Frame, MAX_SIDE, PixelFormat};
@@ -115,6 +118,8 @@ struct Job {
 /// The GPU device shader views render with, and the pipelines of the
 /// shaders it has drawn.
 pub struct Renderer {
+    #[cfg(windows)]
+    dx12: Option<dx12::Device>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: PixelFormat,
@@ -235,6 +240,12 @@ impl Renderer {
         let mut last = None;
         let order = backend_order();
         for (i, &backends) in order.iter().enumerate() {
+            #[cfg(windows)]
+            if backends.contains(wgpu::Backends::DX12) && !dx12::initial_allowed() {
+                // Do not enumerate (DX12 enumeration creates native devices) or switch
+                // adapters/backends to evade the process's spent recovery admission.
+                return None;
+            }
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends,
                 // None, in debug builds as in release ones (wgpu's `WGPU_*`
@@ -265,21 +276,11 @@ impl Renderer {
                 );
                 continue;
             }
-            // Direct3D 12 allocates a descriptor heap this large when the
-            // device opens (default: a million); other backends ignore it.
-            let required_limits = wgpu::Limits {
-                max_non_sampler_bindings: 65_536,
-                ..wgpu::Limits::downlevel_webgl2_defaults()
+            #[cfg(windows)]
+            if adapter.get_info().backend == wgpu::Backend::Dx12 && !dx12::initial_allowed() {
+                return None;
             }
-            .using_resolution(adapter.limits());
-            match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("nsh shaders"),
-                required_limits,
-                // The default (`Performance`) allocates blocks of 128 MB and
-                // more, which a few views' textures and buffers never fill.
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
-                ..Default::default()
-            })) {
+            match Self::request_device(&adapter) {
                 Ok((device, queue)) => {
                     opened = Some((instance, adapter, device, queue));
                     break;
@@ -294,16 +295,63 @@ impl Renderer {
             }
         }
         let Some((_instance, adapter, device, queue)) = opened else {
+            #[cfg(windows)]
+            if !dx12::initial_allowed() {
+                return None;
+            }
             let e = last.unwrap_or_default();
             log::warn!("shaders: {e}; shader views draw nothing");
             NO_GPU.store(true, Ordering::Relaxed);
             return None;
         };
+        log::debug!("shaders: {:?}", adapter.get_info());
+        #[cfg(target_os = "android")]
+        let renderer = Self::from_device(format, device, queue, _instance, adapter);
+        #[cfg(not(target_os = "android"))]
+        let renderer = Self::from_device(format, device, queue);
+        #[cfg(windows)]
+        if !renderer.initial_shader_allowed()
+            || renderer.dx12_lost()
+            || (cfg!(feature = "dx12-shader-recovery")
+                && adapter.get_info().backend == wgpu::Backend::Dx12
+                && renderer.dx12.is_none())
+        {
+            return None;
+        }
+        Some(renderer)
+    }
+
+    fn request_device(
+        adapter: &wgpu::Adapter,
+    ) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+        pollster::block_on(
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("nsh shaders"),
+                // Limit Direct3D 12's descriptor heap (default: a million).
+                required_limits: wgpu::Limits {
+                    max_non_sampler_bindings: 65_536,
+                    ..wgpu::Limits::downlevel_webgl2_defaults()
+                }
+                .using_resolution(adapter.limits()),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn from_device(
+        format: PixelFormat,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        #[cfg(target_os = "android")] instance: wgpu::Instance,
+        #[cfg(target_os = "android")] adapter: wgpu::Adapter,
+    ) -> Renderer {
+        #[cfg(windows)]
+        let dx12 = dx12::watch(&device);
         // What validation missed is a warning, never a panic of the app.
         device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
             log::warn!("shaders: {e}");
         }));
-        log::debug!("shaders: {:?}", adapter.get_info());
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             // The vertex stage reads `nsh.size` and `nsh.overflow`.
@@ -363,7 +411,9 @@ impl Renderer {
                 immediate_size: 0,
             })
         });
-        Some(Renderer {
+        Renderer {
+            #[cfg(windows)]
+            dx12,
             device,
             queue,
             format,
@@ -376,10 +426,10 @@ impl Renderer {
             #[cfg(target_vendor = "apple")]
             submitter: OnceLock::new(),
             #[cfg(target_os = "android")]
-            instance: _instance,
+            instance,
             #[cfg(target_os = "android")]
             adapter,
-        })
+        }
     }
 
     /// Opens a GPU device as [`Self::new`] does, on a thread of its own,
@@ -388,12 +438,19 @@ impl Renderer {
     /// wait for. A backend sends the renderer back to its main thread;
     /// `done(None)` as [`Self::new`]'s `None` (also where no thread starts).
     pub fn open(format: PixelFormat, done: impl FnOnce(Option<Renderer>) + Send + 'static) {
+        Self::open_on_worker(move || Self::new(format), done);
+    }
+
+    fn open_on_worker(
+        open: impl FnOnce() -> Option<Renderer> + Send + 'static,
+        done: impl FnOnce(Option<Renderer>) + Send + 'static,
+    ) {
         let done = Arc::new(Mutex::new(Some(done)));
         let call = done.clone();
         let spawned = std::thread::Builder::new()
             .name("nsh-shader-device".into())
             .spawn(move || {
-                let renderer = Renderer::new(format);
+                let renderer = open();
                 if let Some(done) = call.lock().unwrap_or_else(PoisonError::into_inner).take() {
                     done(renderer);
                 }
@@ -897,6 +954,19 @@ pub struct ShaderView {
 }
 
 impl ShaderView {
+    /// Discards a removed Windows renderer's frames, pictures and bindings, preserving the
+    /// mounted program, clock and current animated uniforms for the replacement renderer.
+    #[cfg(windows)]
+    pub fn reset_renderer(&mut self) {
+        self.frames = FrameTarget::default();
+        self.bindings = None;
+        self.pictures = Default::default();
+        self.pictures_changed = true;
+        self.transition = None;
+        self.compiling = false;
+        self.dirty = true;
+    }
+
     /// Shows `layer` (`None`: nothing). The animated slots keep the values
     /// written into them while the program stays.
     pub fn set_layer(&mut self, layer: Option<Arc<ShaderLayer>>) {
@@ -1353,6 +1423,10 @@ impl ShaderView {
             return self.frames.clear_frame();
         }
         let _ = renderer.device.poll(wgpu::PollType::Poll);
+        #[cfg(windows)]
+        if renderer.dx12_lost() {
+            return false;
+        }
         self.frames.collect()
     }
 
@@ -1385,6 +1459,15 @@ impl ShaderView {
             return self.frames.clear_frame();
         }
         let collected = self.collect_frame(renderer);
+        #[cfg(windows)]
+        if let Some(dx12) = &renderer.dx12 {
+            if dx12.lost.load(Ordering::Acquire) {
+                return false;
+            }
+            self.frames
+                .core_loss
+                .get_or_insert_with(|| dx12.lost.clone());
+        }
         if !self.active() {
             self.dirty = false;
             self.compiling = false;
@@ -1485,8 +1568,7 @@ impl ShaderView {
             self.drawn_revision = revision;
             self.first_frame = Some(revision);
         }
-        let _ = renderer.device.poll(wgpu::PollType::Poll);
-        self.frames.collect() || collected
+        self.collect_frame(renderer) || collected
     }
 
     /// The source revision whose first frame [`Self::render`] drew since the
@@ -2840,6 +2922,185 @@ mod tests {
             return None;
         }
         Some(renderer)
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    #[test]
+    #[ignore = "requires a factory that can open WARP after its default singleton is removed; run removed_warp_view_renders_on_a_proved_replacement --ignored"]
+    fn removed_warp_view_renders_on_a_proved_replacement() {
+        if isolated_removal("shader::tests::removed_warp_view_renders_on_a_proved_replacement") {
+            exercise_removed_view(RemovedView::RecoverWarp);
+        }
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    #[test]
+    #[ignore = "requires a hardware alternative and a factory that refuses removed WARP; run a_refused_warp_replacement_stays_plain_without_switching_adapters --ignored"]
+    fn a_refused_warp_replacement_stays_plain_without_switching_adapters() {
+        if isolated_removal(
+            "shader::tests::a_refused_warp_replacement_stays_plain_without_switching_adapters",
+        ) {
+            exercise_removed_view(RemovedView::RefuseWarp);
+        }
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    fn isolated_removal(name: &str) -> bool {
+        // Neither the WARP singleton nor the process's recovery admission belongs to other tests.
+        let args = ["--ignored", "--exact", name];
+        if !std::env::args().skip(1).eq(args.iter().copied()) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(args)
+                .status()
+                .expect("dedicated WARP test process");
+            assert!(status.success());
+            return false;
+        }
+        true
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    #[test]
+    #[ignore = "requires an isolated process and hardware supporting independent DX12 devices; run removed_hardware_view_renders_on_a_proved_replacement --ignored"]
+    fn removed_hardware_view_renders_on_a_proved_replacement() {
+        if isolated_removal("shader::tests::removed_hardware_view_renders_on_a_proved_replacement")
+        {
+            exercise_removed_view(RemovedView::RecoverHardware);
+        }
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    enum RemovedView {
+        RecoverWarp,
+        RefuseWarp,
+        RecoverHardware,
+    }
+
+    #[cfg(all(windows, feature = "dx12-shader-recovery"))]
+    fn exercise_removed_view(case: RemovedView) {
+        use windows::{
+            Win32::{
+                Foundation::{GetHandleInformation, HANDLE},
+                Graphics::Direct3D12::ID3D12Device5,
+            },
+            core::Interface,
+        };
+
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::DX12;
+        desc.flags = wgpu::InstanceFlags::empty();
+        let instance = wgpu::Instance::new(desc);
+        let warp = !matches!(case, RemovedView::RecoverHardware);
+        if matches!(case, RemovedView::RefuseWarp) {
+            assert!(
+                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+                    .iter()
+                    .any(|a| matches!(
+                        a.get_info().device_type,
+                        wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+                    )),
+                "the refusal case requires a hardware alternative"
+            );
+        }
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: warp,
+            ..Default::default()
+        }))
+        .expect("DX12 adapter");
+        assert_eq!(
+            adapter.get_info().device_type == wgpu::DeviceType::Cpu,
+            warp
+        );
+        let (device, queue) = Renderer::request_device(&adapter).expect("device");
+        drop(adapter);
+        drop(instance);
+        let singleton = Renderer::from_device(PixelFormat::Bgra, device, queue);
+        let old = if warp {
+            singleton
+        } else {
+            let independent =
+                dx12::independent(&singleton.dx12.as_ref().unwrap().raw, PixelFormat::Bgra)
+                    .expect("independence proved before removing a hardware device");
+            drop(singleton);
+            independent
+        };
+        let mut view = ShaderView::default();
+        view.set_size(size(px(1.0), px(1.0)), 1.0);
+        view.set_layer(Some(layer(
+            "fn shade(uv: vec2f) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }",
+            &[],
+        )));
+        view.show_on_surfaces(true);
+        assert_eq!(texture_frame(&mut view, &old), vec![vec![[0, 255, 0, 255]]]);
+        let shared = view.surface().expect("outstanding consumer fence");
+        let remove_at_rest = |r: &Renderer| {
+            use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Fence};
+            assert!(
+                dx12::executed(r),
+                "known bytes mapped after all shader submissions"
+            );
+            let raw = &r.dx12.as_ref().unwrap().raw;
+            // SAFETY: a private marker behind all submissions; no other thread submits on this queue.
+            let fence: ID3D12Fence = unsafe { raw.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+            let queue = unsafe { r.queue.as_hal::<wgpu::hal::api::Dx12>() }.unwrap();
+            unsafe { queue.as_raw().Signal(&fence, 1) }.unwrap();
+            drop(queue);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                // SAFETY: query the marker while we own it; MAX is removal, not rest.
+                match unsafe { fence.GetCompletedValue() } {
+                    1 => break,
+                    0 if Instant::now() < deadline => std::thread::yield_now(),
+                    value => panic!("no live finite queue completion: {value}"),
+                }
+            }
+            assert!(
+                r.device
+                    .poll(wgpu::PollType::Poll)
+                    .unwrap()
+                    .is_queue_empty()
+            );
+            assert!(!r.dx12_removed());
+            let raw: ID3D12Device5 = raw.cast().unwrap();
+            // SAFETY: an isolated WARP process, or a device proved distinct from the hardware singleton.
+            unsafe { raw.RemoveDevice() };
+        };
+        remove_at_rest(&old);
+        assert!(old.dx12_removed());
+        view.reset_renderer();
+        assert!(view.surface().is_none());
+        assert!(!view.pending());
+        let mut flags = 0;
+        // SAFETY: a non-owning query; closing the handle early would make this fail.
+        unsafe { GetHandleInformation(HANDLE(shared.texture), &mut flags) }
+            .expect("retained shared texture");
+        let (tx, rx) = mpsc::channel();
+        assert!(old.replace_dx12(move |r| tx.send(r).expect("test waiting")));
+        assert!(!old.replace_dx12(|_| panic!("duplicate admission")));
+        drop(old);
+        let reply = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("the worker returned its verdict");
+        if matches!(case, RemovedView::RefuseWarp) {
+            assert!(reply.is_none(), "another adapter cannot replace WARP");
+            assert!(!Renderer::can_open_initial());
+            assert!(
+                Renderer::new(PixelFormat::Bgra).is_none(),
+                "a fresh view cannot reopen shaders"
+            );
+            assert!(view.surface().is_none() && !view.pending());
+            return;
+        }
+        let new = reply.expect("proved replacement");
+        view.show_on_surfaces(true);
+        assert_eq!(texture_frame(&mut view, &new), vec![vec![[0, 255, 0, 255]]]);
+        assert_ne!(view.surface().expect("replacement texture").set, shared.set);
+        remove_at_rest(&new);
+        assert!(new.dx12_removed());
+        view.reset_renderer();
+        assert!(!new.replace_dx12(|_| panic!("second loss was not terminal")));
+        drop(new);
+        assert!(view.surface().is_none());
     }
 
     #[cfg(windows)]

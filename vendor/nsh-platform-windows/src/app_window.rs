@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -993,6 +994,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
     if window.painting.get() {
         return;
     }
+    surface.refresh_shader();
     window.invalid.set(false);
     let deferred = {
         window.painting.set(true);

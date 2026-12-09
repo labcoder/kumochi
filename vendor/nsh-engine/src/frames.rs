@@ -1,3 +1,4 @@
+// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
 //! Where a view's GPU frames go and how the backend gets them: rendered into
 //! a texture and read back into a [`Frame`] the backend draws, or, on Apple
 //! platforms and Windows, rendered into surfaces the backend shows as they
@@ -239,6 +240,8 @@ pub(crate) fn window_config(
 /// A view's frames: where they are rendered and the last one collected.
 #[derive(Default)]
 pub(crate) struct FrameTarget {
+    #[cfg(windows)]
+    pub(crate) core_loss: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     target: Option<Target>,
     serial: u64,
     frame: Frame,
@@ -419,6 +422,10 @@ impl FrameTarget {
                     self.previous = Some(old);
                 }
                 self.surfaces = Some(crate::shader_surfaces::Surfaces::new(width, height));
+                #[cfg(windows)]
+                {
+                    self.surfaces.as_mut().expect("surfaces").core_loss = self.core_loss.clone();
+                }
             }
             match self.surfaces.as_mut().expect("surfaces").free(device) {
                 Ok(Some(_)) => return Some(crate::shader_surfaces::FORMAT),
