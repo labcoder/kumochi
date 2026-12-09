@@ -13,7 +13,10 @@ use std::{
 };
 
 use kumochi_protocol::geometry::WindowRef;
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::{
+    MainThreadMarker,
+    runtime::{AnyObject, NSObject},
+};
 
 use super::{STAGE, open, wrapped};
 use crate::stage::platform::macos::hosts::{Hosts, Opener, Panel, Posted, Remote};
@@ -49,6 +52,13 @@ impl Panel for Fake {
     }
 }
 
+/// Main's marker on the fake main thread.
+fn marker() -> MainThreadMarker {
+    // SAFETY: the fake panels reach no object only main may touch, so nothing relies on the
+    // marker's proof.
+    unsafe { MainThreadMarker::new_unchecked() }
+}
+
 /// Main as a thread: it runs every op it is posted, first holding them until `held` have come,
 /// and ends once the posts stop for the bound.
 fn main_thread(posts: Receiver<Posted>, held: usize) -> thread::JoinHandle<()> {
@@ -62,17 +72,17 @@ fn main_thread(posts: Receiver<Posted>, held: usize) -> thread::JoinHandle<()> {
             }
         }
         for posted in early {
-            hosts.run(posted);
+            hosts.run(marker(), posted);
         }
         while let Ok(posted) = posts.recv_timeout(BOUND) {
-            hosts.run(posted);
+            hosts.run(marker(), posted);
         }
     })
 }
 
 /// An opener whose panel is made only when `delegate` reads back as `NoWindow`.
 fn reading(delegate: fn() -> bool) -> Opener {
-    Box::new(move |_, _| {
+    Box::new(move |_, _, _| {
         delegate().then(|| {
             let panel: Box<dyn Panel> = Box::new(Fake);
             panel

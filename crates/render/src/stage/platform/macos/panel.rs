@@ -4,7 +4,10 @@
 //! thread messages no view or window; the panel's occlusion notes reach the stage through its
 //! lane instead.
 
-use std::{ptr, ptr::NonNull, sync::{Arc, OnceLock}};
+use std::{
+    ptr::{self, NonNull},
+    sync::{Arc, OnceLock},
+};
 
 use block2::{DynBlock, RcBlock};
 use kumochi_protocol::geometry::WindowRef;
@@ -136,13 +139,13 @@ pub(super) fn released<T: Message>(held: Option<Retained<T>>, weak: &rc::Weak<T>
     weak.load().is_none()
 }
 
-/// A host's panel until its close, its metal layer under a root layer, the anchor its place
-/// kept, and what proves the panel gone: a weak reference to it, and its window number.
 /// The stage's layer on its way to main.
 pub(super) struct Handed(pub(super) Retained<CAMetalLayer>);
 
-// SAFETY: a Core Animation layer may be used from any thread. Main sets its properties inside
-// explicit transactions, and the stage reaches it only through wgpu's surface.
+// SAFETY: Core Animation layers are thread-safe, and each thread writes this one inside an
+// explicit transaction: main its render-tree properties at open, the stage wgpu's configure and
+// its fix-up. Main's pixel format is render's Bgra8Unorm, the one wgpu's configure sets again
+// along with `framebufferOnly`, so neither undoes the other.
 unsafe impl Send for Handed {}
 
 impl Handed {
@@ -153,8 +156,7 @@ impl Handed {
 
 /// The opener of a host's panel over the display the stage `opened`, hosting `layer`.
 pub(super) fn opener(layer: Handed, opened: Opened) -> Opener {
-    Box::new(move |lane, generation| {
-        let mtm = MainThreadMarker::new()?;
+    Box::new(move |mtm, lane, generation| {
         let panel = AppPanel::open(mtm, layer.take(), opened, Arc::clone(lane), generation)?;
         Some(Box::new(panel))
     })
@@ -193,7 +195,8 @@ impl Drop for Observer {
     }
 }
 
-/// A host's panel, its metal layer under a root layer, the anchor its place kept, and the
+/// A host's panel until its close, its metal layer under a root layer, the anchor its place
+/// kept, what proves the panel gone (a weak reference to it, and its window number), and the
 /// observer of its occlusion, which goes with it.
 pub(super) struct AppPanel {
     panel: Option<Retained<NSPanel>>,
@@ -209,7 +212,8 @@ impl AppPanel {
     /// Makes the panel over the main display the stage `opened`, ordered out, with `layer` under
     /// its root layer, and observes its occlusion into `lane` for `generation`. Every property of
     /// the layer the stage's configure doesn't own is set here, before it joins the root. None
-    /// when `NoWindow` doesn't read back as the layer's delegate, with the panel closed.
+    /// for a display [`frame`] refuses, with nothing made, or when `NoWindow` doesn't read back
+    /// as the layer's delegate, with the panel closed.
     fn open(
         mtm: MainThreadMarker,
         layer: Retained<CAMetalLayer>,
@@ -217,7 +221,7 @@ impl AppPanel {
         lane: Arc<Lane>,
         generation: u64,
     ) -> Option<Self> {
-        let frame = frame(size, scale)?;
+        let frame = frame(opened.size, opened.scale)?;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
             NSPanel::alloc(mtm),
             frame,
@@ -243,7 +247,7 @@ impl AppPanel {
         let root = CALayer::new();
         begin();
         layer.setOpaque(false);
-        layer.setContentsScale(f64::from(scale));
+        layer.setContentsScale(f64::from(opened.scale));
         layer.setFrame(frame);
         // Render's surface format, Bgra8Unorm, which wgpu's configure sets again.
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);

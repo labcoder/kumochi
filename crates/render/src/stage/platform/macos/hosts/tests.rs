@@ -101,7 +101,7 @@ fn stuck(log: &Log, number: u64) -> Opener {
 
 /// An opener that notes its open and makes `panel`.
 fn open(panel: Fake) -> Opener {
-    Box::new(move |_| {
+    Box::new(move |_, _, _| {
         panel.note("open");
         let panel: Box<dyn Panel> = Box::new(panel);
         Some(panel)
@@ -310,7 +310,7 @@ fn an_open_that_times_out_retires_its_generation() {
 fn an_open_whose_opener_fails_holds_nothing() {
     let (queue, mut hosts) = (Queue::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let open = post_open(&mut stage, Box::new(|_| None));
+    let open = post_open(&mut stage, Box::new(|_, _, _| None));
     drain(&queue, &mut hosts);
     assert_eq!(
         answered(&stage, open),
@@ -654,7 +654,7 @@ fn a_destroy_takes_the_panels_observer_off_its_center() {
     let observing = Arc::clone(&heard);
     post_open(
         &mut stage,
-        Box::new(move |_, _| {
+        Box::new(move |_, _, _| {
             let block = RcBlock::new(move |_: NonNull<NSNotification>| {
                 observing.fetch_add(1, Ordering::Relaxed);
             });

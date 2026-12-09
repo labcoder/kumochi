@@ -40,8 +40,10 @@ pub(crate) trait Panel {
     fn close(&mut self) -> bool;
 }
 
-/// Makes a host's panel on main, which the marker proves; none when it can't, with nothing left.
-pub(crate) type Opener = Box<dyn FnOnce(MainThreadMarker) -> Option<Box<dyn Panel>> + Send>;
+/// Makes a host's panel on main, which the marker proves, for the lane and the generation it
+/// opens; none when it can't, with nothing left.
+pub(crate) type Opener =
+    Box<dyn FnOnce(MainThreadMarker, &Arc<Lane>, u64) -> Option<Box<dyn Panel>> + Send>;
 
 /// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
@@ -361,7 +363,7 @@ impl Hosts {
         generation: u64,
         opener: Opener,
     ) -> bool {
-        let Some(panel) = opener(mtm) else {
+        let Some(panel) = opener(mtm, lane, generation) else {
             return false;
         };
         self.entries.push(Entry {
@@ -385,9 +387,14 @@ thread_local! {
     static HOSTS: RefCell<Hosts> = RefCell::default();
 }
 
-/// Hands `posted` to main's queue, where the registry runs it.
+/// Hands `posted` to main's queue, where the registry runs it. Main's queue runs on main, so the
+/// marker is always there; were it not, the op would be dropped unanswered, as a late one is.
 pub(crate) fn post(posted: Posted) {
-    DispatchQueue::main().exec_async(move || HOSTS.with_borrow_mut(|hosts| hosts.run(posted)));
+    DispatchQueue::main().exec_async(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted));
+        }
+    });
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for
