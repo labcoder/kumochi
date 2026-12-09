@@ -96,6 +96,11 @@ impl FrameLoop {
         self.pacer.drawn_at(now);
     }
 
+    /// When the loop asks for its next callback at `cap` ([`Pacer::request_at`]).
+    pub fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
+        self.pacer.request_at(cap)
+    }
+
     /// No client wants frames: the next want arms a callback again.
     pub fn idle(&mut self) {
         self.armed = false;
@@ -129,6 +134,18 @@ impl Pacer {
     pub(crate) fn start(&mut self, now: Instant) {
         self.last = Some(now);
         self.drawn = false;
+    }
+
+    /// When a paced loop asks for its next callback: a refresh and a half before the one `cap`
+    /// draws, so only the refresh before it, which the cap drops, also wakes the loop. The margin
+    /// covers a frame stamped after its refresh and a late timer. `None` asks at once: before the
+    /// first frame, with no known refresh, whose callbacks can't be placed, and when the cap draws
+    /// every first or second refresh, where waiting would skip none.
+    pub(crate) fn request_at(&self, cap: MaxFrameRate) -> Option<Instant> {
+        let refresh = self.refresh?;
+        let last = self.last.filter(|_| self.drawn)?;
+        let wait = min_gap(cap, self.refresh).saturating_sub(refresh);
+        (wait > refresh).then(|| last + wait)
     }
 
     /// The seconds the callback at `now` steps, or `None` when it's too soon to draw.
@@ -185,6 +202,80 @@ mod tests {
                 pacer.frame(at, cap, refresh).is_some()
             })
             .count()
+    }
+
+    /// Callbacks a loop that asks at `request_at` gets in two seconds at 144 Hz, and how many of
+    /// them draw. Each frame reaches the loop `late` after its refresh. An ask already due then
+    /// goes at once; a later one wakes `late` after it's due, so the first refresh at least that
+    /// far on answers it.
+    fn paced_in_two_seconds(cap: MaxFrameRate, late: Duration) -> (usize, usize) {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        pacer.start(start);
+        let (mut called, mut drawn) = (0, 0);
+        let mut arrived = start;
+        for n in 1..=288 {
+            let vsync = start + Duration::from_nanos(6_944_444 * n);
+            let waits = |ask: Instant| ask > arrived && vsync < ask + late;
+            if pacer.request_at(cap).is_some_and(waits) {
+                continue;
+            }
+            called += 1;
+            arrived = vsync + late;
+            if pacer.frame(vsync + late, cap, Some(hz(144.0))).is_some() {
+                drawn += 1;
+            }
+        }
+        (called, drawn)
+    }
+
+    #[test]
+    fn a_paced_loop_keeps_its_cap_when_late_and_skips_the_refreshes_it_would_drop() {
+        // On time, the refresh before each drawn one also calls back: 2 a frame, not 5 or 3, past
+        // the first frame's lone callback (and at 48, the last frame's ask at the 288th).
+        assert_eq!(paced_in_two_seconds(cap(30), ms(0.0)), (115, 58));
+        assert_eq!(paced_in_two_seconds(cap(60), ms(0.0)), (192, 96));
+        assert_eq!(paced_in_two_seconds(cap(144), ms(0.0)), (288, 288));
+        // Frames and asks running late still land on every refresh the cap draws.
+        for late in [ms(2.0), ms(4.0)] {
+            assert_eq!(paced_in_two_seconds(cap(30), late), (58, 58));
+            assert_eq!(paced_in_two_seconds(cap(60), late), (96, 96));
+            assert_eq!(paced_in_two_seconds(cap(144), late), (288, 288));
+        }
+    }
+
+    #[test]
+    fn a_loop_asks_at_once_unless_waiting_skips_a_refresh() {
+        let start = Instant::now();
+        let mut pacer = Pacer::default();
+        pacer.start(start);
+        assert_eq!(pacer.request_at(cap(30)), None, "nothing drawn yet");
+        assert_eq!(pacer.frame(start, cap(30), None), Some(0.0));
+        assert_eq!(pacer.request_at(cap(30)), None, "no refresh to place it");
+        assert!(
+            pacer
+                .frame(start + ms(40.0), cap(30), Some(Duration::ZERO))
+                .is_some()
+        );
+        assert_eq!(
+            pacer.request_at(cap(30)),
+            None,
+            "a zero refresh places nothing"
+        );
+        let drawn = start + ms(80.0);
+        assert!(pacer.frame(drawn, cap(30), Some(hz(144.0))).is_some());
+        let ask = pacer
+            .request_at(cap(30))
+            .expect("a drawn frame and a refresh");
+        assert_eq!((ask - drawn).as_micros(), 24_305);
+        // Where the cap draws every first or second refresh, waiting would skip none.
+        for (after, fps, rate) in [(1, 60, 120.0), (2, 30, 60.0), (3, 144, 144.0)] {
+            let at = drawn + Duration::from_secs(after);
+            assert!(pacer.frame(at, cap(fps), Some(hz(rate))).is_some());
+            assert_eq!(pacer.request_at(cap(fps)), None, "{fps} at {rate} Hz");
+        }
+        pacer.start(drawn + ms(500.0));
+        assert_eq!(pacer.request_at(cap(30)), None, "a restart asks at once");
     }
 
     #[test]

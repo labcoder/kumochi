@@ -2,13 +2,13 @@
 
 use kumochi_protocol::message::{PartState, SttUnload, UserError};
 use kumochi_shell_core::settings::{
-    STT_UNLOAD_OPTIONS, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
+    STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{progress, theme};
 use nsh_core::element::{
-    ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled, computed, dynamic, px,
-    view, when,
+    Accessible as _, ElementRef, ElementTarget, IntoElement, ParentElement, Signal, Styled,
+    computed, dynamic, px, view, when,
 };
 
 use super::super::erase::Screen;
@@ -20,7 +20,7 @@ use crate::ui::button::{Kind, action, action_button, compact};
 use crate::ui::dropdown::dropdown;
 use crate::ui::setting::{row, title};
 use crate::ui::switch::switch;
-use crate::ui::text::muted;
+use crate::ui::text::caption;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VoicePress {
@@ -56,6 +56,7 @@ impl<T> From<VoicePreference<'_, T>> for Preference<T> {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Model {
+    bytes: u64,
     state: Option<PartState>,
     status: Text,
     setup: Option<VoiceIntent>,
@@ -69,8 +70,9 @@ struct Model {
 impl From<VoiceModel<'_>> for Model {
     fn from(value: VoiceModel<'_>) -> Self {
         Self {
+            bytes: value.installed_bytes,
             state: value.state,
-            status: value.status,
+            status: value.line_status,
             setup: value.setup,
             remove: value.remove,
             pending: value.pending,
@@ -116,6 +118,88 @@ impl VoiceDisplay {
     }
 }
 
+#[cfg(test)]
+impl VoiceDisplay {
+    /// Both models installed and ready, beside one connected microphone: Paper's Voice page.
+    pub(crate) fn installed(bytes: [u64; 2]) -> Self {
+        Self::with_models(bytes, PartState::Ready)
+    }
+
+    /// Neither model installed yet, as a first visit finds the page.
+    pub(crate) fn not_installed(bytes: [u64; 2]) -> Self {
+        Self::with_models(bytes, PartState::NotInstalled)
+    }
+
+    fn with_models(bytes: [u64; 2], state: PartState) -> Self {
+        use kumochi_protocol::message::MicrophoneId;
+        use kumochi_protocol::voice::VoicePart;
+        use kumochi_shell_core::settings::MicrophoneDevice;
+        let ready = state == PartState::Ready;
+        let model = |installed_bytes, part| {
+            let intent = |action| Some(VoiceIntent::for_tests(part, action));
+            Model::from(VoiceModel {
+                installed_bytes,
+                state: Some(state),
+                status: if ready {
+                    Text::VoiceReady
+                } else {
+                    Text::VoiceNotInstalled
+                },
+                line_status: if ready {
+                    Text::VoiceInstalled
+                } else {
+                    Text::VoiceNotInstalled
+                },
+                setup: if ready {
+                    None
+                } else {
+                    intent(VoiceAction::Install)
+                },
+                remove: if ready {
+                    intent(VoiceAction::Remove)
+                } else {
+                    None
+                },
+                pending: false,
+                request_error: None,
+                failure: None,
+                notice: None,
+            })
+        };
+        let on = || Preference {
+            choice: Some(true),
+            ..Preference::default()
+        };
+        Self {
+            link_notice: None,
+            use_voice: on(),
+            hearing_you: model(bytes[0], VoicePart::SpeechInput),
+            microphone: MicrophoneView {
+                observed: Observation::Available {
+                    devices: std::sync::Arc::new([MicrophoneDevice {
+                        id: MicrophoneId::new("usb").expect("a valid id"),
+                        name: "USB".to_owned(),
+                    }]),
+                    access_unverified: false,
+                },
+                revision: 1,
+                selected: None,
+                busy: false,
+                failed: false,
+            },
+            speak_answers: on(),
+            speak_restart_needed: false,
+            talking_back: model(bytes[1], VoicePart::SpokenReplies),
+            sample: SampleView::default(),
+            can_play: true,
+            idle: Preference {
+                choice: Some(SttUnload::Kept),
+                ..Preference::default()
+            },
+        }
+    }
+}
+
 pub(super) fn content(
     screen: Signal<Screen>,
     press: impl Fn(VoicePress) + Clone + 'static,
@@ -129,14 +213,13 @@ pub(super) fn content(
     let mic = press.clone();
     let sample = press.clone();
     view()
-        .gap(px(4.0))
         .children((mode == Mode::Settings).then(|| title(strings.get(Text::Voice))))
         .child(line(move || {
             screen.with(|s| s.voice.as_ref().and_then(|v| v.link_notice).map(local))
         }))
         .child(toggle(
             Text::VoiceUse,
-            muted(local(Text::VoiceUseHelp)),
+            caption(local(Text::VoiceUseHelp)),
             move || {
                 screen.with(|s| {
                     s.voice
@@ -148,6 +231,7 @@ pub(super) fn content(
         ))
         .child(model(
             Text::VoiceHearingYou,
+            Text::VoiceSpeechToText,
             Text::VoiceDefaultModel,
             screen,
             |v| &v.hearing_you,
@@ -158,7 +242,7 @@ pub(super) fn content(
         .child(toggle(
             Text::SpeakAnswersAloud,
             view()
-                .child(muted(local(Text::SpeakAnswersHelp)))
+                .child(caption(local(Text::SpeakAnswersHelp)))
                 .child(line(move || {
                     screen.with(|s| {
                         s.voice
@@ -178,7 +262,8 @@ pub(super) fn content(
         ))
         .child(model(
             Text::VoiceTalkingBack,
-            Text::SpokenRepliesModel,
+            Text::VoiceJuniperVoice,
+            Text::VoiceSpokenRepliesName,
             screen,
             |v| &v.talking_back,
             talking,
@@ -188,8 +273,8 @@ pub(super) fn content(
         .child(idle(screen, press))
         .children((mode == Mode::Settings).then(|| {
             view()
-                .pt(px(16.0))
-                .child(muted(local(Text::VoiceLocalNote)))
+                .pt(px(8.0))
+                .child(caption(local(Text::VoiceLocalNote)))
         }))
 }
 
@@ -337,7 +422,7 @@ fn local(text: Text) -> String {
 fn line(read: impl Fn() -> Option<String> + 'static) -> impl IntoElement {
     let line = computed(read);
     dynamic(move || match line.get() {
-        Some(text) => muted(text).into_element(),
+        Some(text) => caption(text).into_element(),
         None => view().into_element(),
     })
 }
@@ -376,9 +461,12 @@ fn toggle(
     )
 }
 
+/// A voice model's row: one line with what it does, its status and its size, which carries the
+/// model's name for screen readers. Its buttons name the model they act on as their hint.
 fn model(
     label: Text,
-    details: Text,
+    does: Text,
+    name: Text,
     screen: Signal<Screen>,
     read: fn(&VoiceDisplay) -> &Model,
     press: impl Fn(VoicePress) + Clone + 'static,
@@ -394,15 +482,22 @@ fn model(
                 .map(|i| i.filter(|i| mode == Mode::Settings || welcome_offers(i.action)))
         })
     });
+    let summary = computed(move || {
+        read_model().map(|m| Strings::english().voice_model_line(does, m.status, m.bytes))
+    });
     let notes = view()
-        .gap(px(2.0))
-        .child(muted(local(details)))
-        .child(line(move || read_model().map(|m| local(m.status))))
+        .child(dynamic(move || match summary.get() {
+            Some(summary) => caption(summary)
+                .accessibility_description(local(name))
+                .into_element(),
+            None => view().into_element(),
+        }))
         .child(when(
             move || downloading.get(),
             move || {
                 progress()
                     .accessibility_label(Some(local(label).into()))
+                    .mt(px(4.0))
                     .value(move || percent(read_model().and_then(|m| m.state)))
                     .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
                     .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
@@ -430,23 +525,34 @@ fn model(
                 .map(|intent| {
                     (
                         intent,
-                        action_button(local(intent.label()), Kind::Secondary, || false),
+                        action_button(local(button_label(intent)), Kind::Secondary, || false),
                     )
                 })
                 .into_iter()
                 .chain(remove.map(|intent| {
                     (
                         intent,
-                        compact(local(intent.label()), Kind::Secondary, || false),
+                        compact(local(button_label(intent)), Kind::Secondary, || false),
                     )
                 }))
                 .map(move |(intent, button)| {
                     let press = press.clone();
-                    button.on_press(move || press(VoicePress::Model(intent)))
+                    button
+                        .accessibility_hint(Some(local(name).into()))
+                        .on_press(move || press(VoicePress::Model(intent)))
                 }),
         )
     });
     row(local(label), notes, |_| buttons)
+}
+
+/// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.
+fn button_label(intent: VoiceIntent) -> Text {
+    match intent.action {
+        VoiceAction::Install => Text::VoiceInstall,
+        VoiceAction::Remove => Text::VoiceRemove,
+        _ => intent.label(),
+    }
 }
 
 fn percent(state: Option<PartState>) -> f32 {
@@ -469,7 +575,7 @@ fn idle(screen: Signal<Screen>, press: impl Fn(VoicePress) + Clone + 'static) ->
     };
     let label = local(Text::VoiceFreeMemory);
     let notes = view()
-        .child(muted(local(Text::VoiceFreeMemoryHelp)))
+        .child(caption(local(Text::VoiceFreeMemoryHelp)))
         .child(line(move || feedback(&read())));
     row(label.clone(), notes, |notes| {
         dropdown(
@@ -516,6 +622,7 @@ mod tests {
     /// Voice settings with a saved microphone that isn't connected.
     fn unplugged() -> Screen {
         let model = || Model {
+            bytes: 0,
             state: None,
             status: Text::VoiceNotInstalled,
             setup: None,
@@ -583,7 +690,7 @@ mod tests {
                 .child(idle(screen, |_| {}))
                 .child(toggle(
                     Text::SpeakAnswersAloud,
-                    muted(local(Text::SpokenRepliesRestartToHear)),
+                    caption(local(Text::SpokenRepliesRestartToHear)),
                     saving,
                     |_| {},
                 ))
@@ -804,6 +911,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The Voice page over `voice`, as Settings shows it.
+    struct Page;
+
+    impl Component for Page {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let screen = signal(Screen {
+                appearance_generation: Some(1),
+                voice: Some(Arc::new(VoiceDisplay::installed([670_478_772, 65_051_089]))),
+                ..Screen::default()
+            });
+            content(screen, |_| {}, Mode::Settings)
+        }
+    }
+
+    #[test]
+    fn a_model_row_says_what_it_does_its_status_and_size_and_names_the_model_to_screen_readers() {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(tokens::tokens().expect("the theme reads"));
+        core.mount_root(&Root::new::<Page>(|| ()));
+        let mut items = core.commit().map_or_default(|batch| batch.items);
+        core.run_component_tasks();
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        let description = |words: &str| {
+            let id = text_id(&items, words);
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id: of, props } if *of == id => props
+                    .accessibility
+                    .description
+                    .as_deref()
+                    .map(str::to_owned),
+                _ => None,
+            })
+        };
+        for (label, line, name) in [
+            (
+                Text::VoiceHearingYou,
+                "Speech to text · Installed · 670 MB",
+                "Parakeet TDT 0.6B v3 · int8",
+            ),
+            (
+                Text::VoiceTalkingBack,
+                "Juniper’s voice · Installed · 65 MB",
+                "Phonon 31M (Q8) · Juniper",
+            ),
+        ] {
+            let row = parent(&items, text_id(&items, &local(label))).expect("the label's column");
+            let shown = texts_under(&items, row);
+            assert_eq!(shown, [local(label).as_str(), line], "{line}");
+            assert_eq!(description(line).as_deref(), Some(name));
+        }
+        let removes: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.role == AccessibilityRole::Button
+                        && texts_under(&items, *id) == [local(Text::VoiceRemove)] =>
+                {
+                    props.accessibility.hint.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            removes,
+            ["Parakeet TDT 0.6B v3 · int8", "Phonon 31M (Q8) · Juniper"],
+            "each Remove names the model it removes"
+        );
+        assert!(
+            items.iter().all(|item| !matches!(
+                item,
+                MountItem::Text { text, .. } if text.text.contains("Parakeet") || text.text.contains("Phonon")
+            )),
+            "the model names are not shown"
+        );
     }
 
     #[test]

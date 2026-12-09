@@ -687,7 +687,8 @@ impl Shell {
                     tracing::warn!("couldn't send a cancelled turn's stop");
                 }
                 if let Some(text) = applied.restore.take() {
-                    m.compose.restore(text);
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
                 if policy::settles(&m.runs, run, phase, &applied) {
                     m.threads.settled(thread, run);
