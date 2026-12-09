@@ -66,6 +66,26 @@ index dd30890..5dd24e0 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
+diff --git a/src/dev.rs b/src/dev.rs
+index 0016a9c..1b5dd9f 100644
+--- a/src/dev.rs
++++ b/src/dev.rs
+@@ -1405,10 +1405,13 @@ impl Hosted for ErrorOverlay {
+                 let (x, y, w, h) = copy_rect(size);
+                 if (x..=x + w).contains(&event.x) && (y..=y + h).contains(&event.y) {
+                     let error = format!("{}\n\n{}", self.title, self.message);
+-                    if !crate::system::set_clipboard_text(&error) {
++                    let copied = session(key)
++                        .and_then(|ui| ui.try_borrow().ok()?.view.upgrade())
++                        .is_some_and(|view| crate::system::set_clipboard_text(view.hwnd(), &error));
++                    if !copied {
+                         log::debug!("windows: cannot set the clipboard");
+                     }
+-                    self.copied.set(true);
++                    self.copied.set(copied);
+                     // Drawn again with its new label.
+                     ui.invoke(move || {
+                         if let Some(ui) = session(key) {
 diff --git a/src/shader/device.rs b/src/shader/device.rs
 new file mode 100644
 index 0000000..cc99593
@@ -621,3 +641,102 @@ index ad903ef..c8ef158 100644
      /// While a resize waits for the engine's layout (`await_layout`, an
      /// engine running), a wake-up a handler there pumps waits on the drain
      /// alone, the mounter free, and is asked for again after it: the
+diff --git a/src/system.rs b/src/system.rs
+index 0d6d907..2ea2abe 100644
+--- a/src/system.rs
++++ b/src/system.rs
+@@ -810,7 +810,7 @@ pub(crate) fn command(surface: &Rc<Surface>, _id: NodeId, command: &Command) {
+     match command {
+         Command::CloseDialog(dialog) => close_dialog(surface, *dialog),
+         Command::SetClipboard(text) => {
+-            let written = set_clipboard_text(text);
++            let written = set_clipboard_text(surface.hwnd(), text);
+             if !written {
+                 log::debug!("windows: cannot set the clipboard");
+             }
+@@ -2305,36 +2305,41 @@ pub(crate) fn set_clipboard_item(text: &str, html: Option<&str>) -> bool {
+ }
+ 
+ /// Puts `text` on the clipboard (Unicode text).
+-pub(crate) fn set_clipboard_text(text: &str) -> bool {
++pub(crate) fn set_clipboard_text(owner: HWND, text: &str) -> bool {
+     use windows::Win32::{
+-        Foundation::{GlobalFree, HANDLE, HGLOBAL},
++        Foundation::HANDLE,
+         System::{
+             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+             Ole::CF_UNICODETEXT,
+         },
+     };
++    use windows::core::Owned;
++    if owner.is_invalid() {
++        return false;
++    }
+     let units: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+-    // SAFETY: the clipboard is opened and closed here; the global memory
+-    // holds `units` and is owned by the clipboard once `SetClipboardData`
+-    // succeeds (freed here otherwise).
++    // SAFETY: the locked allocation fits `units`. `Owned` frees it unless
++    // SetClipboardData succeeds, and a successful open is always closed.
+     unsafe {
+-        if OpenClipboard(None).is_err() {
++        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2) else {
++            return false;
++        };
++        let memory = Owned::new(memory);
++        let ptr = GlobalLock(*memory) as *mut u16;
++        if ptr.is_null() {
+             return false;
+         }
+-        let mut ok = false;
+-        if EmptyClipboard().is_ok()
+-            && let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2)
+-        {
+-            let ptr = GlobalLock(memory) as *mut u16;
+-            if !ptr.is_null() {
+-                std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+-                let _ = GlobalUnlock(memory);
+-                ok = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
+-            }
+-            if !ok {
+-                let _ = GlobalFree(Some(HGLOBAL(memory.0)));
+-            }
++        std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
++        let _ = GlobalUnlock(*memory);
++        // EmptyClipboard needs a window to become the owner before SetClipboardData.
++        if OpenClipboard(Some(owner)).is_err() {
++            return false;
++        }
++        let ok = EmptyClipboard().is_ok()
++            && SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_ok();
++        if ok {
++            std::mem::forget(memory);
+         }
+         let _ = CloseClipboard();
+         ok
+diff --git a/src/text.rs b/src/text.rs
+index 6a2f9f8..271a8ff 100644
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -4138,9 +4138,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+                 role: Some(MenuRole::Copy),
+                 label: String::new(),
+                 enabled: selected,
+-                action: Rc::new(move |_| {
++                action: Rc::new(move |surface| {
+                     if let Some(text) = selected_text(&copy) {
+-                        crate::system::set_clipboard_text(&text);
++                        crate::system::set_clipboard_text(surface.hwnd(), &text);
+                     }
+                 }),
+             },
+@@ -4197,7 +4197,7 @@ pub(crate) fn key(
+     match event.vk {
+         VK_C | VK_INSERT if ctrl => {
+             if let Some(text) = selected_text(&view) {
+-                crate::system::set_clipboard_text(&text);
++                crate::system::set_clipboard_text(surface.hwnd(), &text);
+             }
+         }
+         VK_A if ctrl => {
