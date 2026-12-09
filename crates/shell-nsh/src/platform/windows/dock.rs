@@ -612,13 +612,8 @@ pub(super) fn forget() {
 }
 
 /// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
-/// Waits while a hold is current, since the rebuild's reset would cancel it; the keys ask again
-/// once it's done.
 pub(super) fn escape_given_back() {
     // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
-    if super::keys::rebuild_waits() {
-        return;
-    }
     let ui = DOCK.take();
     let live = ui
         .as_ref()
@@ -627,6 +622,23 @@ pub(super) fn escape_given_back() {
     if let Some((pointer, proxy)) = live {
         pointer.escape_given_back(proxy);
     }
+}
+
+/// Loses the dock's live proxy for the rebuild a current hold made wait. False while a turn holds
+/// the dock, to ask again.
+pub(super) fn rebuild() -> bool {
+    if busy() {
+        return false;
+    }
+    let ui = DOCK.take();
+    let live = ui
+        .as_ref()
+        .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
+    DOCK.set(ui);
+    if let Some((pointer, proxy)) = live {
+        pointer.refuse_live_proxy(proxy);
+    }
+    true
 }
 
 /// The binding retires: its proxy goes with its owner, now or as the open turn ends, so it takes no
@@ -1696,7 +1708,6 @@ pub(super) mod tests {
         );
         keys::delivered(&ui_keys, proxy);
         assert!(!rebuild_posted(proxy), "once");
-        pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
         assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
         assert!(
             destroyed(),

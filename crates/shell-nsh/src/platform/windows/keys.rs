@@ -109,10 +109,10 @@ pub(super) fn foreground(front: Front) {
     super::dock::escape_given_back();
 }
 
-/// Whether a dock rebuilt now would cancel the current hold, since its keys' disarm resets it: a
-/// hold is engaged, or its input is still tracked. The rebuild is then owed, and the first
+/// Defers the dock's rebuild while a hold is current, since the old keys' disarm would reset it: a
+/// hold is engaged, or its input is still tracked. A deferred rebuild is owed, and the first
 /// delivery that finds the hold done posts it to the proxy.
-pub(super) fn rebuild_waits() -> bool {
+pub(super) fn defer_rebuild() -> bool {
     HOLD.with(|cell| {
         cell.get().is_some_and(|hold| {
             let current = hold.current();
@@ -161,6 +161,7 @@ impl Hold {
 
     /// Posts the owed rebuild to `proxy`, since the delivery runs inside the dispatcher the rebuild
     /// disarms; a post Windows refuses stays owed.
+    // shortcut: a hold whose tracked input clears with no later key delivery, or never clears, keeps the old keys until the next delivery, ask, front change or drag end; have the pump's clear and revoke ask for the recheck if that shows.
     #[expect(
         unsafe_code,
         reason = "posts the waited rebuild to the dock's own proxy"
@@ -416,7 +417,9 @@ impl KeysUi {
         lparam: LPARAM,
     ) -> bool {
         if message == REBUILD {
-            super::dock::escape_given_back();
+            if !super::dock::rebuild() {
+                self.hold.rebuild_owed.set(true);
+            }
             return true;
         }
         let before = self.keys.shortcut_epoch();
