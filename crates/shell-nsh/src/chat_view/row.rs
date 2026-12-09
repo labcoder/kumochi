@@ -1,24 +1,34 @@
 //! A mounted conversation row. Only the text and the message cursor change in place.
 
-use kumochi_protocol::message::{DeliveryProof, RunId, ThreadId};
+use std::time::Duration;
+
+use kumochi_protocol::message::{DeliveryProof, HistoryFailureCause, RunId, ThreadId};
 use kumochi_shell_core::runs::Shown;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::HistoryEdge;
-use kumochi_shell_core::threads::chat::{Answer, Delivery, Notice, Row, RowKey};
+use kumochi_shell_core::threads::chat::{Answer, Delivery, Mine, Notice, Row, RowKey};
+use nsh_base::text_view::Document;
 use nsh_base::theme;
-use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, AccessibilityState, Accessible, AnyElement, Element, ElementRef,
-    Interactive, IntoElement, IntoReactive, Memo, ParentElement, SharedString, Styled, TextUpdate,
-    View, append_text, cleanup, computed, effect, element_ref, px, relative, signal, text, view,
-    when,
+    AccessibilityRole, AccessibilityState, Accessible, AnyElement, ComponentBuilder, Element,
+    ElementRef, Interactive, IntoElement, IntoReactive, Memo, ParentElement, SharedString, Signal,
+    Styled, TextUpdate, View, append_text, cleanup, computed, effect, element_ref, px, relative,
+    signal, text, view, when,
 };
+use nsh_core::{LiveRegion, PointerEvents};
 
-use super::answer;
+use super::answer::{self, Note, Notes};
 use super::{Conversation, Input, List};
 use crate::ui::button::{Kind, compact};
 use crate::ui::theme::{Size, Tone, length};
 use std::rc::Rc;
+
+/// The group a message's row makes, so its Copy shows under the pointer anywhere on the row.
+const MESSAGE: &str = "message";
+/// How long Copy reads what the clipboard did.
+const COPIED_FOR: Duration = Duration::from_millis(1400);
+/// A failed bubble's fill, as a share of a sent one's; its words keep their full contrast.
+const FAILED_FILL: f32 = 0.5;
 
 pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl IntoElement {
     let c = list.conversation;
@@ -124,6 +134,9 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     };
     let body = writing.is_none().then(|| words(c, key));
     let current = computed(move || list.cursor.get() == Some(key));
+    let rich = body.filter(|_| !mine).map(answer::document);
+    let focus = signal(0_u64);
+    let name = names(&strings, speaker, writing, rich, body, focus, current);
     let target = element_ref();
     effect(move || {
         if current.get() {
@@ -135,28 +148,20 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
             list.active_message.set(None);
         }
     });
-    let words = message_text(writing, body, &strings, speaker, current, target, row);
-    let mut bubble = view().style_with(move |style| {
-        if current.get() {
-            style
-                .ring(px(2.0))
-                .ring_color(|| theme().ring)
-                .ring_offset(px(2.0))
-        } else {
-            style
-        }
-    });
-    if mine {
-        bubble = bubble
-            .px(px(14.0))
-            .py(px(8.0))
-            .rounded(|| px(length(Size::RadiusBox, 16.0)))
-            .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
-            .bg(|| {
-                let t = theme();
-                t.color(Tone::Bubble.token()).unwrap_or(t.secondary)
-            });
-    }
+    let words = if let Some(document) = rich {
+        // Labelled but not one element, so its pictures and Copy code stay their own elements.
+        view()
+            .element_ref(&target)
+            .label(name)
+            .accessibility_state(move || AccessibilityState {
+                selected: current.get(),
+                ..Default::default()
+            })
+            .child(answer::rich(document, &strings))
+            .into_element()
+    } else {
+        message_text(writing, body, name, focus, current, target, row)
+    };
     // A settled answer spans the chat so its code and tables can; its prose keeps the reading width.
     let settled_answer = !mine && writing.is_none();
     let mut content = if settled_answer {
@@ -170,7 +175,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
         view().self_start().max_w(relative(answer::READING_WIDTH))
     }
     .gap(|| px(length(Size::GapCard, 6.0)))
-    .child(bubble.child(words))
+    .child(bubble(row, current).child(words))
     .child(cut_caption(
         move || {
             writing.map_or_else(
@@ -189,60 +194,213 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     if let Some(status) = status {
         content = content.child(caption(status));
     }
-    view().child(content)
+    if let Row::Mine(Mine {
+        cause: Some(cause), ..
+    }) = row
+    {
+        content = content.child(cause_line(list, &strings, cause));
+    }
+    if let Some(body) = body.filter(|_| row != Row::Kumo(Answer::Writing)) {
+        content = content.child(copy(&strings, body, (!mine).then_some(assistant), current));
+    }
+    view().group_named(MESSAGE).child(content)
 }
 
-/// The message's own text: the live answer while it writes as plain appended text, a settled answer
-/// as rich text, and the person's own words as they typed them.
+/// The message's name: a settled answer by its drawn words, a live one by its shown text on the
+/// accessibility clock.
+fn names(
+    strings: &Rc<Strings>,
+    speaker: String,
+    writing: Option<LiveText>,
+    rich: Option<Memo<Document>>,
+    body: Option<Memo<(SharedString, bool)>>,
+    focus: Signal<u64>,
+    current: Memo<bool>,
+) -> impl Fn() -> String + 'static {
+    let strings = Rc::clone(strings);
+    move || {
+        if let Some(live) = writing {
+            live.c.life.get();
+            live.c.spoken.get();
+            focus.get();
+            current.get();
+            live.read(|shown| {
+                shown.map_or_else(String::new, |s| {
+                    strings.chat_message(&speaker, s.part(live.part).0)
+                })
+            })
+        } else if let Some(document) = rich {
+            document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
+        } else {
+            body.map_or_else(String::new, |body| {
+                body.with(|(s, _)| strings.chat_message(&speaker, s))
+            })
+        }
+    }
+}
+
+/// The ground behind a message's words: the cursor's ring, and for the person's own message the
+/// bubble, its fill dimmed when the message failed.
+fn bubble(row: Row, current: Memo<bool>) -> View {
+    let bubble = view().style_with(move |style| {
+        if current.get() {
+            style
+                .ring(px(2.0))
+                .ring_color(|| theme().ring)
+                .ring_offset(px(2.0))
+        } else {
+            style
+        }
+    });
+    let Row::Mine(mine) = row else {
+        return bubble;
+    };
+    let failed = mine.delivery != Delivery::Sent;
+    bubble
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(|| px(length(Size::RadiusBox, 16.0)))
+        .rounded_br(|| px(length(Size::RadiusBubbleTail, 4.0)))
+        .bg(move || {
+            let t = theme();
+            let fill = t.color(Tone::Bubble.token()).unwrap_or(t.secondary);
+            if failed {
+                fill.opacity(FAILED_FILL)
+            } else {
+                fill
+            }
+        })
+}
+
+/// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if
+/// one does. Both moves lead to Settings › Connections, where each sign-in and key is mended.
+fn cause(cause: HistoryFailureCause) -> (Text, Option<Text>) {
+    match cause {
+        HistoryFailureCause::ChatGptSignIn => (
+            Text::ChatCauseChatGptSignedOut,
+            Some(Text::AccountSignInAgain),
+        ),
+        // shortcut: Manage usage and Pick another model wait for their pages (OSC-941d).
+        HistoryFailureCause::ChatGptUsageLimit => (Text::PeekChatGptLimit, None),
+        HistoryFailureCause::AnthropicKeyRejected => (
+            Text::PeekAnthropicKeyRejected,
+            Some(Text::ChatOpenConnections),
+        ),
+        HistoryFailureCause::AnthropicCredit => (
+            Text::ChatCauseAnthropicCredit,
+            Some(Text::ChatOpenConnections),
+        ),
+        HistoryFailureCause::ClaudeCodeSignedOut => (
+            Text::ChatCauseClaudeSignedOut,
+            Some(Text::AccountSignInAgain),
+        ),
+    }
+}
+
+fn cause_line(list: List, strings: &Strings, failure: HistoryFailureCause) -> View {
+    let (sentence, fix) = cause(failure);
+    let visit = list.visit.get();
+    view()
+        .flex_row()
+        .items_center()
+        .gap(|| px(length(Size::GapCard, 6.0)))
+        .child(caption(strings.get(sentence)))
+        .children(fix.map(|fix| {
+            compact(strings.get(fix), Kind::Link, move || !list.active.get()).on_press(move || {
+                if list.accepts(visit) {
+                    list.connections();
+                }
+            })
+        }))
+}
+
+/// Copy under a settled message, named for whose it is. It shows under the pointer, with the
+/// message cursor or the focus and while it reads what the clipboard did; otherwise it fades out,
+/// keeping its height so nothing moves and taking no pointer so a tap under the message copies
+/// nothing. The keyboard reaches it from the message cursor.
+fn copy(
+    strings: &Rc<Strings>,
+    body: Memo<(SharedString, bool)>,
+    assistant: Option<&str>,
+    current: Memo<bool>,
+) -> View {
+    let name = assistant.map_or_else(
+        || strings.get(Text::ChatCopyMine),
+        |assistant| strings.with_names(Text::ChatCopyAssistant, assistant),
+    );
+    let notes = Notes::new(COPIED_FOR);
+    let word = move |strings: &Strings| {
+        strings.get(match notes.note() {
+            Some(Note::Copied) => Text::ChatCopied,
+            Some(Note::CopyFailed) => Text::ChatCopyFailed,
+            _ => Text::ChatCopy,
+        })
+    };
+    let (shown, named) = (Rc::clone(strings), Rc::clone(strings));
+    let mark = strings.get(Text::ChatCopiedMark);
+    let showing = move || current.get() || notes.note().is_some();
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0))
+        .transition_opacity()
+        .opacity(move || if showing() { 1.0_f32 } else { 0.0 })
+        .pointer_events(move || {
+            if showing() {
+                PointerEvents::Auto
+            } else {
+                PointerEvents::None
+            }
+        })
+        .group_hover_named(MESSAGE, |s| {
+            s.opacity(1.0).pointer_events(PointerEvents::Auto)
+        })
+        .focus_within(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+        .child(when(
+            move || notes.note() == Some(Note::Copied),
+            move || {
+                text(mark.clone())
+                    .accessibility_elements_hidden(true)
+                    .text_color(|| {
+                        let t = theme();
+                        t.color(Tone::Success.token()).unwrap_or(t.foreground)
+                    })
+            },
+        ))
+        .child(
+            compact(
+                move || SharedString::from(word(&shown)),
+                Kind::Link,
+                || false,
+            )
+            .accessibility_label(move || {
+                Some(SharedString::from(if notes.note().is_some() {
+                    word(&named)
+                } else {
+                    name.clone()
+                }))
+            })
+            .on_press(move || answer::copy(body.with(|(s, _)| s.to_string()), notes))
+            .focusable(move || current.get()),
+        )
+}
+
+/// The message's own text: the live answer while it writes as plain appended text, and the person's
+/// own words as they typed them. A settled answer is rich text instead.
 fn message_text(
     writing: Option<LiveText>,
     body: Option<Memo<(SharedString, bool)>>,
-    strings: &Rc<Strings>,
-    speaker: String,
+    name: impl Fn() -> String + 'static,
+    focus: Signal<u64>,
     current: Memo<bool>,
     target: ElementRef,
     row: Row,
 ) -> AnyElement {
     let mine = matches!(row, Row::Mine(_));
-    let rich = body
-        .filter(|_| !mine && writing.is_none())
-        .map(answer::document);
-    let focus = signal(0_u64);
-    let name = {
-        let strings = Rc::clone(strings);
-        move || {
-            if let Some(live) = writing {
-                live.c.life.get();
-                live.c.spoken.get();
-                focus.get();
-                current.get();
-                live.read(|shown| {
-                    shown.map_or_else(String::new, |s| {
-                        strings.chat_message(&speaker, s.part(live.part).0)
-                    })
-                })
-            } else if let Some(document) = rich {
-                document.with(|d| strings.chat_message(&speaker, &d.plain_text()))
-            } else {
-                body.map_or_else(String::new, |body| {
-                    body.with(|(s, _)| strings.chat_message(&speaker, s))
-                })
-            }
-        }
-    };
     let state = move || AccessibilityState {
         selected: current.get(),
         ..Default::default()
     };
-    if let Some(document) = rich {
-        // Labelled but not one element, so its pictures and Copy code stay their own elements.
-        return view()
-            .element_ref(&target)
-            .label(name)
-            .accessibility_state(state)
-            .child(answer::rich(document, strings))
-            .into_element();
-    }
     let mut words = writing
         .map_or_else(
             || text(move || body.map_or_default(|body| body.with(|(s, _)| s.clone()))),
