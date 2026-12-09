@@ -191,7 +191,8 @@ impl Window {
     /// # Errors
     /// `Window`, and whether a panel is left of it.
     pub(crate) fn open() -> Result<Self, OpenFailure> {
-        if !HOSTING {
+        // A test has no window server, so it opens nothing, `HOSTING` or not.
+        if !HOSTING || cfg!(test) {
             return Err(WINDOW);
         }
         let opened = display().ok_or(WINDOW)?;

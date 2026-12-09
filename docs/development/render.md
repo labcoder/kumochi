@@ -1132,7 +1132,10 @@ read-back is checked in `panel/tests.rs`); an open main answers late is destroye
 and one main never answers is not; and each note wakes a sleeping wait before its due. `moved` reads
 the display once after the open and then only after a real screen-change notification on the default
 center. On a real Metal device, and skipped without one, a headless `CAMetalLayer` configured
-through `Gpu::surface` lets its acquire time out and isn't opaque. Beside the registry's tests: a
+through `Gpu::surface` lets its acquire time out and isn't opaque. A test build has no window
+server, so `Window::open` answers `Window` with nothing made or posted in it whether or not
+`HOSTING` lets the stage ask, and the turn tests that open a host pass either way. Beside the
+registry's tests: a
 note is written before the stage is woken, and is news before the wait takes the lane; and a destroy
 takes the panel's observer off its center, on a real notification center.
 
