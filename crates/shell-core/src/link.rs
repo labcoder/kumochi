@@ -1382,6 +1382,11 @@ impl LinkHandle {
     pub fn input_is(&self, gesture: GestureId) -> bool {
         self.shared.input_is(gesture)
     }
+    /// Whether a hold's input is tracked, from its recognition until its owner clears or revokes it.
+    pub fn tracks_input(&self) -> bool {
+        let input = self.shared.input.load(Ordering::Acquire);
+        input != 0 && input < QUIT_INPUT
+    }
     pub fn clear_input(&self, gesture: GestureId) {
         self.shared.clear_input(gesture);
     }

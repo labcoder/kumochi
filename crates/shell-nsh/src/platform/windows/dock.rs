@@ -612,8 +612,13 @@ pub(super) fn forget() {
 }
 
 /// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
+/// Waits while a hold is current, since the rebuild's reset would cancel it; the keys ask again
+/// once it's done.
 pub(super) fn escape_given_back() {
     // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+    if super::keys::rebuild_waits() {
+        return;
+    }
     let ui = DOCK.take();
     let live = ui
         .as_ref()
@@ -1647,6 +1652,82 @@ pub(super) mod tests {
                 (1, KeyEffect::Ended(GestureId(1)))
             ]
         );
+    }
+
+    #[test]
+    fn keys_that_kept_escape_keep_their_proxy_until_the_current_hold_and_its_input_are_done() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+        let _turn = turn();
+        let (notices, retired) = async_channel::unbounded();
+        binding::watch(notices);
+        let link = keys::ready();
+        let told = keys::wired(link.clone());
+        let proxy = made(DOCK_SURFACE);
+        let _dropped = Dropped;
+        let held = DOCK.take().expect("made");
+        let ui_keys = held.keys.clone().expect("wired");
+        DOCK.set(Some(held));
+        let due = keys::hold(&ui_keys, Instant::now());
+        link.track_input(GestureId(1));
+        let destroyed = || {
+            std::iter::from_fn(|| retired.try_recv().ok())
+                .any(|event| matches!(event, NativeEvent::Destroyed(id) if id == DOCK_SURFACE))
+        };
+        pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
+        escape_given_back();
+        assert!(!destroyed(), "a rebuild now would reset the hold");
+        assert!(link.input_is(GestureId(1)), "its input stays tracked");
+        assert_eq!(
+            keys::heard(&told),
+            [(1, KeyEffect::Recognized(GestureId(1)))]
+        );
+        keys::release(&ui_keys, due);
+        keys::delivered(&ui_keys, proxy);
+        assert!(
+            !rebuild_posted(proxy),
+            "nor its tail while the input is tracked"
+        );
+        link.clear_input(GestureId(1));
+        keys::delivered(&ui_keys, proxy);
+        assert!(
+            rebuild_posted(proxy),
+            "the first delivery that finds it done posts the rebuild"
+        );
+        keys::delivered(&ui_keys, proxy);
+        assert!(!rebuild_posted(proxy), "once");
+        pointer::native::REFUSE_ESCAPE_RELEASE.set(true);
+        assert!(ui_keys.on_message(proxy, keys::REBUILT, WPARAM(0), LPARAM(0)));
+        assert!(
+            destroyed(),
+            "once both are done, keys that kept Esc lose their proxy"
+        );
+    }
+
+    /// Drops the dock when the test ends, a failing one too, before the thread's locals go.
+    struct Dropped;
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            drop(DOCK.take());
+        }
+    }
+
+    /// Takes the rebuild the keys posted to `proxy`, if they did.
+    fn rebuild_posted(proxy: HWND) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        let mut msg = MSG::default();
+        // SAFETY: takes only the keys' own message from this test's hidden proxy.
+        unsafe {
+            PeekMessageW(
+                &raw mut msg,
+                Some(proxy),
+                keys::REBUILT,
+                keys::REBUILT,
+                PM_REMOVE,
+            )
+        }
+        .as_bool()
     }
 
     #[test]
