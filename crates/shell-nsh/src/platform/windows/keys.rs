@@ -14,7 +14,7 @@ use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::hold::{Fence, HoldPresses, Intent};
@@ -22,7 +22,7 @@ use kumochi_shell_core::input::{Effect, Event, Gesture, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
-use kumochi_shell_core::platform::presence::{cursor_position, focus, performance_counter};
+use kumochi_shell_core::platform::presence::{focus, performance_counter};
 use kumochi_shell_core::voice::Stamp;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
@@ -126,10 +126,19 @@ pub(super) fn escape_lease(keys: &Rc<Keys>, tell: impl Fn(bool) + 'static) -> Rc
 }
 
 /// Where the pointer is as the keys see an event; none when it can't be read.
+#[cfg(not(test))]
 fn pointer() -> Option<ReleasePointer> {
-    cursor_position()
-        .ok()
-        .map(|at| ReleasePointer(PhysicalPoint(at)))
+    <super::Windows as crate::platform::Watch>::cursor().map(ReleasePointer)
+}
+
+/// The tests' pointer, fixed: a locked or secure desktop refuses the real one.
+#[cfg(test)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the real pointer can be unreadable"
+)]
+fn pointer() -> Option<ReleasePointer> {
+    Some(ReleasePointer(tests::POINTER))
 }
 
 impl Hold {
@@ -432,6 +441,7 @@ pub(super) mod tests {
     use std::time::Duration;
 
     use async_channel::Receiver;
+    use kumochi_protocol::geometry::PhysicalPoint;
     use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     use kumochi_shell_core::input::{Edge, Key};
@@ -441,6 +451,9 @@ pub(super) mod tests {
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
     use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
+
+    /// Where the keys see the pointer in tests.
+    pub(super) const POINTER: PhysicalPoint = PhysicalPoint([640, 360]);
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -737,6 +750,7 @@ pub(super) mod tests {
         release(&keys, due);
         let later = hold(&keys, due + LATER);
         keys.deliver(Event::Reset, later);
+        let at = Some(ReleasePointer(POINTER));
         let pointers = std::iter::from_fn(|| told.try_recv().ok()).filter_map(|told| match told {
             NativeEvent::Hold {
                 key:
@@ -751,24 +765,24 @@ pub(super) mod tests {
                 generation
                     .map(|generation| generation.discard_unstarted().ok())
                     .ok();
-                Some(("recognized", gesture, pointer.is_some()))
+                Some(("recognized", gesture, pointer))
             }
             NativeEvent::Hold {
                 key: HoldKey::End {
                     gesture, pointer, ..
                 },
                 ..
-            } => Some(("end", gesture, pointer.is_some())),
+            } => Some(("end", gesture, pointer)),
             _ => None,
         });
         assert_eq!(
             pointers.collect::<Vec<_>>(),
             [
-                ("recognized", GestureId(1), true),
-                ("end", GestureId(1), true),
-                ("recognized", GestureId(2), true),
-                ("end", GestureId(1), false),
-                ("end", GestureId(2), true),
+                ("recognized", GestureId(1), at),
+                ("end", GestureId(1), at),
+                ("recognized", GestureId(2), at),
+                ("end", GestureId(1), None),
+                ("end", GestureId(2), at),
             ]
         );
     }
