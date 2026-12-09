@@ -34,6 +34,8 @@ mod asks;
 #[cfg(windows)]
 #[path = "claude_publish_tests.rs"]
 mod claude_publish;
+#[path = "default_note_tests.rs"]
+mod default_note;
 #[path = "delete_tests.rs"]
 mod deletes;
 #[path = "drawing_tests.rs"]

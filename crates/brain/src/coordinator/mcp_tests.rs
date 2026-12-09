@@ -771,7 +771,7 @@ fn stopping_after_mcp_result_commit_but_before_ack_keeps_no_unanswered_row() {
         let reopened = Store::open(&scratch.db()).expect("reopened");
         let (page, next) = reopened.pages().events_page(T, None, 10).expect("page");
         assert_eq!(next, None);
-        let kinds: Vec<_> = page.iter().map(|event| event.kind).collect();
+        let kinds: Vec<_> = page.iter().map(|event| event.kind.clone()).collect();
         if stop_first {
             assert_eq!(kinds, [PageEventKind::User]);
         } else {
@@ -853,7 +853,7 @@ fn reopening_keeps_an_mcp_answer_without_a_result_write_once() {
     assert_eq!(next, None);
     assert_eq!(
         page.iter()
-            .map(|event| (event.kind, event.text.as_str()))
+            .map(|event| (event.kind.clone(), event.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (

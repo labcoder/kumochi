@@ -424,6 +424,9 @@ pub enum StoreOp {
         /// The model and effort, or `None` to inherit.
         choice: Option<ModelChoice>,
     },
+    /// Note the user's committed default model in Kumo's conversation; `DefaultModelNoted`
+    /// answers once it's stored.
+    NoteDefaultModel(ModelChoice),
     /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
     ReadModel(super::ModelRead),
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
@@ -514,6 +517,7 @@ impl StoreOp {
             | Self::SetTitle { .. }
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
+            | Self::NoteDefaultModel(_)
             | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
@@ -637,7 +641,8 @@ impl StoreOp {
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
-            | Self::SentScreen { .. } => return None,
+            | Self::SentScreen { .. }
+            | Self::NoteDefaultModel(_) => return None,
         })
     }
 }

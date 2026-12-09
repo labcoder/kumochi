@@ -26,8 +26,8 @@ const HISTORY_ROWS: usize = 4 * MAX_PAGE_ROWS;
 const HISTORY_TEXT_BYTES: usize = 4 * MAX_PAGE_BYTES;
 
 fn drawing_group(event: &PageEvent) -> Option<(RunId, SceneId)> {
-    match (event.kind, event.run) {
-        (PageEventKind::NoVisual { scene }, Some(run))
+    match (&event.kind, event.run) {
+        (&PageEventKind::NoVisual { scene }, Some(run))
             if run.0 != 0
                 && event.text.is_empty()
                 && !event.cut

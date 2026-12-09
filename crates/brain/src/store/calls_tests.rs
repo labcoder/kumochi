@@ -75,7 +75,7 @@ fn tool_call_page_reads_only_bounded_typed_metadata() {
         .expect("bounded body");
     assert_eq!(events.len(), 1);
     assert_eq!(
-        (&*events[0].text, events[0].kind),
+        (&*events[0].text, events[0].kind.clone()),
         (
             "",
             PageEventKind::ToolCall {

@@ -28,7 +28,7 @@ fn held_run(store: &mut Store, held: Option<HeldScreen>) -> (ThreadId, RunId) {
 /// The kinds on the thread's page, oldest first.
 fn kinds(store: &Store, thread: ThreadId) -> Vec<PageEventKind> {
     let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
-    rows.iter().rev().map(|row| row.kind).collect()
+    rows.into_iter().rev().map(|row| row.kind).collect()
 }
 
 #[test]
@@ -398,13 +398,13 @@ fn a_pending_picture_never_reads_as_sent_even_before_its_clear() {
         store.end_run(thread, run, &[], end).expect("ended");
         assert!(!store.grant_screen(run).expect("too late to authorize"));
         assert_eq!(screen(&store, run).as_deref(), Some("pending_attached"));
-        assert_eq!(kinds(&store, thread), [kind]);
+        assert_eq!(kinds(&store, thread), std::slice::from_ref(&kind));
         (thread, run, kind)
     });
     drop(store);
     let store = Store::open(&scratch.db()).expect("reopened before recovery");
-    for (thread, _, kind) in ended {
-        assert_eq!(kinds(&store, thread), [kind]);
+    for (thread, _, kind) in &ended {
+        assert_eq!(kinds(&store, *thread), std::slice::from_ref(kind));
     }
     drop(store);
     let store = reopened(&scratch);

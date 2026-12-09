@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use kumochi_protocol::message::{ControlToShell, ErrorKey, SettingsOp, VoiceView};
+use kumochi_protocol::message::{ControlToShell, ErrorKey, ModelChoice, SettingsOp, VoiceView};
 use kumochi_protocol::voice::VoicePart;
 use tokio::task::{JoinError, JoinHandle};
 
@@ -532,7 +532,20 @@ impl Brain {
                         ..
                     })
                 ) && self.config.implicit_talk_back();
+                let model_before = self.config.view().default_model.clone();
                 self.config.commit(pending);
+                if let Some(choice) = noted_default(
+                    epoch,
+                    model_before.as_ref(),
+                    self.config.view().default_model.as_ref(),
+                ) {
+                    let note = crate::coordinator::StoreOp::NoteDefaultModel(choice);
+                    self.apply(
+                        vec![crate::coordinator::Effect::Store(note)],
+                        link.as_deref_mut(),
+                    )
+                    .map_err(|_| Full)?;
+                }
                 defaulted = first_spoken_install
                     && self.config.view().talk_back
                     && link
@@ -737,6 +750,18 @@ fn held(
         Some(Gate::Unconfirmed) => (None, true),
         Some(Gate::Write) | None => (None, false),
     }
+}
+
+/// The default model a committed write notes in Kumo's conversation: only a change the user made,
+/// since the brain's own repair changed nothing they did.
+pub(super) fn noted_default(
+    epoch: u64,
+    before: Option<&ModelChoice>,
+    after: Option<&ModelChoice>,
+) -> Option<ModelChoice> {
+    after
+        .filter(|after| epoch != BRAIN && before != Some(after))
+        .cloned()
 }
 
 /// The settings write in flight, once it ends; never while there's none.
