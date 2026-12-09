@@ -106,22 +106,7 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
     let profile = store.join("credentials").join("default.json");
     match rest.get(1).map(String::as_str) {
         Some("login") => {
-            if kind == "loginhang" {
-                std::thread::sleep(Duration::from_secs(60));
-            }
-            // `hidden` keeps its sign-in where Kumochi can't see it, as Credential Manager or an
-            // API key in `.claude.json` would.
-            if kind == "hidden" {
-                fs::write(Path::new(&config).join(".claude.json"), b"{}").expect("sign in");
-            } else if kind == "profile" {
-                for folder in ["credentials", "configs"] {
-                    fs::create_dir_all(store.join(folder)).expect("the profile store");
-                }
-                fs::write(store.join("configs").join("default.json"), b"{}").expect("a profile");
-                fs::write(&profile, b"{}").expect("sign in");
-            } else {
-                fs::write(&token, b"").expect("sign in");
-            }
+            login(kind, Path::new(&config), &store);
             return 0;
         }
         Some("logout") => {
@@ -158,6 +143,26 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         "exit" => size().try_into().expect("small"),
         _ if signed_in => 0,
         _ => 1,
+    }
+}
+
+/// The fake's `auth login` in `kind`, saving its sign-in in `config` or the profile `store`.
+fn login(kind: &str, config: &Path, store: &Path) {
+    if kind == "loginhang" {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    // `hidden` keeps its sign-in where Kumochi can't see it, as Credential Manager or an API key
+    // in `.claude.json` would.
+    if kind == "hidden" {
+        fs::write(config.join(".claude.json"), b"{}").expect("sign in");
+    } else if kind == "profile" {
+        for folder in ["credentials", "configs"] {
+            fs::create_dir_all(store.join(folder)).expect("the profile store");
+        }
+        fs::write(store.join("configs").join("default.json"), b"{}").expect("a profile");
+        fs::write(store.join("credentials").join("default.json"), b"{}").expect("sign in");
+    } else {
+        fs::write(config.join(".credentials.json"), b"").expect("sign in");
     }
 }
 
