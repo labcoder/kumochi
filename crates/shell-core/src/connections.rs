@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
-    ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, RepoName, UserCode, UserError,
+    ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
 };
 
 use crate::accounts::{Accounts, StatusLine};
@@ -18,6 +18,8 @@ use crate::link::LinkEvent;
 use crate::platform::clipboard::{KeyClipboardResult, key_paste_admitted};
 use crate::sign_in_mark::SignInMark;
 use crate::strings::Text;
+use github::GitHubAdmission;
+pub use github::RepoChoices;
 
 /// The connections supported as engines or integrations in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +80,7 @@ impl Status {
 }
 
 /// What the control does. Disconnect is only dispatched after user confirmation. `SignIn` starts,
-/// replaces or enables a plan sign-in, or first shows Claude Code's notice.
+/// replaces or enables a plan sign-in, starts GitHub's Connect, or first shows Claude Code's notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     PasteKey,
@@ -171,7 +173,7 @@ pub struct Row {
     pub lines: Vec<Line>,
     /// That a key is stored, announced with its status.
     pub saved: Option<Text>,
-    /// Why a failed row failed, announced with its status.
+    /// Why a failed row failed, or the GitHub row's missing client ID, announced with its status.
     pub notice: Option<Text>,
 }
 
@@ -206,6 +208,7 @@ pub struct Connections {
     key: KeyPaste,
     paste: PasteAdmission,
     github: GitHubConnections,
+    github_admitted: GitHubAdmission,
     /// The plan sign-ins Welcome asked for, by provider index.
     welcome: [SignInMark; 2],
 }
@@ -337,16 +340,6 @@ impl Connections {
         None
     }
 
-    fn list_repositories(&mut self, send: impl FnOnce(ControlToBrain) -> bool) {
-        if self.github.list_on_accounts_visit(self.session) {
-            self.invalidate(Provider::GitHub);
-            self.github
-                .send(self.session, GitHubOp::ListReposIfUnlisted, |op| {
-                    send(ControlToBrain::GitHub(op))
-                });
-        }
-    }
-
     /// Rows in Settings order. Closed sections have no live controls.
     pub fn rows(&self, now: Instant) -> [Row; 4] {
         Provider::ALL.map(|provider| {
@@ -397,6 +390,7 @@ impl Connections {
                             .then(|| self.key.notice().unwrap_or_else(|| self.key.status_text())),
                     )
                 }
+                Provider::GitHub => (&[], None, self.github_notice(status)),
                 Provider::ClaudePlan => (
                     match self.claude.view {
                         Some(ClaudeCodeView::SigningIn) => &CLAUDE_DURING,
@@ -408,12 +402,12 @@ impl Connections {
                     None,
                     self.claude.send_failed.then_some(Text::AccountSendFailed),
                 ),
-                _ => (&[], None, None),
+                Provider::ChatGptPlan => (&[], None, None),
             };
-            let (heading, lines) = if provider == Provider::ChatGptPlan {
-                self.account_copy(status)
-            } else {
-                (status.text(), Vec::new())
+            let (heading, lines) = match provider {
+                Provider::ChatGptPlan => self.account_copy(status),
+                Provider::GitHub => self.github_copy(status),
+                Provider::ClaudePlan | Provider::ClaudeKey => (status.text(), Vec::new()),
             };
             Row {
                 provider,
@@ -478,40 +472,6 @@ impl Connections {
         Provider::ALL
             .into_iter()
             .any(|provider| self.status(provider, now).1)
-    }
-
-    /// The current code for display, with seconds remaining, for this open section only.
-    pub fn device_code(&self, now: Instant) -> Option<(&UserCode, u64)> {
-        self.open
-            .then(|| self.github.code(self.session, now))
-            .flatten()
-    }
-
-    /// The current code and its exact expiry, only during an open visit.
-    pub fn device_challenge(&self, now: Instant) -> Option<(&UserCode, Instant)> {
-        if !self.open {
-            return None;
-        }
-        self.github.active_challenge(self.session, now)
-    }
-
-    /// Resolve a Copy click at the time of the click; never put code text in the action itself.
-    pub fn copy_code(&self, action: &Action, now: Instant) -> Option<&UserCode> {
-        if action.kind != ActionKind::CopyCode || !self.current(action) {
-            return None;
-        }
-        self.device_code(now).map(|(code, _)| code)
-    }
-
-    /// The last listed repositories, or none while unlisted or disconnecting.
-    pub fn repositories(&self) -> Option<&[RepoName]> {
-        if self.github.disconnecting() {
-            return None;
-        }
-        match self.github.view.as_ref() {
-            Some(GitHubView::Connected { repos, .. }) => Some(repos),
-            _ => None,
-        }
     }
 
     /// Start the current Paste's one read, for the shell to capture and run off the UI thread.
@@ -660,11 +620,25 @@ impl Connections {
     fn label(&self, kind: ActionKind, intent: &Intent) -> Text {
         match (kind, intent) {
             (ActionKind::Check, Intent::Claude(_)) => Text::ClaudeFind,
+            (ActionKind::Check, Intent::GitHub(_)) => {
+                if matches!(self.github.view, Some(GitHubView::NotVerified { .. })) {
+                    Text::GitHubCheckAgain
+                } else {
+                    Text::GitHubRefresh
+                }
+            }
             (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
             (ActionKind::CancelSignIn, _) => Text::AccountCancel,
             (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,
             (ActionKind::SignIn, Intent::Claude(_)) => Text::ClaudeConnect,
             (ActionKind::SignIn, Intent::ChatGpt(AccountOp::EnablePlan)) => Text::AccountEnable,
+            (ActionKind::SignIn, Intent::GitHub(_)) => {
+                if matches!(self.github.view, Some(GitHubView::NeedsSignIn { .. })) {
+                    Text::GitHubSignInAgain
+                } else {
+                    Text::GitHubConnect
+                }
+            }
             (ActionKind::SignIn, _) => match self.chatgpt.view {
                 Some(AccountView::SigningIn) => Text::AccountOpenAgain,
                 Some(AccountView::SignedIn { .. }) => Text::AccountSignInAgain,
@@ -742,6 +716,10 @@ impl Connections {
                     Intent::RemoveKey(self.key.removal_confirmation()?)
                 }
             }
+            (Provider::GitHub, ActionKind::SignIn) if self.github_admitted.0 => {
+                Intent::GitHub(GitHubOp::Connect)
+            }
+            (Provider::GitHub, ActionKind::CancelSignIn) => Intent::GitHub(GitHubOp::CancelConnect),
             (Provider::GitHub, ActionKind::Check) => Intent::GitHub(GitHubOp::RefreshRepos),
             (Provider::GitHub, ActionKind::Disconnect) => {
                 let op = if matches!(self.github.view, Some(GitHubView::SignedOut { .. })) {
@@ -856,6 +834,7 @@ impl Connections {
     }
 }
 
+mod github;
 mod sign_in;
 #[cfg(test)]
 mod tests;
