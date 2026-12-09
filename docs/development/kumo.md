@@ -498,9 +498,9 @@ Known limits:
 - No voice level reaches this shell yet, so Listening and Speaking breathe and blink without
   following the voice. The GPUI peek follows the hold's level and the speaker's; this shell gets
   them with its hold owner and its output.
-- A hold, Kumo's own voice and voice-off have no source in this shell yet. Live, Kumo shows
-  Offline, Ready, Working, a completion's Done and the standing notices; the other states are
-  seen only through a preset.
+- A hold and voice-off have no source in this shell yet. Live, Kumo shows Offline, Ready,
+  Working, Speaking, a completion's Done and the standing notices; the other states are seen
+  only through a preset.
 - The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
   would then be blank beside its word; the plain views cover only a program that doesn't compile
   and a machine that reports no shaders.
@@ -554,6 +554,7 @@ the eye sizes already reach `kumo.wgsl`.
 
 NativeShell's Chat model feeds the main chat's runs and their mood hints into the same `Runs`,
 and the pump passes Kumo's facts through `Runs::kumo_reply_expression` before telling them
-([shell-nsh.md](shell-nsh.md#kumo-on-the-peek)). Nothing plays a reply there yet, so only the
-written reply's Answering and Done window show a mood. `Runs::reply_expression_ends` gives the
-Done window's end, which no event marks; the pump tells it as `Told.then`.
+([shell-nsh.md](shell-nsh.md#kumo-on-the-peek)). While the output presents a reply, the pump
+passes that run as playing and tells Speaking. `Runs::reply_expression_ends` gives the
+Done window's end, which no event marks; the pump tells it, or the speech lease's end when that
+comes first, as `Told.then`.

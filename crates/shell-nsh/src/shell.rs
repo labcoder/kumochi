@@ -679,6 +679,8 @@ pub(crate) struct Shell {
     offers: u64,
     keys: KeysRole,
     plain_escape: EscapeRole,
+    /// The speech lease, as Kumo's voice and Esc's stop read it.
+    speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
     /// The capture exclusion's lease; this shell's one request for it is refused.
@@ -749,6 +751,7 @@ impl Shell {
             offers: 0,
             keys: KeysRole::default(),
             plain_escape: EscapeRole::default(),
+            speech: escape::Speech::default(),
             hold: hold::HoldOwner::default(),
             capture: Capture::default(),
             watch: None,
@@ -1219,9 +1222,17 @@ impl Shell {
 
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
-    /// presenter wakes for that deadline, and the pump arms nothing for Kumo.
+    /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
+    /// goes the same way; the pump wakes then only for Esc.
     fn tell_kumo(&mut self, now: Instant) {
+        self.read_speech(now);
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
+        let quiet = if glance.voice_off() {
+            Voice::Off
+        } else {
+            Voice::On
+        };
+        let speaking = self.speaking(now);
         let live = match self.linked {
             LinkState::Failed | LinkState::StoreFull => Facts {
                 run: match self.kumo.at(now).run {
@@ -1232,10 +1243,10 @@ impl Shell {
             },
             link => Facts {
                 link,
-                voice: if glance.voice_off() {
-                    Voice::Off
+                voice: if speaking.is_some() {
+                    Voice::Speaking
                 } else {
-                    Voice::On
+                    quiet
                 },
                 run: (self.hold.failed(now)).map_or(Facts::READY.run, |(at, _)| Run::Failed(at)),
                 listening: matches!(
@@ -1248,13 +1259,22 @@ impl Shell {
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);
         let runs = self.chat.runs();
-        // No reply speaker plays here, so no run is `playing`.
-        let facts = runs.kumo_reply_expression(view.facts, None, now);
+        let speaking = speaking.filter(|_| live.voice == Voice::Speaking);
+        let facts = runs.kumo_reply_expression(view.facts, speaking.map(|(run, _)| run), now);
         // A hop hides the reply's expression, so at most one of the two ends is ahead.
-        let then = view
-            .hop_ends
-            .or_else(|| runs.reply_expression_ends(&facts))
-            .map(|end| (end, self.attention.project(live, end, wall).facts));
+        let end = view.hop_ends.or_else(|| runs.reply_expression_ends(&facts));
+        // The speech may end first: Kumo is quiet from then.
+        let then = match speaking.map(|(_, until)| until) {
+            Some(until) if end.is_none_or(|end| until <= end) => {
+                let live = Facts {
+                    voice: quiet,
+                    ..live
+                };
+                let facts = self.attention.project(live, until, wall).facts;
+                Some((until, runs.kumo_reply_expression(facts, None, until)))
+            }
+            _ => end.map(|end| (end, self.attention.project(live, end, wall).facts)),
+        };
         drop(runs);
         let told = Told { facts, then };
         if self.kumo.settled(now) != told {

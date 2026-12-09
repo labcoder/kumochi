@@ -1056,7 +1056,14 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Before the first `Connected` the root holds
+at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presents a reply on the
+open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
+rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
+again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
+[expression](reply-mood.md) comes from `kumo_reply_expression`, and the lease's end is what follows
+when it comes before the expression's: Kumo is quiet from then. The pump also wakes at that end,
+to give plain Esc back (Held Esc, below). A stop leaves the lease to the output, which ends it once the audio has
+stopped; the Tick of that output change is the turn that tells Ready. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
 placement. A Gate preset starts its clock once on the first confirmed placement of its
@@ -1484,8 +1491,10 @@ sequenceDiagram
   press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
-- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
-  the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The keys own one
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open)
+  or Kumo speaks, the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The
+  ask follows that one yes or no, even while drawings are refused, so speech holds Esc in a build
+  with no drawing owner. The keys own one
   registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
@@ -1512,6 +1521,14 @@ sequenceDiagram
   without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
   keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
   lease tells `PlainEscape`, which no keys' stamp orders.
+- **Esc on Kumo's speech.** With the typing panel or the pop-out in front, or none, a press while
+  Kumo speaks is Stop, as for a run at work; a pending hold, an open question, a playing voice
+  sample or a model pull still takes it first,
+  and another focused panel keeps its own Esc. shell-core's `SpeechPress` takes
+  the lease the press found, on the open pair only, and decides: a run still under way stops as
+  Stop does (`stop_moving`, which tells the brain and then the speaker), while an ended run's
+  spoken tail stops only the speaker (`Told::SpeakerOnly` in the hold's speaker stops), so the
+  brain hears no stop for a run it already finished.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
