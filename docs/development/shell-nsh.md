@@ -2003,8 +2003,23 @@ save at a time, under the settings view it was pressed on; a refusal returns it 
 choice with the reason. NativeShell admits no screen hold yet (OSC-953), so the save's revoke and
 refresh steps have no offer to act on, and the help is the general one, never Claude Code's.
 Paper's Your files row with Open folder isn't drawn: no shell has a way to open the profile's
-folder yet. "Your data" holds Clear's row, placed with an inert **Clear…** (its flow isn't built
-here), and the Delete everything row.
+folder yet. "Your data" holds Clear Kumo's chat, then Delete everything.
+
+- Both ask first through `ui::question`: a solid alert dialog with Cancel first, which takes the
+  focus, and the destructive answer last. Escape and Cancel close it; the backdrop does nothing.
+- **Clear…** asks the way Delete… does (`privacy::consent`, mounted by `settings_view::content`):
+  it takes the pump's current opening, shows while that opening is current and the host shows
+  Settings, and the final **Clear chat** sends `PrivacyPress::ClearChat` under it once. The pump
+  admits it from a Settings view it admits now and under the current opening, then sends
+  `Runs::confirm_clear_main_chat` and issues a new opening (`Shell::confirm_clear`).
+- The row reads Clearing… while the brain hasn't answered, and the button waits. A `Busy` or
+  `Failed` answer, or a Clear with no connection to go to, says so in red and deletes nothing.
+  `CleanupPending` returns its credit to the pair, invalidates both history views
+  (`Chat::main_cleared`) and says the chat was cleared. Each line lasts until the next Settings
+  visit's opening.
+- The box keeps unsent words: they aren't in Kumo's chat yet. A connection lost before the answer
+  needs no invalidation of its own, since a lost connection already drops every history read and
+  card, and shell-core discards the main preview.
 
 - **Delete…** opens a solid alert dialog with the approved consent in the Settings host where it was pressed, the panel or the pop-out (`erase::consent`, mounted by `settings_view::content`). No other window opens for it. A host that leaves Settings, a panel that closes on a departure, fullscreen, Escape or the tray, cancels it, and the next visit starts fresh. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.

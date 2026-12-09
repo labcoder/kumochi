@@ -123,6 +123,15 @@ pub(super) fn content(
     let connections = connections_view::Mount::new(active, connect.clone());
     let confirmation = connections.confirmation(settings.connections, active, connect.clone());
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
+    let clear_press = preference.clone();
+    let (clear, clear_confirmation) = privacy::consent(screen, visible, move |opening| {
+        if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+            clear_press(
+                generation,
+                PreferencePress::Privacy(PrivacyPress::ClearChat { opening }),
+            );
+        }
+    });
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
     let recheck_microphone = preference.clone();
     effect(move || {
@@ -199,7 +208,7 @@ pub(super) fn content(
                                         preference(generation, PreferencePress::Privacy(press));
                                     }
                                 },
-                                delete,
+                                (clear, delete),
                             )
                             .into_element()
                         }
@@ -208,6 +217,7 @@ pub(super) fn content(
         )
         .child(confirmation)
         .child(erase_confirmation)
+        .child(clear_confirmation)
 }
 
 fn section_tabs(

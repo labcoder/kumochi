@@ -1,6 +1,9 @@
-//! Settings → Privacy's presses.
+//! Settings → Privacy's presses, and what a Clear of Kumo's chat came to.
 
+use kumochi_protocol::message::{ClearChatOutcome, ThreadId};
+use kumochi_shell_core::runs::{ClearChatUpdate, Refused};
 use kumochi_shell_core::settings::Save;
+use kumochi_shell_core::strings::Text;
 
 use super::Shell;
 use super::voice_settings::{Admission, SettingsHost};
@@ -16,12 +19,66 @@ impl Shell {
         if !self.settings_admitted(Admission { host, generation }) {
             return;
         }
-        let save = match press {
-            PrivacyPress::ShowScreen(on) => Save::ShowScreen(on),
+        match press {
+            PrivacyPress::ShowScreen(on) => {
+                // shortcut: this shell publishes no screen offer yet, so the save's before and
+                // after steps have none to revoke or refresh; run them once screen holds land
+                // (OSC-953).
+                let pair = self.session.as_ref().map(|session| (&self.link, session));
+                self.prefs.apply_save(Save::ShowScreen(on), pair);
+            }
+            PrivacyPress::ClearChat { opening } => self.confirm_clear(opening),
+        }
+    }
+
+    /// Clear's final press, only under the opening its question was asked in.
+    fn confirm_clear(&mut self, opening: u64) {
+        if self.inert() || self.opening != Some(opening) {
+            return;
+        }
+        let Self {
+            chat,
+            link,
+            session,
+            ..
+        } = self;
+        let sent = chat.runs_mut().confirm_clear_main_chat(|message| {
+            session
+                .as_ref()
+                .is_some_and(|s| link.send_control(s, message))
+        });
+        self.issue_opening();
+        self.clear_said = match sent {
+            Ok(()) => None,
+            Err(Refused::Offline) => Some(Text::ClearChatOffline),
+            Err(_) => Some(Text::ClearChatBusy),
         };
-        // shortcut: this shell publishes no screen offer yet, so the save's before and after
-        // steps have none to revoke or refresh; run them once screen holds land (OSC-953).
-        let pair = self.session.as_ref().map(|session| (&self.link, session));
-        self.prefs.apply_save(save, pair);
+    }
+
+    pub(super) fn main_chat_cleared(
+        &mut self,
+        generation: u64,
+        request: u32,
+        thread: ThreadId,
+        outcome: ClearChatOutcome,
+    ) {
+        let update = self
+            .chat
+            .runs_mut()
+            .main_chat_cleared(generation, request, thread, outcome);
+        self.clear_said = match update {
+            None | Some(ClearChatUpdate::Complete) => return,
+            Some(ClearChatUpdate::Busy) => Some(Text::ClearChatBusy),
+            Some(ClearChatUpdate::Failed) => Some(Text::ClearChatFailed),
+            Some(ClearChatUpdate::CleanupPending { thread, credit }) => {
+                if credit != 0
+                    && let Some(session) = &self.session
+                {
+                    session.grant(credit);
+                }
+                self.chat.main_cleared(thread);
+                Some(Text::ClearChatDone)
+            }
+        };
     }
 }

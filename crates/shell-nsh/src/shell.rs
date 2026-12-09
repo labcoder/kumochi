@@ -669,6 +669,8 @@ pub(crate) struct Shell {
     openings: u64,
     /// The app window the page is shown in: [`Screen::window`].
     window: u64,
+    /// What the last Clear of Kumo's chat came to, until the next Settings visit.
+    clear_said: Option<Text>,
 }
 
 impl Shell {
@@ -722,6 +724,7 @@ impl Shell {
             opening: None,
             openings: 0,
             window: 0,
+            clear_said: None,
         }
     }
 
@@ -1814,6 +1817,15 @@ impl Shell {
                 self.receive_settings(generation, view, update);
                 None
             }
+            LinkEvent::MainChatCleared {
+                generation,
+                request,
+                thread,
+                outcome,
+            } => {
+                self.main_chat_cleared(generation, request, thread, outcome);
+                None
+            }
             LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                 self.receive_settings(generation, view, Update::SpokenRepliesDefaulted);
                 None
@@ -1879,8 +1891,6 @@ impl Shell {
             | LinkEvent::ActionState { .. }
             | LinkEvent::IssueRefused { .. }
             | LinkEvent::IssueUnavailable { .. }
-            // This shell has no Clear command until its Privacy surface is wired.
-            | LinkEvent::MainChatCleared { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
@@ -2457,3 +2467,7 @@ mod erase_tests;
 #[cfg(test)]
 #[path = "shell_general_tests.rs"]
 mod general_tests;
+
+#[cfg(test)]
+#[path = "shell_privacy_tests.rs"]
+mod privacy_tests;
