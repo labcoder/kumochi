@@ -326,7 +326,9 @@ an absent marker reads as none, so a profile that never owed anything opens. A m
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
 durability still differ: macOS flushes the folder after an unmark or a deleted tree, checks the
 tree's own parent chain, and stops 32 folders deep, while Windows relies on the caller's held
-parent and has no bound (OSC-1506).
+parent and has no bound (OSC-1506). On Windows a marker or plain file that `mark_len` or
+`hold_or_create_plain` makes and whose check refuses is deleted through the handle that made it;
+one already there stays.
 
 On macOS, shell and brain use the same Application Support lookup in `kumochi-storage`.
 It asks Darwin for the user-domain path, resolving any home-relative result through the

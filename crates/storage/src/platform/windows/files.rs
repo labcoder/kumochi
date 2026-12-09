@@ -80,24 +80,38 @@ pub fn mark(path: &Path) -> Result<(), Untrusted> {
 
 /// [`mark`], then sets the marker's length to `len`, an empty one an earlier stop left included:
 /// a length is read through the handle [`marker`] opens, which has no access to the bytes. The
-/// name exists before the length does, so a reader must give an empty marker no meaning.
+/// name exists before the length does, so a reader must give an empty marker no meaning. A marker
+/// this call makes and its check refuses is deleted through the handle that made it.
 pub fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
     let options = |create: bool| {
         let mut options = File::options();
         options
             .write(create)
             .create_new(create)
-            .access_mode(FILE_GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .access_mode(
+                FILE_GENERIC_WRITE
+                    | READ_CONTROL
+                    | FILE_READ_ATTRIBUTES
+                    | if create { DELETE } else { 0 },
+            )
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         options
     };
-    let marker = match options(true).open(path) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => options(false).open(path),
-        opened => opened,
+    let (marker, created) = match options(true).open(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            (options(false).open(path), false)
+        }
+        opened => (opened, true),
+    };
+    let marker = marker.map_err(|_| Untrusted::Io)?;
+    if let Err(refused) = check_marker(&marker, path) {
+        return if created {
+            delete_on_close(&marker).and(Err(refused))
+        } else {
+            Err(refused)
+        };
     }
-    .map_err(|_| Untrusted::Io)?;
-    check_marker(&marker, path)?;
     if len > 0 {
         marker.set_len(len).map_err(|_| Untrusted::Io)?;
     }
@@ -147,7 +161,7 @@ pub fn marker(path: &Path) -> Result<Option<Marker>, Untrusted> {
 /// open no one can rename or delete the file, and a later open by path, SQLite's included, reaches
 /// the file this checked. Its parent must be held.
 pub fn hold_plain(path: &Path) -> Result<Option<File>, Untrusted> {
-    let file = match plain().open(path) {
+    let file = match plain(0).open(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         opened => opened.map_err(|_| Untrusted::Io)?,
     };
@@ -155,24 +169,28 @@ pub fn hold_plain(path: &Path) -> Result<Option<File>, Untrusted> {
     Ok(Some(file))
 }
 
-/// [`hold_plain`], making an empty file when nothing is there: the handle that creates it, or
-/// the one that opens the file already there, is the one checked and returned.
+/// [`hold_plain`], making an empty file when nothing is there. The handle that makes it checks it
+/// and deletes it if the check refuses; the file is then held as [`hold_plain`] holds it, by a
+/// handle without delete access, which a later opener that never shares deleting can open beside.
 pub fn hold_or_create_plain(path: &Path) -> Result<File, Untrusted> {
-    let file = match plain().write(true).create_new(true).open(path) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => plain().open(path),
-        opened => opened,
+    match plain(DELETE).write(true).create_new(true).open(path) {
+        Ok(created) => {
+            if let Err(refused) = check_marker(&created, path) {
+                return delete_on_close(&created).and(Err(refused));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(Untrusted::Io),
     }
-    .map_err(|_| Untrusted::Io)?;
-    check_marker(&file, path)?;
-    Ok(file)
+    hold_plain(path)?.ok_or(Untrusted::Io)
 }
 
-/// Opens a path itself, never a link's target, for reading, sharing reading and writing but never
-/// deleting. Asking to write only lets it create; the access stays read-only.
-fn plain() -> std::fs::OpenOptions {
+/// Opens a path itself, never a link's target, for reading and `extra`, sharing reading and
+/// writing but never deleting. Asking to write only lets it create; the access stays as given.
+fn plain(extra: u32) -> std::fs::OpenOptions {
     let mut options = File::options();
     options
-        .access_mode(FILE_READ_DATA | SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .access_mode(FILE_READ_DATA | SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES | extra)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     options
