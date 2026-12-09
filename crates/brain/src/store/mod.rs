@@ -36,6 +36,9 @@ mod pages;
 mod purge;
 #[cfg(test)]
 mod rearm_tests;
+mod repeat;
+#[cfg(test)]
+mod repeat_tests;
 pub(crate) use purge::files as purge_files;
 #[cfg(test)]
 mod model_choice_tests;
@@ -68,6 +71,7 @@ pub(crate) use pages::Pages;
 pub use purge::{Cancel, Copied, Leftovers, Owed, Swap};
 #[cfg(test)]
 pub(crate) use purge::{Pause, Pauses, Point};
+pub(crate) use repeat::Begun;
 pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;

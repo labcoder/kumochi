@@ -477,7 +477,7 @@ pub(super) mod tests {
     use kumochi_shell_core::escape::SpeechEscapeOwner;
     use kumochi_shell_core::input::{Edge, Key};
     use kumochi_shell_core::platform::microphone::MicError;
-    use windows::Win32::UI::WindowsAndMessaging::{WM_HOTKEY, WM_INPUTLANGCHANGE};
+    use windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGE;
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
@@ -525,7 +525,8 @@ pub(super) mod tests {
 
     /// The hotkey id `keys` hold plain Esc under, if any.
     pub(in crate::platform::windows) fn plain_id(keys: &Keys) -> Option<usize> {
-        (1..=0xBFFF).find(|&id| keys.plain_escape(WM_HOTKEY, WPARAM(id)))
+        keys.held_plain_escape()
+            .and_then(|id| usize::try_from(id).ok())
     }
 
     /// The armed dispatcher's step after each delivery.

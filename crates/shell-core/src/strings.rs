@@ -1243,6 +1243,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalRefused => "error-local-refused",
         ErrorKey::LocalIncomplete => "error-local-incomplete",
         ErrorKey::LocalUnreadable => "error-local-unreadable",
+        ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
         // Anthropic

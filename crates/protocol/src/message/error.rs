@@ -135,6 +135,9 @@ pub enum ErrorKey {
     /// Claude Code's model wrote a drawing out as text instead of drawing it, so the answer was
     /// stopped.
     ClaudeCodeDrawAsText,
+    /// A repeated message can't be sent again: it isn't the thread's newest, its failure doesn't
+    /// allow it, or it was repeated already.
+    NotRepeatable,
 }
 
 macro_rules! catalog {
@@ -217,6 +220,9 @@ impl ErrorKey {
         LocalRefused,
         LocalIncomplete,
         LocalUnreadable,
+
+        // Chat
+        NotRepeatable,
     }
 }
 

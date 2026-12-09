@@ -1883,7 +1883,11 @@ impl LinkHandle {
                 ..
             }
             | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
-            DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. } if session.io.queued => {
+            DataToBrain::TextSubmit { .. }
+            | DataToBrain::AskAbout { .. }
+            | DataToBrain::Repeat { .. }
+                if session.io.queued =>
+            {
                 return false;
             }
             _ => None,
@@ -1919,6 +1923,7 @@ impl LinkHandle {
                     DataOut::Submit(
                         DataToBrain::TextSubmit { .. }
                             | DataToBrain::ReplaceTask { .. }
+                            | DataToBrain::Repeat { .. }
                             | DataToBrain::AskAbout { .. }
                     )
                 );

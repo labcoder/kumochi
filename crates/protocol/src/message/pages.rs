@@ -263,12 +263,30 @@ pub enum PageEventKind {
         /// What the caller was told.
         outcome: super::CallOutcome,
     },
+    /// A failed user turn that a later turn repeated, with what it was stored with. Appended.
+    Repeated {
+        /// How the later turn repeated it.
+        how: RepeatHow,
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
+        /// What a hold carried into it, as the page reads it; `None` for a typed turn.
+        screen: Option<super::HeldScreen>,
+    },
     /// The user's model choice committed for this conversation: Kumo's default in Kumo's chat,
     /// or a task's own; `None` when a task went back to Kumo's default. Appended.
     ModelChanged {
         /// What was chosen.
         choice: Option<super::ModelChoice>,
     },
+}
+
+/// How a failed user turn may be sent again, from the delivery its run recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepeatHow {
+    /// It never left the machine: the same words go again.
+    TryAgain,
+    /// It may have been read: the same words go as a new question.
+    AskAgain,
 }
 
 /// An event as the thread panel reads it.
@@ -451,7 +469,7 @@ mod tests {
             choice: Some(choice),
         };
         let encoded = postcard::to_allocvec(&chosen).expect("chosen");
-        assert_eq!(&encoded[..3], &[12, 1, 11]);
+        assert_eq!(&encoded[..3], &[13, 1, 11]);
         assert_eq!(&encoded[3..14], b"gpt-6.2-sol");
         assert_eq!(
             postcard::from_bytes::<PageEventKind>(&encoded).expect("decoded"),
@@ -459,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             postcard::to_allocvec(&PageEventKind::ModelChanged { choice: None }).expect("cleared"),
-            [12, 0]
+            [13, 0]
         );
     }
 

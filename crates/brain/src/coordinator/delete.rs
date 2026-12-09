@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
-    ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, RunId,
-    SceneId, ThreadId, WorkingTask,
+    ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, EventId, MAX_PENDING_DELETES,
+    RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
@@ -133,17 +133,67 @@ impl Coordinator {
         if !self.count(effects) {
             return;
         }
-        if self.admits(thread)
-            && !self.preview_busy()
-            && !text.trim().is_empty()
-            && self.replacement_for(thread) == working
-            && (working.is_none() || turn == self.turns_read)
-        {
+        if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
             self.turn(turn, thread, text, effects);
         } else {
             let refused = ControlToShell::TurnRefused { turn, thread };
             effects.push(Effect::Control(refused));
         }
+    }
+
+    /// A stored message sent again, admitted as a typed turn is, but never over its own thread's
+    /// current run: replacing it would lose a repeat that's answering. Its words are the store's
+    /// to read: the store refuses the turn, failing its run, when `repeats` can't be repeated.
+    pub(super) fn repeated(
+        &mut self,
+        turn: u32,
+        thread: ThreadId,
+        repeats: (EventId, RepeatHow),
+        working: Option<WorkingTask>,
+        effects: &mut Vec<Effect>,
+    ) {
+        if !self.count(effects) {
+            return;
+        }
+        if !self.admits_typed(turn, Some(thread), working)
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|current| current.thread == thread)
+        {
+            let refused = ControlToShell::TurnRefused {
+                turn,
+                thread: Some(thread),
+            };
+            effects.push(Effect::Control(refused));
+            return;
+        }
+        let (event, how) = repeats;
+        // shortcut: this replaces another thread's current run before the store decides, so a
+        // repeat the store refuses still ended it; deciding first needs a pending-repeat state
+        // and an out-of-order turn write. Upgrade when c2's shell can send a stale repeat.
+        self.start_turn(
+            RunOrigin::Typed { turn },
+            Some(thread),
+            super::Words::Repeat(event, how),
+            None,
+            None,
+            effects,
+        );
+    }
+
+    /// Classifies a typed turn just counted: its thread, the preview and its replacement
+    /// authority admit it.
+    fn admits_typed(
+        &mut self,
+        turn: u32,
+        thread: Option<ThreadId>,
+        working: Option<WorkingTask>,
+    ) -> bool {
+        self.admits(thread)
+            && !self.preview_busy()
+            && self.replacement_for(thread) == working
+            && (working.is_none() || turn == self.turns_read)
     }
 
     /// Counts a turn or an ask on this connection; `false` once the count would overflow.

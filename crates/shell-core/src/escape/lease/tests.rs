@@ -297,3 +297,30 @@ fn a_refused_hold_on_leaving_kumochi_is_told_once_and_not_retried_until_the_next
         (1, vec![1, 1], vec![])
     );
 }
+
+#[test]
+fn a_press_queued_behind_a_drag_s_give_back_never_counts_until_esc_is_held_again() {
+    let (system, lease) = lease();
+    lease.arm(1);
+    assert!(lease.press_counts(), "nothing has given Esc back");
+    lease.draw(EscapeAsk::Hold);
+    lease.front(Front::Ours);
+    assert_eq!(system.held.get(), 0);
+    assert!(
+        lease.press_counts(),
+        "a drawing's give-back keeps its queued press"
+    );
+    let drag = lease.drag(1).expect("Esc for the drag");
+    drop(drag);
+    assert_eq!(system.held.get(), 0);
+    assert!(!lease.press_counts(), "the drag that held it has ended");
+    lease.front(Front::Other);
+    assert!(lease.press_counts(), "held again");
+    lease.front(Front::Ours);
+    assert!(lease.press_counts(), "the drawing gave it back last");
+    lease.front(Front::Other);
+    let drag = lease.drag(1).expect("Esc for a drag over the drawing");
+    drop(drag);
+    assert_eq!(system.held.get(), 1, "the drawing still holds it");
+    assert!(lease.press_counts());
+}

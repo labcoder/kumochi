@@ -773,7 +773,7 @@ it observed. The pipe accounts for work bytes normally; GPUI credits work and dr
 History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
 control bootstrap, and add nothing to the pipe tap's recorded payloads.
 
-A committed model choice is a history page's `ModelChanged { choice }` (tag 12), with `None` for a
+A committed model choice is a history page's `ModelChanged { choice }` (tag 13), with `None` for a
 task that went back to the default. Carrying a `ModelChoice` makes `PageEventKind` no longer
 `Copy`. The tag is appended, the control bootstrap is unchanged, and pages aren't a recorded tap
 payload. A brain older than this reads a stored `model_changed` row as an unknown kind and fails
@@ -802,6 +802,29 @@ Sad and Excited; no frame means Neutral. An expressive reply sends one run-owned
 A withdrawal can send Neutral before a replacement hint on the same FIFO. The frame carries
 no message text, is credited like reply data, and affects neither speech nor reply success.
 The pipe tap records only the operation and length. See [Reply mood](reply-mood.md).
+
+### Repeating a message
+
+`DataToBrain::Repeat { turn, thread, event, how, working }` appends data-to-brain tag 12. It
+sends a stored message again as a new turn ([runs](runs.md#repeating-a-message)). It carries
+ids only: the brain reads the words from the store, and no screenshot goes. It's counted and
+answered like `TextSubmit`, with one run state or one `TurnRefused`, in the same FIFO of turns,
+and `working` is `ReplaceTask`'s replacement consent. A queued (audio-registration) pair refuses
+it as it refuses `AskAbout`. `RepeatHow` is `TryAgain` (0) or `AskAgain` (1). A turn the store
+can't repeat fails its run with the appended `ErrorKey::NotRepeatable` (tag 59).
+
+History pages append `PageEventKind::Repeated { how, failure, screen }` (tag 12) for a failed
+user turn that a later turn repeated. It carries the failure and screen the turn was stored
+with, as `ConnectionFailed` and `FailedHeldTurn` do, so the original keeps its delivery line.
+The new turn is an ordinary user event.
+
+**Old readers.** All three are appended, so no existing tag moves. An older build decoding one
+of them hits an unknown variant index, which postcard refuses. The frame fails to decode and that
+side's data reader stops, which ends the connection (the brain's `data pipe failed`, the shell's
+`link/reader.rs`). Nothing reads it as a neighbouring kind. Mixed builds don't get that
+far anyway, because the handshake refuses a different build id first, and data traffic between
+builds isn't promised ([CONTRIBUTING](../../CONTRIBUTING.md)). The pipe tap names `Repeat` but
+records no fields, and it never records pages, so no recording format changes.
 
 ## Thread ops
 
