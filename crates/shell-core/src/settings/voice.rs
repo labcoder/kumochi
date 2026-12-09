@@ -21,6 +21,16 @@ pub enum VoiceAction {
 }
 
 impl VoiceIntent {
+    /// An intent the shell's views offer, for their tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(part: VoicePart, action: VoiceAction) -> Self {
+        Self {
+            generation: 0,
+            part,
+            action,
+        }
+    }
+
     pub fn label(self) -> Text {
         match (self.part, self.action) {
             (SpokenReplies | SpokenRepliesGpu, VoiceAction::Install) => Text::SpokenRepliesInstall,

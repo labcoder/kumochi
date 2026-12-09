@@ -449,6 +449,9 @@ texts! {
     VoiceInstalledFailed => "voice-installed-failed",
     VoiceNotInstalledFailed => "voice-not-installed-failed",
     VoiceDefaultModel => "voice-default-model",
+    VoiceSpeechToText => "voice-speech-to-text",
+    VoiceJuniperVoice => "voice-juniper-voice",
+    VoiceSpokenRepliesName => "voice-spoken-replies-name",
     VoiceInstallModel => "voice-install-model",
     VoiceRetryModel => "voice-retry-model",
     VoiceLoadModel => "voice-load-model",
@@ -472,6 +475,7 @@ texts! {
     SettingsCopyBuild => "settings-copy-build",
     Appearance => "appearance",
     AppearanceLook => "appearance-look",
+    AppearanceLookHelp => "appearance-look-help",
     AppearanceSystem => "appearance-system",
     AppearanceDusk => "appearance-dusk",
     AppearanceDay => "appearance-day",
@@ -789,6 +793,16 @@ impl Strings {
         args.set("lead", lead);
         args.set("detail", detail);
         self.format("peek-pair", Some(&args))
+    }
+
+    /// A voice model's Settings line: what it does, its status, and its download size in whole
+    /// megabytes.
+    pub fn voice_model_line(&self, does: Text, status: Text, bytes: u64) -> String {
+        let mut args = FluentArgs::new();
+        args.set("does", self.get(does));
+        args.set("status", self.get(status));
+        args.set("megabytes", bytes.saturating_add(500_000) / 1_000_000);
+        self.format("voice-model-line", Some(&args))
     }
 
     pub fn dock_tooltip(&self, state: Text) -> String {
@@ -1263,6 +1277,26 @@ mod tests {
         assert_eq!(
             strings.error(&ErrorKey::VoiceModelPath.into()),
             "The speech model folder goes through a link or network location, or has unsafe permissions. Use an ordinary local folder."
+        );
+    }
+
+    #[test]
+    fn a_voice_model_line_rounds_its_size_to_whole_megabytes() {
+        let strings = Strings::english();
+        let line =
+            |bytes| strings.voice_model_line(Text::VoiceSpeechToText, Text::VoiceReady, bytes);
+        assert_eq!(
+            line(669_500_000),
+            "Speech to text · Installed · ready · 670 MB"
+        );
+        assert_eq!(
+            line(669_499_999),
+            "Speech to text · Installed · ready · 669 MB"
+        );
+        assert_eq!(line(0), "Speech to text · Installed · ready · 0 MB");
+        assert_eq!(
+            strings.voice_model_line(Text::VoiceJuniperVoice, Text::VoiceNotInstalled, 65_000_000),
+            "Juniper’s voice · Not installed · 65 MB"
         );
     }
 

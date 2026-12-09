@@ -381,7 +381,10 @@ Settings is drawn as Paper lays it out, from five more:
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
 Privacy. Kumo's frame rate is a dropdown row under General; it saves with the appearance and
-shows Saving… and a refusal in its notes.
+shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
+status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
+model's name is that line's accessible description and its buttons' hint, so screen readers
+still hear which model a button acts on.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:
