@@ -1087,6 +1087,9 @@ what follows, since the speaker moves it on as audio plays: the pump wakes at th
 reads the lease again, and tells Kumo quiet, and gives plain Esc back (Held Esc, below), once it
 is gone. Only the earliest wake is owed at a time. A stop leaves the lease to the output, which
 ends it once the audio has stopped; the Tick of that output change is the turn that tells Ready.
+While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_held`), the peek's
+state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
+leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
