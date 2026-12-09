@@ -319,8 +319,8 @@ impl TrayIcon {
         }
     }
 
-    /// Swaps the installed icon, and the one its next Explorer re-add shows. The caller keeps
-    /// `icon` alive while the tray shows it.
+    /// Swaps the installed icon, and the one its next Explorer re-add shows, even when this
+    /// update is refused. The caller keeps `icon` alive until the next `set_icon` or the drop.
     ///
     /// # Errors
     /// Returns an error if the icon is gone or Explorer refused the update.

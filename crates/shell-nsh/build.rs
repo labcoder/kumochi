@@ -1,12 +1,13 @@
 //! Packs `assets/icon`'s PNGs into the icon resources Windows reads from the executable: 1 for the
 //! app, which every window, the taskbar and Alt+Tab show, and 2 and 3 for the tray's outline on a
-//! dark and on a light taskbar. New art is new PNGs under the same names.
+//! dark and on a light taskbar. New art is new PNGs under the same names. This build owns the
+//! executable's icon resources, so no packaging step may write icons into it too.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 /// Each icon resource's ID, its PNGs' name and their sizes. `platform/windows/tray.rs` loads 2
-/// and 3; NativeShell's window class loads 1.
+/// and 3; the framework's window class loads 1.
 const ICONS: [(u16, &str, &[u16]); 3] = [
     (1, "app", &[16, 20, 24, 32, 40, 48, 64, 96, 128, 256]),
     (2, "tray-white", &[16, 20, 24, 32]),
@@ -33,8 +34,8 @@ fn main() {
             let png = fs::read(&path).unwrap_or_else(|_| panic!("{} is missing", path.display()));
             assert_eq!(
                 dimensions(&png),
-                Some((size, size)),
-                "{} is a {size} px PNG",
+                Some((size, size, 6)),
+                "{} is a {size} px RGBA PNG",
                 path.display()
             );
             image += 1;
@@ -74,9 +75,9 @@ fn resource(kind: u16, name: u16, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A PNG's width and height, from its header.
-fn dimensions(png: &[u8]) -> Option<(u16, u16)> {
-    let header = png.get(..24)?;
+/// A PNG's width, height and colour type (6 is RGBA), from its header.
+fn dimensions(png: &[u8]) -> Option<(u16, u16, u8)> {
+    let header = png.get(..26)?;
     if header[..8] != *b"\x89PNG\r\n\x1a\n" || header[12..16] != *b"IHDR" {
         return None;
     }
@@ -84,5 +85,5 @@ fn dimensions(png: &[u8]) -> Option<(u16, u16)> {
         let bytes = header[at..at + 4].try_into().ok()?;
         u16::try_from(u32::from_be_bytes(bytes)).ok()
     };
-    Some((side(16)?, side(20)?))
+    Some((side(16)?, side(20)?, header[25]))
 }

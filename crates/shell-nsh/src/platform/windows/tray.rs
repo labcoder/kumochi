@@ -105,7 +105,8 @@ impl TrayState {
         self.icon.replace(shown);
     }
 
-    /// Shows the icon `id` unless it shows already; the old one goes once the tray lets it go.
+    /// Shows the icon `id` unless it shows already. The tray keeps the new icon even when
+    /// Explorer refuses the swap, so its next re-add shows a live icon in the right scheme.
     fn show(&self, id: u16) {
         let Some(tray) = self.tray.get() else {
             return;
@@ -121,9 +122,9 @@ impl TrayState {
         let Some(icon) = Icon::load(id) else {
             return;
         };
-        if tray.set_icon(icon.handle).is_ok() {
-            self.icon.replace(Some(icon));
-        } else {
+        let swapped = tray.set_icon(icon.handle);
+        self.icon.replace(Some(icon));
+        if swapped.is_err() {
             binding::tell(NativeEvent::Noted("the tray refused its icon"));
         }
     }
@@ -251,6 +252,8 @@ struct Icon {
 impl Icon {
     /// The icon resource `id` at the system's small-icon size, or `None` if the executable
     /// lacks it.
+    // shortcut: the size follows the DPI the process started at, so a primary-scale change
+    // shows a scaled icon until restart; reload on WM_DPICHANGED if that looks soft.
     fn load(id: u16) -> Option<Self> {
         // SAFETY: a plain query.
         let dpi = unsafe { GetDpiForSystem() };
@@ -395,6 +398,63 @@ pub(super) mod tests {
             shown(&state).map(|(id, _)| id),
             Some(wanted),
             "a settings change re-reads the taskbar"
+        );
+        state.forget(Some(proxy.0));
+        NOTIFY.set(takes_everything);
+    }
+
+    #[test]
+    fn a_refused_swap_keeps_the_new_icon_alive_for_explorers_re_add() {
+        use windows::Win32::UI::Shell::{NIM_ADD, NIM_MODIFY};
+        use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+        use windows::core::w;
+
+        use super::super::binding::tests::Window;
+
+        fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+            if message == NIM_ADD {
+                ADDED.with_borrow_mut(|added| added.push(data.hIcon.0.addr()));
+            }
+            message != NIM_MODIFY
+        }
+        thread_local! { static ADDED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
+        NOTIFY.set(notify);
+        let proxy = Window::top_level();
+        let (natives, heard) = async_channel::unbounded();
+        binding::watch(natives);
+        let state = TrayState::new();
+        state.install(proxy.0);
+        let other = if for_taskbar() == ON_DARK {
+            ON_LIGHT
+        } else {
+            ON_DARK
+        };
+        state.show(other);
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(NativeEvent::Noted("the tray refused its icon"))
+        ));
+        let kept = state
+            .icon
+            .borrow()
+            .as_ref()
+            .map(|icon| (icon.id, icon.handle.0.addr()));
+        let (id, handle) = kept.expect("the refused icon is kept");
+        assert_eq!(id, other);
+        ADDED.take();
+        // SAFETY: a plain call with a NUL-terminated literal.
+        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        state.on_message(
+            proxy.0,
+            taskbar_created,
+            WPARAM(0),
+            LPARAM(0),
+            &Cell::new(false),
+        );
+        assert_eq!(
+            ADDED.take(),
+            vec![handle],
+            "the re-add shows the live, kept icon"
         );
         state.forget(Some(proxy.0));
         NOTIFY.set(takes_everything);
