@@ -17,7 +17,8 @@ keep their partial files for a later explicit attempt; they never resume just be
 starts. In **Settings → Voice**, use **Install model** for speech input or **Install spoken replies**
 for the Juniper voice (**Install** on each part's row in NativeShell). Either button explicitly
 starts setup for that part. A retry may verify or fetch files again, even when the status says
-installed. **Load model** reloads installed, idle-unloaded speech input without another download. There is no model picker.
+installed. **Load model** reloads installed, idle-unloaded speech input without another download.
+There is no model picker.
 
 In NativeShell, the tab shows each part on one line: what it does, its installation and load
 status, and its size, such as **Speech to text · Installed · 670 MB**. Its buttons say
