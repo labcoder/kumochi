@@ -210,7 +210,7 @@ pub enum DeliveryProof {
 }
 
 /// What a stored event records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PageEventKind {
     /// The user's turn.
     User,
@@ -262,6 +262,12 @@ pub enum PageEventKind {
         tool: super::Tool,
         /// What the caller was told.
         outcome: super::CallOutcome,
+    },
+    /// The user's model choice committed for this conversation: Kumo's default in Kumo's chat,
+    /// or a task's own; `None` when a task went back to Kumo's default. Appended.
+    ModelChanged {
+        /// What was chosen.
+        choice: Option<super::ModelChoice>,
     },
 }
 
@@ -431,6 +437,29 @@ mod tests {
         assert_eq!(
             frame::read::<DataToShell>(&mut encoded.as_slice(), Pipe::Data).expect("decoded page"),
             Some(page)
+        );
+    }
+
+    #[test]
+    fn a_model_change_appends_its_tag_and_round_trips() {
+        let choice = ModelChoice {
+            model: ModelSlug::new("gpt-6.2-sol").expect("valid"),
+            effort: Effort::High,
+            connection: crate::message::ConnectionKind::ChatGpt,
+        };
+        let chosen = PageEventKind::ModelChanged {
+            choice: Some(choice),
+        };
+        let encoded = postcard::to_allocvec(&chosen).expect("chosen");
+        assert_eq!(&encoded[..3], &[12, 1, 11]);
+        assert_eq!(&encoded[3..14], b"gpt-6.2-sol");
+        assert_eq!(
+            postcard::from_bytes::<PageEventKind>(&encoded).expect("decoded"),
+            chosen
+        );
+        assert_eq!(
+            postcard::to_allocvec(&PageEventKind::ModelChanged { choice: None }).expect("cleared"),
+            [12, 0]
         );
     }
 

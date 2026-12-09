@@ -7,6 +7,7 @@ use kumochi_protocol::message::{
 use markdown::mdast::{Code, Html, Image, ImageReference, InlineCode, Node, Text};
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
+use super::choice::changed_choice;
 use super::drawing::MAX_BODY_BYTES;
 use super::threads::{choice_of, kind_of};
 use super::{StoreError, now_ms, row_id};
@@ -587,6 +588,8 @@ impl Pages<'_> {
                  CASE
                    WHEN e.kind IN ('draft', 'action') THEN substr(CAST(e.body AS BLOB), 1, 33)
                    WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
+                   WHEN e.kind = 'model_changed' THEN CASE WHEN e.body IS NULL THEN NULL
+                       WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
                  END,
                  r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
                  CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END
@@ -634,6 +637,9 @@ impl Pages<'_> {
                             },
                         ),
                         "task_deleted" => PageEventKind::TaskDeleted,
+                        "model_changed" => PageEventKind::ModelChanged {
+                            choice: changed_choice(row.get_ref(5)?.as_bytes_or_null()?)?,
+                        },
                         "draft" | "action" => PageEventKind::Issue {
                             draft: issue_draft(row.get_ref(5)?.as_bytes_or_null()?)?,
                         },

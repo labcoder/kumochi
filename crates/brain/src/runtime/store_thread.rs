@@ -851,6 +851,19 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::NoteDefaultModel(choice) => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.note_default_model(&choice))
+            {
+                Ok(Some(thread)) => answer(acks, Input::DefaultModelNoted { thread }),
+                Ok(None) => {}
+                Err(_) => tracing::warn!("a default model's note wasn't stored"),
+            }
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::Heard { run, heard } => {
             purger.op_arriving();
             // shortcut: failure leaves unknown; add bounded retry ownership if a future consumer

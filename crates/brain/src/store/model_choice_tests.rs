@@ -2,8 +2,8 @@
 //! read, Kumo's main chat like a task, and the V14 migration.
 
 use kumochi_protocol::message::{
-    ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, RunId, SavedChoice,
-    ThreadId,
+    ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, PageEventKind, RunId,
+    SavedChoice, ThreadId,
 };
 use rusqlite::Connection;
 
@@ -217,4 +217,131 @@ fn the_v14_migration_keeps_saved_choices_at_revision_zero() {
         found(SavedChoice::Chosen(choice("same-slug", Effort::XHigh)), 0)
     );
     assert_eq!(read(&store, ThreadId(3)), found(SavedChoice::Inherit, 0));
+}
+
+/// The model-change lines on a thread's page, oldest first.
+fn lines(store: &Store, thread: ThreadId) -> Vec<Option<ModelChoice>> {
+    let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
+    rows.into_iter()
+        .rev()
+        .filter_map(|row| match row.kind {
+            PageEventKind::ModelChanged { choice } => Some(choice),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_committed_choice_leaves_its_line_in_its_own_chat_and_a_refusal_none() {
+    let scratch = Scratch::new("model-choice-lines");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let task = task(&mut store);
+    let (pinned, other) = (choice("pinned", Effort::High), choice("other", Effort::Low));
+    store.set_model(task, Some(&pinned)).expect("set");
+    store.set_model(task, None).expect("clear");
+    store.set_model(main, Some(&other)).expect("set main");
+    assert_eq!(lines(&store, task), [Some(pinned.clone()), None]);
+    assert_eq!(lines(&store, main), [Some(other)]);
+
+    let local = task_on(
+        &mut store,
+        super::choice::connection_text(ConnectionKind::LocalChat),
+    );
+    assert_eq!(
+        store.set_model(local, Some(&pinned)).expect("refused"),
+        ChoiceRead::Failed
+    );
+    assert_eq!(lines(&store, local), []);
+}
+
+fn task_on(store: &mut Store, connection: &str) -> ThreadId {
+    let thread = task(store);
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET connection = ?2 WHERE id = ?1",
+            rusqlite::params![i64::try_from(thread.0).expect("small"), connection],
+        )
+        .expect("routed");
+    thread
+}
+
+#[test]
+fn the_defaults_note_lands_in_kumos_chat_only() {
+    let scratch = Scratch::new("model-choice-default-note");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let task = task(&mut store);
+    let picked = choice("picked", Effort::XHigh);
+    assert_eq!(
+        store.note_default_model(&picked).expect("noted"),
+        Some(main)
+    );
+    assert_eq!(lines(&store, main), [Some(picked)]);
+    assert_eq!(lines(&store, task), []);
+}
+
+/// Every body a build writes fits the read's bound; one past it, or one no build writes, fails
+/// its page rather than reading as a cleared choice.
+#[test]
+fn a_line_no_build_writes_fails_its_page() {
+    let longest =
+        ModelSlug::new(&"m".repeat(kumochi_protocol::message::MAX_SLUG_BYTES)).expect("valid");
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+        ConnectionKind::LocalChat,
+    ] {
+        for effort in [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max,
+        ] {
+            let body = super::choice::change_body(Some(&ModelChoice {
+                model: longest.clone(),
+                effort,
+                connection,
+            }))
+            .expect("a body");
+            assert!(body.len() <= 160, "{}", body.len());
+        }
+    }
+    let scratch = Scratch::new("model-choice-bad-line");
+    let store = opened(&scratch);
+    let main = store.main_thread().expect("main");
+    let short = r#"{"model":"m","effort":"high","connection":"chatgpt"}"#;
+    let fits = format!("{short:<160}");
+    let over = format!("{short:<161}");
+    for (body, readable) in [
+        (fits.as_str(), true),
+        (over.as_str(), false),
+        (
+            r#"{"model":"m","effort":"huge","connection":"chatgpt"}"#,
+            false,
+        ),
+        ("{}", false),
+    ] {
+        store
+            .conn
+            .execute("DELETE FROM events", [])
+            .expect("emptied");
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (thread, kind, body, created_ms)
+                 VALUES (?1, 'model_changed', ?2, 0)",
+                rusqlite::params![i64::try_from(main.0).expect("small"), body],
+            )
+            .expect("line");
+        assert_eq!(
+            store.pages().events_page(main, None, 10).is_ok(),
+            readable,
+            "{}",
+            body.len()
+        );
+    }
 }

@@ -7,7 +7,7 @@ use kumochi_protocol::message::{
 };
 use rusqlite::{OptionalExtension as _, TransactionBehavior, params};
 
-use super::choice::{StoredChoice, connection_text, effort_text};
+use super::choice::{StoredChoice, change_body, connection_text, effort_text};
 use super::{Generation, Store, StoreError, insert_turn, now_ms, row_id, sql_id};
 use crate::connections::facts;
 use crate::context::ConnectionTag;
@@ -78,6 +78,31 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Notes in Kumo's conversation that the user's default model changed, after the settings
+    /// file committed it; the note isn't the authority, so a failure here leaves the setting.
+    /// Answers the conversation it landed in, `None` without a live main thread.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub fn note_default_model(
+        &mut self,
+        choice: &ModelChoice,
+    ) -> Result<Option<ThreadId>, StoreError> {
+        // An explicit transaction, so an error raised at commit reaches the caller.
+        let tx = self.conn.transaction()?;
+        let thread: Option<i64> = tx
+            .query_row(
+                "INSERT INTO events (thread, run, kind, body, created_ms)
+                 SELECT id, NULL, 'model_changed', ?1, ?2 FROM threads
+                 WHERE kind = 'main' AND state = 'live' RETURNING thread",
+                params![change_body(Some(choice)), now_ms()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(thread.map(|thread| ThreadId(row_id(thread))))
+    }
+
     /// Stores a live thread's model and effort, or clears them with `None` so each later run
     /// uses the global default, and advances its revision in the same transaction. Kumo's main
     /// chat takes this write like any task. Answers what was committed: `Missing` for a missing,
@@ -128,6 +153,11 @@ impl Store {
                 choice.map(|choice| connection_text(choice.connection)),
                 next
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO events (thread, run, kind, body, created_ms)
+             VALUES (?1, NULL, 'model_changed', ?2, ?3)",
+            params![thread, change_body(choice), now_ms()],
         )?;
         tx.commit()?;
         Ok(ChoiceRead::Found {

@@ -78,6 +78,10 @@ pub(super) fn row(list: List, assistant: &str, key: RowKey, row: Row) -> impl In
         (RowKey::Notice(Notice::TaskDeleted, _), _) => {
             centered(caption(strings.get(Text::ThreadDeleted)))
         }
+        (RowKey::Notice(Notice::ModelChanged, _), _) => {
+            let body = words(c, key);
+            centered(caption(move || body.with(|(line, _)| line.clone())))
+        }
         (RowKey::Notice(kind, _), _) => {
             let fallback = SharedString::from(strings.get(match kind {
                 Notice::Issue => Text::ChatIssue,

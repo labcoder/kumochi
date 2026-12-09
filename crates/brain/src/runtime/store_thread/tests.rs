@@ -2172,3 +2172,31 @@ async fn a_local_turn_is_stored_only_bound_to_its_server() {
         .expect("runs");
     assert_eq!(runs, 2);
 }
+
+/// The default's note is answered with the conversation it landed in, so the shell rereads it.
+#[tokio::test]
+async fn a_stored_default_note_names_kumos_conversation() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+
+    let scratch = Scratch::new("default-note");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recover");
+    let main = store.main_thread().expect("main");
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let mut purger = Purger::new(Schedule::default(), &store);
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::NoteDefaultModel(ModelChoice {
+            model: ModelSlug::new("noted-model").expect("valid"),
+            effort: Effort::High,
+            connection: ConnectionKind::ChatGpt,
+        }),
+    );
+    assert_eq!(
+        reply(&mut replies).await,
+        Input::DefaultModelNoted { thread: main }
+    );
+}

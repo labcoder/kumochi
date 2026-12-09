@@ -246,10 +246,10 @@ impl Tally {
     }
 
     /// Counts one stored event, when it is work.
-    pub fn count(&mut self, kind: PageEventKind) {
+    pub fn count(&mut self, kind: &PageEventKind) {
         match kind {
             PageEventKind::Note => self.notes += 1,
-            PageEventKind::ToolCall { outcome, .. } => self.call(Some(outcome)),
+            PageEventKind::ToolCall { outcome, .. } => self.call(Some(*outcome)),
             PageEventKind::SceneStep | PageEventKind::NoVisual { .. } => self.steps += 1,
             _ => {}
         }
@@ -267,7 +267,7 @@ impl Tally {
 
 /// Whether a stored event belongs in the activity row.
 #[must_use]
-pub fn is_work(kind: PageEventKind) -> bool {
+pub fn is_work(kind: &PageEventKind) -> bool {
     matches!(
         kind,
         PageEventKind::Note

@@ -773,6 +773,12 @@ it observed. The pipe accounts for work bytes normally; GPUI credits work and dr
 History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
 control bootstrap, and add nothing to the pipe tap's recorded payloads.
 
+A committed model choice is a history page's `ModelChanged { choice }` (tag 12), with `None` for a
+task that went back to the default. Carrying a `ModelChoice` makes `PageEventKind` no longer
+`Copy`. The tag is appended, the control bootstrap is unchanged, and pages aren't a recorded tap
+payload. A brain older than this reads a stored `model_changed` row as an unknown kind and fails
+that page (OSC-1541 makes later kinds skippable).
+
 ### Reply speech hints
 
 On queued output, `ReplySpeech { run, spoken: true }` precedes the first text of a spoken

@@ -1813,7 +1813,9 @@ fn a_two_round_run_replays_natively_through_its_final_message() {
         .events_page(world.main, None, 50)
         .expect("page");
     assert_eq!(
-        page.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        page.iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>(),
         [
             PageEventKind::User,
             PageEventKind::AssistantText,

@@ -916,7 +916,9 @@ fn only_a_picture_the_page_reads_as_sent_marks_a_message_and_a_reload_keeps_it()
             })
             .collect::<Vec<_>>()
     };
-    let expected = (1..).zip(kinds.map(|(_, left)| left)).collect::<Vec<_>>();
+    let expected = (1..)
+        .zip(kinds.clone().map(|(_, left)| left))
+        .collect::<Vec<_>>();
     let mut stored = (1..)
         .zip(kinds)
         .map(|(id, (kind, _))| PageEvent {
@@ -1232,12 +1234,15 @@ fn handed_off(answer: Answer, closing: Option<&str>) -> AnswerHandoff {
     );
     // The first text was stored in two events, so its live part goes to the newer.
     let text = PageEventKind::AssistantText;
-    let mut stored: Vec<_> = closing.map(|_| of_run(run, 7, text)).into_iter().collect();
+    let mut stored: Vec<_> = closing
+        .map(|_| of_run(run, 7, text.clone()))
+        .into_iter()
+        .collect();
     stored.extend([
         of_run(run, 6, drawn(1, CallOutcome::Done)),
         of_run(run, 5, PageEventKind::Note),
         of_run(run, 4, drawn(0, CallOutcome::Error)),
-        of_run(run, 3, text),
+        of_run(run, 3, text.clone()),
         of_run(run, 2, text),
     ]);
     threads.settled(MAIN, run);
@@ -1295,9 +1300,9 @@ fn an_older_page_never_rekeys_a_later_work_row() {
         &mut threads,
         id,
         vec![
-            of_run(run, 10, text),
+            of_run(run, 10, text.clone()),
             of_run(run, 9, drawn(1, CallOutcome::Done)),
-            of_run(run, 8, text),
+            of_run(run, 8, text.clone()),
         ],
         Some(8),
     );
@@ -1384,5 +1389,33 @@ fn a_live_turn_past_the_kept_prefix_shows_one_cut_part_and_its_work() {
     assert_eq!(
         [shown.part(0), shown.part(1), shown.part(2)],
         [("kept", false), ("str", true), ("", true)]
+    );
+}
+
+#[test]
+fn a_model_change_is_its_own_notice_between_messages() {
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let changed = PageEvent {
+        kind: PageEventKind::ModelChanged { choice: None },
+        text: String::new(),
+        ..event(2, 0)
+    };
+    page(
+        &mut threads,
+        id,
+        vec![event(3, 1), changed, event(1, 1)],
+        None,
+    );
+    update(&mut chat, &threads);
+    assert_eq!(
+        keys(&chat),
+        [
+            RowKey::Day(Day(1)),
+            RowKey::Event(EventId(1)),
+            RowKey::Notice(Notice::ModelChanged, Some(EventId(2))),
+            RowKey::Event(EventId(3)),
+        ]
     );
 }

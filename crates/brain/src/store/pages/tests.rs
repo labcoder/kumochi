@@ -411,7 +411,7 @@ fn saved_failure_marks_only_its_user_event_and_preserves_partial_history() {
     };
     assert_eq!(
         rows.iter()
-            .map(|event| (event.run, event.kind, event.text.as_str()))
+            .map(|event| (event.run, event.kind.clone(), event.text.as_str()))
             .collect::<Vec<_>>(),
         [
             (Some(crashed), PageEventKind::FailedUser, "waiting"),
@@ -583,9 +583,12 @@ fn old_unknown_and_unproven_reasons_stay_generic() {
     };
     assert_eq!(
         rows.into_iter().map(|row| row.kind).collect::<Vec<_>>(),
-        [PageEventKind::FailedHeldTurn {
-            screen: HeldScreen::Screen
-        }; 6]
+        vec![
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen
+            };
+            6
+        ]
     );
 }
 
@@ -1249,7 +1252,7 @@ fn kumos_page_shows_a_deleted_tasks_note_beside_its_messages() {
     let (rows, before) = store.pages().events_page(main, None, 50).expect("page");
     let rows: Vec<_> = rows
         .iter()
-        .map(|row| (row.run, row.kind, row.text.as_str()))
+        .map(|row| (row.run, row.kind.clone(), row.text.as_str()))
         .collect();
     assert_eq!(
         rows,

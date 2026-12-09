@@ -371,6 +371,8 @@ texts! {
     ModelPickAnother => "model-pick-another",
     ModelThinking => "model-thinking",
     ModelLocal => "model-local",
+    ModelChanged => "model-changed",
+    ModelChangedDefault => "model-changed-default",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",
