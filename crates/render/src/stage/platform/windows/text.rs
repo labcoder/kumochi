@@ -237,10 +237,10 @@ impl Shaper {
 
     /// The text a cut label draws: its first `kept` lines of `layout`, the last one running on to
     /// its paragraph's end, cut short after the clusters, in reading order, whose advances leave
-    /// room in a `cell`-wide line for the ellipsis after it. DirectWrite's own trimming signs only a line that overflows its box, so
-    /// a widest last line ending its paragraph would get no ellipsis, and one under a wide wrap
-    /// would get it past its cell. The last line follows a break, so the cut can't pull it back
-    /// onto the line before.
+    /// room in a `cell`-wide line for the ellipsis after it. DirectWrite's own trimming signs
+    /// only a line that overflows its box, so a widest last line ending its paragraph would get
+    /// no ellipsis, and one under a wide wrap would get it past its cell. The last line follows a
+    /// break, so the cut can't pull it back onto the line before.
     fn cut(
         &self,
         text: &[u16],
