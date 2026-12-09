@@ -721,7 +721,7 @@ anything, ready with no account, so `hold-gate`'s Listening row can admit holds;
 `kumochi-protocol/gate-identity`. It doesn't take the rest of the brain offline: a Gate profile with
 a saved key or sign-in still reaches those accounts, so only a fresh, accountless profile is offline. A script plays
 through `engines/fixture.rs`;
-`crates/brain/fixtures/default.txt` is a sample. One line per event: `<ms> text <words>`, `<ms> fill <bytes>`,
+`crates/brain/fixtures/default.txt` is a sample. One line per event: `<ms> text <words>` (a `\n` in the words is a line break), `<ms> fill <bytes>`,
 `<ms> step <label>`, `<ms> fail`, and `late <label>`, a step the engine still sends after it's
 cancelled. Its round's pump has closed by then, so the late step reaches nobody; the coordinator
 and the store would refuse it too. A `0` delay only yields to the runtime: a zero-length timer can still
