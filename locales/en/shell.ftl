@@ -328,6 +328,8 @@ tasks-card-line = { $task }, { $state }, { $line }
 # A task open: back to the overview, and on to the next task that needs you.
 tasks-all = All tasks
 tasks-next = Next: { $task } ›
+# Beside the open task's name and Rename; it asks first.
+tasks-delete = Delete…
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # A new task, before its first message names it.
@@ -351,6 +353,8 @@ thread-delete-body = This removes the task and its drawings from this PC. It can
 thread-delete-cancel = Cancel
 thread-deleting = Deleting…
 thread-delete-failed = Couldn't delete the task. It's still here; try again.
+# Beside a refused delete; it asks again.
+thread-delete-again = Try again
 thread-deletes-full = Wait for the other deletes to finish.
 thread-delete-kumo = { $assistant } keeps a note that a task was deleted. Anything already in { $assistant }'s conversation stays, including names it used.
 thread-deleted = You deleted a task.

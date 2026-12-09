@@ -1699,9 +1699,8 @@ A reply's words are lost if the brain refuses its run after naming it, since the
 by then (a shortcut in `tasks_settle`).
 
 shortcut: a reply while another task works says "One task works at a time." instead of asking to
-stop it, until cards get the one-task question (OSC-945). Deleting shows on cards with OSC-877
-PR 5. The overview shows Browse's first page; card times refresh with each change or visit, not on
-a timer.
+stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
+card times refresh with each change or visit, not on a timer.
 
 #### A task open
 
@@ -1733,7 +1732,7 @@ stateDiagram-v2
   the return, which reads nothing again. The view shows the conversation once the pump's page reads
   what the box addresses (`caught_up`), so a tab switch never shows the other thread's rows.
 - **The header.** All tasks (link), Next: <the first other Needs you card> (link), then the
-  task's name and state. Kumo's state word names the open task ("Listening · Clouds deck"), and
+  task's name with Rename and Delete… on one line, and its state under it (see Rename and delete). Kumo's state word names the open task ("Listening · Clouds deck"), and
   the box reads "Message <task>", or "Start a task" for a new one, whose conversation says what
   it's for until its first message. A task just named has no title until Browse lists it, so its
   head shows no name and the box reads "Start a task" until then.
@@ -1758,9 +1757,67 @@ stateDiagram-v2
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
 
-shortcut: Rename and Delete in the header come with OSC-877 PR 5; the new task's line leaves out
-the model it starts on until the model picker (N-5). A new task a hold started isn't owed to
-`apply`, so leaving it before it is named returns to an empty New.
+shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
+task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
+
+#### Rename and delete
+
+Nothing new crosses the pipe: the pump drives the brain's existing `DeleteThread`,
+`ThreadDeleted` and `ThreadOp::Rename` through the rules shell-core already keeps (`shell/chat/edits.rs`).
+
+| State | Owner |
+|---|---|
+| Delete slots, the fence on a deleted task's runs, input leaving it | `Runs` |
+| Each confirmed delete until the brain answers, resent once per connection | `LinkHandle` |
+| The connection whose scenes were heard, the retry wake, the refused task | `tasks::Pump` |
+| A card's `Pending` and `deletes_full` | `Cards`, projected by `tasks::overview` |
+| The open Delete… question (one per host), the rename editor and its words | `TasksState` (view) |
+
+- **Delete… asks first.** The open task's Delete…, or a refused card's Try again, opens the
+  question (`ui::question`: Cancel first and focused). Delete takes the question before it posts
+  `TasksInput::Delete`, so a second press finds nothing. The pump admits it only from the shown
+  Tasks visit, for a listed task, and `Runs::confirm_delete` refuses a full table or a task already
+  holding a slot, so a stale or repeated press changes nothing. The confirm cancels a hold, takes a
+  slot (input returns to Kumo, so the tab follows to the overview), and the link holds the delete.
+- **When it goes.** Held deletes go once the connection's `ScenesV1` (or legacy `Scenes`) is
+  heard, so the brain's removal of the task's scenes follows a known membership; a full control
+  queue retries 250 ms later on the pump's wake. A new connection resends what's unanswered.
+- **The answer.** Hidden or Removed: `Runs` fences the task's runs and returns held credit, the
+  link settles the delete, Browse drops the task and the drawing owner drops a replacement it was
+  waiting for. NotHidden: the card says "Couldn't delete the task. It's still here; try again."
+  with Try again, which asks again; its page is read again and nothing else comes back (input stays
+  with Kumo, no draft returns). The next confirmed delete clears the refusal.
+- **While it waits.** The card reads Deleting… and can't open; with all four slots held, Delete…
+  is disabled with "Wait for the other deletes to finish." under the name. The card's delete line
+  and the header's note are polite live regions, and the card's accessible name carries them.
+- **Focus.** The confirm takes away the control that asked (the header, or Try again), so the
+  focus moves to the Tasks tab on the next frame.
+- **Rename in place.** Rename swaps the name for a field, focused with its words selected, with
+  Save and Cancel. Enter or Save posts `TasksInput::Rename`; the pump checks it with
+  `Threads::prepare_rename` (the brain's own `ThreadTitle` rule: not blank, at most 80 characters,
+  one line; titles needn't be unique) and answers `Next::Renamed`. No reason closes the editor and
+  hands Rename the focus: the rename went, or nothing changed. A reason keeps it open with the text
+  under the field in a polite live region: the title's rule, offline, or a full control queue. The
+  brain doesn't answer a rename; Browse reads its list again until the new title shows.
+
+```mermaid
+sequenceDiagram
+    participant V as Tasks view
+    participant P as Pump
+    participant L as Link
+    participant B as Brain
+    V->>V: Delete… asks (Cancel focused)
+    V->>P: Delete(task)
+    P->>P: Runs::confirm_delete (slot, back to Kumo)
+    P->>L: delete(task), sent after this connection's scenes
+    L->>B: DeleteThread
+    B-->>P: ThreadDeleted(Hidden, Removed or NotHidden)
+    P->>P: fence and settle; drop the task, or mark it refused
+    P-->>V: Cards (Deleting…, gone, or the refusal with Try again)
+```
+
+shortcut: Esc doesn't close the rename editor yet (Cancel does); the shared Esc order's
+`Panel::Rename` step comes when NativeShell's Esc reads the editor.
 
 ### Connections
 

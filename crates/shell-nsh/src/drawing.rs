@@ -554,6 +554,12 @@ impl Driver<'_> {
         owner::draw_changed(self);
     }
 
+    /// A task was deleted: a drawing kept for its replacement goes, since none will come.
+    pub(crate) fn thread_deleted(&mut self) {
+        self.drawings.presenter.discard_replacement();
+        owner::draw_changed(self);
+    }
+
     /// The connection's `ScenesV1`; a legacy `Scenes` passes an empty list.
     pub(crate) fn described(
         &mut self,
