@@ -52,6 +52,12 @@ fn the_chat_row_opens_its_own_picker_and_a_pick_writes_the_default() {
 
     press(&mut shell, 1, PickInput::Open, now);
     let picker = shell.screen.models.picker.clone().expect("open");
+    press(&mut shell, 2, PickInput::Close, now);
+    assert_eq!(
+        shell.screen.models.picker.as_ref(),
+        Some(&picker),
+        "another settings view can't close it"
+    );
     assert_eq!(
         picker.groups,
         [(
@@ -102,5 +108,8 @@ fn the_picker_closes_with_the_settings_host_it_was_opened_in() {
         shell.native(event, now);
     }
     shell.erase_screen();
-    assert_eq!(shell.screen.models.picker, None, "the next panel opens closed");
+    assert_eq!(
+        shell.screen.models.picker, None,
+        "the next panel opens closed"
+    );
 }
