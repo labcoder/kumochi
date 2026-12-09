@@ -131,8 +131,6 @@ pub(crate) struct Place {
     pub(crate) k: [f32; 4],
     /// How far the box rises above the floor, in units.
     pub(crate) reach: f32,
-    /// A short, foot-rooted landing as the moving card passes eighty percent.
-    pub(crate) squash: f32,
     /// The trail's three puffs, each a floor centre in the box, the points in its unit and alpha.
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
@@ -240,21 +238,10 @@ pub(crate) fn place(
         puff[0] -= x0;
         puff[1] -= y0;
     }
-    let landing = if header > 0.0 {
-        header * travel
-    } else {
-        travel
-    };
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
         k: [x - x0, y - y0, unit, (y - surface) / unit],
         reach: reach / unit,
-        squash: if landing > 0.8 && landing < 1.0 {
-            let phase = (landing - 0.8) / 0.2;
-            0.08 * (1.0 - phase) * crate::ui::motion::kumo().progress(phase * 300.0)
-        } else {
-            0.0
-        },
         puffs,
         card: [left, top, card_width],
     })
