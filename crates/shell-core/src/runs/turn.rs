@@ -48,7 +48,7 @@ pub struct Tally {
     pub errors: u32,
     pub stopped: u32,
     pub notes: u32,
-    /// A drawing call stopped or ended in an error, so its steps are a prefix of the picture.
+    /// The last drawing call stopped or ended in an error, so its steps are a prefix of the picture.
     pub drawing_unfinished: bool,
 }
 
@@ -264,8 +264,10 @@ impl Tally {
             Some(CallOutcome::Stopped) => self.stopped += 1,
             Some(CallOutcome::Done) | None => {}
         }
-        self.drawing_unfinished |= tool == Tool::Draw
-            && matches!(outcome, Some(CallOutcome::Error | CallOutcome::Stopped));
+        if tool == Tool::Draw {
+            self.drawing_unfinished =
+                matches!(outcome, Some(CallOutcome::Error | CallOutcome::Stopped));
+        }
     }
 }
 

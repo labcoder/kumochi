@@ -1143,7 +1143,6 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                 calls: 2,
                 errors: 1,
                 notes: 1,
-                drawing_unfinished: true,
                 ..Tally::default()
             },
             now,
@@ -1164,7 +1163,6 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                     calls: 3,
                     errors: 1,
                     notes: 1,
-                    drawing_unfinished: true,
                     ..Tally::default()
                 },
                 now: Some(Tool::Draw),
@@ -1243,7 +1241,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
             errors: 1,
             stopped: 0,
             notes: 1,
-            drawing_unfinished: true,
+            drawing_unfinished: false,
         },
         now: None,
         opens: false,
