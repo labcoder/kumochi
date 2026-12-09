@@ -15,6 +15,7 @@ use std::{
 };
 
 use super::{Built, Drawn, FORMAT, Gpu, GpuFailure, SAMPLES, View, scoped};
+use crate::limits::RELEASE_POLLS;
 use crate::stage::{
     FrameBuf,
     platform::{self, Visual},
@@ -22,7 +23,7 @@ use crate::stage::{
 
 /// Reads a release or a drop makes, a millisecond apart, about 2 s, for rest to be proved and
 /// the counted work to retire.
-pub(super) const POLLS: u32 = 2_000;
+pub(super) const POLLS: u32 = RELEASE_POLLS;
 /// Frames queued ahead of the compositor, so Direct3D 12 keeps two buffers.
 const LATENCY: u32 = 1;
 /// Bytes a surface requests a pixel: four samples, then two buffers, of four bytes each.
