@@ -342,7 +342,7 @@ impl<'a> DrawCx<'a> {
 
     /// What the window and the clips pushed so far leave visible (DIPs of
     /// the window), in the window's pass.
-    fn visible(&self) -> Option<D2D_RECT_F> {
+    pub(crate) fn visible(&self) -> Option<D2D_RECT_F> {
         let window = self.window?;
         let clip = self.clip_bounds();
         Some(D2D_RECT_F {
@@ -2854,7 +2854,7 @@ pub(crate) fn snapshot(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use nsh_core::{BoxShadow, Edges, Effects, NodeId, TransformKind};
 
     use super::*;
@@ -2935,7 +2935,7 @@ mod tests {
     }
 
     /// A target bitmap of `size` pixels and a way to read it back.
-    fn target(gfx: &Gfx, size: (u32, u32)) -> ID2D1Bitmap1 {
+    pub(crate) fn target(gfx: &Gfx, size: (u32, u32)) -> ID2D1Bitmap1 {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -2954,7 +2954,7 @@ mod tests {
         unsafe { gfx.dc.CreateBitmap(size, None, 0, &props) }.unwrap()
     }
 
-    fn read(gfx: &Gfx, bitmap: &ID2D1Bitmap1, size: (u32, u32)) -> Vec<u8> {
+    pub(crate) fn read(gfx: &Gfx, bitmap: &ID2D1Bitmap1, size: (u32, u32)) -> Vec<u8> {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,

@@ -693,8 +693,17 @@ impl Run {
 #[derive(Clone)]
 struct Line {
     info: TextLine,
-    /// Its runs in [`WinLayout::runs`].
+    /// Its runs in its segment's runs ([`WinLayout::runs`] or a [`Segment`]'s).
     runs: std::ops::Range<usize>,
+    /// How far its ink reaches past its box, above and below: its fonts' extents and the
+    /// marks raised or lowered off the baseline.
+    reach: (f32, f32),
+}
+
+/// Lines laid out for good at one width, shared by every later layout of an append chain.
+struct Segment {
+    runs: Vec<Arc<Run>>,
+    lines: Vec<Line>,
 }
 
 /// An attachment as placed in a final layout.
@@ -705,6 +714,9 @@ struct Inline {
     x: f32,
     width: f32,
 }
+
+/// A line of a final layout with its runs.
+type Row<'a> = (&'a Line, &'a [Arc<Run>]);
 
 /// A box on a line a caret sits next to: a glyph, or an attachment.
 struct Stop {
@@ -722,6 +734,8 @@ struct Stop {
 /// A final layout: plain data, drawn on the main thread.
 #[derive(Default)]
 pub(crate) struct WinLayout {
+    /// The lines above this layout's own, shared rather than copied ([`crate::text_append`]).
+    settled: Option<Arc<[Arc<Segment>]>>,
     runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
     attachments: Vec<Option<(f32, f32)>>,
@@ -2696,11 +2710,16 @@ impl DWriteTextEngine {
                 let mut right = f32::NEG_INFINITY;
                 let mut em = 0.0f32;
                 let mut cap_x = None;
+                let mut reach = (0.0f32, 0.0f32);
                 while let Some((_, run, ink)) = runs.next_if(|(line, _, _)| *line == k) {
                     if let Some((a, b)) = ink {
                         left = left.min(a);
                         right = right.max(b);
                     }
+                    let lift = run.offsets.iter().map(|o| o.ascenderOffset);
+                    let (up, down) = run.font.extents;
+                    reach.0 = reach.0.max(up + lift.clone().fold(0.0, f32::max) - ascent);
+                    reach.1 = reach.1.max(down - lift.fold(0.0, f32::min) - descent);
                     if run.font.size > em {
                         em = run.font.size;
                         cap_x = Some(run.font.cap_x);
@@ -2742,6 +2761,7 @@ impl DWriteTextEngine {
                         x_height: Points(x_height),
                     },
                     runs: first..out.runs.len(),
+                    reach,
                 });
             }
             out
@@ -3003,7 +3023,7 @@ impl TextEngine for DWriteTextEngine {
         // no runs). Keep DirectWrite state alive for the subsequent `layout`.
         let measured = self.measure(p, Some(width));
         let layout = p.layout(self, measured.width, ReleasePolicy::Keep);
-        let first = &layout.lines.first()?.info;
+        let first = &layout.rows().next()?.0.info;
         Some(first.y + first.ascender)
     }
 
@@ -3013,7 +3033,7 @@ impl TextEngine for DWriteTextEngine {
 
     fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
         layout.downcast::<WinLayout>().map_or_else(Vec::new, |l| {
-            l.lines.iter().map(|l| l.info.clone()).collect()
+            l.rows().map(|(l, _)| l.info.clone()).collect()
         })
     }
 
@@ -3459,6 +3479,7 @@ impl Painter<'_> {
         ox: f32,
         oy: f32,
         over: Option<Color>,
+        shown: Option<(f32, f32)>,
     ) {
         let default = ResolvedTextStyle::default();
         let style = |index: u32| {
@@ -3466,7 +3487,30 @@ impl Painter<'_> {
                 .get(span_at(&text.spans, index))
                 .map_or(&default, |s| &s.style)
         };
-        for run in &layout.runs {
+        // Past a line's ink (`reach`) a glyph can still rise above its font's ascent, so a
+        // line height more draws, and a decoration a style moves or thickens reaches further.
+        let decor = text
+            .spans
+            .iter()
+            .map(|s| &s.style)
+            .filter(|s| s.decoration.underline || s.decoration.line_through)
+            .map(|s| {
+                s.underline_offset.map_or(0.0, |o| o.0.abs())
+                    + 4.0 * s.decoration_thickness.map_or(0.0, |t| t.0)
+            })
+            .fold(0.0, f32::max);
+        let near = |l: &Line| {
+            let (y, h) = (oy + l.info.y.0, l.info.height.0 + decor);
+            let (up, down) = l.reach;
+            shown.is_none_or(|(top, bottom)| {
+                y + l.info.height.0 + down + h >= top && y - up - h <= bottom
+            })
+        };
+        let runs = layout
+            .rows()
+            .filter(|(line, _)| near(line))
+            .flat_map(|(_, runs)| runs);
+        for run in runs {
             let baseline = self.snap_y(oy + run.baseline);
             let rtl = run.rtl();
             let n = run.glyphs.len();
@@ -3707,7 +3751,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
             });
         }
     }
-    if layout.runs.is_empty() {
+    if layout.runs().next().is_none() {
         return;
     }
     let Some(res) = resources(cx.gfx) else { return };
@@ -3721,6 +3765,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         scale,
         px: 1.0 / scale,
     };
+    let shown = shown_rows(cx.visible(), &painter.transform);
     if let Some(shadow) = drawn.text.shadow
         && !shadow.color.is_transparent()
     {
@@ -3731,6 +3776,7 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
                 ox + shadow.offset_x.0,
                 oy + shadow.offset_y.0,
                 Some(shadow.color),
+                shown,
             );
         } else {
             draw_shadow(cx, &res, drawn, layout, shadow);
@@ -3742,7 +3788,17 @@ pub(crate) fn draw(cx: &mut DrawCx<'_>, state: &ViewState) {
         .anim
         .color
         .or_else(|| state.live.as_ref()?.text_color());
-    painter.paint(&drawn.text, layout, ox, oy, color);
+    painter.paint(&drawn.text, layout, ox, oy, color, shown);
+}
+
+/// The rows (view coordinates) of a view drawn under `t` that `visible` (target DIPs) leaves
+/// on screen: unknown off the window's pass or under a transform that isn't upright.
+fn shown_rows(
+    visible: Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F>,
+    t: &Matrix3x2,
+) -> Option<(f32, f32)> {
+    let v = visible.filter(|_| t.M12 == 0.0 && t.M22 > 0.0)?;
+    Some(((v.top - t.M32) / t.M22, (v.bottom - t.M32) / t.M22))
 }
 
 /// Draws a blurred text shadow from a cached glyph recording through
@@ -3785,6 +3841,7 @@ fn draw_shadow(
                     drawn.content.origin.x.0,
                     drawn.content.origin.y.0,
                     Some(Color::BLACK),
+                    None,
                 );
                 let ended = res.recorder.EndDraw(None, None);
                 res.recorder.SetTarget(None);
@@ -4466,28 +4523,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
 }
 
 impl WinLayout {
-    /// The glyphs of `line` with their left edge and advance (content
-    /// coordinates), cluster offset and whether their run is right to
-    /// left.
-    fn line_glyphs<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
-        self.runs
-            .get(line.runs.clone())
-            .unwrap_or_default()
+    /// Every line in order, with its runs.
+    fn rows(&self) -> impl Iterator<Item = Row<'_>> + Clone {
+        let settled = self.settled.as_deref().unwrap_or_default();
+        settled
             .iter()
-            .flat_map(|run| {
-                let (rtl, sign) = (run.rtl(), run.sign);
-                run.boxes().map(move |(x, width, index)| Stop {
-                    x,
-                    width,
-                    index,
-                    rtl,
-                    sign,
-                })
+            .map(|s| (&s.lines, &s.runs))
+            .chain([(&self.lines, &self.runs)])
+            .flat_map(|(lines, runs)| {
+                lines
+                    .iter()
+                    .map(|l| (l, runs.get(l.runs.clone()).unwrap_or_default()))
             })
     }
 
+    /// Every glyph run in order.
+    fn runs(&self) -> impl Iterator<Item = &Arc<Run>> {
+        let settled = self.settled.as_deref().unwrap_or_default();
+        settled.iter().flat_map(|s| &s.runs).chain(&self.runs)
+    }
+
+    /// The glyphs of a line's `runs` with their left edge and advance
+    /// (content coordinates), cluster offset and whether their run is right
+    /// to left.
+    fn line_glyphs(runs: &[Arc<Run>]) -> impl Iterator<Item = Stop> + '_ {
+        runs.iter().flat_map(|run| {
+            let (rtl, sign) = (run.rtl(), run.sign);
+            run.boxes().map(move |(x, width, index)| Stop {
+                x,
+                width,
+                index,
+                rtl,
+                sign,
+            })
+        })
+    }
+
     /// The glyphs and the attachments of `line`: what a caret sits next to.
-    fn line_stops<'a>(&'a self, line: &Line) -> impl Iterator<Item = Stop> + 'a {
+    fn line_stops<'a>(&'a self, (line, runs): Row<'a>) -> impl Iterator<Item = Stop> + 'a {
         let (start, end) = (line.info.start, line.info.end);
         let objects = self
             .inline
@@ -4500,21 +4573,20 @@ impl WinLayout {
                 rtl: false,
                 sign: false,
             });
-        self.line_glyphs(line).chain(objects)
+        Self::line_glyphs(runs).chain(objects)
     }
 
     /// The line at height `y`, if any.
-    fn line_at(&self, y: f32) -> Option<&Line> {
-        self.lines
-            .iter()
-            .find(|l| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
+    fn line_at(&self, y: f32) -> Option<Row<'_>> {
+        self.rows()
+            .find(|(l, _)| y >= l.info.y.0 && y < (l.info.y + l.info.height).0)
     }
 
     /// The UTF-16 offset of the character at `(x, y)` (content
     /// coordinates).
     fn char_at(&self, x: f32, y: f32) -> Option<u32> {
-        let line = self.line_at(y)?;
-        self.line_glyphs(line)
+        let (_, runs) = self.line_at(y)?;
+        Self::line_glyphs(runs)
             .find(|s| x >= s.x && x < s.x + s.width)
             .map(|s| s.index)
     }
@@ -4524,20 +4596,20 @@ impl WinLayout {
     /// the last below it), at the cluster edge nearest x. A hit that ends
     /// a soft-wrapped line is its end, [`Affinity::Upstream`].
     fn hit_test(&self, x: f32, y: f32) -> TextPosition {
-        let Some(k) = self
-            .lines
-            .iter()
-            .position(|l| y < (l.info.y + l.info.height).0)
-            .or_else(|| self.lines.len().checked_sub(1))
-        else {
-            return TextPosition::default();
-        };
-        let Some(line) = self.lines.get(k) else {
+        let (mut rows, mut row, mut next) = (self.rows(), None, None);
+        while let Some(r) = rows.next() {
+            row = Some(r);
+            if y < (r.0.info.y + r.0.info.height).0 {
+                next = rows.next();
+                break;
+            }
+        }
+        let Some(row @ (line, _)) = row else {
             return TextPosition::default();
         };
         // Distance, the cluster, the caret goes after it.
         let mut best: Option<(f32, u32, bool)> = None;
-        for s in self.line_stops(line) {
+        for s in self.line_stops(row) {
             for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                 let d = (x - edge).abs();
                 if best.is_none_or(|b| d < b.0) {
@@ -4549,7 +4621,7 @@ impl WinLayout {
             None => line.info.start,
             Some((_, index, false)) => index,
             Some((_, index, true)) => self
-                .line_stops(line)
+                .line_stops(row)
                 .map(|s| s.index)
                 .filter(|&i| i > index)
                 .min()
@@ -4557,11 +4629,8 @@ impl WinLayout {
         };
         // A hard break leaves a gap before the next line's start: only a
         // soft wrap has the offset on both lines.
-        let wrapped = offset == line.info.end
-            && self
-                .lines
-                .get(k.saturating_add(1))
-                .is_some_and(|next| next.info.start == offset);
+        let wrapped =
+            offset == line.info.end && next.is_some_and(|(next, _)| next.info.start == offset);
         let affinity = if wrapped {
             Affinity::Upstream
         } else {
@@ -4572,28 +4641,28 @@ impl WinLayout {
 
     /// The line a caret at `position` is on (the rule of
     /// [`TextPosition::line`], without copying the lines out).
-    fn line_of(&self, position: TextPosition) -> Option<&Line> {
-        let i = position.line_in(self.lines.iter().map(|l| l.info.start..l.info.end))?;
-        self.lines.get(i)
+    fn line_of(&self, position: TextPosition) -> Option<Row<'_>> {
+        let i = position.line_in(self.rows().map(|(l, _)| l.info.start..l.info.end))?;
+        self.rows().nth(i)
     }
 
     /// The x (content coordinates) of the caret at `offset` on `line`: the
     /// leading edge of the cluster that starts there (the one it is in,
     /// when inside one), the trailing edge of the last one at the line's end.
-    fn caret_x(&self, line: &Line, offset: u32) -> f32 {
+    fn caret_x(&self, row @ (line, _): Row<'_>, offset: u32) -> f32 {
         let cluster = self
-            .line_stops(line)
+            .line_stops(row)
             .map(|s| s.index)
             .filter(|&i| i <= offset)
             .max()
-            .or_else(|| self.line_stops(line).map(|s| s.index).min());
+            .or_else(|| self.line_stops(row).map(|s| s.index).min());
         let Some(cluster) = cluster else {
             return line.info.x.0;
         };
         let trailing = cluster < offset && offset >= line.info.end;
         let mut edge: Option<f32> = None;
         // A cluster can have several glyphs: the outermost edge of them.
-        for s in self.line_stops(line).filter(|s| s.index == cluster) {
+        for s in self.line_stops(row).filter(|s| s.index == cluster) {
             let right = trailing != s.rtl;
             let e = if right { s.x + s.width } else { s.x };
             edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
@@ -4604,9 +4673,9 @@ impl WinLayout {
     /// The caret at `position` (content coordinates): zero wide, as high as
     /// its line. `None` when there are no lines.
     fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
-        let line = self.line_of(position)?;
+        let row @ (line, _) = self.line_of(position)?;
         Some(Bounds::new(
-            nsh_core::geometry::point(Points(self.caret_x(line, position.offset)), line.info.y),
+            nsh_core::geometry::point(Points(self.caret_x(row, position.offset)), line.info.y),
             nsh_core::geometry::size(Points(0.0), line.info.height),
         ))
     }
@@ -4619,8 +4688,7 @@ impl WinLayout {
         mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
     ) {
         let mut pieces = Vec::new();
-        for line in &self.lines {
-            let runs = &self.runs[line.runs.clone()];
+        for (line, runs) in self.rows() {
             let Some(baseline) = runs.first().map(|r| r.baseline) else {
                 continue;
             };
@@ -4671,10 +4739,10 @@ impl WinLayout {
     /// trimming ellipsis is never selected.
     fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
         let mut spans: Vec<(f32, f32)> = Vec::new();
-        for line in &self.lines {
+        for row @ (line, _) in self.rows() {
             let (y, h) = (line.info.y.0, line.info.height.0);
             spans.clear();
-            for s in self.line_stops(line) {
+            for s in self.line_stops(row) {
                 if !s.sign && s.index >= a && s.index < b {
                     spans.push((s.x, s.x + s.width));
                 }
@@ -6000,7 +6068,9 @@ pub(crate) mod tests {
         let mid = at((size.width / 2.0).0, 2.0);
         assert!(mid > 3 && mid < 12, "{mid}");
         // Nearest glyph edge: just right of a glyph's start is before it.
-        let g = l.line_glyphs(&l.lines[0]).nth(2).unwrap();
+        let g = WinLayout::line_glyphs(l.rows().next().unwrap().1)
+            .nth(2)
+            .unwrap();
         assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
         assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
         assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
@@ -6116,6 +6186,107 @@ pub(crate) mod tests {
         assert_ne!(rendering_params_generation(), gen_before);
         let rebuilt = rendering_params(HWND::default()).unwrap();
         assert_ne!(params.as_raw(), rebuilt.as_raw());
+    }
+
+    #[test]
+    fn the_shown_rows_follow_an_upright_transform_only() {
+        let visible = Some(crate::render::rect_f(0.0, 100.0, 50.0, 200.0));
+        let upright = Matrix3x2 {
+            M11: 2.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 2.0,
+            M31: 5.0,
+            M32: 40.0,
+        };
+        assert_eq!(shown_rows(visible, &upright), Some((30.0, 130.0)));
+        assert_eq!(shown_rows(None, &upright), None);
+        let turned = Matrix3x2 {
+            M12: 0.5,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &turned), None);
+        let flipped = Matrix3x2 {
+            M22: -2.0,
+            ..upright
+        };
+        assert_eq!(shown_rows(visible, &flipped), None);
+    }
+
+    #[test]
+    fn painting_only_the_shown_rows_draws_the_same_pixels() {
+        let Ok(gfx) = crate::gfx::get() else {
+            return;
+        };
+        let Some(res) = resources(&gfx) else {
+            return;
+        };
+        let engine = engine();
+        let body: String = (0..40)
+            .map(|i| format!("Row {i} of a long reply: gyp, Åbc.\n"))
+            .collect();
+        // SAFETY: COM call on the live context.
+        let brush = unsafe {
+            gfx.dc
+                .CreateSolidColorBrush(&crate::render::color_f(Color::BLACK), None)
+        }
+        .unwrap();
+        let painter = Painter {
+            dc: &gfx.dc,
+            brush: &brush,
+            res: &res,
+            transform: Matrix3x2::identity(),
+            scale: 1.0,
+            px: 1.0,
+        };
+        let (size, window) = ((280, 90), Some((0.0, 90.0)));
+        // Lines closer than their font's ink is tall: a line's ink reaches past its neighbors.
+        let tight = ResolvedTextStyle {
+            line_height: px(4.0),
+            ..plain(14.0)
+        };
+        // An underline moved several lines below its text.
+        let lowered = ResolvedTextStyle {
+            decoration: nsh_core::TextDecoration {
+                underline: true,
+                line_through: false,
+            },
+            underline_offset: Some(px(60.0)),
+            decoration_thickness: Some(px(3.0)),
+            ..plain(14.0)
+        };
+        for style in [plain(14.0), tight, lowered] {
+            let t = Arc::new(text(&[(&body, style)]));
+            let (laid, layout) = layout_of(&engine, &t, Some(280.0));
+            let l = layout.downcast::<WinLayout>().unwrap();
+            let end = laid.height.0;
+            // Scrolled by a fraction of a line, so a line straddles each edge.
+            let scrolled = ((end - 90.0) / 2.0).floor() + 0.5;
+            let draw = |shown| {
+                let back = crate::render::tests::target(&gfx, size);
+                // SAFETY: COM calls on the live context; `EndDraw` follows `BeginDraw`.
+                unsafe {
+                    gfx.dc.SetTarget(&back);
+                    gfx.dc.BeginDraw();
+                    gfx.dc.SetTransform(&Matrix3x2::identity());
+                    gfx.dc.Clear(None);
+                    painter.paint(&t, l, 0.0, -scrolled, None, shown);
+                    gfx.dc.EndDraw(None, None).unwrap();
+                    gfx.dc.SetTarget(None);
+                }
+                crate::render::tests::read(&gfx, &back, size)
+            };
+            let full = draw(None);
+            assert!(full.iter().any(|&b| b != 0), "the window shows text");
+            assert!(
+                draw(window) == full,
+                "painting only the shown rows changes no pixel"
+            );
+            assert!(
+                draw(Some((end, end + 90.0))).iter().all(|&b| b == 0),
+                "the rows away from the shown ones aren't drawn"
+            );
+        }
     }
 
     #[test]
@@ -6241,7 +6412,7 @@ pub(crate) mod tests {
                         scale,
                         px: 1.0 / scale,
                     };
-                    painter.paint(&t, l, 0.0, 0.0, None);
+                    painter.paint(&t, l, 0.0, 0.0, None, None);
                     gfx.dc.EndDraw(None, None).unwrap();
                     gfx.dc.SetTarget(None);
                     let read = gfx
