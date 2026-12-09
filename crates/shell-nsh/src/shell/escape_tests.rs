@@ -237,3 +237,48 @@ fn a_busy_read_keeps_a_live_lease_and_retries_after_a_doubling_wait() {
         "a busy read at the lease's end keeps nothing, so Kumo is quiet"
     );
 }
+
+/// The peek's state line, as the newest copy the pump owes shows it.
+fn state_line(shell: &mut Shell) -> Option<String> {
+    shell
+        .owed
+        .drain(..)
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::PeekCopy(copy)) => Some(copy.first),
+            _ => None,
+        })
+        .next_back()
+}
+
+/// Mutation: show the hint whenever Kumo speaks, held or not.
+#[test]
+fn the_peek_says_esc_stops_while_kumo_speaks_with_plain_esc_held_and_not_once_it_is_refused() {
+    let (mut shell, _heard) = spoken();
+    speak(&shell, Some((5, Instant::now() + LONG)));
+    tick(&mut shell, Instant::now());
+    assert_eq!(
+        state_line(&mut shell).as_deref(),
+        Some("Speaking · Esc to stop")
+    );
+    press_refused(&mut shell);
+    assert_eq!(
+        state_line(&mut shell).as_deref(),
+        Some("Speaking"),
+        "the peek's own Stop control covers a refused Esc"
+    );
+}
+
+/// Mutation: show the hint whenever Kumo speaks, held or not.
+#[test]
+fn the_peek_shows_no_esc_hint_while_kumo_speaks_and_plain_esc_failed() {
+    let (mut shell, _heard) = spoken();
+    shell.plain_escape.failed = true;
+    speak(&shell, Some((5, Instant::now() + LONG)));
+    tick(&mut shell, Instant::now());
+    assert_eq!(state_line(&mut shell).as_deref(), Some("Speaking"));
+}
+
+fn press_refused(shell: &mut Shell) {
+    let effect = KeyEffect::EscapeRefused(true);
+    shell.native(NativeEvent::Keys { stamp: 1, effect }, Instant::now());
+}

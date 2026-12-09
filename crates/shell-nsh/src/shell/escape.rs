@@ -236,6 +236,11 @@ impl Shell {
             || (self.chat.runs().drawing() && self.panel().is_some())
     }
 
+    /// Whether plain Esc is wanted and neither refused nor lost, so a press of it stops what wants it.
+    pub(super) fn escape_held(&self) -> bool {
+        self.escape_wanted() && !(self.plain_escape.refused || self.plain_escape.failed)
+    }
+
     /// The peek's Esc control while the plain Esc speech or a drawing wants isn't held, because
     /// plain Esc failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
     /// [`Self::escape`] decides it for the key.

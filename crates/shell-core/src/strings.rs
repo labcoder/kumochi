@@ -108,6 +108,7 @@ texts! {
     PeekKeyboardOpen => "peek-keyboard-open",
     PeekKeyboardRetry => "peek-keyboard-retry",
     PeekKeyboardEscape => "peek-keyboard-escape",
+    PeekSpeakingEscape => "peek-speaking-escape",
     PeekStoreFull => "peek-store-full",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
@@ -1502,6 +1503,10 @@ mod tests {
         assert_eq!(
             strings.get(Text::PeekKeyboardEscape),
             format!("Choose Stop or Clear in {tray}.")
+        );
+        assert_eq!(
+            strings.get(Text::PeekSpeakingEscape),
+            "Speaking \u{b7} Esc to stop"
         );
     }
 
