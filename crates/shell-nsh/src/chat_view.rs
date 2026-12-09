@@ -4,7 +4,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
     constants::DEFAULT_ASSISTANT_NAME,
-    message::{EventId, PageEventKind, ThreadId},
+    message::{DraftId, EventId, PageEventKind, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -25,7 +25,7 @@ use nsh_core::{
 };
 use time::{Date, UtcDateTime, macros::format_description};
 
-use super::shell::chat::{Chat, Input, Visit};
+use super::shell::chat::{Chat, Input, Visit, issues::IssueRow};
 use crate::ui::button::{Kind, compact, floating};
 use crate::ui::control::focus_ring;
 
@@ -136,7 +136,8 @@ pub(crate) struct Conversation {
     chat: Stored<Chat>,
     page: Signal<Page>,
     life: Memo<Option<(u64, ThreadId)>>,
-    version: Stored<u64>,
+    /// The chat version of the last page built; issue rows read again only when it moves.
+    version: Signal<u64>,
     reading: Signal<Reading>,
     passage: Stored<Option<Passage>>,
     known_end: Stored<Option<RowPlace>>,
@@ -158,7 +159,7 @@ impl Conversation {
         Self {
             page,
             life: computed(move || page.with(|p| p.life)),
-            version: stored(chat.version()),
+            version: signal(chat.version()),
             chat: stored(chat),
             reading: signal(Reading::Following),
             passage: stored(None),
@@ -245,9 +246,10 @@ impl Conversation {
 
     fn publish(self) {
         let page = self.chat.with(|chat| {
-            (self.version.replace(chat.version()) != chat.version()).then(|| Self::page(chat))
+            let version = chat.version();
+            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
         });
-        if let Some(page) = page {
+        if let Some((version, page)) = page {
             if self.page.with_untracked(|old| old.life != page.life) {
                 self.opened.with(HashMap::clear);
                 self.known_end.replace(None);
@@ -286,6 +288,7 @@ impl Conversation {
                 }
             }
             self.page.set(page);
+            self.version.set(version);
         }
         self.live.update(|n| *n = n.wrapping_add(1));
     }
@@ -307,6 +310,13 @@ impl Conversation {
                 now = refresh();
             }
         });
+    }
+
+    /// A saved issue's row, read again only when the chat's version moves.
+    fn issue(self, event: EventId, draft: DraftId) -> IssueRow {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.issue_row(event, draft, s)))
     }
 
     fn body(self, key: RowKey) -> (SharedString, bool) {

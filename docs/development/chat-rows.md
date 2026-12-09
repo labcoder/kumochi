@@ -14,7 +14,8 @@ Reproject after settings or a thread-list reply if it confirms the selected thre
 The caller supplies its local calendar conversion so daylight-saving changes
 don't change event order. A day gets one key across page boundaries. Drawing groups,
 issue cards, task deletion notices and screen notes use the identities already in
-`Threads`. Loading and failed page reads use their own keys, separate from the task
+`Threads`. An issue event projects as `Row::Issue(DraftId)` under its notice key; the view reads
+the card from the history's issue cache. Loading and failed page reads use their own keys, separate from the task
 list's reads. A disconnected, unselected, deleting or exhausted history is unavailable.
 An empty page alone does not prove a thread exists: the store also returns it for a
 missing thread. Use the known main thread, a fresh thread row or the committed Clear.

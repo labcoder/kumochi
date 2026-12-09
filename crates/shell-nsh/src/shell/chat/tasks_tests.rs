@@ -1231,3 +1231,87 @@ fn a_task_deleted_while_the_tab_is_away_returns_to_the_overview() {
     );
     assert_eq!(target(&shell), Target::Kumo);
 }
+
+#[test]
+fn a_task_card_reply_is_applied_and_frees_its_slot() {
+    use kumochi_protocol::message::{
+        ActionState, ContentHash, DraftId, EventId, IssueBody, IssueCard, IssueCardsStatus,
+        IssueTitle, PageEvent, PageEventKind, StateVersion,
+    };
+    use kumochi_shell_core::strings::Strings;
+
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let page = reads(&sent)
+        .into_iter()
+        .find_map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page:
+                    PageOf::Events {
+                        thread: ThreadId(4),
+                        ..
+                    },
+            } => Some(request),
+            _ => None,
+        })
+        .expect("Browse reads the task's history");
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 10,
+    };
+    let _ = shell.apply(data(DataToShell::Page {
+        request: page,
+        thread: ThreadId(4),
+        events: vec![PageEvent {
+            id: EventId(1),
+            created_ms: 0,
+            run: None,
+            kind: PageEventKind::Issue { draft: DraftId(7) },
+            text: "Saved title".into(),
+            cut: false,
+        }],
+        next: None,
+    }));
+    shell.chat_settle(Instant::now());
+    let cards = page + 1;
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::IssueCardsRequest {
+            request: cards,
+            drafts: Bounded::new(vec![DraftId(7)]).expect("one card"),
+        }]
+    );
+    let _ = shell.apply(data(DataToShell::IssueCardRead {
+        request: cards,
+        card: IssueCard {
+            draft: DraftId(7),
+            thread: ThreadId(4),
+            repo: None,
+            account: None,
+            title: IssueTitle::new("Read title").expect("fixture title"),
+            body: IssueBody::new("Steps").expect("fixture body"),
+            hash: ContentHash([3; 32]),
+            approval: None,
+            version: StateVersion(2),
+            state: ActionState::Draft,
+        },
+    }));
+    let _ = shell.apply(data(DataToShell::IssueCardsDone {
+        request: cards,
+        status: IssueCardsStatus::Complete,
+    }));
+    let strings = Strings::english();
+    let row = shell.chat.issue_row(EventId(1), DraftId(7), &strings);
+    assert_eq!(row.text.title, "Issue: Read title");
+    assert_eq!(row.text.status, "Draft");
+    assert!(
+        !shell.chat.read(|threads, _, _| threads.owns_request(cards)),
+        "the card's read slot is free"
+    );
+}

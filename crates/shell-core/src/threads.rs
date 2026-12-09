@@ -966,6 +966,13 @@ impl Threads {
         }
         let mut requests: Vec<_> = self.list_request().into_iter().collect();
         requests.extend(self.request_event_page());
+        requests.extend(self.card_requests());
+        requests
+    }
+
+    /// The displayed issue cards still to read, a batch per free read slot.
+    fn card_requests(&mut self) -> Vec<DataToBrain> {
+        let mut requests = Vec::new();
         loop {
             let ids = self.reads.borrow().cards.wanted(self.view);
             if ids.is_empty() {
@@ -980,7 +987,7 @@ impl Threads {
         requests
     }
 
-    /// Admits only the conversation page; the main chat displays no task list or issue cards.
+    /// Admits only the conversation page.
     pub(crate) fn main_history_request(&mut self) -> Option<DataToBrain> {
         if self.connected && self.shown {
             self.request_event_page()
@@ -989,14 +996,17 @@ impl Threads {
         }
     }
 
-    /// A pump's reads: Browse's list, then the open thread's page. It sends no issue cards.
+    /// A pump's reads: Browse's list, then the open thread's page, then its displayed issue cards.
     pub(crate) fn pump_requests(&mut self) -> Vec<DataToBrain> {
         let list = (self.view == View::Browse && self.connected && self.shown)
             .then(|| self.list_request())
             .flatten();
-        list.into_iter()
+        let mut requests: Vec<_> = list
+            .into_iter()
             .chain(self.main_history_request())
-            .collect()
+            .collect();
+        requests.extend(self.card_requests());
+        requests
     }
 
     fn list_request(&mut self) -> Option<DataToBrain> {

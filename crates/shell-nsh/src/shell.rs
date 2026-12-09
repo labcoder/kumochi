@@ -2088,6 +2088,9 @@ impl Shell {
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
             | LinkEvent::GitHub { .. }
+            | LinkEvent::ActionState { .. }
+            | LinkEvent::IssueRefused { .. }
+            | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::RunState { .. }
             | LinkEvent::VoiceHold { .. }
@@ -2107,9 +2110,6 @@ impl Shell {
             | LinkEvent::ModelChoice { .. }
             | LinkEvent::KeyStage { .. }
             | LinkEvent::GitHubError { .. }
-            | LinkEvent::ActionState { .. }
-            | LinkEvent::IssueRefused { .. }
-            | LinkEvent::IssueUnavailable { .. }
             | LinkEvent::HistoryCleanupPending { .. }
             // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
