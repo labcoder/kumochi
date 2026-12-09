@@ -151,8 +151,8 @@ fn login(kind: &str, config: &Path, store: &Path) {
     if kind == "loginhang" {
         std::thread::sleep(Duration::from_secs(60));
     }
-    // `hidden` keeps its sign-in where Kumochi can't see it, as Credential Manager or an API key
-    // in `.claude.json` would.
+    // `hidden` keeps its sign-in only in `.claude.json`, which the check doesn't name, as the
+    // legacy Console API key does; it goes with the folder.
     if kind == "hidden" {
         fs::write(config.join(".claude.json"), b"{}").expect("sign in");
     } else if kind == "profile" {

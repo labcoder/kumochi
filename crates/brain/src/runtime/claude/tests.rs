@@ -507,8 +507,8 @@ async fn an_erase_that_stops_a_sign_in_is_unconfirmed() {
     assert!(claude.close(soon()).await);
 }
 
-/// A sign-in Claude Code keeps where Kumochi can't see it, in Credential Manager or as an API key
-/// in `.claude.json`, still leaves the erase unconfirmed: the profile asked for one.
+/// A sign-in kept only in `.claude.json`, as the legacy Console API key is, which the file check
+/// doesn't name, still leaves the erase unconfirmed: the profile asked for one.
 #[cfg(windows)]
 #[tokio::test]
 async fn an_erase_after_a_sign_in_kumochi_cant_see_is_unconfirmed() {
@@ -558,7 +558,7 @@ async fn an_erase_after_a_cancelled_sign_in_is_unconfirmed() {
     assert!(claude.close(soon()).await);
 }
 
-/// When the sign-in can't be recorded, `auth login` never runs and the erase stays unconfirmed.
+/// When the sign-in can't be recorded, `auth login` never runs.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_sign_in_that_cant_be_recorded_never_runs() {
@@ -569,8 +569,63 @@ async fn a_sign_in_that_cant_be_recorded_never_runs() {
     settle(&mut claude).await;
     assert_eq!(claude.view(), ClaudeCodeView::Failed);
     assert_eq!(base.calls(), FOUND);
+    assert!(claude.close(soon()).await);
+}
+
+/// A sign-in Status finds without this profile's own Connect, as one Credential Manager kept from
+/// an earlier profile at the same path would, is recorded too: it outlives Disconnect, and the
+/// erase stays unconfirmed. The `in` fake is signed in whatever the folder holds.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_after_a_sign_in_found_without_connect_is_unconfirmed() {
+    let base = Base::new("erase-found-sign-in");
+    let (host, _switches) = host(&base, "in");
+    let mut claude = Claude::start(Lane::start(host).expect("lane"), SignInStore::FileWithDacl);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
+    claude.op(ConnectionOp::DisconnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), READY);
     assert!(claude.disconnect_for_erase());
     settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
+}
+
+/// A sign-in Status finds is never used when it can't be recorded.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_found_sign_in_that_cant_be_recorded_is_not_used() {
+    let base = Base::new("found-sign-in-unrecorded");
+    std::fs::create_dir(base.0.join("claude-code.sign-in")).expect("a folder at the record");
+    let (host, _switches) = host(&base, "in");
+    let mut claude = Claude::start(Lane::start(host).expect("lane"), SignInStore::FileWithDacl);
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::Failed);
+    assert!(claude.close(soon()).await);
+}
+
+/// A profile store a copied config left, with no sign-in ever asked for, still leaves the erase
+/// unconfirmed.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_with_a_copied_profile_store_is_unconfirmed() {
+    let base = Base::new("erase-copied-profile-store");
+    {
+        let _base = crate::platform::hold_chain(base.0.path()).unwrap();
+        let _root = crate::platform::owner_only_dir(&base.owned()).unwrap();
+        let _appdata = crate::platform::owner_only_dir(&base.owned().join("appdata")).unwrap();
+    }
+    let credentials = base
+        .owned()
+        .join("appdata")
+        .join("Anthropic")
+        .join("credentials");
+    std::fs::create_dir_all(&credentials).expect("a copied profile store");
+    let mut claude = signed_out(&base, "out").await;
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert!(!credentials.exists());
     assert_eq!(claude.erase_signed_out(), Some(false));
     assert!(claude.close(soon()).await);
 }

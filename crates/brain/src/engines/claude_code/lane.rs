@@ -14,7 +14,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use kumochi_protocol::constants::{
-    CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, ENGINE_DIR,
+    CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CLAUDE_CODE_SIGN_IN, ENGINE_DIR,
 };
 use kumochi_protocol::message::ClaudeVersion;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -53,10 +53,6 @@ pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 const SIGN_IN_FILE: &str = ".credentials.json";
 /// The Anthropic profile store's folders that hold a profile sign-in's secrets and its profiles.
 const PROFILE_STORE: [&str; 2] = ["credentials", "configs"];
-/// The marker beside Kumochi's Claude Code folder that a Login makes before `auth login` runs.
-/// Disconnect leaves it and only the erase removes it, so the profile is known to have asked for
-/// a sign-in wherever Claude Code kept it: Credential Manager, `.claude.json` or a later store.
-const SIGN_IN_ASKED: &str = "claude-code.sign-in";
 
 /// What the lane starts. `prefix` comes before the entry point's own arguments; only the tests'
 /// fake has one.
@@ -112,7 +108,7 @@ pub(crate) enum Outcome {
     /// The sign-in ended, however it went; a Status tells.
     LoginEnded,
     /// Kumochi's local deletion finished, or there was no marker to finish. `sign_in_file`: before
-    /// it, this profile had asked for a sign-in or held a sign-in file, from metadata alone.
+    /// it, this profile had asked for or used a sign-in or held a sign-in file, from metadata alone.
     Removed {
         sign_in_file: bool,
     },
@@ -395,6 +391,12 @@ impl Worker {
                 )?;
                 let signed_in = auth::parse_status(&stdout, exit, &folders.paths.config, version)
                     .map_err(Failure::Status)?;
+                // A sign-in this profile never asked for, as one Credential Manager kept, is
+                // recorded before it's used; `folders` holds the base.
+                if signed_in {
+                    platform::mark(&self.host.base.join(CLAUDE_CODE_SIGN_IN))
+                        .map_err(|_| Failure::Folders)?;
+                }
                 Ok(Outcome::Status { version, signed_in })
             }
             Work::Login => {
@@ -402,7 +404,7 @@ impl Worker {
                 let (program, _) = self.found()?;
                 let folders = self.preflight()?;
                 // `folders` holds the base, the marker's parent; no marker, no sign-in.
-                platform::mark(&self.host.base.join(SIGN_IN_ASKED))
+                platform::mark(&self.host.base.join(CLAUDE_CODE_SIGN_IN))
                     .map_err(|_| Failure::Folders)?;
                 let login = Call {
                     generation,
@@ -480,7 +482,7 @@ impl Worker {
         platform::unmark(marker).map_err(|_| Failure::Cleanup)
     }
 
-    /// Whether this profile may hold a sign-in: it ever asked for one, or Kumochi's folder holds
+    /// Whether this profile may hold a sign-in: it asked for or used one, or Kumochi's folder holds
     /// Claude Code's own file or the Anthropic profile store `policy` pins there, as a copied
     /// config would. From metadata, never contents; only a confirmed absence counts.
     // shortcut: a copied config in a store not named here reads as none; macOS keeps Claude Code's
@@ -489,7 +491,7 @@ impl Worker {
         let root = self.host.base.join(CLAUDE_CODE_DIR);
         let store = root.join("appdata").join(policy::ANTHROPIC_DIR);
         [
-            self.host.base.join(SIGN_IN_ASKED),
+            self.host.base.join(CLAUDE_CODE_SIGN_IN),
             root.join("config").join(SIGN_IN_FILE),
         ]
         .into_iter()
