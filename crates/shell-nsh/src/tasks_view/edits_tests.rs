@@ -35,8 +35,8 @@ impl Component for Tab {
         state.cards.set(CARDS.take().expect("cards for the tab"));
         view()
             .size_full()
-            .child(task_header(state, post))
-            .child(content(state, post))
+            .child(task_header(state, || false, post))
+            .child(content(state, || false, post))
             .child(delete_question(state, post, || {
                 CONFIRMED.set(CONFIRMED.get() + 1);
             }))

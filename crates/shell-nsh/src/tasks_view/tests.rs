@@ -93,7 +93,7 @@ impl Component for Overview {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::new();
         state.cards.set(shown());
-        content(state, |_| {})
+        content(state, || false, |_| {})
     }
 }
 
@@ -207,13 +207,14 @@ impl Component for Given {
         state
             .cards
             .set(GIVEN.take().expect("cards for the overview"));
-        view().size_full().child(content(state, |_| {})).child(
-            text_input().label("clock").on_change(move |_: &str| {
+        view()
+            .size_full()
+            .child(content(state, || false, |_| {}))
+            .child(text_input().label("clock").on_change(move |_: &str| {
                 let mut later = state.cards.get_untracked();
                 later.shown_ms += 2 * 60 * 60 * 1000;
                 state.cards.set(later);
-            }),
-        )
+            }))
     }
 }
 
@@ -475,11 +476,15 @@ impl Component for Replying {
         let state = TasksState::new();
         state.cards.set(shown());
         state.toggle(ThreadId(2));
-        content(state, |input| {
-            if let TasksInput::Answer { thread, words } = input {
-                REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
-            }
-        })
+        content(
+            state,
+            || false,
+            |input| {
+                if let TasksInput::Answer { thread, words } = input {
+                    REPLIED.with_borrow_mut(|all| all.push(format!("{}: {words}", thread.0)));
+                }
+            },
+        )
     }
 }
 
@@ -560,8 +565,8 @@ impl Component for Opening {
         overview.toggle(ThreadId(2));
         view()
             .size_full()
-            .child(task_header(head, send))
-            .child(content(overview, send))
+            .child(task_header(head, || false, send))
+            .child(content(overview, || false, send))
     }
 }
 
@@ -649,8 +654,10 @@ impl Component for Headed {
             },
             ..shown()
         });
-        view().size_full().child(task_header(state, |_| {})).child(
-            text_input().label("later").on_change(move |_: &str| {
+        view()
+            .size_full()
+            .child(task_header(state, || false, |_| {}))
+            .child(text_input().label("later").on_change(move |_: &str| {
                 let mut earlier = state.cards.get_untracked();
                 earlier.open = Opened::Task {
                     id: ThreadId(4),
@@ -658,8 +665,7 @@ impl Component for Headed {
                     group: Some(Group::Earlier),
                 };
                 state.cards.set(earlier);
-            }),
-        )
+            }))
     }
 }
 

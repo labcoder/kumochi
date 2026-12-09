@@ -1321,8 +1321,9 @@ answer `false`. A hide that's never confirmed takes the close path, and a restor
 confirmed grants no tab.
 
 The normal opaque window starts with a 920 × 720-point content area and a 520 × 480-point
-minimum. Under 720 points it uses the panel's margins and 136-point Settings sidebar; the wide
-layout uses 28-point Chat margins and a 190-point sidebar. NativeShell remembers the placement
+minimum. Under 720 points (`shell-core::tasks::wide`) it uses the panel's margins, 136-point Settings
+sidebar and the panel's Tasks; the wide layout uses 28-point Chat margins, a 190-point sidebar and
+Tasks in columns (see Tasks in a wide window). NativeShell remembers the placement
 under `popout`, keeps a reachable title strip in place and otherwise centers it on the primary
 work area. The normal frame retains native minimize, maximize and close; the empty header
 space drags it too.
@@ -1774,6 +1775,37 @@ by then (a shortcut in `tasks_settle`).
 shortcut: a reply while another task works says "One task works at a time." instead of asking to
 stop it, until cards get the one-task question (OSC-945). The overview shows Browse's first page;
 card times refresh with each change or visit, not on a timer.
+
+#### Tasks in a wide window
+
+From 720 points wide (`tasks::wide`, the window's one breakpoint) the overview lays the same
+groups out in columns, under the same search and New task with a "Tasks" heading. Below that, so
+at the 520-point minimum, the window shows the panel's list. `tasks::columns` gives the columns
+left to right: Needs you, Working and Done always, so a card never moves sideways as another column
+empties, and Sleeping last while the overview carries its group. `Column::groups` stacks Earlier
+under Done. Above the columns, a tile per column shows the count of its first group on this page,
+the number its header shows; the brain's `TaskCounts` has no Working or Done count. A column
+card shows its title, its line and its time, and the whole card opens its task, a Needs you one too:
+there is no answer in place in columns. While Sleeping is shown, Hide sits on its column and "Hide
+sleeping" at the foot.
+
+```mermaid
+flowchart LR
+    W[the window's content width] --> X{tasks::wide}
+    X -- under 720 --> L[the panel's list, All tasks and Next]
+    X -- 720 and up --> C[tasks::columns over Cards.groups]
+    C --> T[tiles, then Needs you, Working, Done with Earlier, Sleeping]
+    X -- 720 and up, a task or New open --> S[the 220-point sidebar]
+```
+
+A task or a new task open in a wide window brings in a 220-point sidebar beside the one
+conversation: "‹ Overview", then the overview's groups, each task a row with its mark, title and
+time (its phase while working), the open one selected. It does what All tasks and Next do, so the
+task's head drops their bar and keeps its name, Rename and Delete… and state. The sidebar is a
+sibling of the conversation, so showing it never remounts the native field.
+
+shortcut: a working column card leaves out when its run started, which no fact the shell holds
+says.
 
 #### A task open
 

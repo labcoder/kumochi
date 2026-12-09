@@ -11,7 +11,7 @@ use kumochi_shell_core::presence::navigation::{
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
-use kumochi_shell_core::tasks::Open;
+use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
@@ -633,7 +633,7 @@ impl Mount {
             window
                 .as_ref()
                 .and_then(WindowRef::state)
-                .is_some_and(|s| s.content_bounds.size.width >= px(720.0))
+                .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
@@ -656,11 +656,13 @@ impl Mount {
                 }
             }
         });
-        let (heading, asked, fresh) = (
+        let (heading, asked, listed, fresh) = (
+            overview.clone(),
             overview.clone(),
             overview.clone(),
             chat.as_ref().map(|m| m.fresh),
         );
+        let wide = move || wide.get();
         let tasks = state.tasks.for_host();
         let stays = Owner::current();
         let settings_panel = settings.map(|settings| {
@@ -672,7 +674,7 @@ impl Mount {
                     settings,
                     move || navigation.get().section(),
                     (
-                        move || if wide.get() { px(190.0) } else { px(136.0) },
+                        move || if wide() { px(190.0) } else { px(136.0) },
                         targets.sections,
                     ),
                     move |section| {
@@ -711,42 +713,56 @@ impl Mount {
                     .relative()
                     .child(
                         body(move || shown().is_none())
-                            .flex_col()
-                            .child(when(task_open, move || {
-                                tasks_view::task_header(tasks, heading.clone())
-                            }))
+                            .flex_row()
+                            .child(tasks_view::sidebar(
+                                tasks,
+                                move || wide() && task_open(),
+                                listed,
+                            ))
                             .child(
-                                view().flex_1().min_h(px(0.0)).child(typing_view::field(
-                                    field,
-                                    state.box_state(admitted),
-                                    move || wide.get(),
-                                    view()
-                                        .size_full()
-                                        .children(chat.map(|mount| {
-                                            mount.content(header, field, move || {
-                                                header.navigate(Some(field), state, |n| {
-                                                    n.settings(Some(SettingsTarget::Section(
-                                                        Section::Connections,
-                                                    )))
-                                                });
-                                            })
-                                        }))
-                                        .child(when(
-                                            move || fresh.is_some_and(|fresh| fresh.get()),
-                                            tasks_view::new_prompt,
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .flex_col()
+                                    .child(when(task_open, move || {
+                                        tasks_view::task_header(tasks, wide, heading.clone())
+                                    }))
+                                    .child(
+                                        view().flex_1().min_h(px(0.0)).child(typing_view::field(
+                                            field,
+                                            state.box_state(admitted),
+                                            wide,
+                                            view()
+                                                .size_full()
+                                                .children(chat.map(|mount| {
+                                                    mount.content(header, field, move || {
+                                                        header.navigate(Some(field), state, |n| {
+                                                            n.settings(Some(
+                                                                SettingsTarget::Section(
+                                                                    Section::Connections,
+                                                                ),
+                                                            ))
+                                                        });
+                                                    })
+                                                }))
+                                                .child(when(
+                                                    move || fresh.is_some_and(|fresh| fresh.get()),
+                                                    tasks_view::new_prompt,
+                                                )),
+                                            typing_view::BoxEvents {
+                                                changed: edited,
+                                                focused,
+                                                dismiss,
+                                                compose,
+                                            },
                                         )),
-                                    typing_view::BoxEvents {
-                                        changed: edited,
-                                        focused,
-                                        dismiss,
-                                        compose,
-                                    },
-                                )),
+                                    ),
                             ),
                     )
                     .child(
                         body(move || inactive(Tab::Tasks) || shown().is_some())
-                            .child(tasks_view::content(tasks, overview)),
+                            .child(tasks_view::content(tasks, wide, overview)),
                     )
                     .children(settings_panel),
             )
