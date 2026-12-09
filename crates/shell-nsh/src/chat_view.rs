@@ -9,7 +9,7 @@ use kumochi_protocol::{
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
 };
 use nsh_base::theme;
 use nsh_core::element::{
@@ -31,6 +31,8 @@ use crate::ui::control::focus_ring;
 
 #[path = "chat_view/answer.rs"]
 mod answer;
+#[path = "chat_view/card.rs"]
+mod card;
 pub(crate) use answer::LINK_SCHEMES;
 #[path = "chat_view/reading.rs"]
 mod reading;
@@ -120,6 +122,7 @@ struct Page {
     older: bool,
     assistant: String,
     writing: bool,
+    card: Option<Card>,
 }
 
 impl Page {
@@ -206,6 +209,7 @@ impl Conversation {
             assistant,
             alias: chat.handoff(),
             writing: chat.writing(),
+            card: chat.card(),
         }
     }
 
@@ -785,4 +789,10 @@ pub(crate) fn content(
                     }))
             },
         ))
+        .child(dynamic(move || {
+            conversation
+                .page
+                .with(|p| p.card)
+                .map(|shown| card::card(list, shown))
+        }))
 }

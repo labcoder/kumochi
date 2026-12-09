@@ -137,6 +137,11 @@ chat-cause-chatgpt-signed-out = I’ve been signed out of ChatGPT.
 chat-cause-anthropic-credit = My Anthropic account is out of credit.
 chat-cause-claude-signed-out = I’ve been signed out of Claude Code.
 chat-open-connections = Open Connections
+chat-no-model-title = I need a model to think with
+chat-no-model-body = Connect a plan or a key and I’m good to go.
+chat-plan-used-up-title = Your ChatGPT plan is used up for now
+chat-plan-used-up-body = Wait for it to reset, or pick a model from another connection.
+chat-pick-another-model = Pick another model
 chat-open-link = Open link
 chat-copy-link = Copy link
 chat-link-refused = Only web and email links open from here.
@@ -329,6 +334,8 @@ tasks-card-line = { $task }, { $state }, { $line }
 # A task open: back to the overview, and on to the next task that needs you.
 tasks-all = All tasks
 tasks-next = Next: { $task } ›
+# Beside the open task's name and Rename; it asks first.
+tasks-delete = Delete…
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
 # A new task, before its first message names it.
@@ -352,6 +359,8 @@ thread-delete-body = This removes the task and its drawings from this PC. It can
 thread-delete-cancel = Cancel
 thread-deleting = Deleting…
 thread-delete-failed = Couldn't delete the task. It's still here; try again.
+# Beside a refused delete; it asks again.
+thread-delete-again = Try again
 thread-deletes-full = Wait for the other deletes to finish.
 thread-delete-kumo = { $assistant } keeps a note that a task was deleted. Anything already in { $assistant }'s conversation stays, including names it used.
 thread-deleted = You deleted a task.
@@ -397,8 +406,6 @@ connection-disconnect = Disconnect
 connection-disconnect-title = Disconnect this connection?
 connection-disconnect-help = This connection will no longer be available here.
 connection-needs-you = Settings, a connection needs you
-connection-repositories = Repositories
-connection-no-repositories = No repositories available.
 connection-copy-failed = Couldn't copy the code. Try again.
 github-waiting = GitHub connections are unavailable. Waiting for the brain.
 github-signed-out = Signed out

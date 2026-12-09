@@ -29,6 +29,10 @@ dismissal.
 Accepted terminal snapshots, errors and session changes retire that provenance
 synchronously, before any later event in a batch can start background work.
 Deactivation only updates focus: switching to the browser leaves Settings open.
+NativeShell differs: its panel hides whenever the browser takes the foreground,
+where the code is entered, so no hide or close cancels a Connect there. Its
+attempt ends by Cancel, completion, expiry, refusal or failure, or the pair
+ending, which applies the same disconnect fence ([shell-nsh.md](shell-nsh.md)).
 The brain's durable Connected transition is completion. A later CancelConnect is
 ignored and EOF preserves that credential, even if its view has not reached the
 shell; reopening Settings shows it and Sign out removes it.

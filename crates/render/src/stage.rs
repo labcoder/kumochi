@@ -27,8 +27,8 @@ pub(crate) use gpu::{assert_lost_shader_allocations, shader_device};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) use label::colour_glyphs;
-pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
+pub(crate) use label::{extent, ring};
 #[cfg(test)]
 pub(crate) use mesh::{HOLD_LINE, earliest};
 pub use mesh::{Layer, Mesh, Piece, Vertex};

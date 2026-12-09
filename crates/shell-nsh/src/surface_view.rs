@@ -14,8 +14,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::Open;
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
-    Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
-    View, cleanup, computed, effect, element_ref, on_key, px, signal, stored, view, when,
+    Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, px, request_animation_frame,
+    signal, stored, view, when,
 };
 
 use super::tasks_view::{self, TasksState};
@@ -88,6 +89,10 @@ impl ViewState {
 
     pub(super) fn answered(self, thread: kumochi_protocol::message::ThreadId, told: Told) {
         self.tasks.answered(thread, told);
+    }
+
+    pub(super) fn renamed(self, thread: ThreadId, notice: Option<Text>) {
+        self.tasks.renamed(thread, notice);
     }
 
     fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
@@ -651,7 +656,13 @@ impl Mount {
                 }
             }
         });
-        let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));
+        let (heading, asked, fresh) = (
+            overview.clone(),
+            overview.clone(),
+            chat.as_ref().map(|m| m.fresh),
+        );
+        let tasks = state.tasks.for_host();
+        let stays = Owner::current();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -702,7 +713,7 @@ impl Mount {
                         body(move || shown().is_none())
                             .flex_col()
                             .child(when(task_open, move || {
-                                tasks_view::task_header(state.tasks, heading.clone())
+                                tasks_view::task_header(tasks, heading.clone())
                             }))
                             .child(
                                 view().flex_1().min_h(px(0.0)).child(typing_view::field(
@@ -735,10 +746,19 @@ impl Mount {
                     )
                     .child(
                         body(move || inactive(Tab::Tasks) || shown().is_some())
-                            .child(tasks_view::content(state.tasks, overview)),
+                            .child(tasks_view::content(tasks, overview)),
                     )
                     .children(settings_panel),
             )
+            // A confirmed delete takes away the control that asked, so the focus goes to the
+            // Tasks tab, which stays. The frame is waited for here, as the question is gone by then.
+            .child(tasks_view::delete_question(tasks, asked, move || {
+                stays.run(|| {
+                    drop(request_animation_frame(move |_| {
+                        typing_view::focus_tab(targets.tabs, Tab::Tasks);
+                    }));
+                });
+            }))
     }
 }
 
