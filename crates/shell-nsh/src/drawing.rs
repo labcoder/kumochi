@@ -488,13 +488,13 @@ impl Drawings {
         self.line.take()
     }
 
-    /// Samples the pointer into a running line, and hands the painter a line that changed;
-    /// whether one runs.
-    fn follow_line(&mut self) -> bool {
+    /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
+    /// line that changed; whether one runs.
+    fn follow_line(&mut self, now: Instant) -> bool {
         let Some(sampler) = self.line.as_mut() else {
             return false;
         };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, Instant::now())) {
+        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
             let line = sampler.line();
             self.points.clear();
             self.points.extend(line.iter().map(|at| [at.x, at.y]));
@@ -633,7 +633,7 @@ impl Driver<'_> {
                 | Report::Frame {
                     tick: Some(tick), ..
                 },
-            ) => self.frame(tick.interval),
+            ) => self.frame(tick.at, tick.interval),
             Some(Report::Barrier { .. }) => owner::overdue(self, now),
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
@@ -899,10 +899,10 @@ impl Driver<'_> {
             .min()
     }
 
-    /// One tick: the line's sample and a frame, and another tick while the line runs or the
-    /// drawing moves.
-    fn frame(&mut self, refresh: Option<Duration>) {
-        let line = self.drawings.follow_line();
+    /// One tick, its refresh due `at`: the line's sample at that time and a frame, and another
+    /// tick while the line runs or the drawing moves.
+    fn frame(&mut self, at: Instant, refresh: Option<Duration>) {
+        let line = self.drawings.follow_line(at);
         let wanted = owner::frame_at(self, Instant::now(), refresh);
         if !(line || matches!(wanted, Ok(true))) || !self.arm_frame() {
             self.drawings.frames.idle();

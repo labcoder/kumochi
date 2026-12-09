@@ -47,9 +47,6 @@ impl DormantPanels for Unsupported {}
 impl Host for Unsupported {
     const REPORT: Report = Report::wired(&[]);
 
-    /// Never measured in: `start` refuses before anything draws.
-    const DRAWING_FAMILY: &'static str = "";
-
     /// Never made: `start` refuses first.
     type Held = InstanceLock;
 

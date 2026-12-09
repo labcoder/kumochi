@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
+use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
@@ -23,6 +24,7 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
@@ -34,8 +36,8 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    run_on_main_thread, signal, spawn, timer, timer_until,
+    Scope, Signal, SignalEquals, blocking, computed, dark, effect, element_ref, global, native,
+    open_path, px, run_on_main_thread, signal, signal_with, spawn, timer, timer_until,
 };
 
 use crate::drawing::{Drawings, text_profiles};
@@ -260,6 +262,11 @@ impl Component for EmptyApp {
             },
         );
         let drawing = started.map(|(mut drawings, events)| {
+            drop(blocking(|| {
+                if system_family().is_none() {
+                    tracing::warn!("the system names no UI font family; every drawn label fails");
+                }
+            }));
             if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
                 drawings.hold_shown_look();
             }
@@ -292,6 +299,7 @@ impl Component for EmptyApp {
             appearance.drawable,
         );
         let kumo = signal(shell::Told::UNLINKED);
+        let hold_level = signal_with(VoiceLevel::default(), SignalEquals::Never);
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
@@ -385,6 +393,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Heard(level) => hold_level.set(level),
                 Next::Screen(next) => show(next),
                 Next::Connections(next) => {
                     if settings
@@ -393,7 +402,7 @@ impl Component for EmptyApp {
                     {
                         settings.copy_failed.set(None);
                     }
-                    settings.connections.set(next);
+                    settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
                 Next::ReadKey(shell::connections::ReadKey(attempt)) => {
@@ -473,7 +482,7 @@ impl Component for EmptyApp {
                     copy,
                     reveal,
                     (backdrop, appearance.saved),
-                    spoken.clone(),
+                    (hold_level, spoken.clone()),
                 )
             })
     }

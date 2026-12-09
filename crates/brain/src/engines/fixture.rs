@@ -1,7 +1,8 @@
 //! The fixture engine: replays a recorded script of text and steps with delays, so runs stream
 //! across the real pipes with no network.
 //!
-//! One line per event: `<ms> text <words>`, `<ms> fill <bytes>` (that many letters, for
+//! One line per event: `<ms> text <words>` (a `\n` in the words is a line break, so one line can
+//! carry paragraphs, lists and code), `<ms> fill <bytes>` (that many letters, for
 //! saturation tests), `<ms> step <label>`, `<ms> fail`, and `late <label>`: a step the engine
 //! still sends after it's cancelled, as a slow tool call would; the round's pump has closed by
 //! then, so it reaches nobody. Blank lines and `#` comments are skipped. The round completes
@@ -75,7 +76,7 @@ impl Fixture {
                 Duration::from_millis(ms.parse().map_err(|_| FixtureError { line: index + 1 })?);
             let (kind, arg) = rest.split_once(' ').unwrap_or((rest, ""));
             lines.push(match kind {
-                "text" => Line::Text(after, arg.to_owned()),
+                "text" => Line::Text(after, arg.replace("\\n", "\n")),
                 "fill" => {
                     let bytes: usize = arg.parse().map_err(|_| bad)?;
                     if bytes > MAX_TEXT {
@@ -228,6 +229,11 @@ mod tests {
             ]
         );
         assert_eq!(fixture.late.as_deref(), Some("z"));
+        let broken = Fixture::parse(r"0 text # A\n\n- b\nc").expect("parses");
+        assert_eq!(
+            broken.lines.to_vec(),
+            vec![Line::Text(Duration::ZERO, "# A\n\n- b\nc".to_owned())]
+        );
         for bad in ["x text", "5 shout", "1 fill many", "1 fill 1048577"] {
             assert_eq!(
                 Fixture::parse(&format!("0 text ok\n{bad}"))

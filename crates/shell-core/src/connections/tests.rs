@@ -1,16 +1,17 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    AccountRecovery, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin, KeyRecoveryRead,
-    KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan, SavedSignInFailure,
+    AccountRecovery, Action as ErrorAction, ClaudeVersion, ConnectionsView, ErrorKey, GitHubLogin,
+    KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId, KeyStagePlan,
+    SavedSignInFailure, UserError,
 };
 use kumochi_scene::text::Bounded;
 use zeroize::Zeroizing;
 
 use super::{
     AccountOp, AccountView, Action, ActionKind, ClaudeCodeView, Cleanup, ConnectionOp, Connections,
-    ControlToBrain, ControlToShell, GitHubOp, GitHubView, Instant, KeyView, LinkEvent, PlanState,
-    Provider, RepoName, Status, Text, UserCode,
+    ControlToBrain, ControlToShell, GitHubOp, GitHubView, Instant, KeyView, Line, LinkEvent,
+    PlanState, Provider, RepoName, Status, Surface, Text, UserCode,
 };
 use crate::platform::clipboard::ClipboardRefusal;
 
@@ -203,10 +204,14 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
     ));
     assert_row(&model, now, provider, Status::Checking, &[]);
     model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
-    assert_row(&model, now, provider, Status::Empty, &[]);
+    assert_row(&model, now, provider, Status::Empty, &[ActionKind::SignIn]);
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Claude row walked through every view"
+)]
 fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     let now = Instant::now();
     let provider = Provider::ClaudePlan;
@@ -216,7 +221,21 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
         now,
         unexpected,
     );
-    assert_row(&model, now, provider, Status::Empty, &[]);
+    assert_row(
+        &model,
+        now,
+        provider,
+        Status::Empty,
+        &[ActionKind::SignIn, ActionKind::Check],
+    );
+    let find = action(&model, now, provider, ActionKind::Check);
+    assert_eq!(find.label(), Text::ClaudeFind);
+    let mut sent = Vec::new();
+    assert!(model.check(&find, recorded(&mut sent)));
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(ConnectionOp::FindClaudeCode)]
+    );
     model.receive(
         &claude(CURRENT, ClaudeCodeView::Finding, KeyView::Missing),
         now,
@@ -233,7 +252,7 @@ fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
         now,
         unexpected,
     );
-    assert_row(&model, now, provider, Status::Failed, &[]);
+    assert_row(&model, now, provider, Status::Failed, &[ActionKind::Check]);
     model.receive(
         &claude(CURRENT, CLAUDE_READY, KeyView::Missing),
         now,
@@ -421,7 +440,13 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
         now,
         unexpected,
     );
-    assert_row(&model, now, Provider::ClaudePlan, Status::Failed, &[]);
+    assert_row(
+        &model,
+        now,
+        Provider::ClaudePlan,
+        Status::Failed,
+        &[ActionKind::Check],
+    );
     let key = action(&model, now, Provider::ClaudeKey, ActionKind::Check);
     assert!(model.check(&key, |op| {
         assert_eq!(
@@ -1176,4 +1201,502 @@ fn the_key_row_says_a_key_is_saved_only_while_its_check_is_open() {
     );
     assert_eq!(saved(&model), None, "removed");
     assert_eq!(model.rows(now)[Provider::ClaudePlan.index()].saved, None);
+}
+
+fn signing_error(key: ErrorKey) -> UserError {
+    UserError::new(key, Vec::new(), vec![ErrorAction::SignIn]).unwrap()
+}
+
+fn sign_ins(model: &Connections, now: Instant, provider: Provider) -> Vec<(ActionKind, Text)> {
+    model.rows(now)[provider.index()]
+        .actions
+        .iter()
+        .filter(|action| matches!(action.kind(), ActionKind::SignIn | ActionKind::CancelSignIn))
+        .map(|action| (action.kind(), action.label()))
+        .collect()
+}
+
+/// A Settings press of the row's current control of `kind`, and what it sent.
+fn press(
+    model: &mut Connections,
+    now: Instant,
+    provider: Provider,
+    kind: ActionKind,
+    from: Surface,
+) -> Vec<ControlToBrain> {
+    let control = action(model, now, provider, kind);
+    let mut sent = Vec::new();
+    model.sign_in(&control, from, recorded(&mut sent));
+    sent
+}
+
+#[test]
+fn chatgpt_rows_offer_each_sign_in_control_with_its_label_only_where_allowed() {
+    use ActionKind::{CancelSignIn, SignIn};
+    let now = Instant::now();
+    let signed_in = |plan, recovery| AccountView::SignedIn {
+        plan,
+        email: None,
+        recovery,
+    };
+    let unavailable = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Unavailable,
+        checkable: true,
+        forget: None,
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let cases = [
+        (
+            CHAT_OUT,
+            None,
+            vec![(SignIn, Text::AccountContinue, AccountOp::SignIn)],
+        ),
+        (
+            AccountView::SigningIn,
+            None,
+            vec![
+                (CancelSignIn, Text::AccountCancel, AccountOp::CancelSignIn),
+                (SignIn, Text::AccountOpenAgain, AccountOp::SignIn),
+            ],
+        ),
+        (
+            signed_in(PlanState::Enabled, Some(AccountRecovery::SignInAgain)),
+            None,
+            vec![(SignIn, Text::AccountSignInAgain, AccountOp::SignIn)],
+        ),
+        (
+            signed_in(PlanState::Declined, None),
+            None,
+            vec![(SignIn, Text::AccountEnable, AccountOp::EnablePlan)],
+        ),
+        (CHAT_OUT, Some(ErrorKey::RevocationBacklog), vec![]),
+        (CHAT_READY, None, vec![]),
+        (AccountView::Busy, None, vec![]),
+        (
+            AccountView::SigningOut {
+                cleanup: Cleanup::Running,
+                revocation_unconfirmed: false,
+            },
+            None,
+            vec![],
+        ),
+        (unavailable, None, vec![]),
+    ];
+    for (view, error, expected) in cases {
+        let setup = || {
+            let mut model = opened();
+            model.receive(&account(CURRENT, view.clone()), now, unexpected);
+            if let Some(key) = error {
+                let error = UserError::from(key);
+                model.receive(
+                    &LinkEvent::Error {
+                        generation: CURRENT,
+                        error,
+                    },
+                    now,
+                    unexpected,
+                );
+            }
+            model
+        };
+        assert_eq!(
+            sign_ins(&setup(), now, Provider::ChatGptPlan),
+            expected
+                .iter()
+                .map(|(kind, label, _)| (*kind, *label))
+                .collect::<Vec<_>>(),
+            "{view:?}"
+        );
+        for (kind, _, op) in expected {
+            assert_eq!(
+                press(
+                    &mut setup(),
+                    now,
+                    Provider::ChatGptPlan,
+                    kind,
+                    Surface::Settings
+                ),
+                [ControlToBrain::AccountOp(op)],
+                "{view:?} {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn claude_connect_reviews_the_notice_before_it_sends() {
+    let now = Instant::now();
+    let provider = Provider::ClaudePlan;
+    let notes = |model: &Connections| model.rows(now)[provider.index()].notes;
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_eq!(notes(&model), []);
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(ActionKind::SignIn, Text::ClaudeReview)]
+    );
+    let review = action(&model, now, provider, ActionKind::SignIn);
+    assert!(!model.sign_in(&review, Surface::Settings, unexpected));
+    assert_eq!(
+        notes(&model),
+        [
+            Text::ClaudePolicyNotice,
+            Text::ClaudeBefore,
+            Text::ClaudeFallback,
+            Text::ClaudeDeadline
+        ]
+    );
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(ActionKind::SignIn, Text::ClaudeConnect)]
+    );
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::SignIn,
+            Surface::Settings
+        ),
+        [ControlToBrain::Connection(ConnectionOp::ConnectClaudeCode)]
+    );
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    assert_eq!(
+        notes(&model),
+        [
+            Text::ClaudePolicyNotice,
+            Text::ClaudeDuring,
+            Text::ClaudeFallback,
+            Text::ClaudeDeadline
+        ]
+    );
+    assert_eq!(
+        sign_ins(&model, now, provider),
+        [(ActionKind::CancelSignIn, Text::AccountCancel)]
+    );
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::CancelSignIn,
+            Surface::Settings
+        ),
+        [ControlToBrain::Connection(ConnectionOp::CancelClaudeSignIn)]
+    );
+}
+
+/// The one test for the gate: a control still current when its owner starts refusing sends
+/// nothing, because the owner's own send is the only check at press time.
+#[test]
+fn a_sign_in_press_sends_nothing_while_the_account_refuses_it() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    let start = action(&model, now, Provider::ChatGptPlan, ActionKind::SignIn);
+    model.chatgpt.waiting = Some(AccountOp::SignIn);
+    let mut sent = Vec::new();
+    assert!(!model.sign_in(&start, Surface::Settings, recorded(&mut sent)));
+    assert_eq!(sent, []);
+}
+
+#[test]
+fn a_refused_send_marks_the_row_failed_with_the_send_failed_notice() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    let start = action(&model, now, Provider::ChatGptPlan, ActionKind::SignIn);
+    assert!(!model.sign_in(&start, Surface::Settings, |_| false));
+    let row = &model.rows(now)[Provider::ChatGptPlan.index()];
+    assert_eq!(
+        (row.status, row.heading, row.lines.clone()),
+        (
+            Status::Failed,
+            Text::AccountSignedOut,
+            vec![
+                Line::Text(Text::AccountUsePlan),
+                Line::Text(Text::AccountSendFailed)
+            ]
+        )
+    );
+    assert_eq!(
+        sign_ins(&model, now, Provider::ChatGptPlan),
+        [(ActionKind::SignIn, Text::AccountContinue)]
+    );
+
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    let review = action(&model, now, Provider::ClaudePlan, ActionKind::SignIn);
+    model.sign_in(&review, Surface::Settings, unexpected);
+    let connect = action(&model, now, Provider::ClaudePlan, ActionKind::SignIn);
+    assert!(!model.sign_in(&connect, Surface::Settings, |_| false));
+    let row = &model.rows(now)[Provider::ClaudePlan.index()];
+    assert_eq!(
+        (row.status, row.notice),
+        (Status::Failed, Some(Text::AccountSendFailed))
+    );
+    assert_eq!(
+        sign_ins(&model, now, Provider::ClaudePlan),
+        [(ActionKind::SignIn, Text::ClaudeConnect)]
+    );
+}
+
+#[test]
+fn a_sign_in_failure_shows_its_error_and_offers_continue_again() {
+    let now = Instant::now();
+    let provider = Provider::ChatGptPlan;
+    let mut model = opened();
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    let error = signing_error(ErrorKey::BrowserUnavailable);
+    model.receive(
+        &LinkEvent::Error {
+            generation: CURRENT,
+            error: error.clone(),
+        },
+        now,
+        unexpected,
+    );
+    let row = &model.rows(now)[provider.index()];
+    assert_eq!(
+        (row.status, row.lines.clone()),
+        (
+            Status::Failed,
+            vec![Line::Text(Text::AccountUsePlan), Line::Error(error)]
+        )
+    );
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::SignIn,
+            Surface::Settings
+        ),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    assert_eq!(
+        model.rows(now)[provider.index()].lines,
+        [Line::Text(Text::AccountUsePlan)],
+        "an accepted send clears the error"
+    );
+}
+
+#[test]
+fn welcome_dismissal_cancels_only_its_own_unfinished_sign_in_once() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    press(
+        &mut model,
+        now,
+        Provider::ChatGptPlan,
+        ActionKind::SignIn,
+        Surface::Welcome,
+    );
+    model.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    press(
+        &mut model,
+        now,
+        Provider::ClaudePlan,
+        ActionKind::SignIn,
+        Surface::Welcome,
+    );
+    press(
+        &mut model,
+        now,
+        Provider::ClaudePlan,
+        ActionKind::SignIn,
+        Surface::Welcome,
+    );
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    let mut sent = Vec::new();
+    model.welcome_dismissed(|message| {
+        sent.push(message);
+        true
+    });
+    assert_eq!(
+        sent,
+        [
+            ControlToBrain::AccountOp(AccountOp::CancelSignIn),
+            ControlToBrain::Connection(ConnectionOp::CancelClaudeSignIn)
+        ]
+    );
+    model.welcome_dismissed(unexpected);
+
+    let mut settings = opened();
+    settings.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+    press(
+        &mut settings,
+        now,
+        Provider::ChatGptPlan,
+        ActionKind::SignIn,
+        Surface::Settings,
+    );
+    settings.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+    settings.welcome_dismissed(unexpected);
+}
+
+#[test]
+fn a_cancel_owed_across_a_closed_pair_goes_at_the_next_waiting_view_or_is_dropped() {
+    let now = Instant::now();
+    let dismissed_offline = || {
+        let mut model = opened();
+        model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+        press(
+            &mut model,
+            now,
+            Provider::ChatGptPlan,
+            ActionKind::SignIn,
+            Surface::Welcome,
+        );
+        model.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+        model.set_session(None);
+        model.welcome_dismissed(unexpected);
+        model.set_session(Some(CURRENT + 1));
+        model
+    };
+    let mut model = dismissed_offline();
+    let mut sent = Vec::new();
+    model.receive(
+        &account(CURRENT + 1, AccountView::SigningIn),
+        now,
+        recorded(&mut sent),
+    );
+    assert_eq!(sent, [ControlToBrain::AccountOp(AccountOp::CancelSignIn)]);
+    model.receive(
+        &account(CURRENT + 1, AccountView::SigningIn),
+        now,
+        unexpected,
+    );
+
+    let mut model = dismissed_offline();
+    model.receive(&account(CURRENT + 1, CHAT_OUT), now, unexpected);
+    model.receive(
+        &account(CURRENT + 1, AccountView::SigningIn),
+        now,
+        unexpected,
+    );
+}
+
+#[test]
+fn a_claude_cancel_owed_across_a_closed_pair_goes_at_the_next_waiting_view() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    for _ in 0..2 {
+        press(
+            &mut model,
+            now,
+            Provider::ClaudePlan,
+            ActionKind::SignIn,
+            Surface::Welcome,
+        );
+    }
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    model.set_session(None);
+    model.welcome_dismissed(unexpected);
+    model.set_session(Some(CURRENT + 1));
+    let mut sent = Vec::new();
+    model.receive(
+        &claude(CURRENT + 1, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        recorded(&mut sent),
+    );
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(ConnectionOp::CancelClaudeSignIn)]
+    );
+    model.receive(
+        &claude(CURRENT + 1, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+}
+
+/// Leaving Connect forward, and a sign-in the brain ended with an error, each leave Welcome
+/// nothing to cancel.
+#[test]
+fn welcome_hand_over_keeps_its_sign_in_running() {
+    let now = Instant::now();
+    let asked = || {
+        let mut model = opened();
+        model.receive(&account(CURRENT, CHAT_OUT), now, unexpected);
+        press(
+            &mut model,
+            now,
+            Provider::ChatGptPlan,
+            ActionKind::SignIn,
+            Surface::Welcome,
+        );
+        model.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+        model
+    };
+    let mut model = asked();
+    model.welcome_handed_over();
+    model.welcome_dismissed(unexpected);
+
+    let mut model = asked();
+    model.receive(
+        &LinkEvent::Error {
+            generation: CURRENT,
+            error: signing_error(ErrorKey::SignInTimedOut),
+        },
+        now,
+        unexpected,
+    );
+    model.welcome_dismissed(unexpected);
+}
+
+#[test]
+fn a_control_drawn_before_cancel_cannot_fire_after_it() {
+    let now = Instant::now();
+    let provider = Provider::ChatGptPlan;
+    let mut model = opened();
+    model.receive(&account(CURRENT, AccountView::SigningIn), now, unexpected);
+    let cancel = action(&model, now, provider, ActionKind::CancelSignIn);
+    let open_again = action(&model, now, provider, ActionKind::SignIn);
+    assert!(!model.sign_in(&cancel, Surface::Settings, |_| false));
+    let mut sent = Vec::new();
+    assert!(!model.sign_in(&open_again, Surface::Settings, recorded(&mut sent)));
+    assert_eq!(sent, []);
+    assert_eq!(
+        press(
+            &mut model,
+            now,
+            provider,
+            ActionKind::SignIn,
+            Surface::Settings
+        ),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)],
+        "the redrawn Open again still works"
+    );
 }

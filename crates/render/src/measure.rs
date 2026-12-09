@@ -2,6 +2,7 @@
 //! bounds and refusals (docs/development/render.md).
 
 use std::fmt;
+use std::sync::OnceLock;
 
 use kumochi_scene::{
     display::{MeasureError, TextMeasure, TextStyle},
@@ -11,6 +12,14 @@ use kumochi_scene::{
 use kumochi_shell_core::presenter::text_profile;
 
 use crate::stage::{Shaper, Weight, units};
+
+/// The system's UI family, read from the system once per process: the family drawings measure and
+/// shape labels in. None on a system without a shaper, or when the system names none.
+#[must_use]
+pub fn system_family() -> Option<&'static str> {
+    static FAMILY: OnceLock<Option<String>> = OnceLock::new();
+    FAMILY.get_or_init(Shaper::system_family).as_deref()
+}
 
 /// Measures labels with the system's shaper on the thread that made it. A label is user content:
 /// its UTF-16 copy is zeroed after each call, and `Debug` prints only the copy's room.

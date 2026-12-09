@@ -1144,10 +1144,16 @@ bounds a shell layout that keeps three promises (the numbers below are the built
   em, and at most 1 em unless the font's own advance is wider (bold `W` is 1.005 em, charged
   1.01). To regenerate that table, read the advances of U+0020 to U+007E from the `hmtx`
   tables of `segoeui.ttf` and `segoeuib.ttf`, divide by the units per em and apply the rule.
-  CJK ideographs, kana, hangul and full-width forms are charged 1 em; private use, everything
+  CJK ideographs, kana, hangul and full-width forms are charged 1.01 em; private use, everything
   past the Basic Multilingual Plane and nine measured wider characters 2 em; the rest 1.5 em.
   Measured on Windows 11 in Segoe UI and its bold and the fallback fonts the reference machine
-  carries, where emoji are 1.37 em and the widest BMP glyph 1.99 em.
+  carries, where emoji are 1.37 em and the widest BMP glyph 1.99 em. The system message fonts of
+  non-English Windows, Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic and Microsoft JhengHei UI,
+  were measured from the same tables (regular, light and bold) and raise seven characters of the
+  table: the space (0.36), `!` (0.49), `@` (1.04), `M` (1.03), `W` (1.08), `\` (0.77, Malgun Gothic's)
+  and `s` (0.50), and the CJK charge to 1.01 (Malgun Gothic Bold's widest ideograph is 1.004).
+  Meiryo UI's `%` and digits and Nirmala UI's U+0BCC are wider still and stay uncovered (see the
+  shortcut in `display/wide.rs`).
 - Lines are no taller than 1.5 em. Segoe UI's ascent and descent come to 1.33 em.
 - Lines break wherever this rule may, and only once a line is full: a line may break before a
   word character that follows a space, or before any other character but a space, once it holds

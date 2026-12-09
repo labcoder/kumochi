@@ -269,8 +269,19 @@ impl<'a> Key<'a> {
 
     /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance, a
     /// Retry link or the shortcut's check: plain Esc isn't held while a drawing is shown, so
-    /// nothing else on screen can stop or clear it, and Retry stays in the tray.
-    pub(super) fn escape(self, control: Option<Escape>) -> Self {
+    /// nothing else on screen can stop or clear it, and Retry stays in the tray. A speaking Kumo's
+    /// state line says Esc stops it while plain Esc is `held`.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether plain Esc is held, which the pump reads from its Esc role"
+    )]
+    pub(super) fn escape(self, control: Option<Escape>, held: bool) -> Self {
+        if held && self.first == Text::KumoSpeaking {
+            return Self {
+                first: Text::PeekSpeakingEscape,
+                ..self
+            };
+        }
         let word = match control {
             Some(Escape::Stop) => Text::Stop,
             Some(Escape::Clear) => Text::Clear,
@@ -450,6 +461,28 @@ mod tests {
         });
         view.hold_to_talk = hold;
         event
+    }
+
+    /// Mutation: say it whatever Kumo shows, or whether Esc is held or not.
+    #[test]
+    fn only_a_speaking_kumo_with_esc_held_says_esc_stops_it() {
+        let line = |mood, held| Key::mood(mood).escape(None, held).render().first;
+        let moods = [
+            (Mood::Ready, "Ready"),
+            (Mood::Listening, "Listening"),
+            (Mood::Thinking, "Thinking"),
+            (Mood::Working, "Working"),
+            (Mood::Done, "Done"),
+            (Mood::NeedsYou, "Needs you"),
+            (Mood::Failed, "Something failed"),
+            (Mood::Offline, "Offline"),
+            (Mood::Quiet, "Quiet"),
+        ];
+        for (mood, word) in moods {
+            assert_eq!(line(mood, true), word, "{mood:?}");
+        }
+        assert_eq!(line(Mood::Speaking, true), "Speaking · Esc to stop");
+        assert_eq!(line(Mood::Speaking, false), "Speaking");
     }
 
     #[test]

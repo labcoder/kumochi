@@ -372,8 +372,9 @@ question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
-couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
-window's marker or proxy was destroyed before its binding retired` (both below).
+couldn't start, a refused scene refusal, a drawing build whose system names no UI font family,
+`the hidden window's bind answered` and `the hidden window's marker or proxy was destroyed before
+its binding retired` (both below).
 The dock's proxy and hit mask return typed cleanup failures. The root records them on the
 blocking pool (operation and Win32 code, where available), through a route that outlives the
 link pump. The retire barrier drops the root's sender, but a dock held by a nested placement
@@ -836,8 +837,8 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
-  and posts to the route it returns, and the preparation threads
+  (render's `system_family`: Segoe UI on Windows under an English UI, `.AppleSystemUIFont` on
+  the Mac) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
@@ -855,12 +856,13 @@ flowchart LR
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
-  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
-  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
-  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
-  back for the release's path. The keys read the pointer at a recognition and at each end they
-  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
+  the refresh clock however late the pump handles the tick, and hands the painter a changed line
+  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
+  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
+  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
   model, with the show-screen choice on, while this shell draws and has a display, its watch and
@@ -1077,7 +1079,10 @@ Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work,
 hop with what follows it, the standing notice, and the main chat reply's
 [expression](reply-mood.md) from `Runs`, with its Done window's end as what follows it. A
 completion's hop hides the expression, so at most one of those ends is ahead; the presenter wakes
-at it ([kumo.md](kumo.md#expressions)). Kumo is Speaking while the output presents a reply on the
+at it ([kumo.md](kumo.md#expressions)). Beside them, `Next::Heard` hands the root the pending
+hold's `VoiceLevel` once as the hold begins, and a fresh silent one once no hold is pending, so an
+ended hold leaves Listening's light at 0 even before its forwarder clears the hold's own level.
+Kumo is Speaking while the output presents a reply on the
 open pair: each turn reads the output's speech lease (`Shell::read_speech`) by the GPUI shell's
 rule. A busy output keeps only a lease still live for this pair, and the pump's own wake tries
 again after 10 ms, doubling to 80 ms; it never sleeps. The playing run's
@@ -1086,6 +1091,9 @@ what follows, since the speaker moves it on as audio plays: the pump wakes at th
 reads the lease again, and tells Kumo quiet, and gives plain Esc back (Held Esc, below), once it
 is gone. Only the earliest wake is owed at a time. A stop leaves the lease to the output, which
 ends it once the audio has stopped; the Tick of that output change is the turn that tells Ready.
+While Kumo speaks and plain Esc is wanted, neither refused nor failed (`escape_held`), the peek's
+state line reads "Speaking · Esc to stop" (`peek-speaking-escape`); a refused or failed plain Esc
+leaves "Speaking" and the peek's own Stop control.
 Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
 closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
@@ -1831,7 +1839,49 @@ Both hosts read four rows (ChatGPT plan, Claude plan, Claude API key and GitHub)
 portable `Connections` section. The shell pump supplies ordered account updates and opens a visit
 while a host shows Connections. A saved but unlisted GitHub account gets one repository
 listing request on that visit; loading a different Settings section doesn't list repositories.
-There are no sign-in controls here, and Claude Code has no standalone Check.
+Claude Code's Check is **Look again** (`FindClaudeCode`), offered wherever its owner allows it
+except on `CleanupPending`, where `FindClaudeCode` belongs to the Disconnect control.
+
+**Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
+while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
+notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each
+is an `ActionKind::SignIn` or `CancelSignIn` whose label the view chose. `Connections::rows`
+draws a control only where the account owner allows its op; at press time
+`Connections::sign_in` picks the op from the view alone and dispatches through
+`Accounts::send` or `ClaudeAccounts::send`, which are the only gate. The ChatGPT row's heading
+and lines come from `Accounts::status`, so its errors, Backlog copy and send failure read as they
+do everywhere else. There is no code to show: the brain opens the browser, and Claude Code signs
+in through its own window.
+
+Only Welcome cancels a sign-in when it's dismissed (Finish later, Esc or closing it), and only one
+it asked for. `Connections` keeps one `SignInMark` per provider for Welcome; a press from Settings
+settles it, so the attempt is the app's. Settings never cancels on hide: the panel hides as soon as
+the browser or Claude Code's window takes the foreground (`wanted.rs`, `PanelReport::Left`), so
+the panel's life isn't the sign-in's, and closing the pop-out doesn't cancel either. A sign-in ends
+by Cancel, completion, failure or the brain's deadline, and the row offers Cancel again on the next
+visit. Leaving Welcome's Connect step for any page other than through a dismissal hands its
+sign-ins over. A dismissal while the pair is closed owes the cancel: it goes at the next
+connection's first waiting view, or is dropped by one that shows none. The brain's attempt fence
+drops a cancelled listener's result, so no late timeout lands. A sign-in error offering a new
+sign-in settles Welcome's ChatGPT mark. macOS has no Claude Code lane, so its row never offers
+Connect there.
+
+```mermaid
+sequenceDiagram
+  participant V as row (Welcome or Settings)
+  participant C as Connections
+  participant A as Accounts / ClaudeAccounts
+  participant B as brain
+  V->>C: Press(SignIn, surface)
+  C->>A: send(op) [allows?]
+  A->>B: AccountOp::SignIn / ConnectClaudeCode
+  B-->>C: SigningIn view (Welcome's mark shown)
+  alt Welcome dismissed
+    C->>A: cancel_sign_in (ungated, once)
+  else Welcome left Connect, or Settings pressed
+    Note over C: mark handed over: nothing cancels
+  end
+```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
 Disconnect requires a Cancel-first confirmation. Leaving the view, replacing the row action or
