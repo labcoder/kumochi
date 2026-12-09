@@ -24,7 +24,7 @@ use nsh_platform_macos::{
 };
 
 use super::dormant::Dormant;
-use super::{Host, Scheme};
+use super::{Host, Scheme, Timers};
 use crate::launch::{Launch, LaunchError};
 
 mod binding;
@@ -39,6 +39,17 @@ static ADMITTED: Mutex<Slot<Admitted>> = Mutex::new(Slot::Empty);
 pub(crate) struct Mac;
 
 impl Dormant for Mac {}
+
+/// Nothing to hold: macOS timers are taken to fire on time (assumed, unmeasured).
+pub(crate) struct OnTime;
+
+impl Timers for Mac {
+    type Fine = OnTime;
+
+    fn fine() -> OnTime {
+        OnTime
+    }
+}
 
 impl Scheme for Mac {
     /// The system's appearance as System Settings keeps it, which the app's own appearance, set

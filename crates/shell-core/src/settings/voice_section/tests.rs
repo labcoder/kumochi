@@ -137,8 +137,16 @@ fn both_models_retry_resumable_downloads_and_remove_without_internet() {
         };
         receive(&mut state, part, resumed);
         assert_eq!(model(&state, part, online).state, Some(resumed));
+        assert_eq!(
+            model(&state, part, online).line_status,
+            model(&state, part, online).status
+        );
         receive(&mut state, part, PartState::Ready);
         let row = model(&state, part, OFFLINE);
+        assert_eq!(
+            (row.status, row.line_status),
+            (Text::VoiceReady, Text::VoiceInstalled)
+        );
         assert_eq!(row.installed_bytes, bytes);
         assert_eq!(row.setup, None);
         let remove = row.remove.expect("remove while offline");

@@ -61,6 +61,39 @@ objc2-metal = { version = "=0.3.2", default-features = false, features = [
     "block2",
     "MTLCommandBuffer",
     "MTLCommandQueue",
+    "MTLPixelFormat",
+] }
+# The host panel main owns, the layers it hosts and their transactions, at the versions the
+# lockfile already holds.
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSColor",
+    "NSGraphics",
+    "NSPanel",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+    "NSValue",
+] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-metal",
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
 ] }
 # Core Text's layout for the measure and the label raster, and the raster's Core Graphics bitmap,
 # at the versions the lockfile already holds.
@@ -78,6 +111,7 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
     "CGBitmapContext",
     "CGColorSpace",
     "CGContext",
+    "CGDirectDisplay",
     "CGImage",
 ] }
 objc2-core-text = { version = "=0.3.2", default-features = false, features = [

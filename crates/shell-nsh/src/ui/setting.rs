@@ -21,7 +21,7 @@ pub(crate) fn row<C: IntoElement>(
         .flex_row()
         .items_center()
         .gap(px(16.0))
-        .py(px(12.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(|| theme().border)
         .child(

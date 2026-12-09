@@ -51,8 +51,8 @@ pub(crate) enum Told {
         submission: Submission,
         to: Target,
     },
-    /// A turn the brain refused before keeping it, for an empty box.
-    Restore(Content),
+    /// A turn the brain refused before keeping it, for `to`'s box while it is empty.
+    Restore { words: Content, to: Target },
     /// The pair opened to turns: the box sends `sent` again only if it still holds exactly it.
     Ready(String),
 }
@@ -70,7 +70,11 @@ impl fmt::Debug for Told {
                 .field("submission", submission)
                 .field("to", to)
                 .finish(),
-            Self::Restore(text) => f.debug_struct("Restore").field("len", &text.len()).finish(),
+            Self::Restore { words, to } => f
+                .debug_struct("Restore")
+                .field("len", &words.len())
+                .field("to", to)
+                .finish(),
             Self::Ready(sent) => f.debug_struct("Ready").field("len", &sent.len()).finish(),
         }
     }
@@ -148,8 +152,8 @@ pub(super) struct Compose {
 }
 
 impl Compose {
-    pub(super) fn restore(&mut self, text: Content) {
-        self.told.push(Told::Restore(text));
+    pub(super) fn restore(&mut self, words: Content, to: Target) {
+        self.told.push(Told::Restore { words, to });
     }
 }
 
@@ -355,7 +359,8 @@ impl Shell {
             {
                 let mut m = self.chat.0.borrow_mut();
                 if let Some(text) = m.runs.refused(turn, thread) {
-                    m.compose.restore(text);
+                    let to = m.runs.target();
+                    m.compose.restore(text, to);
                 }
             }
             _ => {}

@@ -106,6 +106,8 @@ pub(crate) use macos::Mac as Os;
 pub(crate) use unsupported::Unsupported as Os;
 #[cfg(windows)]
 pub(crate) use windows::Windows as Os;
+#[cfg(all(test, windows))]
+pub(crate) use windows::fine_held;
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -284,6 +286,15 @@ pub(crate) trait Watch {
 
     /// Ends the backdrop's subscription.
     fn backdrop_stop();
+}
+
+/// The engine's timers, which a paced frame loop waits on between the frames it draws.
+pub(crate) trait Timers {
+    /// Millisecond timers while held.
+    type Fine;
+
+    /// Asks for millisecond timers until the value drops.
+    fn fine() -> Self::Fine;
 }
 
 /// The system's own color scheme, which drawings under Match system take.

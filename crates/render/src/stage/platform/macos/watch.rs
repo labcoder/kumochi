@@ -20,7 +20,7 @@ use objc2::{
 use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The block Metal runs when a marker completes.
 type Handler = RcBlock<dyn Fn(NonNull<ProtocolObject<dyn MTLCommandBuffer>>)>;

@@ -15,17 +15,21 @@ repeat SHA-256 verification. The native runtime ships with the app, not as a dow
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app
 starts. In **Settings → Voice**, use **Install model** for speech input or **Install spoken replies**
-for the Juniper voice. Either button explicitly starts setup for that part. A retry may verify or
-fetch files again, even when the status says installed. **Load model** reloads installed,
-idle-unloaded speech input without another download. There is no model picker.
+for the Juniper voice (**Install** on each part's row in NativeShell). Either button explicitly
+starts setup for that part. A retry may verify or fetch files again, even when the status says
+installed. **Load model** reloads installed, idle-unloaded speech input without another download.
+There is no model picker.
 
-The tab shows each part's installation and load status separately. **Speak answers aloud** saves
-a preference and never downloads a model. The first spoken replies install turns the preference
-on only if you haven't already set it. **Installed · ready** describes the voice model.
-Spoken replies also need an available audio output and **Speak answers aloud** turned on.
-After the first install, answers are spoken without a restart if nothing was under way when
-it finished. If the tab says **Restart Kumochi to hear answers**, restart Kumochi before
-expecting spoken replies.
+In NativeShell, the tab shows each part on one line: what it does, its installation and load
+status, and its size, such as **Speech to text · Installed · 670 MB**. Its buttons say
+**Install** and **Remove**. Screen readers also hear the model's name, and each part's buttons
+say which model they act on.
+**Speak answers aloud** saves a preference and never downloads a model. The first spoken replies
+install turns the preference on only if you haven't already set it. **Installed · ready**
+(**Installed** in NativeShell) describes the voice model. Spoken replies also need an available
+audio output and **Speak answers aloud** turned on. After the first install, answers are
+spoken without a restart if nothing was under way when it finished. If the tab says
+**Restart Kumochi to hear answers**, restart Kumochi before expecting spoken replies.
 
 In NativeShell, open **Settings → Voice** from either the tray or the panel. Each setting is a row:
 **Use voice** and **Speak answers aloud** are switches, and **Microphone** and **Free up memory
