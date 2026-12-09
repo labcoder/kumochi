@@ -855,12 +855,13 @@ flowchart LR
   use one text engine and one family.
 - **The hold's line.** A screen hold's `StartLine` gives `Drawings` a `Sampler` over the primary
   display (`Watch::primary_display`: the monitor the host covers, not its work area). Each stage
-  tick samples `Watch::cursor` into it and hands the painter a changed line (`Painter::set_line`)
-  at the brain's edge width for that display (`2 · EDGE · shrink`). The host is wanted while the
-  line has points, past the 24-logical-pixel dead zone, and ticks go on while it runs, so
-  `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the sampler
-  back for the release's path. The keys read the pointer at a recognition and at each end they
-  deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
+  tick samples `Watch::cursor` into it at the tick's own time (`Tick::at`), so the line eases by
+  the refresh clock however late the pump handles the tick, and hands the painter a changed line
+  (`Painter::set_line`) at the brain's edge width for that display (`2 · EDGE · shrink`). The host
+  is wanted while the line has points, past the 24-logical-pixel dead zone, and ticks go on while
+  it runs, so `repaint_line` has nothing to do. `StopLine` clears the painter's line and hands the
+  sampler back for the release's path. The keys read the pointer at a recognition and at each end
+  they deliver (`HoldKey`'s `pointer`, a `ReleasePointer` whose `Debug` prints no numbers); an end
   only the fence sees has none. `Begin` shows the screen only under the offer its key-down
   saw, still current: `current_offer` is the brain's `ScreenHolds::On` for exactly the default
   model, with the show-screen choice on, while this shell draws and has a display, its watch and
