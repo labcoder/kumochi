@@ -345,6 +345,37 @@ fn a_ready_blink_sleeps_between_bursts_and_reduced_motion_disarms_it() {
 }
 
 #[test]
+fn a_blink_under_way_finishes_when_the_idle_blink_stops_and_none_follows() {
+    let at = Instant::now();
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    let ready = Told::only(Facts::READY);
+    presenter.present(ready, at, Motion::Full, 0.0);
+    let mut now = at + IDLE_BLINK;
+    assert_eq!(
+        presenter.present(ready, now, Motion::Full, 0.0).next_wake,
+        Wake::Frame
+    );
+    presenter.set_idle_blink(None);
+    let mut frames = 0;
+    let wake = loop {
+        now += Duration::from_millis(16);
+        let wake = presenter.present(ready, now, Motion::Full, 0.0).next_wake;
+        if wake != Wake::Frame || frames == 120 {
+            break wake;
+        }
+        frames += 1;
+    };
+    assert_eq!(wake, Wake::None);
+    assert!(frames >= 1, "the blink under way kept drawing");
+    let later = now + Duration::from_secs(5);
+    presenter.set_idle_blink(Some(Duration::from_millis(900)));
+    assert_eq!(
+        presenter.present(ready, later, Motion::Full, 0.0).next_wake,
+        Wake::At(later + Duration::from_millis(900))
+    );
+}
+
+#[test]
 fn listening_follows_what_it_hears_and_speaking_what_it_plays() {
     use crate::voice::level::VoiceLevel;
 
