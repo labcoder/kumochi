@@ -18,6 +18,7 @@ use std::{
 use block2::RcBlock;
 use dispatch2::DispatchSemaphore;
 use kumochi_protocol::geometry::WindowRef;
+use objc2::MainThreadMarker;
 use objc2_foundation::{NSNotification, NSNotificationCenter, ns_string};
 
 use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
@@ -28,37 +29,42 @@ use crate::stage::platform::macos::panel::Observer;
 /// What every fake panel did, in order: the act and the panel's number.
 type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
 
-/// A panel that notes each act; its close is verified only when `closes`, and the system reads
-/// it visible after a show only when `seen`.
+/// A panel that notes each act with its number, but a place or a stack read, which notes the
+/// anchor's number, 0 for none. Its close is verified only when `closes`, and a show answers
+/// `shown`: none when it doesn't read ordered in, else whether the system reads it visible.
 struct Fake {
     number: u64,
     closes: bool,
-    seen: bool,
+    shown: Option<bool>,
     log: Log,
 }
 
 impl Fake {
     fn note(&self, act: &'static str) {
+        self.noted(act, self.number);
+    }
+
+    fn noted(&self, act: &'static str, number: u64) {
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((act, self.number));
+            .push((act, number));
     }
 }
 
 impl Panel for Fake {
-    fn place(&mut self, _: Option<WindowRef>) -> Stack {
-        self.note("place");
+    fn place(&mut self, behind: Option<WindowRef>) -> Stack {
+        self.noted("place", behind.map_or(0, |anchor| anchor.0));
         Stack::Behind
     }
 
     fn show(&mut self) -> Option<bool> {
         self.note("show");
-        Some(self.seen)
+        self.shown
     }
 
-    fn stack(&mut self, _: Option<WindowRef>) -> Stack {
-        self.note("stack");
+    fn stack(&mut self, behind: Option<WindowRef>) -> Stack {
+        self.noted("stack", behind.map_or(0, |anchor| anchor.0));
         Stack::Unanchored
     }
 
@@ -78,7 +84,7 @@ fn opener(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
         closes: true,
-        seen: true,
+        shown: Some(true),
         log: Arc::clone(log),
     })
 }
@@ -88,14 +94,14 @@ fn stuck(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
         closes: false,
-        seen: true,
+        shown: Some(true),
         log: Arc::clone(log),
     })
 }
 
 /// An opener that notes its open and makes `panel`.
 fn open(panel: Fake) -> Opener {
-    Box::new(move |_, _| {
+    Box::new(move |_| {
         panel.note("open");
         let panel: Box<dyn Panel> = Box::new(panel);
         Some(panel)
@@ -103,6 +109,13 @@ fn open(panel: Fake) -> Opener {
 }
 
 type Queue = Rc<RefCell<VecDeque<Posted>>>;
+
+/// Main's marker on a test thread.
+fn main() -> MainThreadMarker {
+    // SAFETY: the fake panels reach no object only main may touch, so nothing relies on the
+    // marker's proof.
+    unsafe { MainThreadMarker::new_unchecked() }
+}
 
 /// A stage's end whose posts wait in `queue` until the test drains it.
 fn remote(queue: &Queue) -> Remote<impl Fn(Posted) + use<>> {
@@ -117,7 +130,7 @@ fn drain(queue: &Queue, hosts: &mut Hosts) {
         let Some(posted) = next else {
             return;
         };
-        hosts.run(posted);
+        hosts.run(main(), posted);
     }
 }
 
@@ -139,7 +152,7 @@ fn post_open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> u64 {
 /// Runs the next queued op on `hosts`, as main would.
 fn step(queue: &Queue, hosts: &mut Hosts) {
     let posted = queue.borrow_mut().pop_front().expect("an op is queued");
-    hosts.run(posted);
+    hosts.run(main(), posted);
 }
 
 /// The newest answer in `remote`'s slot.
@@ -201,12 +214,15 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
         Some((hide, Reply::Ran(true))),
         "the current generation's op runs"
     );
-    hosts.run(Posted {
-        lane: Arc::clone(&stage.lane),
-        generation: 1,
-        ticket: queued,
-        op: Op::Place(None),
-    });
+    hosts.run(
+        main(),
+        Posted {
+            lane: Arc::clone(&stage.lane),
+            generation: 1,
+            ticket: queued,
+            op: Op::Place(None),
+        },
+    );
     assert_eq!(
         acts(&log),
         [("open", 1), ("close", 1), ("open", 2), ("hide", 2)],
@@ -294,7 +310,7 @@ fn an_open_that_times_out_retires_its_generation() {
 fn an_open_whose_opener_fails_holds_nothing() {
     let (queue, mut hosts) = (Queue::default(), Hosts::default());
     let mut stage = remote(&queue);
-    let open = post_open(&mut stage, Box::new(|_, _| None));
+    let open = post_open(&mut stage, Box::new(|_| None));
     drain(&queue, &mut hosts);
     assert_eq!(
         answered(&stage, open),
@@ -342,7 +358,7 @@ fn an_open_while_an_entry_is_live_is_refused_unrun() {
         .borrow_mut()
         .pop_front()
         .expect("the second open is queued");
-    let refused = catch_unwind(AssertUnwindSafe(|| hosts.run(posted)));
+    let refused = catch_unwind(AssertUnwindSafe(|| hosts.run(main(), posted)));
     let named = refused.as_ref().err().is_some_and(|panic| {
         panic
             .downcast_ref::<&str>()
@@ -511,7 +527,7 @@ fn a_show_keeps_what_the_system_reads_not_a_constant() {
         open(Fake {
             number: 1,
             closes: true,
-            seen: false,
+            shown: Some(false),
             log: Arc::clone(&log),
         }),
     );
@@ -550,6 +566,38 @@ fn a_place_and_a_stack_read_each_answer_their_own_read() {
             Some(Reply::Stacked(Stack::Unanchored))
         ),
         "the fake's place reads behind and its stack unanchored"
+    );
+    assert_eq!(
+        acts(&log),
+        [("open", 1), ("place", 7), ("stack", 7)],
+        "each read was given its anchor"
+    );
+}
+
+#[test]
+fn a_show_not_ordered_in_answers_false_and_keeps_no_occlusion() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(
+        &mut stage,
+        open(Fake {
+            number: 1,
+            closes: true,
+            shown: None,
+            log: Arc::clone(&log),
+        }),
+    );
+    stage.lane.occlusion.write(1, true);
+    let show = stage.send(Op::Show);
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, show),
+        Some(Reply::Ran(false)),
+        "not ordered in"
+    );
+    assert!(
+        stage.lane.occlusion.visible(1),
+        "the occlusion main kept before is unchanged"
     );
 }
 

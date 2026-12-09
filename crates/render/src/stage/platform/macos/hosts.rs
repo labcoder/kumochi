@@ -40,9 +40,8 @@ pub(crate) trait Panel {
     fn close(&mut self) -> bool;
 }
 
-/// Makes a host's panel on main for the lane and the generation it opens; none when it can't,
-/// with nothing left.
-pub(crate) type Opener = Box<dyn FnOnce(&Arc<Lane>, u64) -> Option<Box<dyn Panel>> + Send>;
+/// Makes a host's panel on main, which the marker proves; none when it can't, with nothing left.
+pub(crate) type Opener = Box<dyn FnOnce(MainThreadMarker) -> Option<Box<dyn Panel>> + Send>;
 
 /// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
@@ -64,9 +63,10 @@ pub(crate) enum Op {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reply {
     /// Main holds the op's panel: whether the op did what was asked. An op dropped unrun while
-    /// the panel is still held answers false.
+    /// the panel is still held answers false, a place or a stack read included.
     Ran(bool),
-    /// A place or a stack read ran: where the panel reads.
+    /// A place or a stack read ran: where the panel reads. The stage reads any other answer to
+    /// one, `Ran(false)` or `Gone`, as `Wrong`.
     Stacked(Stack),
     /// Main holds no panel of the op's generation, checked.
     Gone,
@@ -291,7 +291,7 @@ pub(crate) struct Hosts {
 impl Hosts {
     /// Runs one op main took from its queue, and answers it in its lane. A dropped op answers
     /// `Gone` when main holds no panel of its generation, and `Ran(false)` while it holds one.
-    pub(crate) fn run(&mut self, posted: Posted) {
+    pub(crate) fn run(&mut self, mtm: MainThreadMarker, posted: Posted) {
         let Posted {
             lane,
             generation,
@@ -332,7 +332,7 @@ impl Hosts {
                 );
                 None
             }
-            Op::Open(opener) => Some(Reply::Ran(self.open(&lane, generation, opener))),
+            Op::Open(opener) => Some(Reply::Ran(self.open(mtm, &lane, generation, opener))),
             Op::Place(behind) => Some(held.map_or(Reply::Gone, |(_, entry)| {
                 Reply::Stacked(entry.panel.place(behind))
             })),
@@ -354,8 +354,14 @@ impl Hosts {
     }
 
     /// Makes `generation`'s panel for `lane`; whether it did.
-    fn open(&mut self, lane: &Arc<Lane>, generation: u64, opener: Opener) -> bool {
-        let Some(panel) = opener(lane, generation) else {
+    fn open(
+        &mut self,
+        mtm: MainThreadMarker,
+        lane: &Arc<Lane>,
+        generation: u64,
+        opener: Opener,
+    ) -> bool {
+        let Some(panel) = opener(mtm) else {
             return false;
         };
         self.entries.push(Entry {
