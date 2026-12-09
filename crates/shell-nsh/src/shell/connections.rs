@@ -296,7 +296,8 @@ impl Shell {
         }
         let next = Projection::read(&mounted.model, now);
         if next != mounted.last {
-            self.owed.push(Owed::Next(Next::Connections(next.clone())));
+            self.owed
+                .push(Owed::Next(Next::Connections(Box::new(next.clone()))));
             mounted.last = next;
         }
     }

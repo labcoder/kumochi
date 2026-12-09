@@ -188,12 +188,11 @@ fn provider_row(row: Row, press: impl Fn(Provider, Action) + Clone + 'static) ->
                     let label = strings.get(item.label());
                     let name = format!("{}, {label}", strings.get(provider.title()));
                     let (kind, dense) = match item.kind() {
-                        ActionKind::PasteKey => (Kind::Secondary, false),
+                        ActionKind::PasteKey | ActionKind::CancelSignIn => (Kind::Secondary, false),
                         ActionKind::CopyCode => (Kind::Link, false),
                         ActionKind::Check => (Kind::Link, true),
                         ActionKind::Disconnect => (Kind::Secondary, true),
                         ActionKind::SignIn => (Kind::Primary, false),
-                        ActionKind::CancelSignIn => (Kind::Secondary, false),
                     };
                     let press = press.clone();
                     let button = if dense {

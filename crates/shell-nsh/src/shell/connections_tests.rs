@@ -65,7 +65,7 @@ fn publish(shell: &mut Shell, settings: Settings, now: Instant) {
     shell.connections_settle(now);
     for owed in shell.owed.drain(..) {
         match owed {
-            Owed::Next(Next::Connections(view)) => settings.connections.set(view),
+            Owed::Next(Next::Connections(view)) => settings.connections.set(*view),
             Owed::Next(Next::CopyConnectionCode(code)) => clipboard::copy(code, settings),
             _ => {}
         }
@@ -682,7 +682,7 @@ fn chatgpt_kinds(shell: &Shell, now: Instant) -> Vec<ActionKind> {
         .collect()
 }
 
-/// Enter `host`'s visit and press its ChatGPT row's current `kind`.
+/// Enter `host`'s visit and press its first row's current `kind`.
 fn press_chatgpt(shell: &mut Shell, host: Host, kind: ActionKind, now: Instant) {
     let visit = Visit::default();
     shell.connections_input(host, Input::Enter(visit.clone()), now);

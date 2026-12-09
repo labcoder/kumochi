@@ -602,7 +602,7 @@ pub(crate) enum Next {
     Drawable(Backdrop),
     /// What the app window shows changed.
     Screen(Screen),
-    Connections(connections::Projection),
+    Connections(Box<connections::Projection>),
     CopyConnectionCode(connections::Challenge),
     /// Capture the paste's clipboard read now and run it off the UI thread.
     ReadKey(connections::ReadKey),

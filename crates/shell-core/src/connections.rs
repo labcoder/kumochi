@@ -77,7 +77,7 @@ impl Status {
     }
 }
 
-/// What the control does. Disconnect is only dispatched after user confirmation. SignIn starts,
+/// What the control does. Disconnect is only dispatched after user confirmation. `SignIn` starts,
 /// replaces or enables a plan sign-in, or first shows Claude Code's notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
@@ -206,7 +206,7 @@ pub struct Connections {
     key: KeyPaste,
     paste: PasteAdmission,
     github: GitHubConnections,
-    /// The ChatGPT and Claude Code sign-ins Welcome asked for, by provider index.
+    /// The plan sign-ins Welcome asked for, by provider index.
     welcome: [SignInMark; 2],
 }
 

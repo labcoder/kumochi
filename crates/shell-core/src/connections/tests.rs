@@ -208,6 +208,10 @@ fn chatgpt_recovers_and_disconnects_only_through_its_account_owner() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Claude row walked through every view"
+)]
 fn claude_plan_distinguishes_disconnect_progress_from_cleanup_failure() {
     let now = Instant::now();
     let provider = Provider::ClaudePlan;
