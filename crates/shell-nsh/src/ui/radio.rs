@@ -3,15 +3,19 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, IntoElement, ParentElement, Styled, View, px, text, view,
+    Accessible, AdaptiveColor, ComponentBuilder, IntoElement, ParentElement, Styled, View, px,
+    text, view,
 };
 
-use super::control::{Pressable, clear};
+use kumochi_shell_core::button::motion;
+use nsh_core::PointerEvents;
+
+use super::control::{clear, focus_ring, hovered, pressed};
 use super::theme::{Size, length};
 
 /// A choice drawn as `preview` in a card, its ring and `label` under it. The card is only a
 /// picture: the radio keeps its name, role and checked state. Its edge turns `primary` while
-/// chosen, and it dims while the choice can't be made.
+/// chosen, it dims while the choice can't be made, and the pointer's tint stays inside it.
 pub(crate) fn card(
     label: String,
     preview: impl IntoElement,
@@ -20,12 +24,15 @@ pub(crate) fn card(
     pick: impl Fn() + 'static,
 ) -> RadioElement {
     let ink = ink(disabled.clone());
-    let (edge, dim) = (checked.clone(), disabled.clone());
+    let (edge, dim, off) = (checked.clone(), disabled.clone(), disabled.clone());
+    // The pointer's tint over the picture: none while the choice can't be made.
+    let tint = move || if off() { clear() } else { theme().foreground };
     chosen(checked.clone(), disabled, pick)
         .flex_1()
         .gap(px(8.0))
         .rounded(|| px(length(Size::RadiusCard, 12.0)))
-        .pressable(clear, ink.clone())
+        .group()
+        .focus_visible(focus_ring)
         .child(
             view()
                 .accessibility_elements_hidden(true)
@@ -41,7 +48,18 @@ pub(crate) fn card(
                         theme().border
                     }
                 })
-                .child(preview),
+                .child(preview)
+                .child(
+                    view()
+                        .absolute()
+                        .size_full()
+                        .pointer_events(|| PointerEvents::None)
+                        .bg(clear)
+                        .transition_colors()
+                        .duration(motion::HOVER_OUT_MS)
+                        .group_hover(hovered(clear, tint.clone()))
+                        .group_active(pressed(clear, tint)),
+                ),
         )
         .child(
             view()

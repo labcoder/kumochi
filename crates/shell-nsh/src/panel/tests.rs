@@ -1700,3 +1700,65 @@ fn items_text(items: &[MountItem], text: &str) -> NodeId {
         })
         .unwrap_or_else(|| panic!("no text {text}"))
 }
+
+#[test]
+fn an_appearance_card_s_pointer_tint_stays_inside_its_picture() {
+    use nsh_core::tailwind::state;
+    /// The last background `id` was given, as RGBA.
+    fn fill(items: &[MountItem], of: NodeId) -> Option<u32> {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == of => Some(style.background_color.0),
+            _ => None,
+        })
+    }
+    let frame = |items: &[MountItem], of: NodeId| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == of => Some(frame.size),
+            _ => None,
+        })
+    };
+    for offline in [false, true] {
+        let (mut core, items) = if offline {
+            mount::<BareSettings<true>>()
+        } else {
+            mount::<BareSettings>()
+        };
+        let radio = appearance_radio(&items, "Dusk");
+        let card = appearance_card(&items, radio);
+        let tint = items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::Insert { parent, child, .. } if *parent == card => Some(*child),
+                _ => None,
+            })
+            .expect("the card's last child, its tint");
+        let card_size = frame(&items, card).expect("the card's frame");
+        assert_eq!(
+            frame(&items, tint),
+            Some(Size::new(
+                card_size.width - Points(4.0),
+                card_size.height - Points(4.0)
+            )),
+            "the tint covers the picture inside the card's 2 pt edge"
+        );
+        assert_eq!(
+            fill(&items, tint).map(|c| c & 0xff),
+            Some(0),
+            "clear at rest"
+        );
+        core.set_states(radio, state::HOVERED);
+        let hovered = core.commit().map_or_default(|batch| batch.items);
+        assert_eq!(
+            fill(&hovered, radio).map_or(0, |c| c & 0xff),
+            0,
+            "no tint behind the radio and its label"
+        );
+        let alpha = fill(&hovered, tint).map_or(0, |c| c & 0xff);
+        if offline {
+            assert_eq!(alpha, 0, "no tint while the choice can't be made");
+        } else {
+            assert!(alpha > 0, "the picture takes the pointer's tint");
+        }
+    }
+}
