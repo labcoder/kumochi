@@ -60,7 +60,7 @@ use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{Host as _, Os, Watch as _};
+use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -239,8 +239,8 @@ pub(crate) enum NativeEvent {
         expect(dead_code, reason = "Windows' plain Esc is its keys', told as `Keys`")
     )]
     PlainEscape(KeyEffect),
-    /// The dock's keys couldn't be armed, and with them the plain Esc they register: sent only
-    /// where plain Esc is the keys' own (Windows).
+    /// The dock's keys couldn't be armed. Plain Esc goes with them only where it is their own
+    /// registration (`EscapeSource::Keys`).
     KeysLost,
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
@@ -385,6 +385,8 @@ struct KeysRole {
 /// without the permission the hold chord needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct EscapeRole {
+    /// Whose registration it is.
+    source: EscapeSource,
     /// Not wired, or lost with the keys that held it: final.
     failed: bool,
     /// What plain Esc was last asked.
@@ -1175,7 +1177,7 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
-                self.plain_escape.failed = true;
+                self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -1430,8 +1432,10 @@ impl Shell {
                 failed: self.keys.failed,
                 ..KeysRole::default()
             };
-            // Newer keys register a plain Esc of their own, not refused yet.
-            self.plain_escape.refused = false;
+            // Newer keys register a plain Esc of their own, not refused yet, where it is theirs.
+            if self.plain_escape.source == EscapeSource::Keys {
+                self.plain_escape.refused = false;
+            }
         }
         match effect {
             KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
@@ -2266,6 +2270,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     mut act: impl FnMut(Act),
     mut post: impl FnMut(Next),
 ) {
+    shell.plain_escape.source = Os::PLAIN_ESCAPE;
     if let Some(next) = shell.start(report, Instant::now()) {
         post(Next::Post(next));
     }

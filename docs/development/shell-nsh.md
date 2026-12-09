@@ -1558,10 +1558,14 @@ sequenceDiagram
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
   to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
   apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
-  no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc
-  without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
-  keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
-  lease tells `PlainEscape`, which no keys' stamp orders.
+  plain Esc hasn't been lost with the keys; a failed `Keys` role alone doesn't stop it, so a
+  system that gives plain Esc without the hold chord still clears a drawing with it. Each backend
+  states once whose registration plain Esc is (`Keys::PLAIN_ESCAPE`, an `EscapeSource`), and `run`
+  reads it before `start`. Windows' is `Keys`: its plain Esc is its keys' own registration, so
+  its effects ride the keys' stamp, newer keys clear its refusal since they register afresh, and
+  `KeysLost` fails both. The Mac's is `Own`: its lease tells `PlainEscape`, which no keys' stamp
+  orders, so newer keys leave its refusal shown and a lost chord leaves it working (OSC-1535).
+  Unsupported is `Own` too, and wires no plain Esc.
 - **Esc on Kumo's speech.** shell-core's `SpeechPress` takes the lease a held press found and
   its owner, and routes it (`SpeechPress::route`) once a pending hold hasn't taken it. A press
   from outside Kumochi only stops the speech: it closes no question and cancels no edit. A press
@@ -1586,10 +1590,10 @@ sequenceDiagram
 - **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
   drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
-  and it isn't held, because the newest keys' last answer was a refusal or the keys can't hold it
-  (`Role::Escape` unwired or `KeysLost`), the peek's second line becomes a Stop or Clear button,
-  worded by the same decision a press takes with the panel closed; it takes a Retry link's place,
-  since Retry stays in the tray.
+  and it isn't held, because its last answer was a refusal or it can't be held (`Role::Escape`
+  unwired, or `KeysLost` where plain Esc is the keys' own), the peek's second line becomes a Stop
+  or Clear button, worded by the same decision a press takes with the panel closed; it takes a
+  Retry link's place, since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. It also goes while a pending hold, an open question or a playing voice
@@ -2023,8 +2027,8 @@ thread:
   armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
   its current one. `KeysLost`, or a `Report`
   without `Keys`, fails the role for good; a newer `KeysUi` starts its stamp over but never revives
-  a failed role. `KeysLost` fails plain Esc too, and a `Report` without `Escape` fails plain Esc
-  alone.
+  a failed role. Where plain Esc is the keys' own (`EscapeSource::Keys`), `KeysLost` fails it
+  too; a `Report` without `Escape` fails plain Esc alone.
 - A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
 
 ```mermaid
