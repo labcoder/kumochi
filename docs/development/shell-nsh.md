@@ -171,12 +171,15 @@ so a press queued before Esc went back, or for an earlier hold, is dropped. A pr
 ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
 each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
-pointer's `draw`, and the drawing holds Esc whichever window is in front. The hot key is exclusive
-and takes Esc before the key window sees it, so while the typing panel has the keyboard its IME
-composition can't be cancelled with Esc, and the pump's Esc may stop the run or dismiss the panel
-mid-composition. Windows gives the hold back while its own window is in front
-(`Front::Ours`); the Mac owes the same, fed by the typing panel's key-window changes, before or
-with the change that flips render's `HOSTING`. A placed dock tells the
+pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
+Windows (OSC-1486), a drawing holds it only while no window of ours that takes the keyboard is
+key: shell-core's `KeyWatch` hears this app's `NSWindowDidBecomeKey` and `NSWindowDidResignKey`
+notifications, and `dock::front` makes a window that becomes key `Front::Ours`, unless it is the
+dock's own (its window number, kept as it is anchored), and a resign `Front::Other`. `AppKit`
+resigns the old key window before the new one becomes key, so moving between two of ours ends
+`Ours`. The pointer's and the drawings' panels are borderless and never become key. While ours is
+key, the typing panel and its IME composition see Esc; a drag holds it whichever window is key.
+A press that beats the notice still takes the panel's route. A placed dock tells the
 pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
 answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for

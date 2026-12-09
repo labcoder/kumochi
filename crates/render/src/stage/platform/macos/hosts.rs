@@ -416,12 +416,29 @@ thread_local! {
 
 /// Hands `posted` to main's queue, where the registry runs it. Main's queue runs on main, so the
 /// marker is always there; were it not, the op would be dropped unanswered, as a late one is.
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "a test's stage posts to its own registry")
+)]
 pub(crate) fn post(posted: Posted) {
     DispatchQueue::main().exec_async(move || {
         if let Some(mtm) = MainThreadMarker::new() {
             HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted));
         }
     });
+}
+
+/// No window server in a test: runs `posted` at once on this thread's registry, as main would, with
+/// an opener that makes no panel in place of its own, unrun. So an open answers `Window` with
+/// nothing left, whether or not `HOSTING` lets the stage ask.
+#[cfg(test)]
+pub(crate) fn post_headless(mut posted: Posted) {
+    if let Op::Open(_) = posted.op {
+        posted.op = Op::Open(Box::new(|_, _, _| None));
+    }
+    // SAFETY: with no panel made, no op reaches an object only main may touch.
+    let mtm = unsafe { MainThreadMarker::new_unchecked() };
+    HOSTS.with_borrow_mut(|hosts| hosts.run(mtm, posted));
 }
 
 /// At quit, on main: closes every host panel synchronously, and drops every op still queued for

@@ -644,6 +644,23 @@ fn a_refused_drawings_plain_esc_is_told_to_the_pump_and_so_is_its_end() {
     );
 }
 
+/// While one of ours is in front, a drawing gives plain Esc back and takes it again once another
+/// app's is; a drag holds it whichever is. Mutation: leave the lease's front alone.
+#[test]
+fn a_window_of_ours_in_front_takes_the_drawings_plain_esc_but_not_the_drags() {
+    POINTER.with_borrow_mut(|pointer| pointer.to(Some(placed(Visibility::Rest)), None));
+    draw(EscapeAsk::Hold);
+    assert_eq!(escapes(), 1);
+    front(Front::Ours);
+    assert_eq!(escapes(), 0, "given back while ours is in front");
+    drag(BAND, SIDE);
+    assert_eq!(escapes(), 1, "the drag holds it anyway");
+    escape_pressed();
+    assert_eq!(escapes(), 0, "and gives it back as it ends");
+    front(Front::Other);
+    assert_eq!(escapes(), 1, "held again for the drawing");
+}
+
 /// The top-centre bar let go on the left side, under `stamp`.
 fn dropped_at_side(stamp: u64) -> Told {
     Told::Dropped {

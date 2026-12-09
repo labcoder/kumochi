@@ -1,19 +1,26 @@
 //! The Mac desktop as the presence reads it: Quartz's active displays and the primary display's
-//! visible frame, mapped by [`Desktop`] onto physical pixels with one integer scale.
+//! visible frame, mapped by [`Desktop`] onto physical pixels with one integer scale, and the watches
+//! on its changes and on which of this app's windows is key.
 
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
 use kumochi_protocol::geometry::PhysicalRect;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::{NSApplicationDidChangeScreenParametersNotification, NSScreen};
+use objc2_app_kit::{
+    NSApplicationDidChangeScreenParametersNotification, NSScreen, NSWindow,
+    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
+};
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsInMirrorSet, CGDisplayMode, CGError,
     CGGetActiveDisplayList,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSNotificationName, NSOperationQueue,
+};
 
 use crate::presence::desktop::{Desktop, Screen, UnsupportedLayout};
 
@@ -93,14 +100,64 @@ fn placed(desktop: &Desktop, frame: [f64; 4], visible: [f64; 4]) -> Result<WorkA
 
 /// Runs `changed` on the main thread each time the displays are plugged in, unplugged, arranged
 /// again or change resolution, until the watch drops.
-pub struct DisplayWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+pub struct DisplayWatch {
+    _observer: Observer,
+}
 
 impl DisplayWatch {
     #[must_use]
     pub fn new(changed: impl Fn() + 'static, _mtm: MainThreadMarker) -> Self {
-        let block = RcBlock::new(move |_: NonNull<NSNotification>| changed());
         // SAFETY: a constant AppKit exports.
         let name = unsafe { NSApplicationDidChangeScreenParametersNotification };
+        Self {
+            _observer: Observer::new(name, move |_| changed()),
+        }
+    }
+}
+
+/// Runs `keyed` on the main thread with the window number of each of this app's windows that
+/// becomes key, and with none as one stops being key, until the watch drops. `AppKit` resigns the
+/// old key window before the new one becomes key.
+pub struct KeyWatch {
+    _observers: [Observer; 2],
+}
+
+impl KeyWatch {
+    #[must_use]
+    pub fn new(keyed: impl Fn(Option<isize>) + 'static, _mtm: MainThreadMarker) -> Self {
+        let keyed = Rc::new(keyed);
+        let resigned = Rc::clone(&keyed);
+        // SAFETY: constants AppKit exports.
+        let [became, resign] = unsafe {
+            [
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidResignKeyNotification,
+            ]
+        };
+        Self {
+            _observers: [
+                Observer::new(became, move |note| {
+                    if let Some(window) = note
+                        .object()
+                        .and_then(|object| object.downcast::<NSWindow>().ok())
+                    {
+                        keyed(Some(window.windowNumber()));
+                    }
+                }),
+                Observer::new(resign, move |_| resigned(None)),
+            ],
+        }
+    }
+}
+
+/// One observer of the default center on the main queue, removed as it drops.
+struct Observer(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl Observer {
+    fn new(name: &NSNotificationName, heard: impl Fn(&NSNotification) + 'static) -> Self {
+        // SAFETY: the center hands the block a notification that lives for the call.
+        let block =
+            RcBlock::new(move |note: NonNull<NSNotification>| heard(unsafe { note.as_ref() }));
         let queue = NSOperationQueue::mainQueue();
         // SAFETY: the block runs on the main queue, on the main thread where it was made, so it
         // needn't be sendable.
@@ -116,10 +173,10 @@ impl DisplayWatch {
     }
 }
 
-impl Drop for DisplayWatch {
+impl Drop for Observer {
     fn drop(&mut self) {
         let observer: &AnyObject = (*self.0).as_ref();
-        // SAFETY: the observer is the token the center returned for this watch.
+        // SAFETY: the observer is the token the center returned for it.
         unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
     }
 }

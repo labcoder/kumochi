@@ -5,6 +5,7 @@
 use std::cell::Cell;
 
 use kumochi_protocol::geometry::WindowRef;
+use kumochi_shell_core::escape::Front;
 use kumochi_shell_core::platform::macos::desktop;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
@@ -36,6 +37,8 @@ thread_local! {
     static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
     /// The displays changed inside a Place's resize or a preview's move, which handles it as it ends.
     static DISPLAYS_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// The placed dock's window number.
+    static NUMBER: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Moves `window`, `surface`'s dock, to `position` and shows it; a desktop it can't be placed on,
@@ -99,7 +102,18 @@ fn anchor(number: isize) {
     if let Ok(number) = u64::try_from(number)
         && number > 0
     {
+        NUMBER.set(Some(number));
         binding::tell(NativeEvent::Anchored(Anchor(WindowRef(number))));
+    }
+}
+
+/// Which window is in front for plain Esc once the window numbered `key` is key, or none is: one
+/// of this app's that takes the keyboard is ours, as on Windows, and the dock never is. The
+/// pointer's and the drawings' panels are borderless, so they never become key.
+pub(super) fn front(key: Option<isize>) -> Front {
+    match key.and_then(|number| u64::try_from(number).ok()) {
+        Some(number) if NUMBER.get() != Some(number) => Front::Ours,
+        _ => Front::Other,
     }
 }
 
@@ -470,6 +484,17 @@ mod tests {
             })
             .collect();
         assert_eq!(anchors, [Anchor(WindowRef(42))]);
+    }
+
+    /// Another of this app's windows key is ours for plain Esc; the dock key, or none, is not.
+    /// Mutations: count the dock as ours, or no key window.
+    #[test]
+    fn a_key_window_of_ours_but_the_dock_is_in_front_for_plain_esc() {
+        anchor(42);
+        assert_eq!(
+            [Some(7), Some(42), None].map(front),
+            [Front::Ours, Front::Other, Front::Other]
+        );
     }
 
     #[test]
