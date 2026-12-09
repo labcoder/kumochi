@@ -694,7 +694,7 @@ fn popup_local(
         .collect();
     popup(
         surface,
-        surface.hwnd(),
+        crate::app_window::hwnd_showing(surface, &surface.input_root()),
         Popup {
             items: items.into(),
             at,
@@ -2639,8 +2639,9 @@ fn choose(
             if area.is_some_and(|area| crate::selectable_view::menu_role(surface, area, role)) => {}
         Some(role) if role.edits_text() => {
             // The focused field's own keys, in the window's own tree.
-            let _root = crate::window::app_window_root(hwnd)
-                .and_then(|id| crate::app_window::enter(surface, id));
+            let Some(_root) = crate::app_window::enter_hwnd(surface, hwnd) else {
+                return;
+            };
             let (vk, shift) = match role {
                 MenuRole::Undo => (0x5A, false),
                 MenuRole::Redo => (0x59, false),
@@ -2774,7 +2775,11 @@ pub(crate) fn show_popup(surface: &Rc<Surface>, hwnd: HWND) {
     }
     if let Some(entry) = entries.get(chosen.wrapping_sub(1)).copied() {
         match actions.get((entry.id as usize).wrapping_sub(1)) {
-            Some(action) => action(surface),
+            Some(action) => {
+                if let Some(_root) = crate::app_window::enter_hwnd(surface, hwnd) {
+                    action(surface);
+                }
+            }
             None => choose(surface, hwnd, entry.id, entry.role, area.as_ref()),
         }
     }

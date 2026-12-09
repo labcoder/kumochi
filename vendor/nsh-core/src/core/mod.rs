@@ -1,3 +1,5 @@
+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
+mod append_text;
 mod canvas_render;
 mod classes;
 mod components;
@@ -169,6 +171,8 @@ mod dirty {
     /// Measure an input whose view is not made yet
     /// ([`super::Core::measure_input`]).
     pub(super) const INPUT_MEASURE: u32 = 1 << 21;
+    /// Extend a text block from its explicitly retained raw child.
+    pub(super) const TEXT_APPEND: u32 = 1 << 22;
 }
 
 /// A layout root other than the surface's: screens, modals and header
@@ -810,6 +814,8 @@ struct Node {
     props: Option<Box<ViewProps>>,
     /// Raw text content.
     text: String,
+    /// This raw child belongs to an explicit append binding.
+    retain_text: bool,
     scroll: Option<Box<ScrollState>>,
     list: Option<Box<ListState>>,
     input: Option<Box<InputState>>,
@@ -1332,6 +1338,7 @@ impl Node {
             has_logical: false,
             props: None,
             text: String::new(),
+            retain_text: false,
             scroll: matches!(kind, Kind::Scroll | Kind::List).then(Box::default),
             list: matches!(kind, Kind::List).then(|| Box::new(ListState::new())),
             input: matches!(kind, Kind::Input).then(Box::default),
@@ -1378,6 +1385,7 @@ struct TextContext<P> {
     layout_hash: u64,
     /// Platform typesetting state, created on first use.
     prepared: Option<P>,
+    retained: Option<Box<append_text::RetainedText>>,
     /// Natural width of the widest UAX #14 unbreakable segment.
     min_content: Option<Points>,
     /// An input's [`FIELD_SAMPLE`] in its style: what its width comes from
@@ -1545,6 +1553,7 @@ impl<P> TextContext<P> {
             spacers: Vec::new(),
             text,
             prepared: None,
+            retained: None,
             same_lines: None,
             no_ahead: false,
             near_screen: 0,
@@ -7643,6 +7652,7 @@ impl<M: TextEngine> Core<M> {
                     let b = &mut scroll.behavior;
                     match prop {
                         ScrollProp::Paging(on) => b.paging = on,
+                        ScrollProp::ReaderScope(scope) => b.reader_scope = scope,
                         ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                         ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                         ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
@@ -11367,8 +11377,13 @@ impl<M: TextEngine> Core<M> {
             };
             let mut flags = std::mem::take(&mut node.dirty);
             node.queued = false;
-            if flags & dirty::TEXT_BUILD != 0 && node.layout.is_some() {
-                if self.rebuild_text(key) {
+            if flags & (dirty::TEXT_BUILD | dirty::TEXT_APPEND) != 0 && node.layout.is_some() {
+                let rebuilt = if flags & dirty::TEXT_BUILD != 0 {
+                    self.rebuild_text(key)
+                } else {
+                    self.rebuild_text_append(key)
+                };
+                if rebuilt {
                     flags |= dirty::TEXT_MOUNT;
                 }
                 // Whether it shows characters (`terminal_layout::Role`).
@@ -12165,7 +12180,28 @@ impl<M: TextEngine> Core<M> {
             .layout
             .expect("text block has layout");
         let colors_at_draw = self.text_engine.draws_colors_from_text();
+        let block = &self.nodes[key as usize];
+        let retained_raw = if !deferred
+            && !pretty
+            && !block.rare().paragraph.fit
+            && alignments.is_empty()
+            && spacers.is_empty()
+            && text.copy_texts.is_empty()
+            && self.folded_text(key).is_none()
+        {
+            match block.children.as_slice() {
+                [raw] | [raw, _] if self.nodes[*raw as usize].retain_text => {
+                    let node = &self.nodes[*raw as usize];
+                    (block.children.len() == 1 + text.attachments.len())
+                        .then_some((*raw, node.text.len()))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let cx = self.text_cx(layout);
+        let full_reset = cx.retained.take().is_some() || retained_raw.is_some();
         cx.deferred = deferred;
         cx.spacers = spacers;
         let pretty_changed = cx.pretty.is_some() != pretty;
@@ -12173,14 +12209,15 @@ impl<M: TextEngine> Core<M> {
             cx.pretty = pretty.then(|| Box::new(Pretty::new()));
             cx.laid_out = None;
         }
-        if *cx.text == text && cx.alignments == alignments && cx.options == options {
+        if !full_reset && *cx.text == text && cx.alignments == alignments && cx.options == options {
             if inserted {
                 // New attachment views: placed with the next final layout.
                 cx.laid_out = None;
             }
             return inserted || pretty_changed;
         }
-        if !cx.text.metadata_eq(&text)
+        if !full_reset
+            && !cx.text.metadata_eq(&text)
             && !inserted
             && cx.alignments == alignments
             && cx.options == options
@@ -12194,7 +12231,8 @@ impl<M: TextEngine> Core<M> {
         // from the text: its typesetting, measurements and final layout all
         // stand; the new text is mounted with the layout drawn (a fitted
         // text has a layout of its own text, made again).
-        if !inserted
+        if !full_reset
+            && !inserted
             && cx.alignments == alignments
             && cx.options == options
             && colors_at_draw
@@ -12213,11 +12251,16 @@ impl<M: TextEngine> Core<M> {
             return true;
         }
         cx.metadata_changed = false;
-        let same_layout =
-            cx.text.layout_eq(&text) && cx.alignments == alignments && cx.options == options;
+        let same_layout = !full_reset
+            && cx.text.layout_eq(&text)
+            && cx.alignments == alignments
+            && cx.options == options;
         cx.alignments = alignments;
         cx.options = options;
         cx.text = Arc::new(text);
+        cx.retained = retained_raw
+            .and_then(|(key, len)| append_text::RetainedText::seed(key, len, &cx.text))
+            .map(Box::new);
         // Platform typesetting state embeds colors too (unless it draws
         // them from the text, above): rebuild it.
         cx.prepared = None;
@@ -12227,7 +12270,9 @@ impl<M: TextEngine> Core<M> {
             p.reset();
         }
         if !same_layout {
-            cx.layout_hash = text_layout_hash(&cx.alignments, &cx.text, &cx.options);
+            if cx.retained.is_none() {
+                cx.layout_hash = text_layout_hash(&cx.alignments, &cx.text, &cx.options);
+            }
             cx.cache = None;
             cx.baseline = None;
             cx.same_lines = None;
@@ -13684,9 +13729,7 @@ impl<M: TextEngine> Core<M> {
                     // a window's resize does to most text, typeset for nothing.
                     Some(l) if keeps_lines(cx, l, size) => (l.layout.clone(), false),
                     _ => {
-                        let prepared = cx.prepared.get_or_insert_with(|| {
-                            engine.prepare_with(&cx.text, &cx.alignments, &cx.options)
-                        });
+                        let prepared = cx.prepare(engine);
                         let layout =
                             engine.layout(prepared, Size::new(typeset(size.width), size.height));
                         (layout, true)
@@ -13712,8 +13755,9 @@ impl<M: TextEngine> Core<M> {
             // Release the platform typesetting state (CTFramesetter, PangoLayout,
             // IDWriteTextLayout) once final layout is produced. Live window
             // resizes keep it until `set_resizing(false)` to avoid re-preparing
-            // near-screen text on every drag frame.
-            if cache.resizing.is_none() {
+            // near-screen text on every drag frame. An append-bound text keeps
+            // its typesetting for the next append (`rebuild_text_append`).
+            if cache.resizing.is_none() && cx.retained.is_none() {
                 cx.prepared = None;
             }
         }
@@ -13726,7 +13770,9 @@ impl<M: TextEngine> Core<M> {
         {
             let mut prepared = std::mem::take(&mut self.measure_cache.prepared_layouts);
             for layout in prepared.drain(..) {
-                if let Some(LeafContext::Text(cx)) = self.layout.try_get_node_context_mut(layout) {
+                if let Some(LeafContext::Text(cx)) = self.layout.try_get_node_context_mut(layout)
+                    && cx.retained.is_none()
+                {
                     cx.prepared = None;
                 }
             }
@@ -15447,9 +15493,7 @@ fn lines_in_box<M: TextEngine>(
     if measured.height.0 <= height.0 + SLACK {
         return None;
     }
-    let prepared = cx
-        .prepared
-        .get_or_insert_with(|| engine.prepare_with(&cx.text, &cx.alignments, &cx.options));
+    let prepared = cx.prepare(engine);
     let layout = engine.layout(prepared, Size::new(width, measured.height));
     let lines = engine.lines(&layout);
     let (fit, total) = match lines.as_slice() {
@@ -15812,9 +15856,7 @@ fn text_baseline<M: TextEngine>(
     {
         return baseline;
     }
-    let prepared = cx
-        .prepared
-        .get_or_insert_with(|| engine.prepare_with(&cx.text, &cx.alignments, &cx.options));
+    let prepared = cx.prepare(engine);
     let baseline = engine.first_baseline(prepared, Points(width));
     cx.baseline = Some((width, baseline));
     baseline
@@ -16023,10 +16065,11 @@ fn measure_text<M: TextEngine>(
         return size;
     }
     let typed = max_width.map(Points);
+    let hash = cx.retained.is_none().then_some(cx.layout_hash);
     // Far from the screen with no view: estimated, unless the size is
     // known (`cull.rs`).
     if cx.deferred {
-        let size = match cache.get(cx.layout_hash, typed) {
+        let size = match hash.and_then(|hash| cache.get(hash, typed)) {
             Some(size) => size,
             None => {
                 cx.estimated = true;
@@ -16045,7 +16088,7 @@ fn measure_text<M: TextEngine>(
     }
     // A limit on lines cuts the last one to the width.
     let greedy = engine.breaks_lines_greedily() && cx.text.max_lines == 0;
-    let size = match cache.get(cx.layout_hash, typed) {
+    let size = match hash.and_then(|hash| cache.get(hash, typed)) {
         Some(size) => size,
         None => {
             // Far from the screen during a resize: it keeps its height for
@@ -16059,9 +16102,10 @@ fn measure_text<M: TextEngine>(
                     last.height,
                 );
             }
-            let prepared = cx
-                .prepared
-                .get_or_insert_with(|| engine.prepare_with(&cx.text, &cx.alignments, &cx.options));
+            if cx.prepared.is_none() {
+                cx.prepare(engine);
+            }
+            let prepared = cx.prepared.as_ref().expect("text prepared");
             // Round the width up to a device pixel so the text is never
             // laid out narrower than it measured (and wraps).
             let ratio = cache.pixel_ratio();
@@ -16099,7 +16143,9 @@ fn measure_text<M: TextEngine>(
                 }
             };
             cache.measures += measures;
-            cache.insert(cx.layout_hash, typed, size);
+            if let Some(hash) = hash {
+                cache.insert(hash, typed, size);
+            }
             if greedy && size.width.0 <= measured {
                 cx.same_lines = Some(SameLines {
                     narrowest: size.width.0,

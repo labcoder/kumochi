@@ -1,3 +1,4 @@
+// Modified for Kumochi: reader scroll provenance (docs/development/shell-nsh.md).
 //! Scroll views without a toolkit: offsets, wheel / touchpad / touch /
 //! keyboard scrolling with momentum, snapping, paging, rubber banding,
 //! sticky cells, the indicator as a scroll bar, the refresh spinner's
@@ -136,6 +137,12 @@ impl From<Point<Points>> for Offset {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Motion {
+    Reader,
+    Other,
+}
+
 /// What a scroll view is doing.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 enum Phase {
@@ -172,6 +179,7 @@ enum Phase {
         to: Offset,
         start: f64,
         duration: f64,
+        motion: Motion,
         momentum: bool,
         end: bool,
     },
@@ -313,6 +321,8 @@ pub trait ScrollHost {
     /// children move, the sticky cells pin to it, native scroll values
     /// follow.
     fn moved(&self, offset: Point<Points>);
+    /// Actual movement caused by reader input, including its continuation on frames.
+    fn reader_moved(&self, _offset: Point<Points>, _delta: Point<Points>) {}
     /// A vertical view is pulled `distance` past its top (0 once it is
     /// back): its native pull value follows.
     fn pulled(&self, distance: Points);
@@ -527,6 +537,7 @@ fn shifted(phase: Phase, d: Offset) -> Phase {
             to,
             start,
             duration,
+            motion,
             momentum,
             end,
         } => Phase::Animate {
@@ -534,6 +545,7 @@ fn shifted(phase: Phase, d: Offset) -> Phase {
             to: to + d,
             start,
             duration,
+            motion,
             momentum,
             end,
         },
@@ -1069,7 +1081,7 @@ fn interrupt(host: &impl ScrollHost) {
 
 /// Moves the offset to `to` (not clamped: drags rubber band) and updates
 /// everything that follows it (and a zoom changed since the last move).
-fn moved_to(host: &impl ScrollHost, to: Offset) {
+fn moved_to(host: &impl ScrollHost, to: Offset, motion: Motion) {
     let moved = host.scroll_mut(|s, size| {
         let rezoomed = std::mem::take(&mut s.live.rezoomed);
         if s.pos() == to && !rezoomed {
@@ -1078,6 +1090,7 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
         // How far it is pulled past its top, when that changes.
         let pulled =
             (!s.horizontal && (s.y.0 < 0.0 || to.y < 0.0)).then(|| Points((-to.y).max(0.0)));
+        let before = (motion == Motion::Reader).then(|| s.reported(size));
         (s.x, s.y) = (Points(to.x), Points(to.y));
         if !s.horizontal && to.y >= 0.0 {
             s.live.dismissing = false;
@@ -1092,12 +1105,17 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
             s.live.dark = host.dark();
         }
         s.live.report = true;
-        Some((s.reported(size), pulled))
+        Some((s.reported(size), pulled, before))
     });
-    let Some(Some((offset, pulled))) = moved else {
+    let Some(Some((offset, pulled, before))) = moved else {
         return;
     };
     host.moved(offset);
+    if let Some(before) = before
+        && before != offset
+    {
+        host.reader_moved(offset, point(offset.x - before.x, offset.y - before.y));
+    }
     if let Some(distance) = pulled {
         host.pulled(distance);
     }
@@ -1110,9 +1128,9 @@ fn moved_to(host: &impl ScrollHost, to: Offset) {
 }
 
 /// [`moved_to`] `pos` along the main axis.
-fn moved_along(host: &impl ScrollHost, pos: f32) {
+fn moved_along(host: &impl ScrollHost, pos: f32, motion: Motion) {
     if let Some(to) = host.scroll(|s, _| s.pos().with(s.horizontal, pos)) {
-        moved_to(host, to);
+        moved_to(host, to, motion);
     }
 }
 
@@ -1139,13 +1157,20 @@ fn report(host: &impl ScrollHost) {
 }
 
 /// Eases to `to` (clamped to the rest limits).
-fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool, end: bool) {
+fn animate_to(
+    host: &impl ScrollHost,
+    to: Offset,
+    duration: f64,
+    motion: Motion,
+    momentum: bool,
+    end: bool,
+) {
     let Some((from, to)) = host.scroll(|s, size| (s.pos(), to.clamp(s.range(size)))) else {
         return;
     };
     if from.distance(to) < 0.5 || duration <= 0.0 {
         set_phase(host, Phase::Idle);
-        moved_to(host, to);
+        moved_to(host, to, motion);
         if momentum {
             emit(host, EventKind::MomentumEnd);
         }
@@ -1161,6 +1186,7 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
             to,
             start: host.now(),
             duration,
+            motion,
             momentum,
             end,
         },
@@ -1169,9 +1195,16 @@ fn animate_to(host: &impl ScrollHost, to: Offset, duration: f64, momentum: bool,
 }
 
 /// [`animate_to`] `to` along the main axis, the other where it is.
-fn animate_along(host: &impl ScrollHost, to: f32, duration: f64, momentum: bool, end: bool) {
+fn animate_along(
+    host: &impl ScrollHost,
+    to: f32,
+    duration: f64,
+    motion: Motion,
+    momentum: bool,
+    end: bool,
+) {
     if let Some(to) = host.scroll(|s, _| s.pos().with(s.horizontal, to)) {
-        animate_to(host, to, duration, momentum, end);
+        animate_to(host, to, duration, motion, momentum, end);
     }
 }
 
@@ -1211,13 +1244,20 @@ fn release(host: &impl ScrollHost, v: Offset, snap_velocity: f32) {
     let past = |p: f32, min: f32, max: f32| p < min - 0.5 || p > max + 0.5;
     let room = |v: f32, p: f32, min: f32, max: f32| v > 0.0 && p < max || v < 0.0 && p > min;
     if past(pos.x, min.x, max.x) || past(pos.y, min.y, max.y) || (min.y == 0.0 && pos.y < 0.0) {
-        animate_to(host, pos.clamp((min, max)), ANIMATION, false, true);
+        animate_to(
+            host,
+            pos.clamp((min, max)),
+            ANIMATION,
+            Motion::Reader,
+            false,
+            true,
+        );
     } else if let Some((target, distance)) = target {
         let duration = snap_duration(Points(distance), main);
         if duration > 0.0 {
             emit(host, EventKind::MomentumStart);
         }
-        animate_to(host, target, duration, duration > 0.0, true);
+        animate_to(host, target, duration, Motion::Reader, duration > 0.0, true);
     } else if v.x.abs().max(v.y.abs()) > MIN_GLIDE
         && (room(v.x, pos.x, min.x, max.x) || room(v.y, pos.y, min.y, max.y))
     {
@@ -1422,7 +1462,7 @@ pub fn cancel_input(host: &impl ScrollHost) {
     if let Some((Some((zoom, c, center)), _)) = clamped {
         zoom_at(host, zoom, c, center);
     } else if let Some((None, Some(rest))) = clamped {
-        moved_to(host, rest);
+        moved_to(host, rest, Motion::Other);
     }
     host.scroll_mut(|s, _| {
         s.live.dismissing = false;
@@ -1453,7 +1493,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
             };
             let (x, vx, stop_x) = axis(velocity.x, pos.x, min.x, max.x);
             let (y, vy, stop_y) = axis(velocity.y, pos.y, min.y, max.y);
-            moved_to(host, Offset::new(x, y).clamp((min, max)));
+            moved_to(host, Offset::new(x, y).clamp((min, max)), Motion::Reader);
             if stop_x && stop_y {
                 set_phase(host, Phase::Idle);
                 emit(host, EventKind::MomentumEnd);
@@ -1473,11 +1513,12 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
             to,
             start,
             duration,
+            motion,
             momentum,
             end,
         } => {
             let t = (now - start) / duration;
-            moved_to(host, from.lerp(to, ease_out(t)));
+            moved_to(host, from.lerp(to, ease_out(t)), motion);
             if t >= 1.0 {
                 set_phase(host, Phase::Idle);
                 if momentum {
@@ -1510,7 +1551,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
             glide,
             ..
         } if now < glide.end() => {
-            moved_to(host, glide.value(raw.into(), now).into());
+            moved_to(host, glide.value(raw.into(), now).into(), Motion::Reader);
         }
         Phase::Wheel {
             last,
@@ -1523,7 +1564,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
             // snapping views move on to the next snap point in the wheel's
             // direction, and a view pulled past an edge bounces back.
             if glide != wheel_glide::Glide::default() {
-                moved_to(host, raw);
+                moved_to(host, raw, Motion::Reader);
             }
             set_phase(host, Phase::Idle);
             let snaps = host
@@ -1543,7 +1584,7 @@ fn tick(host: &impl ScrollHost, now: f64) -> Left {
                 || pos.y > max.y.max(min.y) + 0.5
                 || (min.y == 0.0 && pos.y < 0.0) =>
         {
-            moved_to(host, pos.clamp((min, max)))
+            moved_to(host, pos.clamp((min, max)), Motion::Other)
         }
         _ => {}
     }
@@ -1677,7 +1718,7 @@ pub fn scroll_by(host: &impl ScrollHost, delta: Point<Points>) {
         return;
     };
     if d != Offset::default() {
-        moved_to(host, pos + d);
+        moved_to(host, pos + d, Motion::Other);
     }
     report(host);
 }
@@ -1727,7 +1768,7 @@ pub fn behavior(host: &impl ScrollHost, behavior: &ScrollBehavior) {
         host.redraw();
     }
     if let Some(room) = held {
-        animate_along(host, -room, ANIMATION, false, false);
+        animate_along(host, -room, ANIMATION, Motion::Other, false, false);
     }
 }
 
@@ -1761,9 +1802,9 @@ pub fn refreshing(host: &impl ScrollHost, refreshing: bool) {
         return;
     }
     if refreshing && pos <= 0.5 {
-        animate_along(host, -inset, ANIMATION, false, false);
+        animate_along(host, -inset, ANIMATION, Motion::Other, false, false);
     } else if !refreshing && pos < 0.0 {
-        animate_along(host, 0.0, ANIMATION, false, false);
+        animate_along(host, 0.0, ANIMATION, Motion::Other, false, false);
     }
 }
 
@@ -1812,9 +1853,9 @@ pub fn command(host: &impl ScrollHost, command: &Command) {
     };
     interrupt(host);
     if animated {
-        animate_to(host, target, ANIMATION, false, true);
+        animate_to(host, target, ANIMATION, Motion::Other, false, true);
     } else {
-        moved_to(host, target);
+        moved_to(host, target, Motion::Other);
     }
     report(host);
 }
@@ -1854,7 +1895,7 @@ fn zoom_at(host: &impl ScrollHost, scale: f32, c: Offset, at: Offset) {
         s.showing(size, c, at)
     });
     if let Some(to) = to {
-        moved_to(host, to);
+        moved_to(host, to, Motion::Other);
     }
 }
 
@@ -2029,7 +2070,7 @@ fn drag(host: &impl ScrollHost, dx: f32, dy: f32, since_begin: bool) {
         return;
     };
     set_phase(host, Phase::Drag { start, moved });
-    moved_to(host, pos);
+    moved_to(host, pos, Motion::Reader);
 }
 
 /// The drag ended with a velocity of `(vx, vy)` points per second: a
@@ -2142,7 +2183,7 @@ pub fn thumb_move(host: &impl ScrollHost, moved: Point<Points>) {
     }) else {
         return;
     };
-    moved_along(host, pos);
+    moved_along(host, pos, Motion::Reader);
 }
 
 /// The grabbed indicator was let go: it fades from now, snapping views
@@ -2298,7 +2339,7 @@ fn wheel_by(host: &impl ScrollHost, delta: Point<Points>, smooth: bool) {
         },
     );
     if !smooth {
-        moved_to(host, to);
+        moved_to(host, to, Motion::Reader);
     }
     ensure_ticking(host);
 }
@@ -2398,7 +2439,7 @@ pub fn wheel_step(host: &impl ScrollHost, delta: Point<Points>) {
         return;
     }
     interrupt(host);
-    animate_along(host, to, WHEEL_STEP_ANIMATION, false, true);
+    animate_along(host, to, WHEEL_STEP_ANIMATION, Motion::Reader, false, true);
 }
 
 // The keyboard.
@@ -2501,7 +2542,7 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
     };
     let to = key_target(moved, base, viewport, min, max);
     interrupt(host);
-    animate_along(host, to, KEY_ANIMATION, false, true);
+    animate_along(host, to, KEY_ANIMATION, Motion::Reader, false, true);
     // A list follows its real end from here on (rows never rendered are
     // only estimated), and the other keys leave it. The key's own move,
     // as the backends with a key scroll of their own report it.
@@ -2574,7 +2615,7 @@ pub fn reveal(host: &impl ScrollHost, start: Points, len: Points) -> Points {
         return Points(0.0);
     }
     interrupt(host);
-    animate_along(host, to, ANIMATION, false, true);
+    animate_along(host, to, ANIMATION, Motion::Other, false, true);
     Points(to - base)
 }
 
@@ -2854,6 +2895,7 @@ mod tests {
             to: y(100.0),
             start: 1.0,
             duration: 300.0,
+            motion: Motion::Reader,
             momentum: false,
             end: true,
         };
@@ -3279,6 +3321,7 @@ mod tests {
         /// The key moves it was told of, in order.
         key_moves: std::cell::RefCell<Vec<KeyMove>>,
         events: std::cell::RefCell<Vec<EventKind>>,
+        reader: std::cell::RefCell<Vec<(Point<Points>, Point<Points>)>>,
     }
 
     impl TestHost {
@@ -3294,6 +3337,7 @@ mod tests {
                 reports: Default::default(),
                 key_moves: Default::default(),
                 events: Default::default(),
+                reader: Default::default(),
             }
         }
 
@@ -3330,6 +3374,9 @@ mod tests {
             self.key_moves.borrow_mut().push(key_move);
         }
         fn moved(&self, _: Point<Points>) {}
+        fn reader_moved(&self, offset: Point<Points>, delta: Point<Points>) {
+            self.reader.borrow_mut().push((offset, delta));
+        }
         fn pulled(&self, _: Points) {}
         fn relayout(&self) {}
         fn redraw(&self) {
@@ -3505,6 +3552,22 @@ mod tests {
     }
 
     #[test]
+    fn reader_motion_excludes_a_command_a_wheel_did_not_interrupt_and_an_idle_clamp() {
+        let host = TestHost::new(scroll_state((300.0, 1000.0), false));
+        command(&host, &Command::ScrollToEnd { animated: true });
+        wheel_step(&host, pt(0.0, 40.0));
+        host.tick(600.0);
+        assert_eq!(host.state.borrow().y, Points(500.0));
+        wheel_step(&host, pt(0.0, -40.0));
+        host.tick(1200.0);
+        scroll_by(&host, pt(0.0, -30.0));
+        content(&host, sz(300.0, 600.0));
+        host.tick(1250.0);
+        assert_eq!(host.state.borrow().y, Points(100.0));
+        assert_eq!(*host.reader.borrow(), [(pt(0.0, 460.0), pt(0.0, -40.0))]);
+    }
+
+    #[test]
     fn a_key_scroll_tells_the_host_every_key_move() {
         let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
         key_scroll(&host, KeyMove::End, false);
@@ -3668,6 +3731,7 @@ mod tests {
                 to: Offset::new(0.0, 400.0),
                 start: 0.0,
                 duration: ANIMATION,
+                motion: Motion::Other,
                 momentum: false,
                 end: true,
             },

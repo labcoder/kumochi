@@ -748,6 +748,7 @@ pub struct ElNode {
     pub(crate) kind: ElKind,
     /// A text's content when it is bound (read in a binding).
     pub(crate) bound_text: Option<Rc<dyn Fn() -> SharedString>>,
+    pub(crate) append_text: Option<AppendSource>,
     /// Bound props: each sets the fields it binds on the static ones.
     pub(crate) bound_attrs: Vec<BoundAttrs>,
     /// A list's bound layout: each sets the fields it binds.
@@ -785,6 +786,7 @@ impl ElNode {
     /// Whether it has bound parts (text, props or styles).
     pub(crate) fn is_bound(&self) -> bool {
         self.bound_text.is_some()
+            || self.append_text.is_some()
             || !self.bound_attrs.is_empty()
             || self.style.is_bound()
             || !self.bound_list.is_empty()
@@ -809,6 +811,9 @@ impl ElNode {
         super::untracked(|| {
             if let Some(text) = self.bound_text.take() {
                 self.text = Some(text());
+            }
+            if let Some(text) = self.append_text.take() {
+                self.text = Some(text(None).initial());
             }
             if !self.bound_attrs.is_empty() {
                 self.attrs = self.resolved_attrs();
@@ -852,6 +857,7 @@ impl ElNode {
             children: Vec::new(),
             kind: ElKind::Plain,
             bound_text: None,
+            append_text: None,
             bound_attrs: Vec::new(),
             bound_list: Vec::new(),
         }
@@ -3288,6 +3294,36 @@ pub fn text(content: impl IntoReactive<SharedString>) -> Text {
             node.bound_text = Some(content);
         }
     }
+    Text(node)
+}
+
+/// An update of a retained text binding.
+pub enum TextUpdate {
+    /// Keep the current content.
+    Unchanged,
+    /// Replace all content and clear append provenance.
+    Replace(String),
+    /// Extend the previous body in this binding's lifetime.
+    Append(String),
+}
+
+impl TextUpdate {
+    pub(crate) fn initial(self) -> SharedString {
+        match self {
+            Self::Replace(text) | Self::Append(text) => text.into(),
+            Self::Unchanged => SharedString::default(),
+        }
+    }
+}
+
+pub(crate) type AppendSource = Rc<dyn Fn(Option<usize>) -> TextUpdate>;
+
+/// Text read by an explicit append binding. The input is the previous
+/// body length in bytes, or `None` for a fresh binding. Return a replacement
+/// when the previous bytes are not unchanged.
+pub fn append_text(source: impl Fn(Option<usize>) -> TextUpdate + 'static) -> Text {
+    let mut node = ElNode::new(Tag::Text);
+    node.append_text = Some(Rc::new(source));
     Text(node)
 }
 

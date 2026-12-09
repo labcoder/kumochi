@@ -4691,6 +4691,9 @@ mod tests {
     fn registered_font_resolves_and_renders_after_input_creation() {
         use nsh_core::TextEngine;
 
+        let _fonts = crate::text::tests::REGISTERING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let surface = Surface::new(Default::default());
         let (view, input, cfg) =
             make_input_with_family(&surface, 201, "PacifInp, Consolas, monospace", "gpMM");

@@ -1,3 +1,4 @@
+// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
 //! Elements and the components written in Rust: `nsh`'s primitives (the host
 //! elements) and the components of apps' own crates (their UI sets), run by
 //! the core on the engine thread.
@@ -144,7 +145,7 @@ pub use self::{
         ComponentBuilder, ComponentElement, ElNode, Element, FluentBuilder, Image, InputPartStyle,
         Interactive, IntoChild, IntoElement, IntoListener, IntoTooltip, Items, ListConfig,
         ListElement, Listener, ParentElement, Position, Slot, SlotElement, Style, Text,
-        TextPartStyle, View, image, text, view,
+        TextPartStyle, TextUpdate, View, append_text, image, text, view,
     },
     call::{
         AnyValue, EventToJs, JsEvent, JsResult, MethodCall, OpCall, ParkedPost, Posts, RustCall,
@@ -171,9 +172,9 @@ pub use self::{
     env::Environment,
     events::{
         CaretEvent, Composition, FileDragEvent, FileDropEvent, GestureEvent, HintReason,
-        ImageProgress, NativeEvent, OverlayPosition, PanEvent, ScrollEvent, Selection,
-        ShaderErrorEvent, TextSelectionEndpoint, TextSelectionEvent, VideoInfo, VideoProgress,
-        WebNavigation,
+        ImageProgress, NativeEvent, OverlayPosition, PanEvent, ReaderScrollEvent, ScrollEvent,
+        Selection, ShaderErrorEvent, TextSelectionEndpoint, TextSelectionEvent, VideoInfo,
+        VideoProgress, WebNavigation,
     },
     flow::{Each, If, IntoElements, Reset, catch_error, dynamic, each, when},
     host::{

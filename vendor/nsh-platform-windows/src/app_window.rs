@@ -154,6 +154,73 @@ impl AppWindow {
         };
         self.show_state.set(next);
     }
+
+    fn new(
+        view: &NshView,
+        hwnd: HWND,
+        owner: Option<HWND>,
+        modal: bool,
+        composition: Option<Rc<Composition>>,
+    ) -> Self {
+        let id = view.id();
+        Self {
+            id,
+            hwnd,
+            view: view.clone(),
+            owner,
+            modal,
+            composition,
+            web: RefCell::default(),
+            placed: RefCell::default(),
+            composed: RefCell::default(),
+            swap: RefCell::new(None),
+            target_scale: Cell::new(0.0),
+            pixels: Cell::new((0, 0)),
+            scale: Cell::new(1.0),
+            prepared_size: Cell::new(None),
+            invalid: Cell::new(false),
+            painting: Cell::new(false),
+            pending_release: Cell::new(false),
+            damage: crate::surface::Damage::new_full(id),
+            positioned: Cell::new(false),
+            reported: Cell::new(None),
+            show_state: Cell::new(ShowState::Waiting { focus: false }),
+            closed: Cell::new(false),
+            hidden: Cell::new(false),
+            state: Cell::new(None),
+        }
+    }
+
+    pub(super) fn mark_hidden(&self, surface: &Surface) {
+        self.hidden.set(true);
+        crate::text::retire_selection_within(surface.key(), &self.view);
+    }
+}
+
+/// Input belongs to this live root, not another window of the same surface.
+pub(crate) fn accepts_selection(surface: &Surface, root: &NshView) -> bool {
+    *root == surface.root
+        || get(surface, root.id()).is_some_and(|w| {
+            w.view == *root
+                && w.is_opened()
+                && !w.closed.get()
+                && !w.hidden.get()
+                && w.state.get().is_some_and(|s| s.visible && !s.minimized)
+        })
+}
+
+#[cfg(test)]
+pub(super) fn selection_fixture_window(surface: &Surface, id: NodeId) -> Rc<AppWindow> {
+    let root = NshView::new(id, nsh_core::ViewKind::Modal);
+    root.set_invalidate(Rc::new(|_| {}));
+    let w = Rc::new(AppWindow::new(&root, HWND::default(), None, false, None));
+    w.show_state.set(ShowState::Opened);
+    w.state.set(Some(WindowState::new(
+        Default::default(),
+        Default::default(),
+    )));
+    surface.windows.borrow_mut().push(w.clone());
+    w
 }
 
 /// The window showing dialog root `id`.
@@ -394,7 +461,7 @@ pub(crate) fn command(
             WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
             WindowRequest::Hide => {
                 // Asked before its first show: it opens hidden.
-                window.hidden.set(true);
+                window.mark_hidden(surface);
                 window.set_deferred_focus(false);
                 release_owner(surface, &window);
                 // SAFETY: a plain call on the window, alive while listed.
@@ -483,32 +550,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
     } else {
         None
     };
-    let window = Rc::new(AppWindow {
-        id,
+    let window = Rc::new(AppWindow::new(
+        view,
         hwnd,
-        view: view.clone(),
         owner,
-        modal: options.modal && owner.is_some(),
+        options.modal && owner.is_some(),
         composition,
-        web: RefCell::default(),
-        placed: RefCell::default(),
-        composed: RefCell::default(),
-        swap: RefCell::new(None),
-        target_scale: Cell::new(0.0),
-        pixels: Cell::new((0, 0)),
-        scale: Cell::new(1.0),
-        prepared_size: Cell::new(None),
-        invalid: Cell::new(false),
-        painting: Cell::new(false),
-        pending_release: Cell::new(false),
-        damage: crate::surface::Damage::new_full(id),
-        positioned: Cell::new(false),
-        reported: Cell::new(None),
-        show_state: Cell::new(ShowState::Waiting { focus: false }),
-        closed: Cell::new(false),
-        hidden: Cell::new(false),
-        state: Cell::new(None),
-    });
+    ));
     let weak = Rc::downgrade(&window);
     view.set_invalidate(Rc::new(move |target| {
         if let Some(window) = weak.upgrade() {
@@ -1079,6 +1127,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
     if window.closed.replace(true) {
         return;
     }
+    window.mark_hidden(surface);
     release_children(surface, window.hwnd, true);
     release_owner(surface, &window);
     // SAFETY: a plain call on the window, alive while listed.
@@ -1410,9 +1459,23 @@ pub(crate) fn handle(
 /// While the window showing dialog root `id` handles input, the surface's
 /// input picks views in its root.
 pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
-    let view = get(surface, id)?.view.clone();
-    let outer = surface.input_root.replace(Some(view));
+    let root = if id == ROOT_ID {
+        None
+    } else {
+        Some(root_view(surface, id)?)
+    };
+    let outer = surface.input_root.replace(root);
     Some(InputRoot { surface, outer })
+}
+
+pub(crate) fn enter_hwnd(surface: &Surface, hwnd: HWND) -> Option<InputRoot<'_>> {
+    let id = if hwnd == surface.hwnd() {
+        ROOT_ID
+    } else {
+        let id = crate::window::app_window_root(hwnd)?;
+        (hwnd_of(surface, id) == Some(hwnd)).then_some(id)?
+    };
+    enter(surface, id)
 }
 
 /// Restores the surface's input root when dropped ([`enter`]).
@@ -1469,6 +1532,7 @@ pub(crate) fn close_all(surface: &Surface) {
 
 fn destroy(surface: &Surface, window: &AppWindow) {
     window.closed.set(true);
+    window.mark_hidden(surface);
     release_owner(surface, window);
     // SAFETY: cancelling any pending timers on the window being destroyed.
     unsafe {

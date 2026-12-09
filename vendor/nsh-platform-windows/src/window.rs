@@ -1350,6 +1350,19 @@ unsafe extern "system" fn window_proc(
         }
     }
     let surface = data.surface.upgrade();
+    if (msg == WM_DESTROY
+        || (msg == WM_SHOWWINDOW && wparam.0 == 0)
+        || (msg == WM_SIZE && wparam.0 == SIZE_MINIMIZED as usize))
+        && let Some(surface) = &surface
+    {
+        let root = match data.window {
+            Some(id) => crate::app_window::root_view(surface, id),
+            None => Some(surface.root.clone()),
+        };
+        if let Some(root) = root {
+            crate::text::retire_selection_within(surface.key(), &root);
+        }
+    }
     // A window of the app's own hides or goes: in a background app the
     // main window gets the keyboard if this one would have had it.
     if data.window.is_some()
@@ -1473,9 +1486,7 @@ fn handle(
     if matches!(msg, WM_NSH_KEYDOWN | WM_NSH_SYSKEYDOWN) {
         // A window of the app's own handles its input in its own root, as
         // the key arm below does.
-        let _root = data
-            .window
-            .and_then(|id| crate::app_window::enter(surface, id));
+        let _root = crate::app_window::enter(surface, data.window.unwrap_or(nsh_core::ROOT_ID))?;
         let event = key_event(msg, wparam, lparam);
         let sys = event.sys;
         if crate::input::key(surface, event) {
@@ -1553,9 +1564,9 @@ fn handle(
     let _root = match data.window {
         Some(id) => match crate::app_window::handle(surface, id, hwnd, msg, wparam, lparam) {
             Some(result) => return result,
-            None => crate::app_window::enter(surface, id),
+            None => crate::app_window::enter(surface, id)?,
         },
-        None => None,
+        None => crate::app_window::enter(surface, nsh_core::ROOT_ID)?,
     };
     let scale = match data.window {
         Some(_) => dpi(hwnd) as f32 / 96.0,

@@ -1528,6 +1528,22 @@ pub trait TextEngine {
         self.prepare_aligned(text, alignments)
     }
 
+    /// Prepares an explicitly retained text revision. `unchanged_utf8` is the
+    /// length of the unchanged body prefix, excluding a terminal attachment.
+    /// A missing token starts a new chain. Implementations must still handle
+    /// widths and shaping boundaries at which the old preparation cannot be reused.
+    fn prepare_append(
+        &self,
+        previous: Option<Self::Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &AttachmentAlignments,
+        options: &TextOptions,
+        unchanged_utf8: usize,
+    ) -> Self::Prepared {
+        let _ = (previous, unchanged_utf8);
+        self.prepare_with(text, alignments, options)
+    }
+
     /// Size of the prepared text with an optional maximum width.
     fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
 
@@ -1642,6 +1658,7 @@ pub trait TextEngine {
 
 /// A shared engine, e.g. one the core lays text out with and canvas
 /// `measureText` measures with.
+// Forward every method, defaulted ones included: a default here silently replaces `T`'s own.
 impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
     type Prepared = T::Prepared;
 
@@ -1664,6 +1681,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
         options: &TextOptions,
     ) -> Self::Prepared {
         (**self).prepare_with(text, alignments, options)
+    }
+
+    fn prepare_append(
+        &self,
+        previous: Option<Self::Prepared>,
+        text: &Arc<AttributedText>,
+        alignments: &AttachmentAlignments,
+        options: &TextOptions,
+        unchanged_utf8: usize,
+    ) -> Self::Prepared {
+        (**self).prepare_append(previous, text, alignments, options, unchanged_utf8)
     }
 
     fn breaks_lines_greedily(&self) -> bool {

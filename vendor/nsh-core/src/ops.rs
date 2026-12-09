@@ -1,3 +1,4 @@
+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -2130,6 +2131,9 @@ pub enum ScrollProp {
     /// `pagingEnabled`: stops at multiples of the viewport.
     #[prop(js = "pagingEnabled", on = SCROLLING)]
     Paging(bool),
+    /// The Rust viewport listens for committed reader movement.
+    #[prop(internal, reset = ScrollProp::ReaderScope(None))]
+    ReaderScope(Option<u64>),
     /// `snapToInterval`: stops at multiples of this length (0: off).
     #[prop(js = "snapToInterval", on = SCROLLING)]
     SnapInterval(Points),

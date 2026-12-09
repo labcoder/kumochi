@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery (docs/development/shell-nsh.md).
+// Modified for Kumochi: Windows shader recovery and reader scroll samples (docs/development/shell-nsh.md).
 //! One surface: an engine thread and the views it mounts on the window's
 //! (main) thread.
 //!
@@ -960,6 +960,21 @@ impl Surface {
             return;
         }
         self.control(|c| c.dispatch_event(id, kind, payload));
+    }
+
+    /// Sends one ordered offset/receipt to the engine; ordinary scroll reports still drive onScroll.
+    pub(crate) fn reader_scrolled(
+        &self,
+        id: NodeId,
+        applied: u32,
+        sample: nsh_core::element::ReaderScrollEvent,
+    ) {
+        #[cfg(test)]
+        if let Some(log) = self.recorded_events.borrow_mut().as_mut() {
+            log.push((id, EventKind::NativeEvent, sample.into_payload()));
+            return;
+        }
+        self.control(|c| c.reader_scrolled(id, applied, sample));
     }
 
     /// A queue as an engine's ([`Surface::start`]'s sink) for a test

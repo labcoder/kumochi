@@ -1,3 +1,4 @@
+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use nsh_macros::PropEnum;
@@ -210,6 +211,8 @@ pub enum NativeProps {
 pub struct ScrollBehavior {
     /// Stops at multiples of the viewport.
     pub paging: bool,
+    /// The opaque identity of the active reader session; `None` opts out.
+    pub reader_scope: Option<u64>,
     /// Stops at multiples of this length (0: off).
     pub snap_interval: Points,
     /// Stops at these offsets.
@@ -270,6 +273,7 @@ impl Default for ScrollBehavior {
     fn default() -> Self {
         Self {
             paging: false,
+            reader_scope: None,
             snap_interval: Points::ZERO,
             snap_offsets: Vec::new(),
             snap_alignment: SnapAlignment::Start,

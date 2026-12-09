@@ -179,6 +179,7 @@ impl Mounter {
                     .and_then(|b| self.views.get(b))
                     .filter(|b| b.parent_view().as_ref() == Some(parent));
                 child.insert_before(parent, before.as_ref());
+                crate::text::retire_unshown_selection(surface.key());
                 crate::transition::inserted(surface, child, self.layout_animation.as_ref());
                 if parent.kind() == ViewKind::Stack {
                     crate::navigation::stack_changed(surface, parent, Some(child));
@@ -236,6 +237,10 @@ impl Mounter {
                     return;
                 }
                 let old = std::mem::replace(&mut view.state_mut().frame, *frame);
+                if view.kind() == ViewKind::Text && !crate::keyboard::has_area(view) {
+                    // `display: none` gives descendant texts an empty frame, not a hidden style.
+                    crate::text::retire_selection_within(surface.key(), view);
+                }
                 let same_size = old.size == frame.size;
                 if same_size {
                     view.moved_translation_only();
@@ -264,6 +269,9 @@ impl Mounter {
             MountItem::ViewStyle { id, style } => {
                 let Some(view) = &self.get(*id) else { return };
                 let old = std::mem::replace(&mut view.state_mut().style, style.clone());
+                if !old.hidden && style.hidden {
+                    crate::text::retire_selection_within(surface.key(), view);
+                }
                 crate::input::style_changed(view);
                 if old.cursor != style.cursor {
                     crate::input::cursor_changed(surface);

@@ -1,3 +1,4 @@
+// Modified for Kumochi: ordered native reader scroll samples (docs/development/shell-nsh.md).
 //! Rust components in the core ([`crate::element`]): creating instances,
 //! expanding their views into nodes (once: what changes later comes as
 //! patches, [`super::views`]), placing JS children and slots, and routing
@@ -4012,7 +4013,7 @@ impl<M: TextEngine> Core<M> {
     ) -> Option<(SharedString, NodeId)> {
         match (new, old) {
             (Some(content), Some((old, raw))) => {
-                if content != old {
+                if self.retain_raw_text(raw, false) || content != old {
                     let _ = self.apply_op(Op::SetText {
                         id: raw,
                         text: content.as_str().to_owned(),
@@ -4081,9 +4082,8 @@ impl<M: TextEngine> Core<M> {
         } else {
             None
         };
-        let bound = super::views::Bound::take(&mut el).map(|bound| {
-            self.bind_parts(host, host, bound, &mut el);
-        });
+        let bound = super::views::Bound::take(&mut el)
+            .map(|bound| self.bind_parts(host, host, bound, &mut el));
         inst.handlers.clear();
         inst.event_handlers.clear();
         inst.responders.clear();
@@ -4157,7 +4157,10 @@ impl<M: TextEngine> Core<M> {
             user,
         );
         let text = self.reconcile_text(host, host, el.text.take(), old_text);
-        if bound.is_some() {
+        if let Some(append) = bound {
+            if let (Some(_), Some((_, raw))) = (&append, &text) {
+                self.retain_raw_text(*raw, true);
+            }
             Self::keep_bound(
                 inst,
                 host,
@@ -4165,6 +4168,7 @@ impl<M: TextEngine> Core<M> {
                 &el.style,
                 classes.clone(),
                 text.clone(),
+                append,
             );
         }
         // The host listens to its component's events, JS's and those the
@@ -6218,7 +6222,15 @@ impl<M: TextEngine> Core<M> {
             None,
         );
         if bound.is_some() {
-            Self::keep_bound(inst, node, &el.attrs, &el.style, classes.clone(), None);
+            Self::keep_bound(
+                inst,
+                node,
+                &el.attrs,
+                &el.style,
+                classes.clone(),
+                None,
+                None,
+            );
         }
         // Its events are the component's first (`component_event` finds it
         // by its host); the node stays JS's or the placing view's.
@@ -6501,7 +6513,10 @@ impl<M: TextEngine> Core<M> {
             None,
         );
         let text = self.reconcile_text(id, host, el.text.take(), old_text);
-        if bound.is_some() {
+        if let Some(append) = bound {
+            if let (Some(_), Some((_, raw))) = (&append, &text) {
+                self.retain_raw_text(*raw, true);
+            }
             Self::keep_bound(
                 inst,
                 id,
@@ -6509,6 +6524,7 @@ impl<M: TextEngine> Core<M> {
                 &el.style,
                 classes.clone(),
                 text.clone(),
+                append,
             );
         }
         let events = self.apply_handlers(host, id, &el, old_events, EventMask::default(), inst);
@@ -7386,6 +7402,48 @@ impl<M: TextEngine> Core<M> {
             return (outer, EventPayload::ContextMenu(event));
         }
         (id, payload)
+    }
+
+    /// Installs a native reader sample before its synchronous handler can request a measurement.
+    /// The applied count preserves the order of native and still-pending core scrolls.
+    pub fn reader_scrolled(
+        &mut self,
+        id: NodeId,
+        applied: u32,
+        mut sample: crate::element::ReaderScrollEvent,
+    ) -> bool {
+        let Ok(key) = self.key(id) else { return false };
+        let node = &self.nodes[key as usize];
+        if !node.created
+            || !self.in_tree(key)
+            || !node.mounted_events().contains(EventKind::NativeEvent)
+            || node.scroll.as_ref().and_then(|s| s.behavior.reader_scope) != Some(sample.scope)
+        {
+            return false;
+        }
+        let Some(host) = node.props.as_ref().and_then(|p| p.native_id.as_deref()) else {
+            return false;
+        };
+        sample.offset_installed = host == sample.host;
+        if sample.offset_installed {
+            self.set_scroll_offset(id, sample.offset, applied);
+            let current = &self.nodes[key as usize];
+            sample.offset_installed = current.list.as_ref().map_or_else(
+                || current.scroll.as_ref().is_some_and(|s| s.issued == applied),
+                |list| list.settled(),
+            );
+        }
+        if !sample.offset_installed {
+            // The mapping changed or a newer command still wins: only the direction is authoritative.
+            sample.geometry_available = false;
+            sample.row = None;
+            sample.inset = Points::ZERO;
+            sample.row_size = Default::default();
+            sample.size = Default::default();
+            sample.content_size = Default::default();
+            sample.offset = Default::default();
+        }
+        self.component_event(id, EventKind::NativeEvent, &sample.into_payload())
     }
 
     /// Whether node `id` has a listener for `event` (a JS handler or a Rust

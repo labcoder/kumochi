@@ -1,3 +1,4 @@
+// Modified for Kumochi: native reader scroll samples (docs/development/shell-nsh.md).
 //! Typed native events: what the `on_*` methods of elements hand their
 //! listeners, decoded from the platform's [`EventPayload`].
 
@@ -91,6 +92,55 @@ impl Default for ScrollEvent {
             zoom_scale: 1.0,
         }
     }
+}
+
+/// A committed native viewport after reader input, not a command or a layout correction.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReaderScrollEvent {
+    /// The opaque reader session that was mounted when the movement occurred.
+    pub scope: u64,
+    /// Set by the core only after installing this sample's offset. False means movement only;
+    /// do not measure the current offset as if it were the reader's.
+    pub offset_installed: bool,
+    /// False during a partial mount: only the reader movement is authoritative.
+    pub geometry_available: bool,
+    /// The mounted scroll view's native id.
+    pub host: String,
+    /// The first visible row's mounted native id, if its geometry is known.
+    pub row: Option<String>,
+    /// Depth from the row's leading edge, negative when it starts inside the viewport.
+    pub inset: Points,
+    /// The marked row's size (zero when unknown).
+    pub row_size: Size<Points>,
+    /// The native viewport size (zero while geometry is unavailable).
+    pub size: Size<Points>,
+    /// The native content size (zero while geometry is unavailable).
+    pub content_size: Size<Points>,
+    /// The reported content offset.
+    pub offset: Point<Points>,
+    /// The actual displacement due to this input or its continuing motion.
+    pub delta: Point<Points>,
+}
+
+impl ReaderScrollEvent {
+    /// Encodes this sample for ordered delivery on the existing native event channel.
+    pub fn into_payload(self) -> EventPayload {
+        EventPayload::Native {
+            name: "readerScroll".into(),
+            data: serde_json::json!(self),
+        }
+    }
+}
+
+pub(crate) fn reader_scroll(p: &EventPayload) -> Option<Cow<'_, ReaderScrollEvent>> {
+    let EventPayload::Native { name, data } = p else {
+        return None;
+    };
+    if name.as_ref() != "readerScroll" {
+        return None;
+    }
+    serde::Deserialize::deserialize(data).ok().map(Cow::Owned)
 }
 
 /// A drag (`on_pan_start` / `on_pan_end`): where it started, translation

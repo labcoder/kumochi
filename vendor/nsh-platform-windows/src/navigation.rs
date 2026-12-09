@@ -170,6 +170,7 @@ fn set_concealed(surface: &Surface, view: &NshView, concealed: bool) {
         return;
     }
     if concealed {
+        crate::text::retire_selection_within(surface.key(), view);
         drop_focus(surface, view);
     }
     view.state_mut().concealed = concealed;
