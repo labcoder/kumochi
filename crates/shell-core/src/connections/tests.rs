@@ -1591,6 +1591,49 @@ fn a_cancel_owed_across_a_closed_pair_goes_at_the_next_waiting_view_or_is_droppe
     );
 }
 
+#[test]
+fn a_claude_cancel_owed_across_a_closed_pair_goes_at_the_next_waiting_view() {
+    let now = Instant::now();
+    let mut model = opened();
+    model.receive(
+        &claude(CURRENT, CLAUDE_OUT, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    for _ in 0..2 {
+        press(
+            &mut model,
+            now,
+            Provider::ClaudePlan,
+            ActionKind::SignIn,
+            Surface::Welcome,
+        );
+    }
+    model.receive(
+        &claude(CURRENT, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+    model.set_session(None);
+    model.welcome_dismissed(unexpected);
+    model.set_session(Some(CURRENT + 1));
+    let mut sent = Vec::new();
+    model.receive(
+        &claude(CURRENT + 1, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        recorded(&mut sent),
+    );
+    assert_eq!(
+        sent,
+        [ControlToBrain::Connection(ConnectionOp::CancelClaudeSignIn)]
+    );
+    model.receive(
+        &claude(CURRENT + 1, ClaudeCodeView::SigningIn, KeyView::Missing),
+        now,
+        unexpected,
+    );
+}
+
 /// Leaving Connect forward, and a sign-in the brain ended with an error, each leave Welcome
 /// nothing to cancel.
 #[test]
