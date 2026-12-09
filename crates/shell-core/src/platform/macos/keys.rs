@@ -9,6 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use objc2::MainThreadMarker;
@@ -79,8 +80,8 @@ pub enum KeysRefused {
     Disabled,
 }
 
-/// The Mac's keyboard behind a listen-only session event tap on the main run loop, until
-/// [`MacKeys::disarm`] or a drop tears it down.
+/// The Mac's keyboard behind a listen-only session event tap on the main run loop, until it drops:
+/// that ends the gesture with a `Reset` and tears the tap down.
 pub struct MacKeys {
     tap: Rc<Tap>,
 }
@@ -127,17 +128,7 @@ impl MacKeys {
     fn make(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Result<Self, KeysRefused> {
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         let keys = Self {
-            tap: Rc::new(Tap {
-                deliver,
-                lost,
-                gone: Cell::new(false),
-                prev: Cell::new(Flags(flags.0)),
-                deadline: Cell::new(None),
-                port: OnceCell::new(),
-                source: OnceCell::new(),
-                timer: OnceCell::new(),
-                observers: RefCell::default(),
-            }),
+            tap: Tap::new(deliver, lost, Flags(flags.0)),
         };
         let info = Rc::as_ptr(&keys.tap).cast_mut().cast::<c_void>();
         // SAFETY: `heard` reads `info` as the `Tap`, which outlives the port: teardown
@@ -178,24 +169,23 @@ impl MacKeys {
         keys.tap.observe();
         Ok(keys)
     }
-
-    /// Ends the gesture with a `Reset`, then stops hearing the keyboard.
-    pub fn disarm(self) {
-        self.tap.hear(Raw::Lifecycle, None);
-    }
 }
 
 impl Drop for MacKeys {
-    /// Disables and invalidates the tap, takes its source off the main run loop, invalidates the
-    /// timer and removes the observers, in that order; nothing outlives the keys.
+    /// Ends the gesture with a `Reset` unless the keys are already lost, then disables and
+    /// invalidates the tap, takes its source off the main run loop, invalidates the timer and
+    /// removes the observers, in that order; nothing outlives the keys.
     fn drop(&mut self) {
         let tap = &self.tap;
+        tap.hear(Raw::Lifecycle, None);
         tap.gone.set(true);
         if let Some(port) = tap.port.get() {
             CGEvent::tap_enable(port, false);
             port.invalidate();
         }
-        if let (Some(source), Some(main)) = (tap.source.get(), CFRunLoop::main()) {
+        if let Some(source) = tap.source.get()
+            && let Some(main) = CFRunLoop::main()
+        {
             // SAFETY: a constant CoreFoundation exports.
             let modes = unsafe { kCFRunLoopCommonModes };
             main.remove_source(Some(source), modes);
@@ -208,6 +198,22 @@ impl Drop for MacKeys {
 }
 
 impl Tap {
+    /// Keys that deliver to `deliver` and tell `lost`, from the keyboard's `flags`, with no tap,
+    /// timer or observer yet.
+    fn new(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>, flags: Flags) -> Rc<Self> {
+        Rc::new(Self {
+            deliver,
+            lost,
+            gone: Cell::new(false),
+            prev: Cell::new(flags),
+            deadline: Cell::new(None),
+            port: OnceCell::new(),
+            source: OnceCell::new(),
+            timer: OnceCell::new(),
+            observers: RefCell::default(),
+        })
+    }
+
     /// Watches sleep and the session resigning, which hide key-ups, and the app becoming active,
     /// when a silently revoked grant is noticed.
     fn observe(self: &Rc<Self>) {
@@ -257,7 +263,8 @@ impl Tap {
     }
 
     /// Decodes `raw`, stamped `stamp` in mach time when the tap stamped it, delivers what it
-    /// means and sets the timer for the deadline delivery returns.
+    /// means and sets the timer for the deadline delivery returns. Keys lost meanwhile, even by a
+    /// delivery, deliver nothing more.
     fn hear(&self, raw: Raw, stamp: Option<u64>) {
         if self.gone.get() {
             return;
@@ -266,14 +273,15 @@ impl Tap {
         let (events, flags) = mac_keys::decode(self.prev.get(), raw, secure_input());
         self.prev.set(flags);
         let queued = stamp.map(|ticks| {
-            let mut timebase = Timebase::default();
-            // SAFETY: `timebase` is a writable struct of the layout the call fills.
-            unsafe { mach_timebase_info(&raw mut timebase) };
-            mac_keys::nanos(ticks, timebase.numer, timebase.denom)
+            let (numer, denom) = timebase();
+            mac_keys::nanos(ticks, numer, denom)
         });
         let read: fn(Instant) -> Result<Instant, Refusal> = read_chord;
         let read = stamp.map(|_| read);
         for event in events.into_iter().flatten() {
+            if self.gone.get() {
+                return;
+            }
             let time = mac_keys::event_time(event, at, flags, queued, read);
             self.deadline.set((self.deliver)(event, time));
         }
@@ -324,6 +332,17 @@ impl Tap {
             (self.lost)(why);
         }
     }
+}
+
+/// The mach timebase, read once: it never changes while the process runs.
+fn timebase() -> (u32, u32) {
+    static TIMEBASE: OnceLock<(u32, u32)> = OnceLock::new();
+    *TIMEBASE.get_or_init(|| {
+        let mut timebase = Timebase::default();
+        // SAFETY: `timebase` is a writable struct of the layout the call fills.
+        unsafe { mach_timebase_info(&raw mut timebase) };
+        (timebase.numer, timebase.denom)
+    })
 }
 
 /// Runs `then` on the keys while they live.

@@ -277,8 +277,13 @@ Nothing arms it yet: the shell wires it with the shared hold, after `HOSTING` is
 - **Resets and loss.** A disabled tap, sleep and the session resigning deliver `Reset`. A disabled
   tap is enabled again while the grant holds. A revoked grant, seen at a tick, at a disabled tap or
   as the app becomes active, delivers `Reset` and tells `lost` once; nothing is delivered after.
-- **Teardown.** `disarm` delivers `Reset`; dropping the keys disables and invalidates the tap,
-  takes its source off the run loop, invalidates the timer and removes the observers.
+- **Teardown.** Dropping the keys delivers `Reset` unless they're already lost, then disables and
+  invalidates the tap, takes its source off the run loop, invalidates the timer and removes the
+  observers.
+- **Not here yet: the talk Esc's retirement.** Windows' dispatcher retires the talk Esc before it
+  delivers an edge that ends the hold and unregisters it right after (`defer_terminal`). The Mac's
+  adapter needs the same once it takes the talk Esc, which the shell's wiring (OSC-1559 PR 6) must
+  track.
 
 ## What each effect does
 
