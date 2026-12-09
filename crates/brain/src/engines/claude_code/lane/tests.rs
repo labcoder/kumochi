@@ -100,7 +100,7 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         return 0;
     }
     let config = std::env::var("CLAUDE_CONFIG_DIR").expect("the lane sets it");
-    let token = Path::new(&config).join("signed-in");
+    let token = Path::new(&config).join(".credentials.json");
     match rest.get(1).map(String::as_str) {
         Some("login") => {
             if kind == "loginhang" {
@@ -856,7 +856,9 @@ async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes()
     set_junction(&link, &outside).expect("a junction out of the folder");
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed)
+        Ok(Outcome::Removed {
+            sign_in_file: false
+        })
     );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
@@ -1143,7 +1145,7 @@ async fn a_sign_in_the_fake_writes_gets_only_this_users_access() {
         "its folder passes down only this user's access"
     );
     assert_eq!(
-        entries(&config.join("signed-in")),
+        entries(&config.join(".credentials.json")),
         [(true, 0, FILE_ALL_ACCESS, this_user())]
     );
 }
@@ -1240,7 +1242,7 @@ async fn assert_disconnect_refused(base: &Base, kept: &Path, plant: impl FnOnce(
     );
     assert!(lane.close(soon()).await);
     assert_eq!(base.calls(), ["--version", "auth login"], "no sign-out");
-    let token = base.owned().join("config").join("signed-in");
+    let token = base.owned().join("config").join(".credentials.json");
     assert!(token.exists(), "nothing deleted");
     assert_no_recovery(base, &token).await;
     assert_eq!(fs::read(kept).expect("still there"), KEPT);
@@ -1312,7 +1314,7 @@ async fn disconnect_deletes_the_local_sign_in_without_logout() {
     );
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed)
+        Ok(Outcome::Removed { sign_in_file: true })
     );
     assert!(lane.close(soon()).await);
     assert_eq!(
@@ -1331,7 +1333,9 @@ async fn disconnect_does_not_need_an_install_to_delete_the_folder() {
     drop(super::owned_folders(base.0.path()).unwrap());
     assert_eq!(
         call(&mut lane, Work::Disconnect).await,
-        Ok(Outcome::Removed)
+        Ok(Outcome::Removed {
+            sign_in_file: false
+        })
     );
     assert!(lane.close(soon()).await);
     assert_eq!(base.calls(), Vec::<String>::new());

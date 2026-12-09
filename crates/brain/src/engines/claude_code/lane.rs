@@ -48,6 +48,9 @@ pub(crate) const LOGIN_DEADLINE: Duration = Duration::from_mins(5);
 pub(super) const POLL: Duration = Duration::from_millis(20);
 /// How long the pipes get to end once the call's job is empty.
 pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
+/// Where Claude Code keeps its sign-in under `CLAUDE_CONFIG_DIR` on Windows and Linux, as its
+/// authentication docs say.
+const SIGN_IN_FILE: &str = ".credentials.json";
 
 /// What the lane starts. `prefix` comes before the entry point's own arguments; only the tests'
 /// fake has one.
@@ -102,8 +105,11 @@ pub(crate) enum Outcome {
     },
     /// The sign-in ended, however it went; a Status tells.
     LoginEnded,
-    /// Kumochi's local deletion finished, or there was no marker to finish.
-    Removed,
+    /// Kumochi's local deletion finished, or there was no marker to finish. `sign_in_file`: Claude
+    /// Code's sign-in file was in Kumochi's folder before it, from the file's metadata alone.
+    Removed {
+        sign_in_file: bool,
+    },
 }
 
 /// Why a call gave nothing. It carries nothing Claude Code printed and no path.
@@ -409,12 +415,14 @@ impl Worker {
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
                 self.found = None;
+                let sign_in_file = self.sign_in_file();
                 self.settle()?;
-                Ok(Outcome::Removed)
+                Ok(Outcome::Removed { sign_in_file })
             }
             Work::Cleanup => {
+                let sign_in_file = self.sign_in_file();
                 self.settle()?;
-                Ok(Outcome::Removed)
+                Ok(Outcome::Removed { sign_in_file })
             }
         }
     }
@@ -461,6 +469,18 @@ impl Worker {
         platform::remove_tree(&self.host.base.join(CLAUDE_CODE_DIR))
             .map_err(|_| Failure::Cleanup)?;
         platform::unmark(marker).map_err(|_| Failure::Cleanup)
+    }
+
+    /// Whether Claude Code's sign-in file is in Kumochi's folder, from its metadata, never its
+    /// contents. Anything but a confirmed absence counts as one.
+    fn sign_in_file(&self) -> bool {
+        let file = self
+            .host
+            .base
+            .join(CLAUDE_CODE_DIR)
+            .join("config")
+            .join(SIGN_IN_FILE);
+        !matches!(std::fs::symlink_metadata(file), Err(error) if error.kind() == io::ErrorKind::NotFound)
     }
 
     /// Deletes what launches leave: every launch folder, and the session records and MCP logs

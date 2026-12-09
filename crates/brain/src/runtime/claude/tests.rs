@@ -396,7 +396,7 @@ async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
     settle(&mut claude).await;
     assert_eq!(claude.view(), READY);
     assert!(claude.close(soon()).await);
-    let credential = source.owned().join("config").join("signed-in");
+    let credential = source.owned().join("config").join(".credentials.json");
 
     let copy = Base::new("claude-copied");
     let config = copy.owned().join("config");
@@ -404,7 +404,7 @@ async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
         let _base = crate::platform::hold_chain(copy.0.path()).unwrap();
         let _root = crate::platform::owner_only_dir(&copy.owned()).unwrap();
         let _config = crate::platform::owner_only_dir(&config).unwrap();
-        std::fs::copy(&credential, config.join("signed-in")).unwrap();
+        std::fs::copy(&credential, config.join(".credentials.json")).unwrap();
     }
     let (host, _) = host(&copy, "out");
     let mut claude = Claude::start(Lane::start(host).unwrap(), SignInStore::FileWithDacl);
@@ -412,7 +412,7 @@ async fn disconnect_copied_claude(disconnect: impl FnOnce(&mut Claude)) {
     assert_eq!(claude.view(), READY);
     disconnect(&mut claude);
     settle(&mut claude).await;
-    assert!(!config.join("signed-in").exists());
+    assert!(!config.join(".credentials.json").exists());
     assert_eq!(
         copy.calls(),
         [FOUND[0], FOUND[1], FOUND[0], FOUND[1]],
@@ -433,6 +433,37 @@ async fn copied_claude_disconnect_is_local_only() {
 #[tokio::test]
 async fn copied_claude_erase_is_local_only() {
     disconnect_copied_claude(|claude| assert!(claude.disconnect_for_erase())).await;
+}
+
+/// A profile that never signed in has no provider sign-out to make, so its erase confirms one.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_without_a_sign_in_file_is_confirmed() {
+    let base = Base::new("erase-never-signed-in");
+    let mut claude = signed_out(&base, "out").await;
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(base.calls(), [FOUND[0], FOUND[1], FOUND[0], FOUND[1]]);
+    assert_eq!(claude.erase_signed_out(), Some(true));
+    assert!(claude.close(soon()).await);
+}
+
+/// An erase whose deletion fails stays unconfirmed, even after an earlier Disconnect found no
+/// sign-in file.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_whose_deletion_fails_is_unconfirmed() {
+    let base = Base::new("erase-deletion-fails");
+    let mut claude = signed_out(&base, "out").await;
+    claude.op(ConnectionOp::DisconnectClaudeCode);
+    settle(&mut claude).await;
+    assert_eq!(claude.erase_signed_out(), Some(true));
+    std::fs::create_dir(base.marker()).expect("a folder where the marker goes");
+    assert!(claude.disconnect_for_erase());
+    settle(&mut claude).await;
+    assert_eq!(claude.view(), ClaudeCodeView::CleanupPending);
+    assert_eq!(claude.erase_signed_out(), Some(false));
+    assert!(claude.close(soon()).await);
 }
 
 #[cfg(windows)]
@@ -978,7 +1009,13 @@ mod launches {
         assert!(!calls.iter().any(|call| call == "auth logout"), "{calls:?}");
         assert_eq!(end(launch).await, Teardown::Done);
         assert!(!base.marker().exists());
-        assert!(!base.owned().join("config").join("signed-in").exists());
+        assert!(
+            !base
+                .owned()
+                .join("config")
+                .join(".credentials.json")
+                .exists()
+        );
         assert!(claude.close(soon()).await);
     }
 
@@ -1126,7 +1163,7 @@ async fn a_cancel_that_ends_signed_in_keeps_the_sign_in() {
     let mut claude = signed_out(&base, "loginhang").await;
     claude.op(ConnectionOp::ConnectClaudeCode);
     started(&base, "auth login").await;
-    let token = base.owned().join("config").join("signed-in");
+    let token = base.owned().join("config").join(".credentials.json");
     std::fs::write(&token, b"").expect("a finished save");
     claude.op(ConnectionOp::CancelClaudeSignIn);
     settle(&mut claude).await;

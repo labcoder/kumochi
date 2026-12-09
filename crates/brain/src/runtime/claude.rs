@@ -78,6 +78,9 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
+    /// Whether the last deletion found Claude Code's sign-in file in Kumochi's folder; `None`
+    /// while one is out, after one failed, or before the first.
+    sign_in_file: Option<bool>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
@@ -193,6 +196,7 @@ impl Claude {
             again: false,
             cleaning: false,
             cancelled: None,
+            sign_in_file: None,
             launches: Vec::new(),
             warm: None,
             notes: mpsc::unbounded_channel(),
@@ -265,6 +269,9 @@ impl Claude {
             .is_some_and(|lane| lane.submit(self.generation, work));
         let drained = admitted && self.full && self.view == ClaudeCodeView::Unavailable;
         self.out = admitted.then_some(work);
+        if matches!(work, Work::Disconnect | Work::Cleanup) {
+            self.sign_in_file = None;
+        }
         self.full = !admitted;
         if drained {
             self.view = ClaudeCodeView::Finding;
@@ -344,10 +351,13 @@ impl Claude {
         self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
-    /// Waits for local Disconnect but never confirms a `FileWithDacl` provider sign-out: the CLI
-    /// cannot prove custody of the session it would end.
+    /// Waits for local Disconnect, then confirms a `FileWithDacl` provider sign-out only when none
+    /// was needed: its deletion found no sign-in file. Kumochi never runs `auth logout`, since the
+    /// CLI cannot prove custody of the session it would end, so a deleted sign-in stays unconfirmed.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
-        (!self.cleaning || self.out.is_none()).then_some(self.sign_in != SignInStore::FileWithDacl)
+        (!self.cleaning || self.out.is_none()).then_some(
+            self.sign_in != SignInStore::FileWithDacl || self.sign_in_file == Some(false),
+        )
     }
 
     /// A lane result and, for a failed question, its terminal before the sign-out is published.
@@ -393,7 +403,8 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed) => {
+            Ok(Outcome::Removed { sign_in_file }) => {
+                self.sign_in_file = Some(sign_in_file);
                 self.cleaning = false;
                 if self.finds {
                     self.again = true;

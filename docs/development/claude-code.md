@@ -355,9 +355,14 @@ stateDiagram-v2
   marker can't be made or taken, nothing is deleted. The wire view is `Disconnecting` while
   cleanup runs, and `CleanupPending` if it can't finish. A second Disconnect while one is
   pending is ignored; one the lane can't queue marks nothing and may be asked again.
-  Delete everything uses the same local cleanup. Neither route invokes `auth logout` or
-  confirms remote sign-out: a copied config can be signed in, and neither a trusted folder nor
-  the CLI's status proves custody of the provider session.
+  Delete everything uses the same local cleanup. Neither route invokes `auth logout`: a copied
+  config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
+  the provider session. Before deleting, the lane checks whether Claude Code's sign-in file
+  (`.credentials.json` in the config folder) exists, from its metadata alone, and the
+  deletion's result carries that. An erase reports its Claude Code sign-out confirmed only when
+  that deletion finished and found no file, because then there was no session to end. A
+  sign-in file that was deleted, a deletion that failed or never ran, or a check that couldn't
+  rule the file out leaves it unconfirmed.
 - **While the marker stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything
