@@ -96,7 +96,6 @@ impl Driver<'_> {
             .is_some()
         {
             self.drawings.presenter.screen_dropped();
-            owner::draw_changed(self);
         }
     }
 
@@ -120,12 +119,11 @@ impl Driver<'_> {
         } else if first {
             watched.run = Some(run);
             self.drawings.presenter.screen_run(run, Instant::now());
-            owner::draw_changed(self);
         }
     }
 
-    /// The host's display was placed again: the presenter places every screen scene on it, as
-    /// the primary display reads now.
+    /// The host's display was placed again, or a hold is about to be released: the presenter places
+    /// every screen scene on the primary display as it reads now.
     pub(crate) fn marks_display(&mut self) {
         let display = (self.drawings.primary)().map(|(rect, scale)| ScreenDisplay {
             origin: rect.origin,

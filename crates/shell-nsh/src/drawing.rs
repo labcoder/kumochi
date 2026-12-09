@@ -440,12 +440,12 @@ impl Drawings {
         self.acts.drain(..)
     }
 
-    /// What the stops sent since the last take came to, in order.
     /// What the presenter asked of the screen sources since last taken, for the UI thread.
     pub(crate) fn take_watch_asks(&mut self) -> Vec<WatchAsk> {
         self.relay.take_asks()
     }
 
+    /// What the stops sent since the last take came to, in order.
     pub(crate) fn take_told(&mut self) -> std::vec::Drain<'_, (Session, Sent)> {
         self.told.drain(..)
     }
@@ -617,6 +617,8 @@ impl Driver<'_> {
     /// The link left the connection: its session and drawings go at once, with a cut.
     pub(crate) fn ended(&mut self) {
         owner::forget_scene_connection(self);
+        // The watch went with the session, so no hold is watched.
+        self.drawings.watched = None;
         owner::draw_changed(self);
     }
 

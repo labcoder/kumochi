@@ -2151,9 +2151,11 @@ No mouse move or hover invalidates the watch.
 The acknowledgement names the lease it started. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
 The proxy invalidates its old display bit on a display or DPI change or destruction, before
-notifying the pump. Reading these bits never clears them: a queued wake or late acknowledgement
-can't hide a change. Revocation stops the sources and restores the covered windows. A ready
-watch alone neither authorizes a hold nor sends a release.
+notifying the pump. In default builds reading these bits never clears them, so a queued wake or
+late acknowledgement can't hide a change, and revocation stops the sources and restores the
+covered windows. In Gate builds the release watch reads the presenter's watch instead, and
+revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A
+ready watch alone neither authorizes a hold nor sends a release.
 
 The worker creates its message window asynchronously. The hold owner admits voice only, so no
 production path even prepares it yet. When wiring screen admission, prepare it at recognition:
@@ -2169,8 +2171,9 @@ sources depends on the build:
 |---|---|---|
 | Who starts the sources | the release watch asks `WatchAsk::Start` on its own bit | `marks_released`: the presenter's `screen_released` starts its `Relay`, which asks the same `Start` |
 | What the release watch reads | its own bit | `Presenter::screen_unchanged`, which never takes the bit |
-| Capture ends after its release | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
-| Any other exit | sets its bit and asks `Stop` | `marks_changed`: the presenter's watch has seen a change and stops its sources |
+| Capture ends after its release, nothing changed | sets its bit and asks `Stop` | nothing: the presenter keeps listening for the marks |
+| The release isn't sent, its capture fails or the answer goes without the picture | sets its bit and asks `Stop` | `marks_dropped`: the presenter's watch ends and stops its sources |
+| Any other exit | sets its bit and asks `Stop` | `marks_changed`: the presenter's watch has seen a change; a shown mark goes, an expected one will be skipped |
 | Marks | none: the refuser refuses screen scenes | shown under the presenter's watch |
 
 `ReleaseWatch` picks its arm, `Unchanged::Own` or `Unchanged::Presenter`, once per release; the
@@ -2183,16 +2186,21 @@ a click during the capture that a frame read first would otherwise never revoke 
 and the UI thread's `ScreenSources` answer it as before. `Watched` is the hold whose release the
 watch was told of. The pump tells the presenter:
 
-- `marks_released` as the covered release starts its watch, with the newest run named so far;
+- `marks_display`, then `marks_released`, as the covered release starts its watch, with the
+  primary display as it reads then and the newest run named so far;
 - `marks_run` on every applied `RunState`: the watched hold's first state names its run, and one
   that Esc or a delete fenced off drops the watch;
-- `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and
-  `marks_dropped` on its `MarksDropped`;
+- `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on
+  every press of Esc, which was decided with the marks up;
+- `marks_dropped` on the hold owner's `MarksDropped` and `ReleaseFailed`, and on the current
+  pair's `CaptureFailed` of the hold and `HoldScreen` with anything but `Screen`;
 - `marks_display` on each `Display` placement, with the primary display as it reads then (marks
   show on the primary display only);
 - `source_woke` on `ScreenWoke`.
 
-Each step's marks appear as it commits; they aren't timed to the spoken sentence.
+A lost session forgets the watched hold. A drop or a run's name redraws nothing; the pump's settle
+after the event sets the next deadline. Each step's marks appear as it commits; they aren't timed
+to the spoken sentence.
 
 ## The dock's keys
 
@@ -2546,8 +2554,9 @@ machine stretches them.
 - Screen marks are unproved in the app: the tests drive the presenter's watch through the pump with
   a fake stage and the UI thread's answers written by hand. Each clear by hand (a click, a key in
   another app, the wheel, Alt+Tab, Win+L, the next hold, Esc), the marks by eye over a light and a
-  dark desktop, and the next hold's picture holding no marks are native rows. The marks' 60-second
-  limit, the setting and the "Marks skipped" line come with OSC-954's next change.
+  dark desktop and at 100% and 150% display scale, and the next hold's picture holding no marks
+  are native rows. The marks' 60-second limit, the setting and the "Marks skipped" line come with
+  OSC-954's next change.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of

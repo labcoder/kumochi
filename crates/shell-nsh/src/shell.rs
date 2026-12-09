@@ -14,7 +14,7 @@ use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{
     AppearanceSettings, CaptureFor, ControlToBrain, DataToShell, DockPosition, GestureId,
-    LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
+    HeldScreen, LeaseGeneration, ModelChoice, SettingsOp, SettingsView,
 };
 use kumochi_render::Event as StageEvent;
 use kumochi_scene::text::Bounded;
@@ -1748,6 +1748,7 @@ impl Shell {
                         let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
                         let after = self.chat.runs().newest_run();
                         self.drive(|driver| {
+                            driver.marks_display();
                             driver.marks_released(gesture, watch.lease, after, held);
                         });
                     }
@@ -1758,7 +1759,8 @@ impl Shell {
             return;
         }
         let started = !matches!(watch.phase, WatchPhase::Covering(..));
-        // Only a capture that ended after its release went leaves the presenter's watch running.
+        // A watch that listened and still holds is left running for the marks; a failure after it
+        // drops it through `marks_dropped`.
         let ended = matches!(watch.phase, WatchPhase::Listening) && self.watch_holds(&watch);
         match watch.phase {
             WatchPhase::Covering(_, Some(ticket)) => {
@@ -2146,6 +2148,24 @@ impl Shell {
                     generation,
                     view,
                 );
+                None
+            }
+            // A refused capture, or an answer without the screen's picture, has nothing to mark.
+            LinkEvent::CaptureFailed {
+                generation,
+                capture_for: CaptureFor::Gesture(gesture),
+                ..
+            }
+            | LinkEvent::HoldScreen {
+                generation,
+                gesture,
+                outcome: HeldScreen::Attached | HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn,
+            } if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.generation() == generation) =>
+            {
+                self.drive(|driver| driver.marks_dropped(gesture));
                 None
             }
             LinkEvent::VoicePreview {

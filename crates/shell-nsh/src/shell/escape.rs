@@ -46,7 +46,19 @@ impl Shell {
     /// (`Panel::Closed`). A pending hold, an open question or a playing voice sample takes it
     /// first. True when the press dismisses the panel.
     pub(super) fn escape(&mut self, panel: Panel) -> bool {
-        let panel = match self.escape_taker(panel) {
+        let taker = self.escape_taker(panel);
+        let decision = match taker {
+            EscapeTaker::Panel(panel) => self.escape_decision(panel, Instant::now()),
+            _ => Escape::Ignore,
+        };
+        // Esc is a key like any other to screen marks: they go at every press, which was decided
+        // with them up.
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        self.drive(|driver| driver.marks_changed());
+        match taker {
             EscapeTaker::Hold => {
                 self.hold_cancel();
                 return false;
@@ -59,9 +71,9 @@ impl Shell {
                 self.stop_sample();
                 return false;
             }
-            EscapeTaker::Panel(panel) => panel,
-        };
-        match self.escape_decision(panel, Instant::now()) {
+            EscapeTaker::Panel(_) => {}
+        }
+        match decision {
             Escape::Stop => self.stop_escape(Instant::now()),
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,

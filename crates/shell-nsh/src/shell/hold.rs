@@ -940,7 +940,11 @@ impl Shell {
                 Step::StopLine => drop(self.stop_line()),
                 // The brain never saw this lease, or its release didn't go: it goes back now, and no
                 // later one does.
-                Step::Revoke(lease) | Step::ReleaseFailed(_, lease) => self.capture.revoked(lease),
+                Step::Revoke(lease) => self.capture.revoked(lease),
+                Step::ReleaseFailed(gesture, lease) => {
+                    self.drive(|driver| driver.marks_dropped(gesture));
+                    self.capture.revoked(lease);
+                }
                 Step::Leased(lease) => {
                     let session = self.session.as_ref().map(Session::generation);
                     if let (Some(session), Some(watch)) = (session, &self.watch) {
