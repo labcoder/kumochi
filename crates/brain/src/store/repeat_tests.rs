@@ -214,7 +214,11 @@ fn a_holds_repeat_carries_its_words_alone_and_its_original_keeps_what_it_was_sto
     );
     assert_eq!(newest_run(&store).1, None, "no screen goes with a repeat");
     let (rows, _) = store.pages().events_page(thread, None, 10).expect("page");
-    let kinds: Vec<_> = rows.iter().rev().map(|row| (row.id, row.kind.clone())).collect();
+    let kinds: Vec<_> = rows
+        .iter()
+        .rev()
+        .map(|row| (row.id, row.kind.clone()))
+        .collect();
     assert_eq!(
         kinds[0],
         (

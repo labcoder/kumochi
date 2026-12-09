@@ -469,7 +469,7 @@ mod tests {
             choice: Some(choice),
         };
         let encoded = postcard::to_allocvec(&chosen).expect("chosen");
-        assert_eq!(&encoded[..3], &[12, 1, 11]);
+        assert_eq!(&encoded[..3], &[13, 1, 11]);
         assert_eq!(&encoded[3..14], b"gpt-6.2-sol");
         assert_eq!(
             postcard::from_bytes::<PageEventKind>(&encoded).expect("decoded"),
@@ -477,7 +477,7 @@ mod tests {
         );
         assert_eq!(
             postcard::to_allocvec(&PageEventKind::ModelChanged { choice: None }).expect("cleared"),
-            [12, 0]
+            [13, 0]
         );
     }
 
