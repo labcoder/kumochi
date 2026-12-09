@@ -436,6 +436,9 @@ impl Runs {
                     Target::Task(thread)
                 };
             }
+            if let Some(working) = self.hold.and_then(|hold| hold.working) {
+                self.stopped_by = Some((working.run, self.addressed(thread)));
+            }
             if ends {
                 self.hold = None;
                 return Some(HoldState::Ended(gesture));

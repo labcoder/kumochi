@@ -1,4 +1,5 @@
 use crate::link::{LinkHandle, Session};
+use crate::presence::messages::consent::machine::Confirmed;
 use crate::threads::Threads;
 use kumochi_protocol::message::{ControlToBrain, DraftId, IssueOp, IssueUnavailableKind};
 use std::cell::Cell;
@@ -144,7 +145,9 @@ impl<T> Reviews<'_, T> {
         self.fail(request, draft);
     }
 
-    pub fn confirm(&mut self, review: u64, op: IssueOp) -> bool {
+    /// Sends the one `Consent` a confirmed press made, on its delivered live route.
+    pub fn confirm(&mut self, confirmed: Confirmed) -> bool {
+        let (review, op) = confirmed.into_parts();
         if self
             .route
             .as_ref()
@@ -157,7 +160,7 @@ impl<T> Reviews<'_, T> {
             .take()
             .expect("the current offered route was checked");
         route.live.set(false);
-        let queued = self.send(op);
+        let queued = self.queue(route.draft, op);
         if !queued {
             self.cancel(route);
         }
@@ -186,13 +189,18 @@ impl<T> Reviews<'_, T> {
         ))
     }
 
+    /// Dismiss or Check again. A `Consent` leaves only through `confirm`.
     pub fn send(&mut self, op: IssueOp) -> bool {
         let draft = match op {
-            IssueOp::Consent { draft, .. }
-            | IssueOp::Discard { draft }
-            | IssueOp::CheckAgain { draft } => draft,
-            IssueOp::Rearm { .. } | IssueOp::CancelReview { .. } => return false,
+            IssueOp::Discard { draft } | IssueOp::CheckAgain { draft } => draft,
+            IssueOp::Consent { .. } | IssueOp::Rearm { .. } | IssueOp::CancelReview { .. } => {
+                return false;
+            }
         };
+        self.queue(draft, op)
+    }
+
+    fn queue(&mut self, draft: DraftId, op: IssueOp) -> bool {
         self.retire();
         let request = self
             .session

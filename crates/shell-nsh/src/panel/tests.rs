@@ -341,6 +341,7 @@ impl Component for TaskOpenPanel {
                 id: kumochi_protocol::message::ThreadId(4),
                 title: "Clouds deck".into(),
                 group: None,
+                stopped: None,
             },
             ..Cards::default()
         });
