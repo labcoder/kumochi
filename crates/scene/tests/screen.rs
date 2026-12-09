@@ -993,7 +993,7 @@ fn a_spotlight_stands_alone_in_its_scene() {
             .map(|error| (error.path.as_str().to_owned(), error.code))
     };
     let unsupported = |path: &str| Some((path.to_owned(), ErrorCode::Unsupported));
-    assert_eq!(refused(&json!([spot("a", 10), label.clone()])), None);
+    assert_eq!(refused(&json!([spot("a", 10), label])), None);
     assert_eq!(after(&json!([spot("a", 10)]), &json!([label])), None);
     assert_eq!(
         refused(&json!([spot("a", 10), ring("b", 40)])),
@@ -1102,7 +1102,7 @@ fn arrow(target: [f32; 4], others: &[[f32; 4]]) -> Result<[Vec2; 2], PrepareErro
     Ok([fills.next().expect("an edge head"), tail.expect("a tail")])
 }
 
-/// An arrow's tip stops 4 px (MARK_PAD) outside the padded box and its tail is 48 px long, from the
+/// An arrow's tip stops 4 px (`MARK_PAD`) outside the padded box and its tail is 48 px long, from the
 /// side with the most room: a thing flush with each edge of the picture gets it from the opposite
 /// side. Mutation: aim from the side with the least room.
 #[test]
@@ -1177,7 +1177,7 @@ fn an_arrow_head_reaches_five_pixels_each_side() {
         .primitives
         .iter()
         .find_map(|primitive| match primitive {
-            Prim::Fill { points, color } if color.rgb.get() == MARK_RGB => Some(points.clone()),
+            Prim::Fill { points, color } if color.rgb.get() == MARK_RGB => Some(Arc::clone(points)),
             _ => None,
         })
         .expect("a violet head");

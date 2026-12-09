@@ -101,7 +101,7 @@ pub(super) fn highlight(
     };
     let outer = grow(grow(padded, radius * (1.0 - FRAC_1_SQRT_2)), outline);
     let mut primitives = Vec::with_capacity(6);
-    match highlight.style {
+    let bounds = match highlight.style {
         HighlightStyle::Underline => {
             let bar = Rect {
                 origin: Vec2::new(target.origin.x, target.max().y + pad),
@@ -122,11 +122,7 @@ pub(super) fn highlight(
                 fill: Some(color),
                 border: None,
             });
-            return Ok(Geometry {
-                bounds: bar,
-                anchors: [target.origin, target.size],
-                primitives,
-            });
+            bar
         }
         HighlightStyle::Marker => {
             primitives.push(Prim::Rect {
@@ -135,39 +131,34 @@ pub(super) fn highlight(
                 fill: Some(color.faded(MAX_MARKER_OPACITY)),
                 border: None,
             });
-            return Ok(Geometry {
-                bounds: padded,
-                anchors: [target.origin, target.size],
-                primitives,
-            });
+            padded
         }
         HighlightStyle::Arrow => {
-            let (bounds, primitives) = arrow(build, handle, state, padded, cached, unit)?;
-            return Ok(Geometry {
-                bounds,
-                anchors: [target.origin, target.size],
-                primitives,
+            let bounds;
+            (bounds, primitives) = arrow(build, handle, state, padded, cached, unit)?;
+            bounds
+        }
+        HighlightStyle::Spotlight | HighlightStyle::Box | HighlightStyle::Ring => {
+            if highlight.style == HighlightStyle::Spotlight {
+                primitives = build.spotlight(outer, paint(SPOTLIGHT_RGB).faded(MAX_SPOTLIGHT_DIM));
+            }
+            primitives.push(Prim::Rect {
+                rect: outer,
+                radius: radius + outline,
+                fill: None,
+                border: Some((paint(MARK_EDGE_RGB), outline)),
             });
+            primitives.push(Prim::Rect {
+                rect: grow(outer, -edge),
+                radius: radius + stroke + edge,
+                fill: None,
+                border: Some((color, stroke)),
+            });
+            outer
         }
-        HighlightStyle::Spotlight => {
-            primitives = build.spotlight(outer, paint(SPOTLIGHT_RGB).faded(MAX_SPOTLIGHT_DIM));
-        }
-        HighlightStyle::Box | HighlightStyle::Ring => {}
-    }
-    primitives.push(Prim::Rect {
-        rect: outer,
-        radius: radius + outline,
-        fill: None,
-        border: Some((paint(MARK_EDGE_RGB), outline)),
-    });
-    primitives.push(Prim::Rect {
-        rect: grow(outer, -edge),
-        radius: radius + stroke + edge,
-        fill: None,
-        border: Some((color, stroke)),
-    });
+    };
     Ok(Geometry {
-        bounds: outer,
+        bounds,
         anchors: [target.origin, target.size],
         primitives,
     })
