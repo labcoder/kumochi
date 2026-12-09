@@ -1,13 +1,14 @@
-//! The Mac's keyboard clock and the re-arm read the gesture recovers through.
+//! The Mac's keyboard clock, the re-arm read the gesture recovers through, and the grant the tap
+//! is made under.
 
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::GestureId;
 
-use super::keyboard_ticks;
+use super::{Flags, KeysRefused, admit, exact, keyboard_ticks};
 use crate::input::hold::{Fence, Intent};
 use crate::input::{Edge, Event, Gesture, Key};
-use crate::platform::delivery::EventTime;
+use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::microphone::CollectionGate;
 
 #[test]
@@ -56,4 +57,38 @@ fn a_clean_chord_after_a_reset_or_esc_re_arms_the_gesture() {
         );
         assert!(!gesture.blocked());
     }
+}
+
+/// Without the grant nothing is made, since a tap made then may prompt. Mutation: make the tap
+/// first.
+#[test]
+fn without_the_grant_the_tap_is_never_made() {
+    let mut made = 0;
+    let refused = admit(
+        || false,
+        || {
+            made += 1;
+            Ok(())
+        },
+    );
+    assert_eq!((refused, made), (Err(KeysRefused::NotGranted), 0));
+    let failed = admit::<()>(
+        || true,
+        || {
+            made += 1;
+            Err(KeysRefused::Tap)
+        },
+    );
+    assert_eq!((failed, made), (Err(KeysRefused::Tap), 1));
+}
+
+/// The re-arm read passes only the exact chord, and refuses anything else as the chord check.
+/// Mutation: refuse as unread.
+#[test]
+fn the_re_arm_read_refuses_anything_but_the_exact_chord_as_the_chord() {
+    let chord = Flags(0x21);
+    assert!(exact(|_| false, chord).is_ok());
+    assert_eq!(exact(|keycode| keycode == 0, chord), Err(Refusal::Chord));
+    assert_eq!(exact(|_| false, Flags(0x1)), Err(Refusal::Chord));
+    assert_eq!(Refusal::Chord.line(), "rearm refused check=chord");
 }
