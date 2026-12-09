@@ -49,6 +49,15 @@ mod dormant;
 pub(crate) mod erase;
 #[path = "../hold_source.rs"]
 mod hold_source;
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "only Windows' dock keys feed the hold until the Mac's event tap (OSC-1559)"
+    )
+)]
+#[path = "../keys.rs"]
+mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg_attr(
