@@ -46,6 +46,30 @@ pub type Abort = Arc<dyn Fn() + Send + Sync>;
 #[cfg(any(test, feature = "test-support"))]
 pub type Witness = Box<dyn FnMut(&Command) + Send>;
 
+/// A test's speech in place of a queued route's: the lease `speech` reports, whether its next read
+/// finds the owner busy, and each stop of the lease's run, true for a local one, which ends it.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct SpeechForTests {
+    pub lease: Option<(u64, RunId, Instant)>,
+    pub busy: bool,
+    pub stops: Vec<(RunId, bool)>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SpeechForTests {
+    fn stopped(&mut self, session: u64, stop: (RunId, bool)) {
+        let (run, _) = stop;
+        if self
+            .lease
+            .is_some_and(|(held, spoken, _)| held == session && spoken == run)
+        {
+            self.stops.push(stop);
+            self.lease = None;
+        }
+    }
+}
+
 /// The owner of a link's outputs and its capture inhibit.
 // shortcut: tokens and claims carry no owner origin, which holds while one presence keeps one
 // link and owner for its life; bind them to their owner once a presence opens a second link, or
@@ -101,6 +125,8 @@ struct State {
     /// Sees each speaker command as it is queued: a test's point to check what came before.
     #[cfg(any(test, feature = "test-support"))]
     witness: Option<Witness>,
+    #[cfg(any(test, feature = "test-support"))]
+    speech_for_tests: SpeechForTests,
     generations: u32,
     serials: u32,
     epochs: u64,
@@ -782,6 +808,8 @@ impl OutputOwner {
     /// its caller schedules the session teardown off the UI thread.
     pub fn stop(&self, session: u64, run: RunId) -> Result<(), Denied> {
         let mut state = self.try_lock()?;
+        #[cfg(any(test, feature = "test-support"))]
+        state.speech_for_tests.stopped(session, (run, false));
         if state.session != Some(session) {
             return Err(Denied::Stale);
         }
@@ -856,6 +884,12 @@ impl OutputOwner {
                 .any(|entry| !entry.terminal && Some(entry.generation) != state.live()),
             terminal: entries.any(|entry| entry.terminal),
         })
+    }
+
+    /// The test's speech, changed or read under the owner's lock.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn speech_for_tests<T>(&self, f: impl FnOnce(&mut SpeechForTests) -> T) -> T {
+        f(&mut self.lock().speech_for_tests)
     }
 
     /// Runs `witness` on each speaker command as it is queued.

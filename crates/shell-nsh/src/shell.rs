@@ -689,6 +689,8 @@ pub(crate) struct Shell {
     offers: u64,
     keys: KeysRole,
     plain_escape: EscapeRole,
+    /// The speech lease, as Kumo's voice and Esc's stop read it.
+    speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
     /// The capture exclusion's lease; this shell's one request for it is refused.
@@ -764,6 +766,7 @@ impl Shell {
             offers: 0,
             keys: KeysRole::default(),
             plain_escape: EscapeRole::default(),
+            speech: escape::Speech::default(),
             hold: hold::HoldOwner::default(),
             capture: Capture::default(),
             watch: None,
@@ -1235,9 +1238,12 @@ impl Shell {
 
     /// Tells the root Kumo's facts when what it holds changes. A completion's hop or a reply's
     /// Done window ends with no event, so its facts go with what follows them and when: the view's
-    /// presenter wakes for that deadline, and the pump arms nothing for Kumo.
+    /// presenter wakes for that deadline, and the pump arms nothing for Kumo. A speech lease's end
+    /// moves while the speaker plays, so it isn't one: the pump wakes at it and reads it again.
     fn tell_kumo(&mut self, now: Instant) {
+        self.read_speech(now);
         let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
+        let speaking = self.speaking(now);
         let live = match self.linked {
             LinkState::Failed | LinkState::StoreFull => Facts {
                 run: match self.kumo.at(now).run {
@@ -1248,7 +1254,9 @@ impl Shell {
             },
             link => Facts {
                 link,
-                voice: if glance.voice_off() {
+                voice: if speaking.is_some() {
+                    Voice::Speaking
+                } else if glance.voice_off() {
                     Voice::Off
                 } else {
                     Voice::On
@@ -1264,8 +1272,10 @@ impl Shell {
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);
         let runs = self.chat.runs();
-        // No reply speaker plays here, so no run is `playing`.
-        let facts = runs.kumo_reply_expression(view.facts, None, now);
+        let playing = speaking
+            .filter(|_| live.voice == Voice::Speaking)
+            .map(|(run, _)| run);
+        let facts = runs.kumo_reply_expression(view.facts, playing, now);
         // A hop hides the reply's expression, so at most one of the two ends is ahead.
         let then = view
             .hop_ends

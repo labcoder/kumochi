@@ -23,6 +23,8 @@ use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
 mod compose;
+#[path = "shell/escape_tests.rs"]
+mod escape;
 #[path = "shell/chat/tasks_tests.rs"]
 mod tasks;
 
