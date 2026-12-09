@@ -292,7 +292,7 @@ fn an_open_whose_opener_fails_holds_nothing() {
         Some(Reply::Ran(false)),
         "the open failed"
     );
-    let place = stage.send(Op::Place);
+    let place = stage.send(Op::Place(None));
     drain(&queue, &mut hosts);
     assert_eq!(
         answered(&stage, place),
@@ -497,12 +497,15 @@ fn a_stale_generation_never_overwrites_a_newer_answer() {
 fn a_show_keeps_what_the_system_reads_not_a_constant() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    stage.open(open(Fake {
-        number: 1,
-        closes: true,
-        seen: false,
-        log: Arc::clone(&log),
-    }));
+    post_open(
+        &mut stage,
+        open(Fake {
+            number: 1,
+            closes: true,
+            seen: false,
+            log: Arc::clone(&log),
+        }),
+    );
     let show = stage.send(Op::Show);
     drain(&queue, &mut hosts);
     assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
@@ -511,7 +514,7 @@ fn a_show_keeps_what_the_system_reads_not_a_constant() {
         "ordered in while the system reads it occluded, it reads hidden"
     );
     stage.retire();
-    stage.open(opener(&log, 2));
+    post_open(&mut stage, opener(&log, 2));
     let show = stage.send(Op::Show);
     drain(&queue, &mut hosts);
     assert_eq!(answered(&stage, show), Some(Reply::Ran(true)), "ordered in");
@@ -525,7 +528,7 @@ fn a_show_keeps_what_the_system_reads_not_a_constant() {
 fn a_place_and_a_stack_read_each_answer_their_own_read() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
-    stage.open(opener(&log, 1));
+    post_open(&mut stage, opener(&log, 1));
     let place = stage.send(Op::Place(Some(WindowRef(7))));
     drain(&queue, &mut hosts);
     let placed = answered(&stage, place);

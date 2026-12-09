@@ -991,10 +991,9 @@ come, so `Window` has no value on the Mac yet and only the quit's sweep below is
   until)`, `ask(op, until)` and `destroy(until)`. Each posts the op with its lane, the
   generation and a ticket. The ops are `Open` (with the opener that makes the panel on main),
   `Place` and `Stack` with the anchor they read against, answered with where the panel reads,
-  `Show`, `Hide` and `Destroy`. Main answers in the lane's
-  one reply slot, which holds the newest answer and the ticket it answers. A wait takes only
-  its own ticket's answer, so a late answer to an op that timed out is never read as a newer
-  op's.
+  `Show`, `Hide` and `Destroy`. Main answers in the lane's one reply slot, which holds the
+  newest answer and the ticket it answers. A wait takes only its own ticket's answer, so a late
+  answer to an op that timed out is never read as a newer op's.
 - **Bound.** One op gets `MAIN_OP_DEADLINE` (250 ms). A retire's teardown waits for three at
   most under one deadline across them: the hide its blank also is, a destroy after that hide
   fails, and the last destroy, which gets whatever the deadline has left. `limits.rs` asserts
@@ -1026,9 +1025,9 @@ Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake ma
 `VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
 opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
-a wait that ends at its deadline or at its answer. Beside them: a show keeps what the system reads, not a constant; a
-place and a stack read each answer their own read; and an older generation's write never
-overwrites a newer one's.
+a wait that ends at its deadline or at its answer. Beside them: a show keeps what the system
+reads, not a constant; a place and a stack read each answer their own read; and an older
+generation's write never overwrites a newer one's.
 
 - **Occlusion.** Each lane holds one word, `Occlusion`: the generation main last read the host
   for, and whether it read visible. A `Show` keeps what the system reads straight after the
@@ -1086,7 +1085,9 @@ before the Mac's drawing role is wired, and each records what it saw.
 
 Also recorded there: that a closed panel's number no longer finds a window, so `Destroy` can
 answer `Gone`; that ordering below an anchor at the anchor's level reads `Behind`; and that the
-panel hosts the layer at the display's scale with no stale size.
+panel hosts the layer at the display's scale with no stale size. And measured there: the Mac's
+surface release time and each main op's latency, against `TEARDOWN_SLACK`, since the budget
+`limits.rs` asserts counts the release's floor, not its ceiling.
 
 ## The stage thread
 

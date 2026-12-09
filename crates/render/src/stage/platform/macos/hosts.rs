@@ -41,7 +41,7 @@ pub(crate) trait Panel {
 /// Makes a host's panel on main; none when it can't, with nothing left.
 pub(crate) type Opener = Box<dyn FnOnce() -> Option<Box<dyn Panel>> + Send>;
 
-/// One op on a host's panel: the set D5a's tests drive, which D5b extends.
+/// One op on a host's panel, one per step of the shared `Window`.
 pub(crate) enum Op {
     /// Makes the panel, unless the lane already holds one.
     Open(Opener),
@@ -51,7 +51,7 @@ pub(crate) enum Op {
     Show,
     /// Reads the panel's place against an anchor; answered `Stacked`.
     Stack(Option<WindowRef>),
-    /// Takes the panel off screen; a retire's blank and hide both post it.
+    /// Takes the panel off screen.
     Hide,
     /// Closes the panel; never dropped, so a retire always gets its answer.
     Destroy,
@@ -60,7 +60,8 @@ pub(crate) enum Op {
 /// Main's answer to one op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reply {
-    /// The op ran: whether it did what was asked.
+    /// Main holds the op's panel: whether the op did what was asked. An op dropped unrun while
+    /// the panel is still held answers false.
     Ran(bool),
     /// A place or a stack read ran: where the panel reads.
     Stacked(Stack),
