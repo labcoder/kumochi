@@ -175,3 +175,25 @@ fn general_s_quit_quits_like_the_tray() {
         "the quit starts"
     );
 }
+
+/// The event that carries a typed name prints its length, never the name.
+#[test]
+fn a_typed_name_never_shows_in_the_event_s_debug() {
+    const MARK: &str = "Zebra-7731";
+    let event = NativeEvent::Typing(TypingEvent::Settings(
+        1,
+        SettingsPress::General {
+            generation: 1,
+            press: GeneralPress::Name(Field::User, NameInput::Change(MARK.to_owned())),
+        },
+    ));
+    let text = format!("{event:?}");
+    assert!(!text.contains(MARK), "{text}");
+    assert!(
+        !text
+            .as_bytes()
+            .windows(MARK.len())
+            .any(|window| window == MARK.as_bytes()),
+        "{text}"
+    );
+}

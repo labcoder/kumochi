@@ -34,6 +34,8 @@ pub(crate) struct GeneralDisplay {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct NameDisplay {
     pub(crate) value: String,
+    /// The save in flight: the field takes no typing until it's answered.
+    pub(crate) saving: bool,
     /// Saving…, or why the name wasn't saved.
     pub(crate) status: Option<String>,
 }
@@ -44,6 +46,7 @@ impl GeneralDisplay {
             let (saving, error) = prefs.field_status(field, &Strings::english());
             NameDisplay {
                 value: prefs.value(field).to_owned(),
+                saving: saving.is_some(),
                 status: saving.or(error),
             }
         };
@@ -169,7 +172,7 @@ fn name(
     row(label.clone(), notes, move |notes| {
         text_input()
             .label(label)
-            .readonly(offline)
+            .readonly(move || offline() || shown.get().saving)
             .value(move || shown.get().value)
             .on_change(move |value: &str| {
                 change(GeneralPress::Name(
@@ -255,7 +258,7 @@ mod tests {
         const MARK: &str = "Zebra-7731";
         let name = || NameDisplay {
             value: MARK.to_owned(),
-            status: None,
+            ..NameDisplay::default()
         };
         let display = GeneralDisplay {
             assistant: name(),

@@ -37,7 +37,8 @@ impl Shell {
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
         match self.panel().filter(|_| owner == SpeechEscapeOwner::Panel) {
             Some(panel) => {
-                self.typed(TypingEvent::Escape(panel.opening.id()), now);
+                let placed = self.typed(TypingEvent::Escape(panel.opening.id()), now);
+                debug_assert!(placed.is_none(), "an Escape never places the dock");
             }
             None => {
                 self.escape(Panel::Closed);

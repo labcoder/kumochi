@@ -374,10 +374,11 @@ impl<const OFFLINE: bool, const GENERAL: bool> Component for BareSettings<OFFLIN
             general: std::sync::Arc::new(GeneralDisplay {
                 assistant: NameDisplay {
                     value: "Kumo".to_owned(),
-                    status: None,
+                    ..NameDisplay::default()
                 },
                 user: NameDisplay {
                     value: String::new(),
+                    saving: true,
                     status: Some("Saving…".to_owned()),
                 },
                 position: Some(1),
@@ -2024,6 +2025,17 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
         })
     };
     assert_eq!((value(kumo).as_deref(), value(user)), (Some("Kumo"), None));
+    let editable = |input| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == input => Some(config.editable),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (editable(kumo), editable(user)),
+        (Some(true), Some(false)),
+        "a name takes no typing while its save is in flight"
+    );
     let notes = items
         .iter()
         .rev()
