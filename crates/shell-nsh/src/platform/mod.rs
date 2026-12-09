@@ -144,6 +144,10 @@ pub(crate) trait Host {
     /// The roles the pump may ask of this backend, one `Capability` per `Role`.
     const REPORT: Report;
 
+    /// The drawing font: the system's UI family, which render's `Measure` and stage shaper both
+    /// accept, so the text profile, the preparations and the labels share one engine and family.
+    const DRAWING_FAMILY: &'static str;
+
     /// What `start` admitted, which `main` holds for the process's life.
     type Held;
 

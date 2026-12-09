@@ -435,10 +435,7 @@ fn attempt(
 ) -> (Result<Connection, LinkError>, thread::JoinHandle<Brain>) {
     let (shell, brain_control, brain_data) = ends();
     let brain = thread::spawn(move || scripted(brain_control, brain_data, audio, commit, deadline));
-    let drawing = DrawingText {
-        profile: None,
-        font_family: None,
-    };
+    let drawing = DrawingText::default();
     let result = over_pair(
         shell,
         Secret(Box::new(SECRET)),

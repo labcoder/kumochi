@@ -386,9 +386,20 @@ impl Played {
         ))
     }
 
-    /// The round's ask, answered with `answer`; the hold it asked for.
+    /// The round's ask, answered with `answer`; the hold it asked for. A round that ends before
+    /// it asks fails here with its events, at once: the test holds a sender of the asks, so their
+    /// channel alone would wait for an ask that never comes.
     async fn asked(&mut self, answer: Answer) -> Duration {
-        let Some(Input::SendReady { key, hold }) = self.inputs.recv().await else {
+        let ask = tokio::select! {
+            biased;
+            ask = self.inputs.recv() => ask,
+            event = self.events.recv() => {
+                let mut events: Vec<TurnEvent> = event.into_iter().collect();
+                events.extend(self.events().await);
+                panic!("the round ended before its ask: {events:?}");
+            }
+        };
+        let Some(Input::SendReady { key, hold }) = ask else {
             panic!("an ask");
         };
         assert_eq!(key, self.key);
@@ -562,9 +573,17 @@ async fn a_recheck_that_expires_in_preflight_never_starts_status() {
     rig.close().await;
 }
 
+/// Runs alone in a child (OSC-1537): it holds the process-wide spawn lock for up to `WAIT`, which
+/// would starve another test's launch past its `SERVER_WAIT`.
 #[tokio::test]
 async fn a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process() {
     use crate::platform::{self, SpawnEdge};
+
+    if crate::test_support::ran_in_child(
+        "runtime::claude::question_tests::a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process",
+    ) {
+        return;
+    }
 
     let (probe, mut spawn) = mpsc::unbounded_channel();
     let mut rig = Rig::new("question-recheck-held-spawn-lock", &provider_failure()).await;
@@ -914,6 +933,22 @@ async fn a_server_that_failed_to_connect_fails_the_question_unseeded() {
     assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
     assert_eq!(rig.claude.view(), READY);
     rig.close().await;
+}
+
+/// OSC-1537: a round that fails before its ask, as one whose start check fails does, is reported
+/// by `asked` with its failure at once, not as the drive's timeout 30 s later.
+#[tokio::test]
+#[should_panic(expected = "the round ended before its ask: [Finished(Failed(Claude(")]
+async fn a_round_failed_before_its_ask_is_reported_at_the_ask() {
+    let mut script = synthetic_signed_in();
+    let mut mcp: Value = serde_json::from_str(&script.mcp_status[0]).expect("json");
+    mcp["response"]["response"]["mcpServers"][0]["status"] = json!("failed");
+    script.mcp_status[0] = mcp.to_string();
+    let mut rig = Rig::new("question-failed-before-ask", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
 }
 
 /// T4c: a round cancelled while its server wait runs ends the wait and the launch.
