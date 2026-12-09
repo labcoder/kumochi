@@ -102,6 +102,10 @@ impl Driver<'_> {
 
     /// A `RunState` of `run` was applied. The watched hold's first names its run to the watch,
     /// and a state of that run that Esc or a delete fenced off drops the watch.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the run state's visibility, as applied"
+    )]
     pub(crate) fn marks_run(&mut self, run: RunId, origin: Option<RunOrigin>, visible: bool) {
         let Some(watched) = &mut self.drawings.watched else {
             return;

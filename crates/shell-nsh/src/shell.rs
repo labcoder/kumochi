@@ -533,6 +533,16 @@ enum Unchanged {
     Presenter,
 }
 
+impl Unchanged {
+    /// The release watch is over: a bit of the shell's own says so, and the presenter's watch
+    /// outlives it.
+    fn lapse(&self) {
+        if let Self::Own(changed) = self {
+            changed.set();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum WatchAsk {
     Start {
@@ -1215,6 +1225,10 @@ impl Shell {
             NativeEvent::Display(display) => {
                 self.capture.revoke();
                 self.display = Some(display);
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
                 self.drive(|driver| driver.marks_display());
                 None
             }
@@ -1237,6 +1251,10 @@ impl Shell {
                 None
             }
             NativeEvent::ScreenWoke => {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
                 self.drive(|driver| driver.source_woke());
                 None
             }
@@ -1730,7 +1748,7 @@ impl Shell {
                         let gesture = ticket.as_ref().map(hold::HoldWatch::gesture);
                         let after = self.chat.runs().newest_run();
                         self.drive(|driver| {
-                            driver.marks_released(gesture, watch.lease, after, held)
+                            driver.marks_released(gesture, watch.lease, after, held);
                         });
                     }
                 }
@@ -1760,6 +1778,10 @@ impl Shell {
             }
             // The presenter's watch outlives the capture, for the marks.
             Unchanged::Presenter if started && !ended => {
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
                 self.drive(|driver| driver.marks_changed());
             }
             Unchanged::Own(_) | Unchanged::Presenter => {}
@@ -2448,9 +2470,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         post(hide);
     }
     if let Some(watch) = shell.watch.take() {
-        if let Unchanged::Own(changed) = &watch.unchanged {
-            changed.set();
-        }
+        watch.unchanged.lapse();
         post(Next::Watch(WatchAsk::Stop));
     }
     if let Some(next) = shell.retire() {

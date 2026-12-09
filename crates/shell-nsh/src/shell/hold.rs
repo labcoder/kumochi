@@ -951,6 +951,10 @@ impl Shell {
                     self.drive(|driver| driver.marks_dropped(gesture));
                 }
                 Step::MarksChanged => {
+                    #[expect(
+                        clippy::redundant_closure_for_method_calls,
+                        reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                    )]
                     self.drive(|driver| driver.marks_changed());
                 }
                 // tell_kumo follows each event.
