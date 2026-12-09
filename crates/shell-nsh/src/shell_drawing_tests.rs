@@ -1006,6 +1006,29 @@ fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismis
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
+/// The chat's history names a stored step's scene as shown on screen exactly while the presenter
+/// shows it. Mutation: leave `Shell::follow_drawn` out of `chat_settle`.
+#[test]
+fn the_chat_history_follows_the_scene_the_presenter_has_on_screen() {
+    use kumochi_shell_core::strings::Text;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = presented(&jobs);
+    let label = |shell: &Shell| shell.chat.read(|threads, _, _| threads.drawing_label(A));
+    assert_eq!(label(&shell), Text::ThreadNoVisual, "nothing followed yet");
+    shell.chat_settle(Instant::now());
+    assert_eq!(label(&shell), Text::ThreadDrawingShown);
+    key_escape(&mut shell, OUTSIDE);
+    key_escape(&mut shell, OUTSIDE);
+    shell.drawn();
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        label(&shell),
+        Text::ThreadNoVisual,
+        "cleared from the screen"
+    );
+}
+
 #[test]
 fn plain_escape_needs_only_its_own_role_and_outlives_the_hold_chord() {
     let jobs = Jobs::default();

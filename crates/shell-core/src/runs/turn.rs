@@ -50,6 +50,8 @@ pub struct Tally {
     pub notes: u32,
     /// The last drawing call stopped or ended in an error, so its steps are a prefix of the picture.
     pub drawing_unfinished: bool,
+    /// A stored step's drawing is on screen now. Only stored rows know: live rows count no steps.
+    pub on_screen: bool,
 }
 
 impl Turn {
