@@ -414,7 +414,7 @@ fn a_barrier_answers_every_queued_frame_dropped_before_its_receipt() {
     let host = HostId::next();
     let mut batch = BatchLease::new(rig.renderer);
     batch
-        .begin(GeometryId(2), Cursor::START)
+        .begin(GeometryId(2), Cursor::START, None)
         .expect("a part begins");
     let ids = [
         rig.submit(host, Some(batch)),

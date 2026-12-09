@@ -55,7 +55,7 @@ impl BuildInput {
         if !self.has_room() {
             return Ok(Some(from));
         }
-        self.begin(cache.id(), from)?;
+        self.begin(cache.id(), from, cache.halo().map(color))?;
         for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
             let start = if object == first { start } else { 0 };
             if prims.is_empty() {
@@ -81,19 +81,14 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let shape = self.shape_of(prim, *paint_scale, halo.map(color))?;
-                self.shape(shape)?;
+                let shape = self.shape_of(prim, *paint_scale)?;
+                self.shape(if *halo { shape.haloed() } else { shape })?;
             }
         }
         Ok(None)
     }
 
-    fn shape_of(
-        &mut self,
-        prim: &Prim,
-        paint_scale: f32,
-        halo: Option<Color>,
-    ) -> Result<Shape, Failure> {
+    fn shape_of(&mut self, prim: &Prim, paint_scale: f32) -> Result<Shape, Failure> {
         Ok(match prim {
             Prim::Rect {
                 rect,
@@ -111,8 +106,7 @@ impl BuildInput {
                     radius,
                     segments,
                     fill: fill.map(color),
-                    border: border.map(|(paint, width)| (color(paint), width)),
-                    halo,
+                    border: border.map(|(paint, width)| (color(paint), width, false)),
                 }
             }
             Prim::Fill {
@@ -135,7 +129,7 @@ impl BuildInput {
                 width: *width,
                 dashed: *dashed,
                 round: false,
-                halo,
+                halo: false,
             },
             Prim::Text {
                 origin,

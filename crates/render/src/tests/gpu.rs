@@ -4,7 +4,7 @@
 //! standard sample pattern, whose samples sit at 1/8, 3/8, 5/8 and 7/8 of a pixel across.
 
 use std::{
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     thread,
     time::Duration,
 };
@@ -16,9 +16,9 @@ use kumochi_scene::{
     record::Rgb,
 };
 
-use super::{BuildInput, FrameBuf, Mesh, Record, build, cache, filler, label};
+use super::{BuildInput, FrameBuf, Mesh, Record, build, cache, filler, handle, label};
 use crate::{
-    Built, Color, Drawn, GeometryId, Gpu, GpuFailure, Released, View,
+    Built, Color, Drawn, GeometryId, Gpu, GpuFailure, Released, RenderCache, View,
     limits::{RECORDS, UPLOADED},
     stage::Visual,
 };
@@ -631,6 +631,61 @@ fn final_alpha_multiplies_the_paint_the_override_and_the_record_once() {
     assert_eq!(pixel(&pixels, 8, [1, 1]), [20, 41, 61, 102]);
     // 0.5 × 0.5 × 0.8 = 0.2 of 0xFF8040: 51, 25.6, 12.8 and alpha 51.
     assert_eq!(pixel(&pixels, 8, [5, 1]), [51, 26, 13, 51]);
+    gpu.release_target(target).expect("its own target");
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
+fn a_halo_goes_two_units_out_under_all_its_object_s_ink_and_a_colour_track_only_fades_it() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let body = square(
+        [2.0, 2.0],
+        8.0,
+        paint(0x33_66_99, 1.0),
+        Some((paint(0x99_33_66, 1.0), 1.0)),
+    );
+    let prims: Arc<[Prim]> = Arc::from(vec![body]);
+    let sources = (0..2)
+        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), true))
+        .collect();
+    let cache = RenderCache::of(14, Some(paint(0xFF_FF_FF, 1.0)), sources);
+    build(&mut BuildInput::new(), &mut mesh, &cache).expect("it builds");
+    let built = gpu.upload(&mesh, None).expect("it uploads");
+    let target = gpu.target(32, 12).expect("a target");
+    let over = Record {
+        color: Some(Color {
+            rgb: 0x00_80_00,
+            opacity: 1.0,
+        }),
+        ..posed(1, 0, 1, [16.0, 0.0])
+    };
+    let buf = frame(&[(built.geometry(), &[posed(0, 0, 1, [0.0, 0.0]), over])]);
+    gpu.draw(&target, &buf, None, &[&built], ORIGIN)
+        .expect("it draws");
+    let pixels = gpu.read(&target);
+    let at = |x, y| pixel(&pixels, 32, [x, y]);
+    assert_eq!(
+        at(0, 0),
+        [255; 4],
+        "the halo reaches 2 units past the border"
+    );
+    assert_eq!(
+        at(2, 2),
+        [0x99, 0x33, 0x66, 255],
+        "the border is over its halo"
+    );
+    assert_eq!(
+        at(3, 3),
+        [0x33, 0x66, 0x99, 255],
+        "the fill, built before the border, is over the border's halo"
+    );
+    assert_eq!(
+        at(16, 0),
+        [255; 4],
+        "a colour track doesn't recolour the halo"
+    );
+    assert_eq!(at(19, 3), [0x00, 0x80, 0x00, 255], "it recolours the ink");
     gpu.release_target(target).expect("its own target");
     gpu.release_built(built).expect("its own geometry");
 }

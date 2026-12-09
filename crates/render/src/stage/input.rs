@@ -50,10 +50,8 @@ pub enum Shape {
         segments: u32,
         /// Fill colour.
         fill: Option<Color>,
-        /// Border colour and width.
-        border: Option<(Color, f32)>,
-        /// The halo painted under its border.
-        halo: Option<Color>,
+        /// Border colour and width, and whether its part's halo bands it.
+        border: Option<(Color, f32, bool)>,
     },
     /// A polygon, filled nonzero.
     Fill {
@@ -77,8 +75,8 @@ pub enum Shape {
         /// Painted as the brain paints a hold's pointer path, a capsule per pair of points:
         /// round joins and ends, and two points at one place paint a disc.
         round: bool,
-        /// The halo painted under its stroke.
-        halo: Option<Color>,
+        /// Whether its part's halo strokes it.
+        halo: bool,
     },
     /// A label, rastered from its text.
     Text {
@@ -97,6 +95,26 @@ pub enum Shape {
         /// Alignment in the wrapping width.
         align: Align,
     },
+}
+
+const _: () = assert!(
+    size_of::<Shape>() == 52,
+    "a halo is a bit on its shape, so the reserved headers don't grow with it"
+);
+
+impl Shape {
+    /// This shape with its border or stroke under its part's halo.
+    pub(crate) fn haloed(mut self) -> Self {
+        if let Self::Rect {
+            border: Some((_, _, halo)),
+            ..
+        }
+        | Self::Line { halo, .. } = &mut self
+        {
+            *halo = true;
+        }
+        self
+    }
 }
 
 /// Geometry is drawing content: the kind only.
@@ -118,6 +136,7 @@ struct View {
     to: Option<Cursor>,
     first: u32,
     count: u32,
+    halo: Option<Color>,
 }
 
 /// One view's part of a batch: where it starts and stops, and its objects' shapes. When `from`
@@ -130,6 +149,8 @@ pub struct Part<'a> {
     pub to: Option<Cursor>,
     /// Its objects, in order.
     pub objects: &'a [Object],
+    /// The paint under its haloed strokes and borders, once for the view.
+    pub halo: Option<Color>,
 }
 
 /// How full each part of the input is, to put it back after a copy that didn't fit.
@@ -189,6 +210,7 @@ impl BuildInput {
             from: view.from,
             to: view.to,
             objects: self.objects.get(first..first + count)?,
+            halo: view.halo,
         })
     }
 
@@ -269,8 +291,14 @@ impl BuildInput {
             && objects <= INPUT_OBJECTS - self.objects.len()
     }
 
-    /// Starts a view's part at `from`; the objects pushed next are its own.
-    pub(crate) fn begin(&mut self, id: GeometryId, from: Cursor) -> Result<(), Failure> {
+    /// Starts a view's part at `from`, with the paint under its haloed shapes; the objects
+    /// pushed next are its own.
+    pub(crate) fn begin(
+        &mut self,
+        id: GeometryId,
+        from: Cursor,
+        halo: Option<Color>,
+    ) -> Result<(), Failure> {
         let first = index(self.objects.len())?;
         push(
             &mut self.views,
@@ -281,6 +309,7 @@ impl BuildInput {
                 to: None,
                 first,
                 count: 0,
+                halo,
             },
         )
     }

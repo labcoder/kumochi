@@ -135,9 +135,9 @@ fn empty_rect() -> Prim {
 fn cache(id: u64, objects: usize, prims: &[Prim]) -> RenderCache {
     let prims: Arc<[Prim]> = prims.into();
     let sources = (0..objects)
-        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), None))
+        .map(|slot| (handle(slot), 1.0, Arc::clone(&prims), false))
         .collect();
-    RenderCache::of(id, sources)
+    RenderCache::of(id, None, sources)
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -327,9 +327,10 @@ fn a_copy_starts_only_at_a_cursor_add_returned_and_once_per_view() {
     let two = cache(6, 2, &[label("a")]);
     let empty_first = RenderCache::of(
         7,
+        None,
         vec![
-            (handle(0), 1.0, Arc::from(Vec::<Prim>::new()), None),
-            (handle(1), 1.0, Arc::from(vec![label("b")]), None),
+            (handle(0), 1.0, Arc::from(Vec::<Prim>::new()), false),
+            (handle(1), 1.0, Arc::from(vec![label("b")]), false),
         ],
     );
     for (view, cursor) in [
@@ -928,10 +929,15 @@ fn a_rect_builds_its_corners_at_the_scale_it_was_charged() {
     );
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, render(&*boxed)).expect("the rect builds");
+    let body = mesh
+        .pieces()
+        .iter()
+        .position(|piece| piece.layer == Layer::Ink)
+        .expect("its fill, after its border's halo");
     assert_eq!(
         mesh.vertices()
             .iter()
-            .filter(|vertex| vertex.piece == 0)
+            .filter(|vertex| usize::try_from(vertex.piece).ok() == Some(body))
             .count(),
         4 * (18 + 1),
         "the convex body is four corners of 18 pieces"
@@ -1464,9 +1470,9 @@ fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border
     let sources = [fills, lines, boxes]
         .into_iter()
         .enumerate()
-        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims), None))
+        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims), false))
         .collect();
-    let cache = RenderCache::of(0, sources);
+    let cache = RenderCache::of(0, None, sources);
     build(&mut input, &mut mesh, &cache).expect("the view at every cap builds");
 }
 

@@ -684,14 +684,11 @@ impl SceneView {
     }
     /// Every object's handle, the composed scale its rect fallbacks were charged at, its
     /// primitives as the shared list its frames carry, for paint state that outlives a borrow,
-    /// and the halo under its strokes.
-    pub fn shared_sources(
-        &self,
-    ) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, Option<Paint>)> {
-        self.nodes.iter().map(move |node| {
-            let halo = self.layout.halo().filter(|_| node.halo);
-            (node.handle, node.paint_scale, &node.primitives, halo)
-        })
+    /// and whether the layout's [halo](LayoutState::halo) paints under its strokes.
+    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, bool)> {
+        self.nodes
+            .iter()
+            .map(|node| (node.handle, node.paint_scale, &node.primitives, node.halo))
     }
     /// The activated layout, which a cut freezes.
     pub fn layout(&self) -> &LayoutState {

@@ -289,12 +289,71 @@ impl Mesh {
             if n > 0 || part.from.prim == 0 {
                 push(&mut self.objects, INPUT_OBJECTS, index(self.starts.len())?)?;
             }
-            for shape in input.shapes(object).ok_or(Failure::Build)? {
+            let shapes = input.shapes(object).ok_or(Failure::Build)?;
+            for (at, shape) in shapes.iter().enumerate() {
                 push(&mut self.starts, INPUT_PRIMS, index(self.indices.len())?)?;
+                // An object's halos all go under its first primitive, so none covers its ink.
+                if let Some(halo) = part.halo.filter(|_| at == 0) {
+                    for shape in shapes {
+                        self.halo(input, *shape, halo)?;
+                    }
+                }
                 self.shape(input, *shape)?;
             }
         }
         Ok(())
+    }
+
+    /// The halo under `shape`'s border or stroke, if its part bands or strokes it.
+    fn halo(&mut self, input: &BuildInput, shape: Shape, halo: Color) -> Result<(), Failure> {
+        match shape {
+            Shape::Rect {
+                rect,
+                radius,
+                segments,
+                border: Some((_, width, true)),
+                ..
+            } => {
+                let [x, y, w, h] = rect;
+                if width.min(w.min(h) / 2.0) <= 0.0 {
+                    return Ok(());
+                }
+                let inset = (width + HALO).min(w.min(h) / 2.0);
+                let grown = Rounded {
+                    rect: [x - HALO, y - HALO, w + HALO * 2.0, h + HALO * 2.0],
+                    radius: if segments == 0 { radius } else { radius + HALO },
+                    segments,
+                };
+                let inner = Rounded {
+                    rect: [x + inset, y + inset, w - inset * 2.0, h - inset * 2.0],
+                    radius: (radius - inset).max(0.0),
+                    segments,
+                };
+                self.ring(grown, inner, halo, Layer::Halo)
+            }
+            Shape::Line {
+                points,
+                closed,
+                width,
+                dashed,
+                round: false,
+                halo: true,
+                ..
+            } => {
+                let points = input.points(points).ok_or(Failure::Build)?;
+                let piece = Piece {
+                    dashed,
+                    ..stroke(halo, Layer::Halo)
+                };
+                self.line(
+                    Polyline { points, closed },
+                    width + HALO * 2.0,
+                    Ends::Scene,
+                    piece,
+                )
+            }
+            _ => Ok(()),
+        }
     }
 
     fn shape(&mut self, input: &BuildInput, shape: Shape) -> Result<(), Failure> {
@@ -305,7 +364,6 @@ impl Mesh {
                 segments,
                 fill,
                 border,
-                halo,
             } => {
                 let outer = Rounded {
                     rect,
@@ -315,24 +373,10 @@ impl Mesh {
                 if let Some(color) = fill {
                     self.fill(outer.points(), color)?;
                 }
-                if let Some((color, width)) = border {
+                if let Some((color, width, _)) = border {
                     let [x, y, w, h] = rect;
                     let width = width.min(w.min(h) / 2.0);
                     if width > 0.0 {
-                        if let Some(halo) = halo {
-                            let inset = (width + HALO).min(w.min(h) / 2.0);
-                            let grown = Rounded {
-                                rect: [x - HALO, y - HALO, w + HALO * 2.0, h + HALO * 2.0],
-                                radius: if segments == 0 { radius } else { radius + HALO },
-                                segments,
-                            };
-                            let inner = Rounded {
-                                rect: [x + inset, y + inset, w - inset * 2.0, h - inset * 2.0],
-                                radius: (radius - inset).max(0.0),
-                                segments,
-                            };
-                            self.ring(grown, inner, halo, Layer::Halo)?;
-                        }
                         let inner = Rounded {
                             rect: [x + width, y + width, w - width * 2.0, h - width * 2.0],
                             radius: (radius - width).max(0.0),
@@ -354,20 +398,12 @@ impl Mesh {
                 width,
                 dashed,
                 round,
-                halo,
+                ..
             } => {
                 let points = input.points(points).ok_or(Failure::Build)?;
-                let line = Polyline { points, closed };
                 let ends = if round { Ends::Round } else { Ends::Scene };
-                if let Some(halo) = halo.filter(|_| ends == Ends::Scene) {
-                    let piece = Piece {
-                        dashed,
-                        ..stroke(halo, Layer::Halo)
-                    };
-                    self.line(line, width + HALO * 2.0, ends, piece)?;
-                }
                 self.line(
-                    line,
+                    Polyline { points, closed },
                     width,
                     ends,
                     Piece {

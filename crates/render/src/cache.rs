@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// One object's handle, the scale its rect corners were charged at, and its primitives.
-pub(crate) type Source = (Handle, f32, Arc<[Prim]>, Option<Paint>);
+pub(crate) type Source = (Handle, f32, Arc<[Prim]>, bool);
 
 /// Stages render caches for the presenter, numbering each staged geometry.
 pub struct Stager {
@@ -55,7 +55,12 @@ impl Stage for Stager {
             .map(|(handle, scale, prims, halo)| (handle, scale, Arc::clone(prims), halo))
             .collect();
         sources.sort_unstable_by_key(|source| source.0);
-        Box::new(RenderCache::new(id, Arc::clone(view.generation()), sources))
+        Box::new(RenderCache::new(
+            id,
+            Arc::clone(view.generation()),
+            view.layout().halo(),
+            sources,
+        ))
     }
 
     fn fixed_bytes(&self) -> usize {
@@ -67,13 +72,15 @@ impl Stage for Stager {
 pub struct RenderCache {
     id: GeometryId,
     generation: Arc<()>,
+    /// The paint under the strokes of the sources that take a halo.
+    halo: Option<Paint>,
     /// Sorted by handle.
     sources: Box<[Source]>,
     bytes: usize,
 }
 
 impl RenderCache {
-    fn new(id: GeometryId, generation: Arc<()>, sources: Vec<Source>) -> Self {
+    fn new(id: GeometryId, generation: Arc<()>, halo: Option<Paint>, sources: Vec<Source>) -> Self {
         let sources = sources.into_boxed_slice();
         let bytes = sources
             .len()
@@ -83,9 +90,15 @@ impl RenderCache {
         Self {
             id,
             generation,
+            halo,
             sources,
             bytes,
         }
+    }
+
+    /// The paint under the strokes of the sources that take a halo.
+    pub(crate) fn halo(&self) -> Option<Paint> {
+        self.halo
     }
 
     /// The geometry it was staged as.
@@ -109,11 +122,12 @@ impl RenderCache {
             .ok_or(Failure::Stale)
     }
 
-    /// A cache of hand-made objects, for tests that need primitives no layout produces.
+    /// A cache of hand-made objects under `halo`, for tests that need primitives no layout
+    /// produces.
     #[cfg(test)]
-    pub(crate) fn of(id: u64, mut sources: Vec<Source>) -> Self {
+    pub(crate) fn of(id: u64, halo: Option<Paint>, mut sources: Vec<Source>) -> Self {
         sources.sort_unstable_by_key(|source| source.0);
-        Self::new(GeometryId(id), Arc::new(()), sources)
+        Self::new(GeometryId(id), Arc::new(()), halo, sources)
     }
 }
 

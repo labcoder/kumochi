@@ -182,7 +182,7 @@ impl LayoutState {
         }
     }
     /// The halo under its haloed items' strokes; none before its first preparation.
-    pub(crate) fn halo(&self) -> Option<Paint> {
+    pub fn halo(&self) -> Option<Paint> {
         self.halo
     }
     /// Prepared 3D views by view id.
