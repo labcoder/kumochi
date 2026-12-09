@@ -113,30 +113,28 @@ fn a_double_tap_tells_open_input_once() {
     assert_eq!(effects(&told(&heard)), [KeyEffect::OpenInput]);
 }
 
-/// A hold whose talk Esc is refused tells nothing and retires its generation, so the next hold
-/// arms. Mutation: keep a refused hold's generation.
+/// A hold whose talk Esc is refused tells nothing and retires its generation at once, so a newer
+/// gesture arms while it is still held. Mutation: keep a refused hold's generation.
 #[test]
 fn a_hold_with_a_refused_talk_escape_retires_its_generation() {
-    let refuse = Rc::new(Cell::new(true));
     let fake = Fake {
-        refuse: Rc::clone(&refuse),
+        refuse: Rc::new(Cell::new(true)),
         trusted: true,
     };
     let link = ready();
-    let (_hold, deliver, heard) = armed(link.clone(), fake);
-    let due = hold_and_release(&deliver, Instant::now());
-    assert_eq!(link.microphone_gate().latest(), 1, "hold 1 armed");
-    refuse.set(false);
-    hold_and_release(&deliver, due + Duration::from_secs(5));
+    let gate = link.microphone_gate();
+    let (_hold, deliver, heard) = armed(link, fake);
+    let due = chord(&deliver, Edge::Down, Instant::now()).expect("a deadline");
+    deliver(Event::Deadline, EventTime::new(due));
+    assert_eq!(gate.latest(), 1, "hold 1 armed");
     assert_eq!(
-        effects(&told(&heard)),
-        [
-            KeyEffect::Ended(GestureId(1)),
-            KeyEffect::Recognized(GestureId(2)),
-            KeyEffect::Ended(GestureId(2))
-        ],
-        "hold 1's gate was retired, so hold 2 armed"
+        gate.arm(GestureId(2))
+            .map(|generation| generation.gesture()),
+        Ok(GestureId(2)),
+        "hold 1's gate was retired while it is held"
     );
+    chord(&deliver, Edge::Up, due);
+    assert_eq!(effects(&told(&heard)), [KeyEffect::Ended(GestureId(1))]);
 }
 
 /// Without the grant the pump hears `KeysLost`, the hold is lost and nothing is armed. Mutation:
