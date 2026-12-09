@@ -502,6 +502,10 @@ impl Shell {
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }
+            SettingsPress::OpenDocument {
+                generation,
+                document,
+            } => self.open_document(host, generation, document),
             SettingsPress::ConfirmErase {
                 opening,
                 remove_models,

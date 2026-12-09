@@ -244,9 +244,15 @@ pub(crate) trait Dock {
     /// as the root mounts.
     fn tooltip(text: String, natives: &Sender<NativeEvent>);
 
-    /// Opens the tray menu for `ticket` at `at`, on the engine thread, from a task `root` owns,
-    /// telling `natives` if it never opens.
-    fn tray_menu(ticket: Ticket, at: [i32; 2], root: Owner, natives: &Sender<NativeEvent>);
+    /// Opens the tray menu for `ticket` at `at`, with `escape`'s Stop or Clear item, on the engine
+    /// thread, from a task `root` owns, telling `natives` if it never opens.
+    fn tray_menu(
+        ticket: Ticket,
+        at: [i32; 2],
+        escape: Option<kumochi_shell_core::escape::Escape>,
+        root: Owner,
+        natives: &Sender<NativeEvent>,
+    );
 
     /// Reports each cleanup failure on `reports` from now; queued before the first bind.
     fn watch_cleanup(reports: Sender<Self::CleanupFailure>);
@@ -303,9 +309,13 @@ pub(crate) trait Scheme {
     fn system_dark() -> bool;
 }
 
-/// What the system lends a person beyond the windows: a screen reader's announcements and the
-/// microphone's devices.
+/// What the system lends a person beyond the windows: a screen reader's announcements, the
+/// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    /// Whether this system's package places Kumochi's own documents beside the executable, for
+    /// About to look for and open.
+    const DOCUMENTS: bool;
+
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)>;

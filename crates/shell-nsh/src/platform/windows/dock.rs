@@ -8,6 +8,7 @@ use std::rc::Rc;
 use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
 
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -587,14 +588,14 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
 }
 
 /// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2]) -> Option<bool> {
+pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2], escape: Option<Escape>) -> Option<bool> {
     if busy() {
         return None;
     }
     let held = DOCK.take();
-    let armed = held
-        .as_ref()
-        .is_some_and(|ui| !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at));
+    let armed = held.as_ref().is_some_and(|ui| {
+        !ui.destroyed.get() && ui.tray.queue_menu(ui.proxy.hwnd(), ticket, at, escape)
+    });
     DOCK.set(held);
     Some(armed)
 }
@@ -663,10 +664,11 @@ impl crate::platform::Dock for super::Windows {
     fn tray_menu(
         ticket: TrayTicket,
         at: [i32; 2],
+        escape: Option<Escape>,
         root: nsh_core::element::Owner,
         natives: &Sender<NativeEvent>,
     ) {
-        super::tray::ask_menu(ticket, at, root, natives);
+        super::tray::ask_menu(ticket, at, escape, root, natives);
     }
 
     fn watch_cleanup(reports: Sender<CleanupFailure>) {
@@ -1739,7 +1741,7 @@ pub(super) mod tests {
             taskbar_created(proxy);
             assert_eq!(offer(Some(1)), None, "the turn holds the dock");
             assert_eq!(
-                tray_menu(TrayTicket::new(1), [0, 0]),
+                tray_menu(TrayTicket::new(1), [0, 0], None),
                 None,
                 "a menu asked inside the turn asks again after it"
             );

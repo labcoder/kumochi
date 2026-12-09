@@ -102,7 +102,8 @@ or 1 when it never did, the one sign of a run that left no log. After a logout's
 ends the process itself. `main` holds the slot (`Hold`) for the process's life, as Windows'
 `main` holds its lock, and empties it if the quit didn't.
 
-**The dock's window.** The Mac's `REPORT` wires `Surfaces` and nothing else. `run_app`'s window is
+**The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape` and `Drawing`, which only
+first light's Dev build reaches, and leaves the keys and the screen watch failed. `run_app`'s window is
 an invisible host, and the root's dock window is its own `NSWindow`, which NativeShell moves the
 root's views into before the bind's task runs. So `macos/binding.rs`'s marker is an empty `NSView`
 with no adoption step: the bind takes the window that view sits in, and refuses the host's. Only
@@ -162,11 +163,22 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. While the bar is held, the pointer holds plain Esc system-wide
-through the shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+panel while a preview shows. While the bar is held or a drawing wants Esc (one is shown, or a
+drawing run goes on while the typing panel is open), the pointer holds plain Esc system-wide
+through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 `platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
-ends the drag and its preview; with no drag in progress the press does nothing. Every end of the
+ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
+`NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
+each change in the drawing's refusal. The Mac has no dock keys, so `Keys::escape` is the
+pointer's `draw`, and the drawing holds Esc whichever window is in front. The hot key is exclusive
+and takes Esc before the key window sees it, so while the typing panel has the keyboard its IME
+composition can't be cancelled with Esc, and the pump's Esc may stop the run or dismiss the panel
+mid-composition. Windows gives the hold back while its own window is in front
+(`Front::Ours`); the Mac owes the same, fed by the typing panel's key-window changes, before or
+with the change that flips render's `HOSTING`. A placed dock tells the
+pump `Anchored` with its window number, which the drawing host sits behind. An unregister that
+answers `eventHotKeyInvalidErr` (-9879) counts as given back; any other failure is logged. Every end of the
 drag gives Esc back, including a release the panels never hear (the screen locked mid-drag, for
 one): while the bar is held, the panel checks `AppKit`'s pressed mouse buttons every 0.1 s, and a
 second check in a row that finds the left one up for the same drag, with no release waiting in the
@@ -220,8 +232,9 @@ from the root's mount, while the link is still starting.
   back as `MenuClosed` once the menu closes, chosen or dismissed. The Mac
   never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click does
   nothing yet: NativeShell sends it to the item's own menu, which it doesn't have (OSC-1433).
-- **Rows.** The rows match Windows' tray menu: an enabled Retry first, Open, Open as window,
-  Settings, the dock positions with the placed one checked, then a disabled Retry and Quit.
+- **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
+  first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
+  disabled Retry and Quit.
 - **Shared model.** The labels and the pick mapping live in the shared `tray_menu.rs`. The menu
   model (`TrayMenu`, `TrayPick`) lives in shell-core's shared `presence/tray.rs`, and Windows
   re-exports it.
@@ -322,7 +335,8 @@ registers its own components under them in `Host::run`.
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
-| `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
+| `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
+| | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
 
 What a backend reports from the UI thread, which writes no log, is a `Log`: the dock's cleanup
@@ -337,12 +351,14 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 Mac, until each of its roles lands, and `Unsupported`, though its `start` refuses before the root
 runs. `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
-menu bar item and serves the typing panel. A dormant `REPORT` wires none of those roles, so the pump fails the
+menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`, both
+of them, whose `escape` is the backend's own plain Esc lease if it has one: the Mac's pointer. A dormant `REPORT` wires none of those roles, so the pump fails the
 keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every other
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
-are `Unavailable` and the panels and the quit question are never confirmed.
+are `Unavailable`, `DOCUMENTS` is false (so About looks for neither document) and the panels and the quit
+question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
@@ -406,7 +422,17 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
-Privacy. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
+Privacy, About. About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
+moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
+code open their web addresses from the constants file, and License and Third-party notices open
+the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
+and the generated `third-party.txt`) in the system's viewer. A press names a `Document`, never a
+path; `Document` builds the path from the executable's folder and that bare name. When the
+backend's `DOCUMENTS` says the package places them, the root looks for both once at start on the
+blocking pool, and a press opens one with NativeShell's `open_path`, which hands it to the system
+off the UI thread. A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
+them, show neither; a failed open says so until the next press or visit. What's new, the update
+row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do, with no Esc of their own: while a name is unsaved the
 shell hands Esc's order `Panel::SettingsEdit`, so one Esc cancels the edit and the next follows the
@@ -680,7 +706,8 @@ attempt limit again until the next open `Connected`.
 `drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell. `Shell` holds
 `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner. The root asks
 `Drawings::started` for the owner and its stage route, which it gives only when the backend's
-`Host::REPORT` wires `Role::Drawing` (Windows; the Mac has no render stage) and the build has the
+`Host::REPORT` wires `Role::Drawing` (Windows, and the Mac, whose render stage opens no panel
+while render's `HOSTING` is false) and the build has the
 Gate identity, and `serve` puts it in place of the refuser. Every other build still refuses every
 drawing; the switch drops the Gate condition. `Drawings` holds the
 presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
@@ -1101,7 +1128,9 @@ Explorer re-adds the latest wording on restart. A refused icon leaves the dock w
 told to the pump. Its position check follows the last placement Windows read back. Retry is absent
 unless the pump offered it for a permanent link failure. An available Retry is the
 first item and has the same offer ID as the link on the card; an old press or menu can never
-retry a newer failure. A pick goes to the pump: a
+retry a newer failure. While the peek shows its Esc control, the menu leads with the same Stop or
+Clear: the pump words it as it admits the menu, and the pick comes back as `Pick::Escape` with that
+word, which does nothing once the peek no longer shows it. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
 goes through the working-task question below. The proxy's callback reads only the tray's own state,
 never the dock, since the
@@ -1282,7 +1311,14 @@ recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, wit
 one mends it here: Sign in again (ChatGPT, Claude Code) or Open Connections (an Anthropic key
 refused or out of credit). Both open Settings › Connections through the header's navigation.
 A plan used up says so with no move until Manage usage and Pick another model have pages, and
-no recorded cause adds nothing. The cause never offers a resend. The list's row estimate, 82
+no recorded cause adds nothing. The cause never offers a resend. A message whose screenshot left
+the machine (`Mine::screenshot_left`) has a small monitor mark after its Copy, in a 24-point
+square that always shows and takes the pointer. Its note, "A screenshot of your screen was sent in
+this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
+pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
+pointer); like Copy it's a Tab stop only under the message cursor. A turn whose picture wasn't
+included, was withdrawn or wasn't sent yet when history was read has none, and the next read adds
+it. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 
 A spoken reply's text shows as its speech reaches it (`runs::pacing`). The
@@ -1457,9 +1493,12 @@ sequenceDiagram
   window is in front. A press that beats the foreground event still takes the panel route above;
   one queued behind it is lost, as a press queued behind a drawing's release already is. Every
   event the watch passes reads the window in front again, so one of ours that hides gives Esc back
-  to the drawing. The pump asks for the hold only while `Role::Escape` is wired and no `KeysLost`
-  came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc without the
-  hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
+  to the drawing. The pump follows plain Esc in its own `EscapeRole` (failed, asked, refused),
+  apart from the chord's `KeysRole`, and asks for the hold only while `Role::Escape` is wired and
+  no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc
+  without the hold chord still clears a drawing with it. Windows wires both, its plain Esc is its
+  keys' own registration, so its effects ride the keys' stamp and `KeysLost` fails both. The Mac's
+  lease tells `PlainEscape`, which no keys' stamp orders.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of
@@ -1475,8 +1514,8 @@ sequenceDiagram
   since Retry stays in the tray.
   Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
-  clear, the button goes. shortcut: keyboard and screen-reader users reach it only through the
-  peek; a follow-up mirrors it in the tray menu.
+  clear, the button goes. The tray menu mirrors it for keyboard and screen-reader users, and the
+  peek's hint points there ([the tray](#the-tray)).
 - **Projection.** The pump tells the box `Composer { online, working, asking }` only while a
   visit shows it, and again on each visit, so a box never shows what was true before it was hidden.
 

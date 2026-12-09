@@ -8,7 +8,7 @@ use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, Spee
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::settings::Field;
 
-use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
+use super::{EscapeAsk, KeyEffect, Next, Owed, Scenes, Shell, TypingEvent};
 
 const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
@@ -64,19 +64,29 @@ impl Shell {
         }
     }
 
+    /// Plain Esc's press or the system's refusal of its hold, unless plain Esc failed.
+    pub(super) fn plain_escaped(&mut self, effect: KeyEffect, now: Instant) {
+        match effect {
+            _ if self.plain_escape.failed => {}
+            KeyEffect::Escape(owner) => self.key_escape(owner, now),
+            KeyEffect::EscapeRefused(refused) => self.plain_escape.refused = refused,
+            _ => {}
+        }
+    }
+
     /// Asks for plain Esc while a drawing is shown, as D1 holds it: what the presenter shows, or
     /// the runs' drawing while the typing panel is open.
     pub(super) fn escape_settle(&mut self) {
         let Some(wanted) = self.escape_wanted() else {
             return;
         };
-        let ask = if wanted && !self.keys.escape_failed {
+        let ask = if wanted && !self.plain_escape.failed {
             EscapeAsk::Hold
         } else {
             EscapeAsk::Release
         };
-        if ask != self.keys.escape {
-            self.keys.escape = ask;
+        if ask != self.plain_escape.ask {
+            self.plain_escape.ask = ask;
             self.owed.push(Owed::Next(Next::Escape(ask)));
         }
     }
@@ -89,12 +99,12 @@ impl Shell {
         Some(drawings.presenter().drawn() || (self.chat.runs().drawing() && self.panel().is_some()))
     }
 
-    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because the keys
-    /// couldn't take it or Windows refused it: what a press of it does, `Stop` or `Clear`, as
+    /// The peek's Esc control while the plain Esc a drawing wants isn't held, because plain Esc
+    /// failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
     /// [`Self::escape`] decides it for the key.
     /// None while an open question or a playing voice sample would take the press first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
-        if !(self.keys.refused || self.keys.escape_failed)
+        if !(self.plain_escape.refused || self.plain_escape.failed)
             || self.escape_wanted() != Some(true)
             || self.asking()
             || self.sample_view().active

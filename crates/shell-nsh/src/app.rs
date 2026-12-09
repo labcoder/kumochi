@@ -34,7 +34,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
-    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, px,
+    Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     run_on_main_thread, signal, spawn, timer, timer_until,
 };
 
@@ -45,7 +45,7 @@ use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::quit_question;
-use crate::platform::settings_view::Settings;
+use crate::platform::settings_view::{Document, Settings};
 use crate::platform::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
@@ -327,6 +327,13 @@ impl Component for EmptyApp {
             });
         }
         scheduled_typing(&natives);
+        if Os::DOCUMENTS {
+            let found = natives.clone();
+            drop(blocking(move || {
+                let shipped = Document::ALL.map(Document::found);
+                drop(found.try_send(NativeEvent::Documents(shipped)));
+            }));
+        }
         let poster = natives.clone();
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
@@ -399,6 +406,7 @@ impl Component for EmptyApp {
                     }));
                 }
                 Next::Microphone(work) => Os::microphones(&poster, work),
+                Next::Document(document) => open_document(root, document, &poster),
                 Next::Shortcut(next) => {
                     Os::route(next.route);
                     shortcut.set(next);
@@ -423,8 +431,8 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Window(ask) => popout.ask(ask),
-                Next::Tray(shell::tray::Ask::Menu(ticket, at)) => {
-                    Os::tray_menu(ticket, at, root, &poster);
+                Next::Tray(shell::tray::Ask::Menu(ticket, at, escape)) => {
+                    Os::tray_menu(ticket, at, escape, root, &poster);
                 }
                 Next::Tray(ask) => quit_question.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
@@ -907,3 +915,20 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 #[cfg(test)]
 #[path = "app_tests.rs"]
 mod tests;
+
+/// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
+/// couldn't. Only a `Document` names what opens.
+fn open_document(root: Owner, document: Document, natives: &Sender<NativeEvent>) {
+    let failed = natives.clone();
+    root.run(|| {
+        drop(spawn(async move {
+            let opened = match document.beside_exe() {
+                Some(path) => open_path(path).await.is_ok(),
+                None => false,
+            };
+            if !opened {
+                drop(failed.try_send(NativeEvent::DocumentFailed));
+            }
+        }));
+    });
+}
