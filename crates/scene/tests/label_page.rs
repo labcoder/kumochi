@@ -183,7 +183,7 @@ fn a_halo_costs_free_text_two_more_pixels_of_margin_each_side_where_the_page_has
 fn labels_on_a_fill_keep_their_one_pixel_margin() {
     let backed: Vec<Value> = (0..4)
         .map(|n| {
-            json!({"shape":{"id":format!("r{n}"),"kind":"rect","box":[0,0,40,40],
+            json!({"shape":{"id":format!("r{n}"),"kind":"rect","box":[0,0,1100,40],
                 "fill":"#88ccff","label":"1022x158"}})
         })
         .collect();
