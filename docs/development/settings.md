@@ -133,6 +133,17 @@ of the row that took its place. General draws one radio per choice and asks Core
 The brain resolves ChatGPT's actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
+**Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
+message box's chip and Settings › Models open. `Picker` holds one open popover's search, what it
+has picked and where the keys are; its host draws `rows` (the catalogs in the order above,
+filtered by name or slug) and `levels`, and sends each `Outcome`'s choice. The levels are always
+the picked model's, never the highlighted one's, so they can't change under a pointer on its way
+to them, and a search that hides the picked model leaves them alone. A model click picks it and
+stays open, keeping the level when the model lists it, else the nearest below (`effective_effort`;
+the catalog carries no per-model default); a level click, a double-click or Enter picks and
+closes; Esc closes, keeping what was picked. `chip` names a choice as its catalog does, with its
+level when the model lists levels, and says Pick another once catalogs are held and none offers it.
+
 Enter or blur validates with the protocol's name types and queues the change. An unchanged
 normalized name sends no operation, including inline renames. While saving, that field is readonly and says Saving…;
 the other field remains usable. A refused save restores its authoritative value and keeps its
