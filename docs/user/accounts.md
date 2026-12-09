@@ -100,7 +100,7 @@ it, pressing Esc in it or closing the pop-out window doesn't cancel a sign-in yo
 The sign-in ends when you finish it, press **Cancel**, it fails, or it times out (Claude Code
 after five minutes); open Connections again to see it. Welcome's **Finish later**, Esc or closing
 its window cancels a sign-in you started on its Connect step. Continuing past Connect keeps it
-running.
+running. GitHub is connected from Settings only; see [GitHub connection](github.md).
 
 ## Claude Code
 
