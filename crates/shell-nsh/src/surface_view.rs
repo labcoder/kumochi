@@ -154,8 +154,21 @@ impl ViewState {
                     self.replay.set(Some(sent));
                 }
             }
-            Told::Restore(words) => {
-                if let Some(words) = typing::restore(&self.draft.get_untracked(), words) {
+            Told::Restore { words, to } => {
+                // Words given back while another target shows wait parked for theirs.
+                let named = self.tasks.cards.with_untracked(|c| c.named);
+                let words = self.held.with(|(now, parked)| {
+                    if one_box(*now, Some(to), named) {
+                        return Some(words);
+                    }
+                    if !parked.iter().any(|(key, _)| *key == to) {
+                        parked.push((to, words.as_str().to_owned()));
+                    }
+                    None
+                });
+                if let Some(words) =
+                    words.and_then(|words| typing::restore(&self.draft.get_untracked(), words))
+                {
                     self.draft.set(words.as_str().to_owned());
                 }
             }
@@ -440,13 +453,7 @@ fn keep_drafts(
             if *from == to {
                 return;
             }
-            let named = named
-                && matches!(
-                    (*from, to),
-                    (Some(Target::New), Some(Target::Task(_)))
-                        | (Some(Target::Task(_)), Some(Target::New))
-                );
-            if !named {
+            if !one_box(*from, to, named) {
                 if let Some(from) = *from {
                     parked.retain(|(key, _)| *key != from);
                     let words = draft.get_untracked();
@@ -462,6 +469,18 @@ fn keep_drafts(
             *from = to;
         });
     });
+}
+
+/// Whether `from` and `to` are one box: the same target, or New and the task the pump named
+/// from it or refused back.
+fn one_box(from: Option<Target>, to: Option<Target>, named: bool) -> bool {
+    from == to
+        || named
+            && matches!(
+                (from, to),
+                (Some(Target::New), Some(Target::Task(_)))
+                    | (Some(Target::Task(_)), Some(Target::New))
+            )
 }
 
 /// A new visit each time `host` shows a tab, told to the pump as it enters and as it leaves.
@@ -614,10 +633,15 @@ impl Mount {
             starting.set(matches!(input, chat::TasksInput::Open(Open::New)));
             route(input);
         };
+        // The next target shown spends the press: one that never reached New can't focus later.
         effect(move || {
-            if starting.get() && shown() == Some(Target::New) {
+            if let Some(to) = shown()
+                && starting.get_untracked()
+            {
                 starting.set(false);
-                field.focus();
+                if to == Target::New {
+                    field.focus();
+                }
             }
         });
         let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));

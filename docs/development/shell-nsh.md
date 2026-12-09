@@ -1540,13 +1540,16 @@ stateDiagram-v2
   it's for until its first message. A task just named has no title until Browse lists it, so its
   head shows no name and the box reads "Start a task" until then.
   New task hands the box the focus once the view addresses New, as the Chat tab's Composer focus
-  does.
+  does. The next target shown spends the press, so one that never reached New (a tab switch
+  first, a dropped visit) can't take the focus later.
 - **Drafts (M4).** The view keeps the box's words per target (Kumo, New, a task) in
   `keep_drafts`: switching parks the old target's words and brings back the new one's, so words
   typed to Kumo never reach a task. New and its task share words only when the pump moved between
   them (`Cards.named`: named, or refused back), not when a switch passed through the overview.
   A send's answer names its target (`Told::Answered.to`), so one that lands after a switch settles
-  that target's parked words, not the box now shown.
+  that target's parked words, not the box now shown. Words a refusal gives back name theirs too
+  (`Told::Restore.to`): they fill that target's box only while it is empty, parked if another
+  shows.
 - **Done (M5).** A Done task open on the shown tab is acknowledged with
   `Attention::acknowledge_open` as it opens, as the tab returns to it, and when
   `TaskAttention.completed` names it. The check repeats with each overview change while the task

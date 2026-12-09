@@ -272,6 +272,52 @@ fn new_task_hands_the_box_the_focus_once_it_shows() {
     assert_eq!(focused(&shown), [mounted_input(&items)]);
 }
 
+#[test]
+fn a_new_task_press_that_never_reached_new_does_not_focus_a_later_new() {
+    let (mut core, mut items) = mount::<StartingPanel>();
+    activate_tab(&mut core, tab_node(&items, "Tasks"));
+    items.extend(core.commit().expect("Tasks selected").items);
+    let words = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "New task" => Some(*id),
+            _ => None,
+        })
+        .expect("New task mounted");
+    let new_task = path_from_root(&items, words)
+        .into_iter()
+        .rev()
+        .find(|node| {
+            items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if id == node && props.accessibility.role == AccessibilityRole::Button)
+            })
+        })
+        .expect("New task's button");
+    activate_tab(&mut core, new_task);
+    items.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+    for tab in ["Chat", "Tasks"] {
+        activate_tab(&mut core, tab_node(&items, tab));
+        items.extend(core.commit().map_or_else(Vec::new, |batch| batch.items));
+    }
+    let edit = EventPayload::Text {
+        text: "on".into(),
+        count: 1,
+    };
+    core.component_event(labelled(&items, "pump"), EventKind::ChangeText, &edit);
+    let shown = core.commit().expect("New shown").items;
+    assert!(
+        !shown.iter().any(|item| matches!(
+            item,
+            MountItem::Command {
+                command: Command::Focus,
+                ..
+            }
+        )),
+        "Chat showing first spent the press"
+    );
+}
+
 fn mount_panel<const ACTIVE: bool>() -> (Core<TextEngine>, Vec<MountItem>) {
     mount::<MountedPanel<ACTIVE>>()
 }
