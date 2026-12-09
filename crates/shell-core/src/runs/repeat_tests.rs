@@ -2,8 +2,7 @@
 //! turns sent since, the selection and the page right before it sends the event, never words.
 
 use kumochi_protocol::message::{
-    DataToBrain, ErrorKey, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId,
-    WorkingTask,
+    DataToBrain, EventId, Incarnation, Phase, RepeatHow, RunId, RunOrigin, ThreadId, WorkingTask,
 };
 
 use super::{Asking, RepeatDecision, RepeatRefusal, Runs};
@@ -79,32 +78,23 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
 }
 
 #[test]
-fn its_runs_first_state_settles_the_row_and_the_stores_refusal_gives_its_reason() {
-    for (phase, error, settled) in [
-        (Phase::Thinking, None, Asking::Idle),
-        (
-            Phase::Failed,
-            Some(ErrorKey::NotRepeatable),
-            Asking::Refused(RepeatRefusal::Unrepeatable),
-        ),
-        (Phase::Failed, Some(ErrorKey::LocalOff), Asking::Idle),
-    ] {
-        let mut runs = ready();
-        assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
-        let page = page(Some(RepeatHow::AskAgain));
-        assert_eq!(
-            runs.decide_repeat(Admission::Proceed, page, None, |_| true),
-            RepeatDecision::Sent
-        );
-        runs.apply_run_state(
-            RunId(2),
-            KUMO,
-            phase,
-            error.map(Into::into),
-            Some(RunOrigin::Typed { turn: 1 }),
-        );
-        assert_eq!(runs.asking(EVENT), settled, "{error:?}");
-    }
+fn its_runs_first_state_settles_the_row() {
+    let mut runs = ready();
+    assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
+    let page = page(Some(RepeatHow::AskAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, page, None, |_| true),
+        RepeatDecision::Sent
+    );
+    assert_eq!(runs.asking(EVENT), Asking::Sending);
+    runs.apply_run_state(
+        RunId(2),
+        KUMO,
+        Phase::Thinking,
+        None,
+        Some(RunOrigin::Typed { turn: 1 }),
+    );
+    assert_eq!(runs.asking(EVENT), Asking::Idle);
 }
 
 #[test]

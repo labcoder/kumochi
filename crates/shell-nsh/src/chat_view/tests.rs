@@ -2550,6 +2550,28 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
 }
 
 #[test]
+fn a_refusal_shows_its_reason_on_a_message_that_no_longer_offers_the_repeat() {
+    use kumochi_protocol::message::RepeatHow;
+    use kumochi_shell_core::presence::typing::Admission;
+
+    let mut m = stored(&[
+        (PageEventKind::FailedUser, "Older"),
+        (PageEventKind::FailedUser, MINE),
+    ]);
+    m.chat.fixture_update(|_, runs| {
+        assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
+        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
+    });
+    m.change(Change::Publish);
+    assert_eq!(
+        m.control("Ask again: Older"),
+        None,
+        "only the newest offers"
+    );
+    assert!(m.words().contains(&"This one can't be sent again."));
+}
+
+#[test]
 fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_nothing() {
     use kumochi_protocol::message::RepeatHow;
 

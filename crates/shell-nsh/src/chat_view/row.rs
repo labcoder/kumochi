@@ -299,7 +299,8 @@ fn status_lines(
 }
 
 /// A failed message's delivery line: its status, then the repeat its page offers, which reads
-/// Sending… and can't be pressed while it goes, with the reason beside it once refused.
+/// Sending… and can't be pressed while it goes. A refusal's reason shows beside it, or alone once
+/// the page no longer offers it.
 fn delivery_line(
     list: List,
     strings: &Strings,
@@ -313,8 +314,22 @@ fn delivery_line(
         .items_center()
         .gap(|| px(length(Size::GapCard, 6.0)))
         .child(caption(status));
+    let reason = match mine.asking {
+        Asking::Refused(why) => Some(strings.get(match why {
+            RepeatRefusal::Offline => Text::TurnOffline,
+            RepeatRefusal::Busy => Text::TurnBusy,
+            RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
+            RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
+        })),
+        _ => None,
+    };
+    let reason = reason.map(|reason| {
+        view()
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .child(caption(reason))
+    });
     let Some(how) = mine.repeat.how() else {
-        return line;
+        return line.children(reason);
     };
     let sending = mine.asking == Asking::Sending;
     let label = strings.get(match mine.repeat {
@@ -327,15 +342,6 @@ fn delivery_line(
         || label.clone(),
         |body| body.with_untracked(|(words, _)| strings.chat_message(&label, words)),
     );
-    let reason = match mine.asking {
-        Asking::Refused(why) => Some(strings.get(match why {
-            RepeatRefusal::Offline => Text::TurnOffline,
-            RepeatRefusal::Busy => Text::TurnBusy,
-            RepeatRefusal::Superseded => Text::ChatRepeatSuperseded,
-            RepeatRefusal::Unrepeatable => Text::ChatRepeatRefused,
-        })),
-        _ => None,
-    };
     let visit = list.visit.get();
     line.child(
         compact(label, Kind::Link, move || sending || !list.active.get())
@@ -346,11 +352,7 @@ fn delivery_line(
                 }
             }),
     )
-    .children(reason.map(|reason| {
-        view()
-            .accessibility_live_region(|| LiveRegion::Polite)
-            .child(caption(reason))
-    }))
+    .children(reason)
 }
 
 /// Kumo's sentence for what a failure's recorded cause was, and the move that fixes it here, if

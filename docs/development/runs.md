@@ -289,9 +289,9 @@ the pair it was pressed on is up, that no turn was sent since (a message typed m
 first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
 (`Unrepeatable`). That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
-to the box; its run's first state settles it, and a `TurnRefused` or the store's `NotRepeatable`
-leaves its reason on the message's row. The live `Runs::retry` of a failed run's typed text is
-separate and unchanged.
+to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
+message's row. The store's `NotRepeatable` fails the run, which shows as any other failure does.
+The live `Runs::retry` of a failed run's typed text is separate and unchanged.
 
 ## Ids and staleness
 

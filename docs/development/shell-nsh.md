@@ -1333,8 +1333,9 @@ button's name is its label and the message's words. A press goes to the pump as
 pair's `TextReady`, and one that would stop another task's run asks the box's question first,
 whose Send and stop it sends the repeat and whose Not now spends the press. While it goes the
 button reads Sending… and can't be pressed; a refusal shows its reason beside it, in a polite
-live region, and the button can be pressed again. The message itself changes only with its
-page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
+live region, and the button can be pressed again; a refusal because the page no longer offers that
+repeat shows its reason alone. The store's refusal fails the run, shown as any failure is. The
+message itself changes only with its page: once a later turn repeats it, it keeps its stored delivery line, adds "Asked again below"
 and offers nothing. The list's row estimate, 82
 points, is a one-line message with its Copy row.
 

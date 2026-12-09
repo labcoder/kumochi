@@ -1407,8 +1407,7 @@ impl Runs {
                 && let Some(mut submitted) = self.submitted.remove(at)
             {
                 typed = Some((submitted.turn, submitted.revision));
-                let store_refused = error.is_some_and(|e| e.key() == ErrorKey::NotRepeatable);
-                self.repeat_answered(turn, store_refused.then_some(RepeatRefusal::Unrepeatable));
+                self.repeat_answered(turn, None);
                 if submitted.thread.is_none()
                     && submitted.revision == self.revision
                     && self.target == Target::New
