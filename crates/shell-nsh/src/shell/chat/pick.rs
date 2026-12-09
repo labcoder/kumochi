@@ -174,6 +174,11 @@ impl Shell {
         };
         let outcome = match (input, picker.as_mut()) {
             (PickInput::Open, _) => {
+                // One picker is open at a time, so neither shows a pick the other replaced.
+                match at {
+                    PickAt::Chat => self.settings_picker = None,
+                    PickAt::Settings(_) => self.chat.0.borrow_mut().compose.picker = None,
+                }
                 picker = Some(Picker::open(
                     &self.prefs,
                     self.prefs.default_model_choice().cloned(),

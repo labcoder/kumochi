@@ -14,7 +14,7 @@ use kumochi_shell_core::presence::wanted::Front;
 use super::erase_tests::sent;
 use super::general_tests::active_panel;
 use super::{NativeEvent, SettingsPress, Shell, TypingEvent};
-use crate::platform::shell::chat::pick::{ModelRow, ModelShown, PickInput};
+use crate::platform::shell::chat::pick::{ModelRow, ModelShown, PickAt, PickInput};
 
 fn press(shell: &mut Shell, generation: u64, input: PickInput, now: Instant) {
     let press = SettingsPress::Pick { generation, input };
@@ -112,4 +112,16 @@ fn the_picker_closes_with_the_settings_host_it_was_opened_in() {
         shell.screen.models.picker, None,
         "the next panel opens closed"
     );
+}
+
+#[test]
+fn opening_the_chat_picker_closes_the_settings_one() {
+    let now = Instant::now();
+    let (mut shell, _heard) = offered(now);
+    press(&mut shell, 1, PickInput::Open, now);
+    assert!(shell.screen.models.picker.is_some());
+
+    shell.pick(PickAt::Chat, PickInput::Open);
+    shell.erase_screen();
+    assert_eq!(shell.screen.models.picker, None);
 }

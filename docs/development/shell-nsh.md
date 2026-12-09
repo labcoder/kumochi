@@ -430,8 +430,9 @@ Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, 
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
 global default, so a pick there and in Kumo's chat write the same value. The settings picker is
 its own `Picker`, kept beside the admission that opened it (`Shell::settings_picker`), and is
-dropped once that settings host is no longer admitted. Drawing's row waits on its setting
-(OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
+dropped once that settings host is no longer admitted. One picker is open at a time: opening
+either closes the other, so neither ticks a model the other replaced. Drawing's row waits on
+its setting (OSC-1539). About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
 code open their web addresses from the constants file, and License and Third-party notices open
 the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
