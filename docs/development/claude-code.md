@@ -291,7 +291,7 @@ sequenceDiagram
   running call's processes end, queued jobs are dropped, and the lock goes only once every job was
   confirmed empty.
 - **The sign-in store** is option a (owner call 1, 2026-11-05), so `SIGN_IN` ships
-  `FileWithDacl`. It's the one exception to keeping secrets only in Credential Manager: Claude Code's own credential files may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only: `config\.credentials.json` and, for a Console sign-in without an API key, the profile store's `appdata\Anthropic\credentials\`, which `ANTHROPIC_CONFIG_DIR` pins there. Kumochi never reads, copies or relays their contents. It opens handles only to check their metadata and permissions, and to delete them. Disconnect deletes the local folder.
+  `FileWithDacl`. It's the one exception to keeping secrets only in Credential Manager: Claude Code's own files that hold its sign-in may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only (owner-widened 2026-12-09): `config\.credentials.json`, `config\.claude.json` (the legacy route's Console API key) and the profile store in `appdata\Anthropic`, which `ANTHROPIC_CONFIG_DIR` pins there. Kumochi never reads, copies or relays their contents. It opens handles only to check their metadata and permissions, and to delete them. Disconnect and the erase remove them with the folder.
   Connect, Cancel and Disconnect work as "Signing in and out" below describes. `Undecided`, the
   off position, stays for tests: Connect, Cancel and Disconnect do nothing, a signed-out install
   shows `Unsupported(SignInStore)`, and a sign-in found in the owned folder is shown but never
@@ -334,12 +334,15 @@ stateDiagram-v2
   Kumochi's folder. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, the switches and the temporary
   folders stay Kumochi's, so the stores Claude Code documents are Kumochi's: `.credentials.json`
   in `config`, an Anthropic profile in `appdata\Anthropic`, or, for the legacy route that creates
-  a Console API key, Claude Code's own `config\.claude.json`. Kumochi doesn't control where a
-  given version keeps a sign-in, though: Claude Code can also keep one in Windows Credential
-  Manager, under a name keyed to `CLAUDE_CONFIG_DIR`, which Disconnect doesn't remove. Before
-  `auth login` runs, the lane makes the `claude-code.sign-in` marker beside Kumochi's Claude Code
-  folder; if it can't, nothing starts and the call fails as a folder failure. Disconnect leaves
-  the marker and only Delete everything removes it. If a Known Folder can't be read, nothing starts
+  a Console API key, Claude Code's own `config\.claude.json`. All three are Claude Code's own
+  files holding its sign-in, under the exemption above: Kumochi never reads them, and Disconnect
+  and the erase delete them with the folder. Kumochi doesn't control where a given version keeps
+  a sign-in, though: Claude Code can also keep one in Windows Credential Manager, under a name
+  keyed to `CLAUDE_CONFIG_DIR`, which Disconnect doesn't remove. Before `auth login` starts,
+  and before a Status that finds a sign-in is used, the lane makes the `claude-code.sign-in`
+  marker beside Kumochi's Claude Code folder; if it can't, the call fails as a folder failure
+  and nothing starts or is used. Disconnect leaves the marker and only Delete everything removes
+  it. If a Known Folder can't be read, nothing starts
   and the call fails as a spawn failure. So during sign-in Claude Code may leave its own logs or
   cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
   Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
@@ -368,17 +371,17 @@ stateDiagram-v2
   Delete everything uses the same local cleanup. Neither route invokes `auth logout`: a copied
   config can be signed in, and neither a trusted folder nor the CLI's status proves custody of
   the provider session. Before deleting, the lane checks, from metadata alone, whether the
-  `claude-code.sign-in` marker exists, so this profile ever ran `auth login` however that
-  ended, and whether a copied config left `.credentials.json` in `config` or a `credentials` or
+  `claude-code.sign-in` marker exists, so this profile asked for a sign-in however that ended
+  or used one a Status found, and whether a copied config left `.credentials.json` in `config` or a `credentials` or
   `configs` folder in the pinned profile store. The deletion's result carries that. The erase's
   deletion runs with Claude Code turned off too, so a profile that never used it still gets the
   check. An erase reports its Claude Code sign-out confirmed only when that deletion finished
-  and found none of them: the profile never asked Claude Code for a sign-in and holds none
-  Kumochi can see. Any sign-in, wherever Claude Code kept it, a deletion that failed or never
+  and found none of them: the profile never asked for or used a Claude Code sign-in and holds
+  none Kumochi can see. Any sign-in, wherever Claude Code kept it, a deletion that failed or never
   ran (no lane), or a check that couldn't rule a path out leaves it unconfirmed. Profiles that
   signed in before the marker existed have none: their erase is unconfirmed only while a sign-in
   file or profile store is still in the folder, and one already removed can't be detected.
-- **While the marker stands,** every call that would start `claude` first tries the deletion, and
+- **While `claude-code.deleting` stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything
   else at its name asks for no deletion and starts nothing either. So a brain that stopped part
