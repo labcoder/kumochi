@@ -19,8 +19,8 @@ pub enum SessionLockError {
 }
 
 /// Owns the account session until dropped, when it unlocks its file before closing it: another
-/// handle to that file, such as one a child spawned meanwhile inherited, would keep the lock past
-/// the close. So the release is complete when the drop returns.
+/// handle to that file, such as a child sharing it on Unix until its exec, would keep the lock
+/// past the close. So the release is complete when the drop returns.
 ///
 /// Keep this guard for the brain's whole session, including until all blocking vault work ends.
 #[must_use = "dropping the guard releases account-session ownership"]
@@ -199,7 +199,8 @@ mod tests {
         let scratch = Scratch::new("session-lock-shared");
         let path = scratch.dir().join(SESSION_LOCK);
         let lock = SessionLock::try_acquire(&path).expect("lock");
-        // What a child spawned meanwhile holds until it execs: the lock's own open file.
+        // On Unix a child spawned meanwhile shares the open file until its exec; Windows has no
+        // such inheritance, so a duplicated handle stands in for it.
         let Guard::File(file) = &lock.guard else {
             panic!("a taken lock holds its own file");
         };

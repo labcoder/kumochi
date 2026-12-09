@@ -1011,9 +1011,10 @@ ends, even if an async waiter is cancelled or shutdown begins. The vault owns th
 it is dropped.
 
 `platform::SessionLock` guards the empty `%LOCALAPPDATA%\<DATA_DIR>\session.lock` using
-`File::try_lock`; only contention returns typed `Busy`. Dropping the guard unlocks the file
+`File::try_lock`; only contention returns typed `Busy`. Dropping a file guard unlocks the file
 before closing it, so the lock is free when the drop returns even while another handle to the
-file lives, such as one a child being spawned at that moment inherited until its exec.
+file lives: on Unix, a child spawned at that moment shares the open file until its exec. A guard
+lent by macOS custody still releases only at close.
 `platform::session_lock_path()` uses the Dev data folder in debug builds.
 
 The lock is the profile's one writer lock, for the store (`kumochi.db`) and the credential
