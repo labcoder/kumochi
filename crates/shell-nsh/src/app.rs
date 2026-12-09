@@ -261,11 +261,11 @@ impl Component for EmptyApp {
             },
         );
         let drawing = started.map(|(mut drawings, events)| {
-            if system_family().is_none() {
-                drop(blocking(|| {
+            drop(blocking(|| {
+                if system_family().is_none() {
                     tracing::warn!("the system names no UI font family; every drawn label fails");
-                }));
-            }
+                }
+            }));
             if KUMO.get().is_some_and(|preset| preset.look.is_some()) {
                 drawings.hold_shown_look();
             }
