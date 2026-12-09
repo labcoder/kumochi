@@ -370,6 +370,7 @@ texts! {
     VoiceHearingYou => "voice-hearing-you",
     VoiceTalkingBack => "voice-talking-back",
     VoiceRemoveModel => "voice-remove-model",
+    VoiceInstall => "voice-install",
     VoiceRemove => "voice-remove",
     VoiceDownloadOffline => "voice-download-offline",
     VoiceMicrophone => "voice-microphone",

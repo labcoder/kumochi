@@ -385,8 +385,10 @@ Privacy. Kumo's frame rate is a dropdown row under General; it saves with the ap
 shows Saving… and a refusal in its notes. A voice model's row is one line, what it does, its
 status and its size (`Strings::voice_model_line`, from the catalog's `installed_bytes`); the
 model's name is that line's accessible description and its buttons' hint, so screen readers
-still hear which model a button acts on. A ready model says Installed, and its button says
-Remove, so the line fits beside it. The Voice page fits the panel without scrolling.
+still hear which model a button acts on. A ready model says Installed, and Install and Remove
+say only the verb (`button_label`), so the line fits beside them. With both models installed
+or neither, the Voice page fits the panel without scrolling; a setup in progress may still
+scroll.
 
 Buttons draw Buttons v2 ([buttons.md](buttons.md)). Every other pressable control takes its
 states from `ui::control::Pressable`, set once there:

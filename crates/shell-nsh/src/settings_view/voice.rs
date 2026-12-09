@@ -2,7 +2,7 @@
 
 use kumochi_protocol::message::{PartState, SttUnload, UserError};
 use kumochi_shell_core::settings::{
-    STT_UNLOAD_OPTIONS, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
+    STT_UNLOAD_OPTIONS, VoiceAction, VoiceIntent, VoiceModel, VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{progress, theme};
@@ -122,19 +122,49 @@ impl VoiceDisplay {
 impl VoiceDisplay {
     /// Both models installed and ready, beside one connected microphone: Paper's Voice page.
     pub(crate) fn installed(bytes: [u64; 2]) -> Self {
+        Self::with_models(bytes, PartState::Ready)
+    }
+
+    /// Neither model installed yet, as a first visit finds the page.
+    pub(crate) fn not_installed(bytes: [u64; 2]) -> Self {
+        Self::with_models(bytes, PartState::NotInstalled)
+    }
+
+    fn with_models(bytes: [u64; 2], state: PartState) -> Self {
         use kumochi_protocol::message::MicrophoneId;
         use kumochi_protocol::voice::VoicePart;
-        use kumochi_shell_core::settings::{MicrophoneDevice, VoiceAction};
-        let model = |bytes, part| Model {
-            bytes,
-            state: Some(PartState::Ready),
-            status: Text::VoiceInstalled,
-            setup: None,
-            remove: Some(VoiceIntent::for_tests(part, VoiceAction::Remove)),
-            pending: false,
-            request_error: None,
-            failure: None,
-            notice: None,
+        use kumochi_shell_core::settings::MicrophoneDevice;
+        let ready = state == PartState::Ready;
+        let model = |installed_bytes, part| {
+            let intent = |action| Some(VoiceIntent::for_tests(part, action));
+            Model::from(VoiceModel {
+                installed_bytes,
+                state: Some(state),
+                status: if ready {
+                    Text::VoiceReady
+                } else {
+                    Text::VoiceNotInstalled
+                },
+                line_status: if ready {
+                    Text::VoiceInstalled
+                } else {
+                    Text::VoiceNotInstalled
+                },
+                setup: if ready {
+                    None
+                } else {
+                    intent(VoiceAction::Install)
+                },
+                remove: if ready {
+                    intent(VoiceAction::Remove)
+                } else {
+                    None
+                },
+                pending: false,
+                request_error: None,
+                failure: None,
+                notice: None,
+            })
         };
         let on = || Preference {
             choice: Some(true),
@@ -495,14 +525,14 @@ fn model(
                 .map(|intent| {
                     (
                         intent,
-                        action_button(local(intent.label()), Kind::Secondary, || false),
+                        action_button(local(button_label(intent)), Kind::Secondary, || false),
                     )
                 })
                 .into_iter()
                 .chain(remove.map(|intent| {
                     (
                         intent,
-                        compact(local(Text::VoiceRemove), Kind::Secondary, || false),
+                        compact(local(button_label(intent)), Kind::Secondary, || false),
                     )
                 }))
                 .map(move |(intent, button)| {
@@ -514,6 +544,15 @@ fn model(
         )
     });
     row(local(label), notes, |_| buttons)
+}
+
+/// Install and Remove say only the verb, so the model's line fits beside them; the hint names the model.
+fn button_label(intent: VoiceIntent) -> Text {
+    match intent.action {
+        VoiceAction::Install => Text::VoiceInstall,
+        VoiceAction::Remove => Text::VoiceRemove,
+        _ => intent.label(),
+    }
 }
 
 fn percent(state: Option<PartState>) -> f32 {
