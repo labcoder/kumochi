@@ -9,7 +9,8 @@ Names use one line and 1–24 characters, with surrounding whitespace removed. L
 name** blank to unset it. Settings are stored locally; changing a name doesn't switch tasks
 or discard your message draft. If the background process is disconnected, reconnect before
 editing. **Accounts** manages your [model accounts](accounts.md) and
-[GitHub connection](github.md).
+[GitHub connection](github.md). In NativeShell the section is called **Connections**; see
+[accounts](accounts.md#nativeshell) for its sign-in buttons.
 
 **Advanced tuning.** To change a built-in limit in `config.toml`, see [Tuning](tuning.md).
 

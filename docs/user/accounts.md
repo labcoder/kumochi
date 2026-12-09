@@ -85,6 +85,22 @@ enabled = false
 Turning it off doesn't start a sign-out or deletion. If a previous Disconnect is still waiting
 to delete Kumochi's Claude Code folder, Kumochi still tries to finish that cleanup at startup.
 
+## NativeShell
+
+In NativeShell, Settings' **Connections** section and Welcome's **Connect** step have the same
+controls. **Continue with ChatGPT** signs in with your browser; while it waits, **Cancel** stops it
+and **Open again** replaces the attempt. **Sign in again** and **Enable** appear when the account
+needs them. For Claude Code, **Connect…** shows the notice below, **Connect Claude Code** opens
+its window, **Cancel** stops a sign-in, and **Look again** retries discovery. Claude Code sign-in
+isn't available on macOS.
+
+The Settings panel hides when your browser or Claude Code's window comes to the front, so hiding
+it, pressing Esc in it or closing the pop-out window doesn't cancel a sign-in you started there.
+The sign-in ends when you finish it, press **Cancel**, it fails, or it times out (Claude Code
+after five minutes); open Connections again to see it. Welcome's **Finish later**, Esc or closing
+its window cancels a sign-in you started on its Connect step. Continuing past Connect keeps it
+running.
+
 ## Claude Code
 
 Settings → Accounts shows Claude Code beside ChatGPT. Looking for Claude Code means discovery
