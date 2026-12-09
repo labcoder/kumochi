@@ -13,7 +13,7 @@ use kumochi_shell_core::strings::Text;
 use super::*;
 use crate::drawing::tests::{staged, system_dark};
 use crate::platform::shell::chat::compose::{Asking, Composer, Input, Told, Trailing};
-use crate::platform::shell::chat::pick::ModelShown;
+use crate::platform::shell::chat::pick::{ChipShown, ModelShown};
 use crate::platform::shell::chat::{self, Host, Visit};
 
 struct Opened {
@@ -166,8 +166,7 @@ fn an_open_chat_shows_an_online_box_with_nothing_working() {
             working: false,
             stops: false,
             asking: None,
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         })
     );
 }
@@ -427,8 +426,7 @@ fn another_tasks_run_keeps_send_so_a_send_can_ask() {
             working: false,
             stops: true,
             asking: None,
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         }),
         "the box still shows Send, and Esc would stop the task"
     );
@@ -483,8 +481,7 @@ fn what_the_box_is_told_never_prints_its_words() {
             asking: Some(Asking {
                 task: Some(MARK.into()),
             }),
-            model: ModelShown::Unknown,
-            picker: None,
+            chip: ChipShown::default(),
         }),
     ];
     for next in carried {
@@ -784,16 +781,16 @@ mod picker {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let composer = opened.step().0.expect("the catalogs name the chip");
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Luna".into(),
                 effort: Some(High)
             }
         );
-        assert_eq!(composer.picker, None);
+        assert_eq!(composer.chip.picker, None);
 
         opened.ask(Input::Pick(PickInput::Open));
-        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        let picker = opened.step().0.and_then(|c| c.chip.picker).expect("open");
         assert_eq!(
             picker.groups,
             [
@@ -814,14 +811,14 @@ mod picker {
         );
         let composer = opened.step().0.expect("the pick shows");
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
                 effort: Some(High)
             }
         );
         assert_eq!(
-            composer.picker.map(|p| (p.levels, p.level)),
+            composer.chip.picker.map(|p| (p.levels, p.level)),
             Some((vec![Medium, High], Some(High))),
             "still open, on Opus's levels"
         );
@@ -832,9 +829,9 @@ mod picker {
             sets(choice("opus", Medium, ClaudeCode))
         );
         let composer = opened.step().0.expect("closed");
-        assert_eq!(composer.picker, None);
+        assert_eq!(composer.chip.picker, None);
         assert_eq!(
-            composer.model,
+            composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
                 effort: Some(Medium)
@@ -846,9 +843,9 @@ mod picker {
     fn a_withdrawn_default_asks_for_another_and_esc_writes_nothing() {
         let mut opened = offered(choice("gpt-old", Low, ChatGpt));
         let composer = opened.step().0.expect("named");
-        assert_eq!(composer.model, ModelShown::PickAnother);
+        assert_eq!(composer.chip.model, ModelShown::PickAnother);
         opened.ask(Input::Pick(PickInput::Open));
-        let picker = opened.step().0.and_then(|c| c.picker).expect("open");
+        let picker = opened.step().0.and_then(|c| c.chip.picker).expect("open");
         assert_eq!(
             (picker.highlight, picker.levels, picker.level),
             (None, Vec::new(), None)
@@ -856,7 +853,7 @@ mod picker {
         opened.ask(Input::Pick(PickInput::Search("ter".into())));
         opened.ask(Input::Pick(PickInput::Key(Key::Escape)));
         assert_eq!(controls_of(&opened.controls), []);
-        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+        assert_eq!(opened.step().0.map(|c| c.chip.picker), Some(None));
         opened.ask(Input::Pick(PickInput::Level(Low)));
         assert_eq!(
             controls_of(&opened.controls),
@@ -869,7 +866,7 @@ mod picker {
     fn leaving_the_chat_closes_the_picker() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         opened.ask(Input::Pick(PickInput::Open));
-        assert!(opened.step().0.is_some_and(|c| c.picker.is_some()));
+        assert!(opened.step().0.is_some_and(|c| c.chip.picker.is_some()));
         let _ = opened.shell.native(
             NativeEvent::Chat(opened.visit.clone(), chat::Input::Leave),
             Instant::now(),
@@ -879,7 +876,7 @@ mod picker {
             NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter),
             Instant::now(),
         );
-        assert_eq!(opened.step().0.map(|c| c.picker), Some(None));
+        assert_eq!(opened.step().0.map(|c| c.chip.picker), Some(None));
     }
 
     #[test]
@@ -891,7 +888,11 @@ mod picker {
         opened.shell.session.as_ref().expect("connected").close();
         opened.ask(Input::Pick(PickInput::Model(1, Click::Single)));
         assert_eq!(controls_of(&opened.controls), []);
-        let picker = opened.step().0.and_then(|c| c.picker).expect("still open");
+        let picker = opened
+            .step()
+            .0
+            .and_then(|c| c.chip.picker)
+            .expect("still open");
         assert_eq!(
             (picker.query.as_str(), picker.levels, picker.level),
             ("a", vec![Low, Medium, High], Some(High)),
@@ -917,7 +918,7 @@ mod picker {
             bytes,
         });
         assert_eq!(
-            opened.step().0.map(|c| c.model),
+            opened.step().0.map(|c| c.chip.model),
             Some(ModelShown::Model {
                 name: "Luna".into(),
                 effort: Some(High)

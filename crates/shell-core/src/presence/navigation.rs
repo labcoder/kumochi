@@ -11,6 +11,7 @@ pub enum Section {
     Appearance,
     Voice,
     Connections,
+    Models,
     Shortcut,
     Privacy,
     About,

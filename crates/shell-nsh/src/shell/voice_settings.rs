@@ -101,7 +101,7 @@ struct Check {
     action: Action,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum SettingsHost {
     Panel(u64),
     Window(Generation),
@@ -119,7 +119,7 @@ pub(crate) fn welcome_offers(action: VoiceAction) -> bool {
     matches!(action, VoiceAction::Reload | VoiceAction::Cancel)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Admission {
     pub(super) host: SettingsHost,
     pub(super) generation: u64,

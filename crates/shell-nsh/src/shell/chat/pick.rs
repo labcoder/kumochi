@@ -9,8 +9,10 @@ use kumochi_shell_core::picker::{self, Chip, Click, Key, Picker};
 use kumochi_shell_core::settings::Settings;
 
 use super::super::Shell;
+use super::super::voice_settings::Admission;
 
 /// What the box asks of the picker.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum PickInput {
     /// The chip was pressed.
     Open,
@@ -35,6 +37,23 @@ impl fmt::Debug for PickInput {
             Self::Key(key) => f.debug_tuple("Key").field(key).finish(),
         }
     }
+}
+
+/// A chip and its picker, as the message box or Settings › Models draws them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChipShown {
+    pub(crate) model: ModelShown,
+    /// The picker, while it's open.
+    pub(crate) picker: Option<PickerShown>,
+}
+
+/// Which chip a press came from: each keeps its own open picker, and both write the default.
+#[derive(Clone, Copy)]
+pub(in super::super) enum PickAt {
+    /// Kumo's chat's message box.
+    Chat,
+    /// Settings › Models › Chat, from the host and view the press was admitted on.
+    Settings(Admission),
 }
 
 /// What the chip shows.
@@ -85,7 +104,15 @@ impl fmt::Debug for PickerShown {
     }
 }
 
-pub(super) fn model_shown(settings: &Settings) -> ModelShown {
+/// The chip for the default, and its picker while `picker` is open.
+pub(crate) fn chip_shown(settings: &Settings, picker: Option<&Picker>) -> ChipShown {
+    ChipShown {
+        model: model_shown(settings),
+        picker: picker.map(|picker| picker_shown(picker, settings)),
+    }
+}
+
+fn model_shown(settings: &Settings) -> ModelShown {
     match picker::chip(settings, settings.default_model_choice()) {
         Chip::Unknown => ModelShown::Unknown,
         Chip::Model { name, effort } => ModelShown::Model {
@@ -96,7 +123,7 @@ pub(super) fn model_shown(settings: &Settings) -> ModelShown {
     }
 }
 
-pub(super) fn picker_shown(picker: &Picker, settings: &Settings) -> PickerShown {
+fn picker_shown(picker: &Picker, settings: &Settings) -> PickerShown {
     let mut groups: Vec<(ConnectionKind, Vec<ModelRow>)> = Vec::new();
     for (place, (connection, model)) in picker.rows(settings).into_iter().enumerate() {
         let row = ModelRow {
@@ -126,50 +153,72 @@ pub(super) fn picker_shown(picker: &Picker, settings: &Settings) -> PickerShown 
 }
 
 impl Shell {
-    /// Carries out `input` on Kumo's chat's picker, writing what it picks as the default.
-    pub(super) fn pick(&mut self, input: PickInput) {
-        let mut m = self.chat.0.borrow_mut();
-        let picker = &mut m.compose.picker;
+    /// Settings › Models' chip, and its picker while the Settings host it was opened in stays.
+    pub(in super::super) fn settings_chip(&mut self) -> ChipShown {
+        if let Some((admission, _)) = self.settings_picker
+            && !self.settings_admitted(admission)
+        {
+            self.settings_picker = None;
+        }
+        chip_shown(
+            &self.prefs,
+            self.settings_picker.as_ref().map(|(_, picker)| picker),
+        )
+    }
+
+    /// Carries out `input` on the picker `at` keeps, writing what it picks as the default.
+    pub(in super::super) fn pick(&mut self, at: PickAt, input: PickInput) {
+        let mut picker = match at {
+            PickAt::Chat => self.chat.0.borrow_mut().compose.picker.take(),
+            PickAt::Settings(_) => self.settings_picker.take().map(|(_, picker)| picker),
+        };
         let outcome = match (input, picker.as_mut()) {
             (PickInput::Open, _) => {
-                *picker = Some(Picker::open(
+                picker = Some(Picker::open(
                     &self.prefs,
                     self.prefs.default_model_choice().cloned(),
                 ));
-                return;
+                None
             }
             (PickInput::Close, _) => {
-                *picker = None;
-                return;
+                picker = None;
+                None
             }
-            (_, None) => return,
+            (_, None) => None,
             (PickInput::Search(query), Some(open)) => {
                 open.search(&self.prefs, &query);
-                return;
+                None
             }
             (PickInput::Model(place, click), Some(open)) => {
-                open.press_model(&self.prefs, place, click)
+                Some(open.press_model(&self.prefs, place, click))
             }
-            (PickInput::Level(effort), Some(open)) => open.press_level(&self.prefs, effort),
-            (PickInput::Key(key), Some(open)) => open.key(&self.prefs, key),
+            (PickInput::Level(effort), Some(open)) => Some(open.press_level(&self.prefs, effort)),
+            (PickInput::Key(key), Some(open)) => Some(open.key(&self.prefs, key)),
         };
-        if outcome.close {
-            *picker = None;
+        if let Some(outcome) = outcome {
+            if outcome.close {
+                picker = None;
+            }
+            if let Some(choice) = outcome.send {
+                let session = self.open_session();
+                let link = &self.link;
+                let sent = self.prefs.send_model_choice(choice, |op| {
+                    session.as_ref().is_some_and(|session| {
+                        link.send_control(session, ControlToBrain::Settings(op))
+                    })
+                });
+                // An unsent pick leaves the popover on what the chip still shows.
+                if !sent && let Some(open) = &mut picker {
+                    let query = open.query().to_owned();
+                    *open = Picker::open(&self.prefs, self.prefs.default_model_choice().cloned());
+                    open.search(&self.prefs, &query);
+                }
+            }
         }
-        drop(m);
-        if let Some(choice) = outcome.send {
-            let session = self.open_session();
-            let link = &self.link;
-            let sent = self.prefs.send_model_choice(choice, |op| {
-                session
-                    .as_ref()
-                    .is_some_and(|session| link.send_control(session, ControlToBrain::Settings(op)))
-            });
-            // An unsent pick leaves the popover on what the chip still shows.
-            if !sent && let Some(open) = &mut self.chat.0.borrow_mut().compose.picker {
-                let query = open.query().to_owned();
-                *open = Picker::open(&self.prefs, self.prefs.default_model_choice().cloned());
-                open.search(&self.prefs, &query);
+        match at {
+            PickAt::Chat => self.chat.0.borrow_mut().compose.picker = picker,
+            PickAt::Settings(admission) => {
+                self.settings_picker = picker.map(|picker| (admission, picker));
             }
         }
     }

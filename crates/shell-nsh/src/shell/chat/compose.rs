@@ -17,7 +17,7 @@ use kumochi_shell_core::strings::Text;
 
 use super::super::{Next, Owed, Scenes, Shell};
 use super::Visit;
-use super::pick::{self, ModelShown, PickInput, PickerShown};
+use super::pick::{self, ChipShown, PickInput};
 
 /// What the box asks of the pump.
 pub(crate) enum Input {
@@ -96,10 +96,8 @@ pub(crate) struct Composer {
     pub(crate) stops: bool,
     /// The open question.
     pub(crate) asking: Option<Asking>,
-    /// The model chip.
-    pub(crate) model: ModelShown,
-    /// The model picker, while it's open.
-    pub(crate) picker: Option<PickerShown>,
+    /// The model chip and its picker.
+    pub(crate) chip: ChipShown,
 }
 
 /// What ends the message box's second row.
@@ -146,8 +144,7 @@ impl fmt::Debug for Composer {
             .field("working", &self.working)
             .field("stops", &self.stops)
             .field("asking", &self.asking)
-            .field("model", &self.model)
-            .field("picker", &self.picker)
+            .field("chip", &self.chip)
             .finish()
     }
 }
@@ -190,7 +187,7 @@ impl Shell {
             Input::Stop => {
                 self.stop_moving();
             }
-            Input::Pick(input) => self.pick(input),
+            Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
         }
     }
 
@@ -432,12 +429,7 @@ impl Shell {
                         .map(str::to_owned),
                 }
             }),
-            model: pick::model_shown(&self.prefs),
-            picker: m
-                .compose
-                .picker
-                .as_ref()
-                .map(|picker| pick::picker_shown(picker, &self.prefs)),
+            chip: pick::chip_shown(&self.prefs, m.compose.picker.as_ref()),
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.
