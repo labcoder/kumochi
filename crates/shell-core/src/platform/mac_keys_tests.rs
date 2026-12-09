@@ -10,6 +10,7 @@ fn changed(keycode: u16, bits: u64) -> Raw {
     Raw::FlagsChanged {
         keycode,
         flags: Flags(bits),
+        posted: false,
     }
 }
 
@@ -18,6 +19,7 @@ fn pressed(keycode: u16, bits: u64) -> Raw {
         keycode,
         repeat: false,
         flags: Flags(bits),
+        posted: false,
     }
 }
 
@@ -50,34 +52,42 @@ const TWO_TAPS: [Raw; 8] = [
     Raw::FlagsChanged {
         keycode: 59,
         flags: Flags(CTRL),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 58,
         flags: Flags(CTRL | OPT),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 58,
         flags: Flags(CTRL),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 59,
         flags: Flags(0),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 59,
         flags: Flags(CTRL),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 58,
         flags: Flags(CTRL | OPT),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 58,
         flags: Flags(CTRL),
+        posted: false,
     },
     Raw::FlagsChanged {
         keycode: 59,
         flags: Flags(0),
+        posted: false,
     },
 ];
 
@@ -139,6 +149,66 @@ fn the_next_event_repairs_a_missed_flags_change() {
     );
 }
 
+/// Mutation: diff a posted event's flags.
+#[test]
+fn a_posted_event_gives_only_its_own_keys_and_keeps_the_keyboards_flags() {
+    let held = Flags(CTRL | OPT);
+    let paste = Raw::KeyDown {
+        keycode: 9,
+        repeat: false,
+        flags: Flags(0x10_0000),
+        posted: true,
+    };
+    for secure in [false, true] {
+        assert_eq!(
+            decode(held, paste, secure),
+            ([Some(edge(other(9), Edge::Down)), None, None, None], held),
+            "a posted Cmd+V cancels as a key and releases nothing"
+        );
+    }
+    let released = Raw::KeyUp {
+        keycode: 9,
+        flags: Flags(0),
+        posted: true,
+    };
+    assert_eq!(
+        decode(held, released, false),
+        ([Some(edge(other(9), Edge::Up)), None, None, None], held)
+    );
+    let command = Raw::FlagsChanged {
+        keycode: 55,
+        flags: Flags(0x10_0000),
+        posted: true,
+    };
+    assert_eq!(
+        decode(held, command, false),
+        (
+            [
+                Some(edge(other(55), Edge::Down)),
+                Some(edge(other(55), Edge::Up)),
+                None,
+                None
+            ],
+            held
+        ),
+        "a posted modifier has no side bit to read, so it goes down and up"
+    );
+    let control = Raw::FlagsChanged {
+        keycode: 59,
+        flags: Flags(0),
+        posted: true,
+    };
+    assert_eq!(decode(held, control, true), ([None; 4], held));
+    assert_eq!(
+        decode(held, changed(58, CTRL), false),
+        (
+            [Some(edge(Key::LeftAlt, Edge::Up)), None, None, None],
+            Flags(CTRL)
+        ),
+        "the keyboard's next change still diffs against its own flags"
+    );
+}
+
 /// Mutation: make right Control one of the chord's keys.
 #[test]
 fn right_control_right_option_fn_and_caps_lock_are_other_keys() {
@@ -181,6 +251,7 @@ fn an_autorepeat_is_no_edge() {
         keycode,
         repeat: true,
         flags: Flags(0),
+        posted: false,
     };
     assert_eq!(decode(Flags(0), repeat(0), false), ([None; 4], Flags(0)));
     assert_eq!(decode(Flags(0), repeat(53), false), ([None; 4], Flags(0)));
@@ -195,12 +266,14 @@ fn escape_has_its_own_slot_and_a_release_before_its_press_passes_through() {
                 Raw::KeyUp {
                     keycode: 0,
                     flags: Flags(0),
+                    posted: false,
                 },
                 changed(58, 0),
                 pressed(53, 0),
                 Raw::KeyUp {
                     keycode: 53,
                     flags: Flags(0),
+                    posted: false,
                 },
             ],
             false

@@ -27,21 +27,27 @@ const OTHER_MODIFIERS: [(u16, u64); 7] = [
     (63, 0x80_0000), // fn
 ];
 
-/// What the event tap hands over.
+/// What the event tap hands over. `posted` marks an event another process posted rather than the
+/// keyboard: the tap is to set it when the event's `kCGEventSourceStateID` isn't the HID system
+/// state's. Posted events (a clipboard manager's Cmd+V, dictation) are reported by other apps to
+/// carry no device-dependent bits; unverified here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Raw {
     FlagsChanged {
         keycode: u16,
         flags: Flags,
+        posted: bool,
     },
     KeyDown {
         keycode: u16,
         repeat: bool,
         flags: Flags,
+        posted: bool,
     },
     KeyUp {
         keycode: u16,
         flags: Flags,
+        posted: bool,
     },
     /// The system disabled the tap, by timeout or by user input.
     TapDisabled,
@@ -53,26 +59,43 @@ pub(crate) enum Raw {
 
 /// The gesture events `raw` means, in order, given the flags last seen and whether secure input is
 /// on now, and the flags to keep for the next event. The chord's edges are the flags' change, so
-/// any event that carries flags repairs a missed one. While secure input is on, the keys typed
-/// may be hidden and can't cancel the chord, so its edges and the deadline become `Reset`.
+/// any keyboard event repairs a missed one. A posted event's flags say nothing of the keyboard's
+/// modifiers, so it keeps the flags last seen and gives only its own key's edges. While secure
+/// input is on, the keys typed may be hidden and can't cancel the chord, so its edges and the
+/// deadline become `Reset`.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "whether secure input is on, as the tap reads it for each event"
 )]
 pub(crate) fn decode(prev: Flags, raw: Raw, secure: bool) -> ([Option<Event>; 4], Flags) {
-    let (flags, keys) = match raw {
+    let (flags, posted, keys) = match raw {
         Raw::TapDisabled | Raw::Lifecycle => return (only(Event::Reset), prev),
         Raw::Deadline if secure => return (only(Event::Reset), prev),
         Raw::Deadline => return (only(Event::Deadline), prev),
-        Raw::FlagsChanged { keycode, flags } => (flags, modifier(keycode, flags)),
+        Raw::FlagsChanged {
+            keycode,
+            flags,
+            posted,
+        } => (flags, posted, modifier(keycode, (!posted).then_some(flags))),
         Raw::KeyDown {
             repeat: true,
             flags,
+            posted,
             ..
-        } => (flags, [None; 2]),
-        Raw::KeyDown { keycode, flags, .. } => (flags, [key(keycode, Edge::Down), None]),
-        Raw::KeyUp { keycode, flags } => (flags, [key(keycode, Edge::Up), None]),
+        } => (flags, posted, [None; 2]),
+        Raw::KeyDown {
+            keycode,
+            flags,
+            posted,
+            ..
+        } => (flags, posted, [key(keycode, Edge::Down), None]),
+        Raw::KeyUp {
+            keycode,
+            flags,
+            posted,
+        } => (flags, posted, [key(keycode, Edge::Up), None]),
     };
+    let flags = if posted { prev } else { flags };
     let chord = [
         (LEFT_CONTROL, Key::LeftControl),
         (LEFT_OPTION, Key::LeftAlt),
@@ -118,14 +141,19 @@ fn only(event: Event) -> [Option<Event>; 4] {
     [Some(event), None, None, None]
 }
 
-/// A modifier's own edge. The chord's come from the flags instead; Caps Lock, and any modifier
-/// with no bit of its own, reports only a toggle, so it goes down and up at once.
-fn modifier(keycode: u16, flags: Flags) -> [Option<Event>; 2] {
+/// A modifier's own edge, read from the keyboard's `flags`. The chord's come from the flags
+/// instead. Caps Lock, any modifier with no bit of its own, and any posted one, whose flags carry
+/// no side bits, report only a toggle, so they go down and up at once.
+fn modifier(keycode: u16, flags: Option<Flags>) -> [Option<Event>; 2] {
     if CHORD_KEYS.contains(&keycode) {
         return [None; 2];
     }
-    match OTHER_MODIFIERS.iter().find(|&&(code, _)| code == keycode) {
-        Some(&(_, bit)) if flags.0 & bit == 0 => [key(keycode, Edge::Up), None],
+    let bit = OTHER_MODIFIERS
+        .iter()
+        .find(|&&(code, _)| code == keycode)
+        .map(|&(_, bit)| bit);
+    match bit.zip(flags) {
+        Some((bit, flags)) if flags.0 & bit == 0 => [key(keycode, Edge::Up), None],
         Some(_) => [key(keycode, Edge::Down), None],
         None => [key(keycode, Edge::Down), key(keycode, Edge::Up)],
     }

@@ -230,15 +230,22 @@ up, the tap disabled, sleep or the session resigning, or the deadline) and wheth
 is on, and returns up to four gesture events and the flags to keep.
 
 - **The chord's edges are flag changes.** Left Control (`0x1`) and left Option (`0x20`) go down
-  or up when their device-dependent bit changes, so any event that carries flags, a key's
-  included, repairs a missed modifier change. Their keycodes alone mean nothing.
+  or up when their device-dependent bit changes, so any keyboard event that carries flags, a
+  key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
+- **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
+  Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
+  would fake a release of a held chord, so it keeps the flags last seen and gives only its own
+  key's edges: a posted key still cancels, as Windows' injected keys do, and a posted modifier
+  goes down and up. The tap is to mark one posted when its `kCGEventSourceStateID` isn't the HID
+  system state's; what posted events carry there is unknown.
 - **Every other modifier is another key.** Right Control, right Option, Shift, Command and fn go
   down or up with their own bit and cancel like Windows' right Alt. Caps Lock reports only a
   toggle, so it goes down and up at once and can't stay stuck. Esc keeps its keycode, 53, as its
   slot; other keys are `Other` by keycode. An autorepeat is no edge.
 - **A disabled tap, sleep and the session resigning reset.**
-- **Secure input refuses the chord.** A tap still sees modifier changes under secure input, but
-  not the keys typed, so they can't cancel a chord held into a password field. While it's on,
+- **Secure input refuses the chord.** Under secure input a tap still sees modifier changes but
+  not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
+  into a password field. While it's on,
   the chord's edges and the deadline become `Reset`, so neither a hold nor a double tap can
   start; other keys still pass.
 - **`exact_chord`** answers the re-arm read: left Control and left Option set, no other modifier
