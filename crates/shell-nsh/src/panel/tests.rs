@@ -1700,3 +1700,25 @@ fn items_text(items: &[MountItem], text: &str) -> NodeId {
         })
         .unwrap_or_else(|| panic!("no text {text}"))
 }
+
+#[test]
+fn the_theme_says_match_system_follows_your_system() {
+    use kumochi_shell_core::strings::{Strings, Text};
+    let (_core, items) = mount::<BareSettings>();
+    let parent = |of: NodeId| {
+        items.iter().find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *child == of => Some(*parent),
+            _ => None,
+        })
+    };
+    let help = items_text(
+        &items,
+        "Match system follows your system’s light or dark setting",
+    );
+    let theme = items_text(&items, &Strings::english().get(Text::AppearanceLook));
+    assert_eq!(
+        parent(help),
+        parent(theme).and_then(parent),
+        "the help sits in Theme's group, under its label"
+    );
+}
