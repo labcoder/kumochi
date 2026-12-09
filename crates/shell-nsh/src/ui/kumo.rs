@@ -408,8 +408,8 @@ pub(crate) struct Shown {
 pub(crate) struct Stage {
     presenter: Presenter,
     rate: KumoRate,
-    /// What Kumo hears while listening, which reads 0 until the hold's level reaches this view
-    /// (OSC-1548).
+    /// What the pending hold hears, which Kumo follows while listening: a silent level while no
+    /// hold is pending.
     heard: VoiceLevel,
     /// What the link's speaker plays, which Kumo follows while speaking.
     spoken: VoiceLevel,

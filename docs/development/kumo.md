@@ -425,6 +425,13 @@ flowchart LR
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
   It ends when the input changes and when the peek closes, so a closed peek has no clock, and a
   resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
+- **Voice levels.** `voice_level` gives the stage the heard level while Listening and the spoken
+  level while Speaking. The spoken one is the link speaker's (`OutputOwner::spoken_level`), which
+  the peek's Kumo takes once at mount. The heard one is the pending hold's: the pump hands the root
+  `Next::Heard` with a clone of `Hold::level` once as a hold becomes pending, and a fresh silent
+  level once no hold is pending, so a hold that ended leaves the light at 0 even before its
+  forwarder clears its own level. Each mounted view copies the root's level into its stage when
+  it changes, and a frame reads it with one atomic load.
 - **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
   40-point header pose. Its three puffs stay between the bar and the panel.
   A direct open travels from the bar without displaying the peek copy.
@@ -453,7 +460,8 @@ flowchart LR
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
-  peek closes, and the placement's words at the offsets in the uploaded buffer. The test build's
+  peek closes, the placement's words at the offsets in the uploaded buffer, and a listening
+  Kumo's light following the level the root holds. The test build's
   counting allocator (`platform/counting.rs`) checks that a moving step of the core stays
   within its allocation budget and a settled Kumo allocates nothing.
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
@@ -495,12 +503,8 @@ below.
 
 Known limits:
 
-- Speaking follows the link speaker's level, which the peek's Kumo takes from
-  `OutputOwner::spoken_level` once at mount. Listening's level, the hold's, doesn't reach the view
-  yet (OSC-1548), so Listening breathes and blinks without following the voice.
-- A hold and voice-off have no source in this shell yet. Live, Kumo shows Offline, Ready,
-  Working, Speaking, a completion's Done and the standing notices; the other states are seen
-  only through a preset.
+- Nothing in this shell sets Thinking yet, so it is seen only through a preset. Live, Kumo shows
+  every other state: the pending hold's status sets Listening, and the voice setting Quiet.
 - The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
   would then be blank beside its word; the plain views cover only a program that doesn't compile
   and a machine that reports no shaders.

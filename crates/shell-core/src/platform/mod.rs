@@ -79,7 +79,10 @@ pub use windows::presence;
 #[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) use macos::keyboard_ticks;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const fn keyboard_ticks() -> u64 {
     0
 }

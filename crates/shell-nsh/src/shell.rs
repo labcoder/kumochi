@@ -49,6 +49,7 @@ use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{AppearanceChange, Save, Settings, Update};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
+use kumochi_shell_core::voice::level::VoiceLevel;
 
 use super::backstop::{Backstop, Order};
 use super::capture::{
@@ -60,7 +61,7 @@ use crate::platform::shortcut::{
     Event as ShortcutEvent, Lease as ShortcutLease, PairedLease, Section as ShortcutSection,
 };
 use crate::platform::welcome_view::WelcomeInput;
-use crate::platform::{Host as _, Os, Watch as _};
+use crate::platform::{EscapeSource, Host as _, Keys as _, Os, Watch as _};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -239,8 +240,8 @@ pub(crate) enum NativeEvent {
         expect(dead_code, reason = "Windows' plain Esc is its keys', told as `Keys`")
     )]
     PlainEscape(KeyEffect),
-    /// The dock's keys couldn't be armed, and with them the plain Esc they register: sent only
-    /// where plain Esc is the keys' own (Windows).
+    /// The dock's keys couldn't be armed. Plain Esc goes with them only where it is their own
+    /// registration (`EscapeSource::Keys`).
     KeysLost,
     /// What the root heard of the admitted hold's microphone.
     Mic(MicEvent),
@@ -385,6 +386,8 @@ struct KeysRole {
 /// without the permission the hold chord needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct EscapeRole {
+    /// Whose registration it is.
+    source: EscapeSource,
     /// Not wired, or lost with the keys that held it: final.
     failed: bool,
     /// What plain Esc was last asked.
@@ -596,6 +599,9 @@ pub(crate) enum Next {
     Wake(Instant),
     /// What Kumo shows changed.
     Kumo(Told),
+    /// The pending hold's level, which Kumo follows while it listens, or a silent one once no hold
+    /// is pending.
+    Heard(VoiceLevel),
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.
@@ -711,6 +717,8 @@ pub(crate) struct Shell {
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
     kumo: Told,
+    /// The hold whose level the root last heard, if one was pending.
+    heard: Option<GestureId>,
     offer: Offer,
     tray: tray::Tray,
     /// The last offer's id.
@@ -792,6 +800,7 @@ impl Shell {
             sample: voice_settings::Sample::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
+            heard: None,
             offer: Offer::None,
             tray: tray::Tray::default(),
             offers: 0,
@@ -1175,7 +1184,7 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
-                self.plain_escape.failed = true;
+                self.plain_escape.failed |= self.plain_escape.source == EscapeSource::Keys;
                 let serial = self.prefs.shortcut.route().serial;
                 self.prefs
                     .check_shortcut(serial, Listener::Unavailable, |_, _| false);
@@ -1324,6 +1333,13 @@ impl Shell {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
         }
+        // One clone of a hold's level as it begins, and a silent level once it ends, however.
+        let pending = self.hold.state.pending.as_ref();
+        if pending.map(|hold| hold.token().gesture()) != self.heard {
+            self.heard = pending.map(|hold| hold.token().gesture());
+            let level = pending.map_or_else(VoiceLevel::default, |hold| hold.level().clone());
+            self.owed.push(Owed::Next(Next::Heard(level)));
+        }
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
@@ -1430,8 +1446,10 @@ impl Shell {
                 failed: self.keys.failed,
                 ..KeysRole::default()
             };
-            // Newer keys register a plain Esc of their own, not refused yet.
-            self.plain_escape.refused = false;
+            // Newer keys register a plain Esc of their own, not refused yet, where it is theirs.
+            if self.plain_escape.source == EscapeSource::Keys {
+                self.plain_escape.refused = false;
+            }
         }
         match effect {
             KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
@@ -2266,6 +2284,7 @@ pub(crate) async fn run<F: Future<Output = ()>>(
     mut act: impl FnMut(Act),
     mut post: impl FnMut(Next),
 ) {
+    shell.plain_escape.source = Os::PLAIN_ESCAPE;
     if let Some(next) = shell.start(report, Instant::now()) {
         post(Next::Post(next));
     }
