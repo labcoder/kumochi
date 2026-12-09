@@ -898,8 +898,8 @@ pub enum ControlToShell {
     /// Whether a hold also shows the model the window under the pointer. Sent when the shell
     /// connects and whenever it changes.
     ScreenHolds(ScreenHolds),
-    /// What a screen hold carried into its turn, sent once: an image when the first send carrying
-    /// it is granted, anything else when its run's first request starts.
+    /// What a screen hold carried into its turn, sent once: an image when a send carrying it
+    /// settles after attempting a write, anything else when its run's first request starts.
     HoldScreen {
         /// The hold's gesture.
         gesture: GestureId,

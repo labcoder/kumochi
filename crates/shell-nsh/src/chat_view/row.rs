@@ -448,6 +448,7 @@ fn screen_mark(strings: &Strings, current: Memo<bool>) -> View {
         .label(note.clone())
         .focusable(move || current.get())
         .focus_visible(focus_ring)
+        // shortcut: macOS tooltips skip the focus; add a focus caption when the Mac shell comes.
         .tooltip(
             view()
                 .max_w(px(260.0))
