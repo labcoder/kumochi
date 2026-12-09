@@ -125,9 +125,9 @@ Before changing any existing file, the entire attempt checks the physical local 
 every final and every partial. Junctions, symbolic links, redirected ancestors and network paths
 are refused without cleanup or writes through them. Writable partials must have one name and
 stay open exclusively across hashing, resets and writes; publication renames that checked handle
-into its held parent, without replacing an unexpected arrival. A folder whose new entries would
-inherit untrusted write or append is refused when it's held for creation, before anything is
-made in it. A partial whose checks refuse it right after it's created, as one racing a change to
+into its held parent, without replacing an unexpected arrival. A folder that
+gives anyone untrusted write, append or extended-attribute access to itself or, inheritably, to
+what's made in it is refused when it's held for creation, before anything is made in it. A partial whose checks refuse it right after it's created, as one racing a change to
 its folder, is removed through the handle that created and locked it; if another
 holder has it locked, it stays. Read-only final hardlinks remain supported for the development
 installer, with writers and rebinding excluded while held.
