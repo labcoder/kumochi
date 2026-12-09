@@ -964,6 +964,23 @@ pub(super) mod tests {
         assert!(plain_id(&keys.keys).is_none(), "and takes no later ask");
     }
 
+    /// A key whose send loses the hold gives the drawing's plain Esc back with it. Mutation: no
+    /// draw in `DockHold::step`.
+    #[test]
+    fn a_hold_lost_at_a_key_gives_plain_escape_back() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        keys.escape.arm(HWND::default());
+        escape(EscapeAsk::Hold);
+        assert!(plain_id(&keys.keys).is_some(), "the drawing holds Esc");
+        assert!(told.close());
+        keys.deliver(key(Key::LeftControl, Edge::Down), Instant::now());
+        assert!(
+            plain_id(&keys.keys).is_none(),
+            "the key's failed send gave it back"
+        );
+    }
+
     #[test]
     fn a_plain_escape_is_told_after_a_double_tap_and_a_released_hold() {
         let told = wired(ready());

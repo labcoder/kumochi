@@ -33,6 +33,8 @@ pub(crate) trait ChordKeys {
     /// The talk Esc's registration.
     type Talk;
     /// Tries once for the talk Esc in `talk`: Esc with the chord's modifiers, held system-wide.
+    /// It must register through [`TalkEscape::acquire`], so the refusal that sticks until the
+    /// release stays there.
     fn take_talk(&self, talk: &mut TalkEscape<Self::Talk>) -> bool;
     /// Whether the last Esc given back is known to have gone back.
     fn escape_trusted(&self) -> bool;
@@ -109,7 +111,8 @@ impl<K: ChordKeys> Hold<K> {
 
     /// Reduces `event`, tells the pump what it means and returns the gesture's next deadline. A
     /// recognized hold tries once for the talk Esc from `keys`: a taken one, or one that armed no
-    /// generation, is told; a refused one's generation is retired here.
+    /// generation, is told; a refused one's generation is retired here. The caller has told the
+    /// screen watch of `event` first.
     #[expect(
         clippy::too_many_lines,
         reason = "one event's reduction, told in the order the pump hears it"
