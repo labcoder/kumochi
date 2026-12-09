@@ -37,7 +37,7 @@ type ReadKind = fn(&Row<'_>) -> rusqlite::Result<PageEventKind>;
 
 /// The stored event kinds a page shows and how each reads; a page selects only these, so a kind
 /// a newer brain wrote is skipped, not fatal. A kind joins the page with one line here.
-const PAGE_KINDS: [(&str, ReadKind); 8] = [
+const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("user", user_event_kind),
     ("assistant_text", |_| Ok(PageEventKind::AssistantText)),
     ("note", |_| Ok(PageEventKind::Note)),
@@ -587,7 +587,11 @@ impl Pages<'_> {
             return Ok((Vec::new(), None));
         };
         let limit = limit.clamp(1, MAX_PAGE_ROWS);
-        let shown = PAGE_KINDS.map(|(kind, _)| format!("'{kind}'")).join(", ");
+        let shown = PAGE_KINDS
+            .iter()
+            .map(|(kind, _)| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut query = self
             .0
             .prepare(&format!(
