@@ -900,7 +900,7 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             MountItem::Text { text, .. } => Some(&*text.text),
             _ => None,
         })
-        .take(7)
+        .take(8)
         .collect();
     assert_eq!(
         tabs,
@@ -908,6 +908,7 @@ fn the_sidebar_lists_the_sections_in_paper_s_order() {
             "General",
             "Appearance",
             "Connections",
+            "Models",
             "Voice",
             "Shortcut",
             "Privacy",
