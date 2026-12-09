@@ -9,6 +9,7 @@ use kumochi_shell_core::presence::navigation::{Focus, Intent, Navigation, Settin
 use kumochi_shell_core::presence::wanted::Tab;
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::tasks::Open;
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, ParentElement, Signal, Stored, Styled,
@@ -278,6 +279,8 @@ pub(super) struct ChatMount {
     natives: Sender<NativeEvent>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
+    /// A new task's conversation, which shows what it's for until it has one.
+    fresh: Memo<bool>,
     /// The conversation reads what the box addresses.
     caught_up: Memo<bool>,
 }
@@ -306,12 +309,14 @@ impl ChatMount {
             visit,
             natives,
             converses,
+            fresh,
             caught_up,
             ..
         } = self;
         let active = move || {
             header.admitted.get()
                 && converses.get()
+                && !fresh.get()
                 && caught_up.get()
                 && visit.with(Option::is_some)
         };
@@ -343,6 +348,12 @@ impl Header {
             tasks
                 .cards
                 .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
+        });
+        let fresh = computed(move || {
+            tasks
+                .cards
+                .with(|c| addressed(navigation.get().tab(), &c.open))
+                == Some(Target::New)
         });
         let caught_up = computed(move || {
             let reads = conversation.thread();
@@ -383,6 +394,7 @@ impl Header {
             tasks,
             natives,
             converses,
+            fresh,
             caught_up,
         }
     }
@@ -595,8 +607,20 @@ impl Mount {
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::route(mount, |m| m.visit, NativeEvent::Compose);
-        let overview = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
-        let heading = overview.clone();
+        let route = ChatMount::route(mount, |m| m.tasks, NativeEvent::Tasks);
+        // New task hands the box the focus once it shows, as Chat's Composer focus does.
+        let starting = signal(false);
+        let overview = move |input: chat::TasksInput| {
+            starting.set(matches!(input, chat::TasksInput::Open(Open::New)));
+            route(input);
+        };
+        effect(move || {
+            if starting.get() && shown() == Some(Target::New) {
+                starting.set(false);
+                field.focus();
+            }
+        });
+        let (heading, fresh) = (overview.clone(), chat.as_ref().map(|m| m.fresh));
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -649,18 +673,26 @@ impl Mount {
                             .child(when(task_open, move || {
                                 tasks_view::task_header(state.tasks, heading.clone())
                             }))
-                            .child(view().flex_1().min_h(px(0.0)).child(typing_view::field(
-                                field,
-                                state.box_state(admitted),
-                                move || wide.get(),
-                                chat.map(|mount| mount.content(header)),
-                                typing_view::BoxEvents {
-                                    changed: edited,
-                                    focused,
-                                    dismiss,
-                                    compose,
-                                },
-                            ))),
+                            .child(
+                                view().flex_1().min_h(px(0.0)).child(typing_view::field(
+                                    field,
+                                    state.box_state(admitted),
+                                    move || wide.get(),
+                                    view()
+                                        .size_full()
+                                        .children(chat.map(|mount| mount.content(header)))
+                                        .child(when(
+                                            move || fresh.is_some_and(|fresh| fresh.get()),
+                                            tasks_view::new_prompt,
+                                        )),
+                                    typing_view::BoxEvents {
+                                        changed: edited,
+                                        focused,
+                                        dismiss,
+                                        compose,
+                                    },
+                                )),
+                            ),
                     )
                     .child(
                         body(move || inactive(Tab::Tasks) || shown().is_some())

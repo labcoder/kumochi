@@ -85,7 +85,7 @@ pub struct ThreadRow {
     pub choice: Option<ModelChoice>,
     /// Saved task facts as of this page read; absent for Kumo’s chat.
     pub task: Option<TaskFact>,
-    /// User content: the first line of a listed task's last message, at most
+    /// User content: the first line of a listed task's last message as plain text, at most
     /// [`MAX_LAST_LINE_BYTES`]. Empty for Kumo's chat, a task with no message, and the bar's notice.
     pub last_line: String,
 }

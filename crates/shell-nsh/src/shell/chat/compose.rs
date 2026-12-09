@@ -316,7 +316,7 @@ impl Shell {
             m.runs.stop()
         };
         if let Some(stop) = stop
-            && !self.link.send_control(&session, stop)
+            && !self.tell_stop(session, stop)
         {
             tracing::warn!("couldn't send a typed run's stop");
         }

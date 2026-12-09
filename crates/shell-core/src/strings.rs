@@ -228,6 +228,8 @@ texts! {
     TasksAll => "tasks-all",
     TasksNext => "tasks-next",
     TasksOpenTask => "tasks-open-task",
+    TasksNewAsk => "tasks-new-ask",
+    TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
     MessageHintNew => "message-hint-new",
     TasksAgoNow => "tasks-ago-now",
@@ -1216,6 +1218,32 @@ mod tests {
         ConnectionKind, ErrorArg, ErrorKey, ModelName, ModelSlug, NoticeRevision, ScreenHolds,
         ScreenOff, ShortcutChord, UserError,
     };
+
+    /// Every hold notice and speech input status has a peek ending, so a new one can't fall to
+    /// Dropped unseen. Mutation: give a hold notice no ending.
+    #[test]
+    fn every_hold_notice_has_an_ending() {
+        let speech = [
+            Text::VoiceStatusUnknown,
+            Text::VoiceNotInstalled,
+            Text::VoiceVerifying,
+            Text::VoiceDownloading,
+            Text::VoiceLoading,
+            Text::VoiceReady,
+            Text::VoiceUnloaded,
+            Text::VoiceRestartRequired,
+            Text::VoiceInstalledFailed,
+            Text::VoiceNotInstalledFailed,
+        ];
+        let notices = Text::ALL.into_iter().filter(|text| {
+            text.id().starts_with("hold-") && !text.id().starts_with("hold-to-talk")
+        });
+        let missing: Vec<_> = notices
+            .chain(speech)
+            .filter(|&text| crate::voice::owner::ending(text).is_none())
+            .collect();
+        assert_eq!(missing, []);
+    }
 
     #[test]
     fn keycaps_name_each_key_of_a_chord_and_the_talk_line_joins_them() {

@@ -314,6 +314,9 @@ tasks-all = All tasks
 tasks-next = Next: { $task } ›
 # Under a Needs you card's reply field.
 tasks-open-task = Open the task
+# A new task, before its first message names it.
+tasks-new-ask = What's this one about?
+tasks-new-line = I'll name it from your first message.
 # A card's time: how long ago its task last moved.
 tasks-ago-now = Now
 tasks-ago-minutes = { $count } min

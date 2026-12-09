@@ -50,6 +50,18 @@ windows-core = { version = "0.62", default-features = false }
 windows-numerics = { version = "0.3.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "=29.0.4", default-features = false, features = ["metal"] }
+# The device watch's marker command buffers, their completion handler and the stage thread's
+# one semaphore, at the versions wgpu's Metal back end already locks.
+block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+objc2 = "=0.6.5"
+objc2-metal = { version = "=0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "MTLCommandBuffer",
+    "MTLCommandQueue",
+] }
 # Core Text's layout for the measure and the label raster, and the raster's Core Graphics bitmap,
 # at the versions the lockfile already holds.
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
@@ -93,6 +105,10 @@ kumochi-render = { path = ".", features = ["test-support"] }
 # The measurement tests read thread cycles and process memory; nothing shipped calls them.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_System_ProcessStatus", "Win32_System_WindowsProgramming"] }
+
+# The watch tests hold a queue behind a shared event, as Windows' hold a fence.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-metal = { version = "=0.3.2", default-features = false, features = ["MTLDevice", "MTLEvent"] }
 
 [[bench]]
 name = "render-workloads"

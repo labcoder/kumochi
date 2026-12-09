@@ -1,9 +1,10 @@
-//! What the stage side needs from the system, one set of names on every system: a compositor
-//! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
-//! the watch that wakes the stage thread when a device finished its work or is gone,
-//! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! host window; DirectWrite's or Core Text's shaping for the owner side's measure; and the label
-//! raster.
+//! What the stage side needs from the system, one set of names on every system: the wgpu backend
+//! a device opens on and the options of an independent device; a compositor visual of the stage
+//! thread, the surface wgpu makes on it, the alpha mode it composites with and the step that
+//! configures it; whether the system removed a device, and the watch that wakes the stage thread
+//! when a device finished its work or is gone; the stage thread's host: its wake, timer and wait,
+//! its messages, the refresh, and the host window; DirectWrite's or Core Text's shaping for the
+//! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
 
 #[cfg(windows)]
@@ -18,18 +19,25 @@ mod windows;
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
-    reason = "Core Text's layout for the measure, and Core Graphics' bitmap for the label raster"
+    reason = "the Metal calls wgpu doesn't wrap, a device's marker command buffers, Core Text's \
+              layout for the measure, and Core Graphics' bitmap for the label raster"
 )]
 mod macos;
 
 #[cfg(not(windows))]
-pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::host::{Window, dispatch, refresh};
 #[cfg(target_os = "macos")]
-pub(crate) use self::macos::{Raster, Shaper};
+pub(crate) use self::macos::{ALPHA, BACKEND, Raster, Shaper, Watch, configure, removed};
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{Signal, Timer, wait};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use self::wake::{Signal, Timer, wait};
+#[cfg(windows)]
+pub(crate) use self::windows::{ALPHA, BACKEND, configure, independent};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
-pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface, system_runtime};
+pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 
@@ -45,8 +53,8 @@ pub(crate) enum Woke {
     Timer,
     /// The watched device reached a marker or was removed: there is something to read.
     #[cfg_attr(
-        not(windows),
-        expect(dead_code, reason = "only Windows has a device to watch")
+        not(any(windows, target_os = "macos")),
+        expect(dead_code, reason = "only Windows and the Mac have a device to watch")
     )]
     Device,
     /// The thread's queue has a message.
@@ -71,6 +79,21 @@ pub(crate) struct Seen {
 pub(crate) enum Weight {
     Regular,
     Bold,
+}
+
+/// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
+
+/// Premultiplied, as on Windows; never reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) const ALPHA: wgpu::CompositeAlphaMode = wgpu::CompositeAlphaMode::PreMultiplied;
+
+/// Runs `configure` once, on this thread, so the caller's error scope sees its errors; never
+/// reached, since no surface is made here.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn configure(_: &wgpu::Surface<'_>, configure: impl FnOnce()) {
+    configure();
 }
 
 /// How one label fits the page: the one policy both systems' shapers follow, so the measure and
@@ -236,27 +259,27 @@ pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'s
     None
 }
 
-/// None: this system has no Direct3D runtime.
+/// False: this system gives no independent device, so `options` stay as they are.
 #[cfg(not(windows))]
-pub(crate) fn system_runtime() -> Option<(String, u32)> {
-    None
+pub(crate) fn independent(_: &mut wgpu::BackendOptions) -> bool {
+    false
 }
 
-/// True: with no Direct3D on this system, nothing can show the device is still there.
-#[cfg(not(windows))]
+/// True: with no back end on this system, nothing can show the device is still there.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn removed(_: &wgpu::Device) -> bool {
     true
 }
 
-/// Without Direct3D there is no device to watch: no value of this type is ever made, so no
+/// Without a back end there is no device to watch: no value of this type is ever made, so no
 /// device opens.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) enum Watch {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Watch {
     /// None: this system has no watch.
-    pub(crate) fn new(_: &wgpu::Device) -> Option<Self> {
+    pub(crate) fn new(_: &wgpu::Device, _: &wgpu::Queue) -> Option<Self> {
         None
     }
 
@@ -276,19 +299,16 @@ impl Watch {
     }
 }
 
-/// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
-/// same code, and every open answers `Window` with nothing left.
-#[cfg(not(windows))]
-mod host {
+/// Without Windows' or the Mac's wake the signal, the timer and the wait are std's, so the stage
+/// thread's loop is the same code.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod wake {
     use std::{
         sync::{Condvar, Mutex, PoisonError},
-        time::{Duration, Instant},
+        time::Instant,
     };
 
-    use kumochi_protocol::geometry::WindowRef;
-
-    use super::{Seen, Visual, Watch, Woke};
-    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
+    use super::{Watch, Woke};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
     pub(crate) struct Signal {
@@ -364,6 +384,17 @@ mod host {
                 .0;
         }
     }
+}
+
+/// Off Windows every open answers `Window` with nothing left.
+#[cfg(not(windows))]
+mod host {
+    use std::time::{Duration, Instant};
+
+    use kumochi_protocol::geometry::WindowRef;
+
+    use super::{Seen, Visual};
+    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// Nothing: no window exists to note anything.
     pub(crate) fn dispatch() -> Seen {

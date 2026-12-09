@@ -148,9 +148,7 @@ impl Gpu {
         let surface = platform::surface(&self.instance, visual).ok_or(GpuFailure::Refused)?;
         let can = surface.get_capabilities(&self.adapter);
         if !can.formats.contains(&FORMAT)
-            || !can
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+            || !can.alpha_modes.contains(&platform::ALPHA)
             || !can.present_modes.contains(&wgpu::PresentMode::Fifo)
         {
             return Err(GpuFailure::NoDevice);
@@ -164,11 +162,11 @@ impl Gpu {
             height,
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: LATENCY,
-            alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+            alpha_mode: platform::ALPHA,
             view_formats: Vec::new(),
         };
         let made = scoped(&self.device, || {
-            surface.configure(&self.device, &config);
+            platform::configure(&surface, || surface.configure(&self.device, &config));
             self.device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,

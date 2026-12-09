@@ -105,6 +105,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::TalkEscape(_) => "talk escape",
         Next::Appearance(_) => "appearance",
         Next::Microphone(_) => "microphone settings",
+        Next::Listen(_) => "listen",
+        Next::Join(_) => "join",
     }
 }
 

@@ -10,7 +10,8 @@ use nsh_base::{radio_group, tabs};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Styled, computed, dynamic, effect, element_ref, px, scroll, view, when,
+    ParentElement, Signal, Styled, View, computed, dynamic, effect, element_ref, px, scroll, view,
+    when,
 };
 use nsh_core::geometry::Axis;
 
@@ -18,7 +19,7 @@ use super::erase::{self, Screen, row};
 use super::shell::connections::{Input, Projection};
 use crate::ui::button::{Kind, action};
 use crate::ui::dropdown::dropdown;
-use crate::ui::radio::choice;
+use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
 use crate::ui::text::{body, muted};
@@ -26,6 +27,8 @@ use crate::ui::theme::{LiveAppearance, Size, length};
 
 #[path = "connections_view.rs"]
 mod connections_view;
+#[path = "settings_view/preview.rs"]
+mod preview;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
@@ -268,7 +271,8 @@ fn appearance_section(
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
                 (Look::Day, Text::AppearanceDay),
-            ],
+            ]
+            .map(|(look, text)| (look, text, preview::look(look))),
             move || appearance.saved.get().look,
             |saving| saving.look,
             move |choice| look(AppearanceChange::Look(choice)),
@@ -286,7 +290,8 @@ fn appearance_section(
                         [
                             (Backdrop::Blurred, Text::AppearanceBlurred),
                             (Backdrop::Solid, Text::AppearanceSolid),
-                        ],
+                        ]
+                        .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
                         move || appearance.saved.get().backdrop,
                         |saving| saving.backdrop,
                         move |choice| backdrop(AppearanceChange::Backdrop(choice)),
@@ -370,7 +375,7 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
     screen: Signal<Screen>,
     label: Text,
     help: Option<Text>,
-    choices: [(T, Text); N],
+    choices: [(T, Text, View); N],
     selected: impl Fn() -> T + Copy + 'static,
     pending: fn(AppearanceFields) -> bool,
     save: impl Fn(T) + Clone + 'static,
@@ -398,11 +403,12 @@ fn appearance_choices<T: Copy + Eq + 'static, const N: usize>(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
-                .gap(|| px(length(Size::GapGroupHeader, 8.0)))
-                .children(choices.into_iter().map(|(value, text)| {
+                .gap(px(12.0))
+                .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
-                    choice(
+                    card(
                         strings.get(text),
+                        picture,
                         move || selected() == value,
                         disabled,
                         move || save(value),

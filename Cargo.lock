@@ -4196,6 +4196,7 @@ dependencies = [
  "kumochi-session",
  "kumochi-storage",
  "libc",
+ "markdown",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -4252,15 +4253,19 @@ dependencies = [
 name = "kumochi-render"
 version = "0.1.2"
 dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
  "kumochi-protocol",
  "kumochi-render",
  "kumochi-scene",
  "kumochi-shell-core",
  "lyon",
  "lyon_tessellation",
+ "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
+ "objc2-metal 0.3.2",
  "thiserror 2.0.21",
  "wgpu 29.0.4",
  "windows 0.62.2",
