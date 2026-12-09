@@ -69,8 +69,12 @@ fn identities_preserve_stored_names_and_profile_aliases() {
     };
     assert_eq!(ProductIdentity::ACTIVE, expected);
     assert_eq!(
-        [release.display_name, dev.display_name],
-        ["Kumochi", "Kumochi Dev"]
+        [
+            release.display_name,
+            dev.display_name,
+            ProductIdentity::GATE.display_name
+        ],
+        ["Kumochi", "Kumochi Dev", "Kumochi Gate"]
     );
     assert_eq!(DATA_DIR, expected.data_dir);
     assert_eq!(CREDENTIAL_SERVICE, expected.credential_service);

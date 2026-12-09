@@ -181,8 +181,10 @@ mod tests {
         let text = |key| {
             let value = query(&info, &format!(r"\StringFileInfo\040904B0\{key}"))?;
             let words: Vec<u16> = value
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
                 .take_while(|&word| word != 0)
                 .collect();
             String::from_utf16(&words).ok()
