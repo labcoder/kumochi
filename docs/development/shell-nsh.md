@@ -1325,8 +1325,8 @@ included, was withdrawn or wasn't sent yet when history was read has none, and t
 it.
 
 The thread's newest message, when its page says it failed in a way that allows it, offers a
-repeat on its delivery line: Try again for one that was never sent ("Try again without the
-screenshot" when its hold held one), and Ask again for one that may have been read (a broken-off
+repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
+repeat carries no screenshot), and Ask again for one that may have been read (a broken-off
 answer, or no recorded delivery). Not delivered offers none: its cause's move mends it. The
 button's name is its label and the message's words. A press goes to the pump as
 `chat::Input::Repeat`, which asks `Runs` and decides it as a send is decided: it waits for its

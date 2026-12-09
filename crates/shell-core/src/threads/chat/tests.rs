@@ -858,17 +858,21 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
         screen: None,
     };
     let changed = Some(HeldScreen::NotIncluded(ScreenClass::Changed));
-    let cases = [
+    let not_sent = [
+        None,
+        changed,
+        Some(HeldScreen::Withdrawn),
+        Some(HeldScreen::Attached),
+        Some(HeldScreen::Screen),
+    ]
+    .map(|screen| {
         (
-            failed(DeliveryProof::NotSent, None),
+            failed(DeliveryProof::NotSent, screen),
             Repeat::TryAgain,
             false,
-        ),
-        (
-            failed(DeliveryProof::NotSent, changed),
-            Repeat::TryAgainWithoutScreenshot,
-            false,
-        ),
+        )
+    });
+    let cases = [
         (
             failed(DeliveryProof::NotAccepted, None),
             Repeat::None,
@@ -899,7 +903,7 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
         ),
         (PageEventKind::User, Repeat::None, false),
     ];
-    for (kind, offered, asked_below) in cases {
+    for (kind, offered, asked_below) in not_sent.into_iter().chain(cases) {
         let mut threads = open();
         let mut chat = ChatRows::default();
         let (id, _) = request(&mut threads);

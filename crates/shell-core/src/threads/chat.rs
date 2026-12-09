@@ -78,7 +78,6 @@ pub enum Repeat {
     #[default]
     None,
     TryAgain,
-    TryAgainWithoutScreenshot,
     AskAgain,
 }
 
@@ -87,7 +86,7 @@ impl Repeat {
     pub fn how(self) -> Option<RepeatHow> {
         match self {
             Self::None => None,
-            Self::TryAgain | Self::TryAgainWithoutScreenshot => Some(RepeatHow::TryAgain),
+            Self::TryAgain => Some(RepeatHow::TryAgain),
             Self::AskAgain => Some(RepeatHow::AskAgain),
         }
     }
@@ -652,8 +651,8 @@ fn is_mine(kind: PageEventKind) -> bool {
     )
 }
 
-/// What the newest message's page offers: one that never left is tried again (without the
-/// screenshot its hold held), and one that may have been read is asked again.
+/// What the newest message's page offers: one that never left is tried again, and one that may
+/// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
 fn repeat(kind: PageEventKind) -> Repeat {
     match kind {
         PageEventKind::ConnectionFailed {
@@ -662,14 +661,8 @@ fn repeat(kind: PageEventKind) -> Repeat {
                     delivery: DeliveryProof::NotSent,
                     ..
                 },
-            screen,
-        } => {
-            if screen.is_some() {
-                Repeat::TryAgainWithoutScreenshot
-            } else {
-                Repeat::TryAgain
-            }
-        }
+            ..
+        } => Repeat::TryAgain,
         PageEventKind::ConnectionFailed {
             failure:
                 HistoryFailure {

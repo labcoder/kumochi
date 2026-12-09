@@ -102,7 +102,6 @@ chat-page-failed = Couldn't load messages.
 chat-older-failed = Couldn't load earlier messages.
 chat-newer-failed = Couldn't load newer messages.
 chat-try-again = Try again
-chat-try-again-without-screenshot = Try again without the screenshot
 chat-ask-again = Ask again
 chat-sending = Sending…
 chat-asked-again-below = Asked again below

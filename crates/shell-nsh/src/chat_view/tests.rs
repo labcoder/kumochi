@@ -2516,7 +2516,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         (not_sent(None), "Try again", RepeatHow::TryAgain),
         (
             not_sent(Some(HeldScreen::NotIncluded(ScreenClass::Changed))),
-            "Try again without the screenshot",
+            "Try again",
             RepeatHow::TryAgain,
         ),
         (
