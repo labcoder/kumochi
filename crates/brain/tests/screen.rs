@@ -130,9 +130,9 @@ async fn hang_uses_one_absolute_deadline_and_kills_all_pending_work() {
 
 #[tokio::test]
 async fn injected_deadline_does_not_restart_for_queued_work() {
-    trace();
     use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
+    trace();
     let job = Arc::new(Job::new().expect("job"));
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     let mut losses = screen.lost();
