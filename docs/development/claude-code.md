@@ -379,8 +379,8 @@ stateDiagram-v2
   and found none of them: the profile never asked for or used a Claude Code sign-in and holds
   none Kumochi can see. Any sign-in, wherever Claude Code kept it, a deletion that failed or never
   ran (no lane), or a check that couldn't rule a path out leaves it unconfirmed. Profiles that
-  signed in before the marker existed have none: their erase is unconfirmed only while a sign-in
-  file or profile store is still in the folder, and one already removed can't be detected.
+  signed in before the marker existed get it at their first Status that finds a sign-in; one whose
+  sign-in no Status finds any more (its file already removed, or Claude Code off) can't be detected.
 - **While `claude-code.deleting` stands,** every call that would start `claude` first tries the deletion, and
   if it can't finish, starts nothing and answers `CleanupPending`. A marker is taken only through
   the same checks Disconnect uses, with the chain held, and removed through that handle; anything

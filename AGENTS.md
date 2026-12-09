@@ -48,7 +48,7 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
   environment. Hold them in `Secret`, which prints `***`.
 - A fresh profile's random ChatGPT host ID is not an authentication credential. It lives in the
   profile's SQLite authority and stays redacted; this does not move any secret out of the vault.
-- The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only (owner-widened 2026-12-09).
+- The one exception: Claude Code's own files that hold its sign-in (such as `.credentials.json`, `.claude.json` and its profile store) may exist only inside Kumochi's Claude Code folder, readable by the user and SYSTEM only.
   Kumochi never reads, copies or relays their contents; it opens handles only to check metadata and permissions, and to delete.
   Disconnect and erase remove them with the folder, without provider logout, since the folder alone doesn't prove session custody. Nothing else is exempt.
 - Never log prompts, transcripts, screen text, images or tool arguments.
