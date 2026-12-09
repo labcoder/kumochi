@@ -1163,8 +1163,11 @@ fn page_failures_never_expose_sqlite_content() {
         .expect("test corruption");
     store
         .conn
-        .execute("UPDATE events SET kind = 'private content'", [])
-        .expect("bad kind");
+        .execute(
+            "UPDATE events SET kind = 'action', body = 'private content'",
+            [],
+        )
+        .expect("bad issue body");
     let error = store
         .pages()
         .read_page(
@@ -1260,6 +1263,50 @@ fn kumos_page_shows_a_deleted_tasks_note_beside_its_messages() {
         ]
     );
     assert_eq!(before, None);
+}
+
+#[test]
+fn a_kind_a_newer_brain_wrote_is_skipped_and_the_page_still_reads() {
+    let scratch = Scratch::new("pages-newer-kind");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let thread = ThreadId(1);
+    store
+        .begin_turn(thread, Some("fixture"), RunId(1), "hello")
+        .expect("turn");
+    store
+        .conn
+        .execute(
+            "INSERT INTO events(thread,run,kind,text,created_ms) VALUES (?1,1,'from_a_newer_brain','x',1)",
+            params![bounded_id(thread.0)],
+        )
+        .expect("newer row");
+    store
+        .append(
+            thread,
+            RunId(1),
+            &[NewEvent {
+                kind: EventKind::AssistantText,
+                text: Some("hi"),
+                body: None,
+            }],
+        )
+        .expect("reply");
+    let (rows, before) = store.pages().events_page(thread, None, 2).expect("page");
+    assert_eq!(
+        (
+            rows.iter()
+                .map(|row| (row.id, row.kind, row.text.as_str()))
+                .collect::<Vec<_>>(),
+            before
+        ),
+        (
+            vec![
+                (EventId(3), PageEventKind::AssistantText, "hi"),
+                (EventId(1), PageEventKind::User, "hello"),
+            ],
+            None
+        )
+    );
 }
 
 fn typed_scene(store: &mut Store, thread: ThreadId, run: RunId) -> SceneId {
