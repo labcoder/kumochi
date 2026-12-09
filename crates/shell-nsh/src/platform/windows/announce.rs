@@ -27,7 +27,6 @@ use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Res
 
 use super::binding;
 use super::dock::{PeekOpening, peek_opening};
-use crate::platform::settings_view::DocumentAsk;
 use crate::platform::shell::voice_settings::Work;
 use crate::platform::shell::{Announcement, NativeEvent};
 
@@ -267,16 +266,14 @@ fn gone() -> HRESULT {
 }
 
 impl crate::platform::Aids for super::Windows {
+    const DOCUMENTS: bool = true;
+
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
         start(link, root)
     }
 
     fn microphones(natives: &Sender<NativeEvent>, work: Work) {
         super::voice_devices::work(natives, work);
-    }
-
-    fn documents(natives: &Sender<NativeEvent>, ask: DocumentAsk) {
-        super::documents::run(natives, ask);
     }
 }
 

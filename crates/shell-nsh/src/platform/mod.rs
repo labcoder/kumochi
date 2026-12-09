@@ -132,7 +132,6 @@ pub(crate) use app::shortcut_section;
 use crate::launch::{Launch, LaunchError};
 use capture::{Held, Op, Reply};
 use panel::{Location, Placement, Shaped};
-use settings_view::DocumentAsk;
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
 use shell::{
@@ -307,16 +306,16 @@ pub(crate) trait Scheme {
 /// What the system lends a person beyond the windows: a screen reader's announcements, the
 /// microphone's devices and Kumochi's own documents.
 pub(crate) trait Aids {
+    /// Whether this system's package places Kumochi's own documents beside the executable, for
+    /// About to look for and open.
+    const DOCUMENTS: bool;
+
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
     fn announce_start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)>;
 
     /// Carries out microphone settings `work` off the UI and engine threads, telling `natives`.
     fn microphones(natives: &Sender<NativeEvent>, work: Work);
-
-    /// Finds or opens Kumochi's own documents beside the executable, off the UI and engine
-    /// threads, telling `natives`. It opens only those, by name, never a path it's handed.
-    fn documents(natives: &Sender<NativeEvent>, ask: DocumentAsk);
 }
 
 /// The marker component a window's content mounts so its backend can find that window. Each backend

@@ -1,5 +1,7 @@
 //! Settings → About: a large Kumo, the name and version, and where to read more.
 
+use std::path::PathBuf;
+
 use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::LiveRegion;
@@ -12,49 +14,45 @@ use crate::ui::button::{Kind, action};
 use crate::ui::text::{caption, heading, muted};
 use crate::ui::theme::{Size, length};
 
-/// One of Kumochi's own documents, which the system opens from beside the executable.
+/// One of Kumochi's own documents, which the system opens from beside the executable. It is
+/// the only way to name what About opens: no path is ever passed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Document {
-    Licence,
+    License,
     Notices,
 }
 
 impl Document {
-    pub(crate) const ALL: [Self; 2] = [Self::Licence, Self::Notices];
+    pub(crate) const ALL: [Self; 2] = [Self::License, Self::Notices];
 
     /// The name the package gives it beside the executables.
-    #[cfg_attr(
-        all(not(windows), not(test)),
-        expect(
-            dead_code,
-            reason = "only Windows finds the documents until the Mac's packaging places them"
-        )
-    )]
-    pub(crate) fn shipped(self) -> &'static str {
+    fn shipped(self) -> &'static str {
         DOCUMENTS[self.index()].1
+    }
+
+    /// Where the package placed it: the executable's folder and the shipped name, nothing else.
+    pub(crate) fn beside_exe(self) -> Option<PathBuf> {
+        Some(std::env::current_exe().ok()?.parent()?.join(self.shipped()))
+    }
+
+    /// Whether it's there to open. Reads the file system, so never on the UI thread.
+    pub(crate) fn found(self) -> bool {
+        self.beside_exe().is_some_and(|path| path.is_file())
     }
 
     const fn index(self) -> usize {
         match self {
-            Self::Licence => 0,
+            Self::License => 0,
             Self::Notices => 1,
         }
     }
 
     fn label(self) -> Text {
         match self {
-            Self::Licence => Text::AboutLicence,
+            Self::License => Text::AboutLicense,
             Self::Notices => Text::AboutNotices,
         }
     }
-}
-
-/// What the pump asks the platform about the documents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DocumentAsk {
-    /// Which documents are there to open, answered once at start.
-    Find,
-    Open(Document),
 }
 
 /// What About shows: the documents this build can open, and whether the last one failed to.
@@ -159,5 +157,6 @@ mod tests {
             );
         }
         assert_eq!(Document::Notices.shipped(), "third-party.txt");
+        assert_eq!(Document::License.shipped(), "LICENSE.txt");
     }
 }

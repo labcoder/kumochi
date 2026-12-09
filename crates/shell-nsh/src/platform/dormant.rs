@@ -19,7 +19,6 @@ use nsh_core::element::Owner;
 
 use super::capture::{Held, Op, Reply};
 use super::panel::{Location, Placement, Shaped};
-use super::settings_view::DocumentAsk;
 use super::shell::tray::{self, Ticket};
 use super::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 use super::shell::{
@@ -124,6 +123,10 @@ impl<T: Dormant> Watch for T {
 
 /// Nothing is said and no microphone is listed.
 impl<T: Dormant> Aids for T {
+    // shortcut: no package places the documents beside the executable here, so About offers
+    // neither; look for them once the Mac's packaging decides where they live.
+    const DOCUMENTS: bool = false;
+
     /// A sender whose receiver is gone: every announcement is dropped.
     fn announce_start(_link: Option<LinkHandle>, _root: Owner) -> Sender<(Announcement, Instant)> {
         async_channel::bounded(1).0
@@ -137,15 +140,6 @@ impl<T: Dormant> Aids for T {
             Work::Privacy(ticket) => {
                 NativeEvent::MicrophonePrivacy(ticket, PrivacyLaunch::Unavailable)
             }
-        }));
-    }
-
-    // shortcut: no document is found here, so About shows neither; find them where the Mac's
-    // packaging places them once it decides.
-    fn documents(natives: &Sender<NativeEvent>, ask: DocumentAsk) {
-        drop(natives.try_send(match ask {
-            DocumentAsk::Find => NativeEvent::Documents([false; 2]),
-            DocumentAsk::Open(_) => NativeEvent::DocumentFailed,
         }));
     }
 }

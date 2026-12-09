@@ -322,9 +322,9 @@ registers its own components under them in `Host::run`.
 | `Watch` | `screen_prepare`, `screen_run`, `screen_shutdown`, `fullscreen_start`, `fullscreen_stop() -> Option<Summary>`, `backdrop_start(route) -> Result<(), Unwatched>`, `backdrop_stop` | UI |
 | `Panels` | the pop-out's, the typing panel's and the quit question's asks ([Open as window](#open-as-window), [The typing panel](#the-typing-panel)) | UI |
 | `Scheme` | `system_dark() -> bool`, the system's own scheme, whatever look the app shows | any; the pump reads it on the engine thread |
-| `Aids` | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
+| `Aids` | `DOCUMENTS`: whether the package places Kumochi's own documents beside the executable | any |
+| | `announce_start(link, root) -> Sender<(Announcement, Instant)>` | engine |
 | | `microphones(natives, work)` | engine, working on a thread of its own |
-| | `documents(natives, ask)`: find or open one of Kumochi's own documents by its `Document` name | engine, working on a thread of its own |
 
 What a backend reports from the UI thread, which writes no log, is a `Log`: the dock's cleanup
 failures, the fullscreen summary and why the backdrop isn't followed. Each is the backend's own
@@ -343,7 +343,7 @@ keys, plain Esc and the screen watch, and `Unsupported` asks no bind. Every othe
 answer refuses: a bind is `Refused`, an exclusion `Failed` (never `Read(None)`, which would let a
 lease go on with nothing excluded), the tray's Retry isn't shown and its menu closes unpicked, the
 screen watch doesn't start, the backdrop isn't followed, announcements are dropped, microphones
-are `Unavailable`, no document is found (so About offers neither) and the panels and the quit
+are `Unavailable`, `DOCUMENTS` is false (so About looks for neither document) and the panels and the quit
 question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
@@ -410,12 +410,13 @@ Settings is drawn as Paper lays it out, from five more:
 The sections are listed in Paper's order: General, Appearance, Connections, Voice, Shortcut,
 Privacy, About. About (`settings_view::about`) shows Kumo's plain face at rest (the idle and happy
 moves wait on the GPU Kumo, OSC-925), the name, the version from Cargo, and links: Help and Source
-code open their web addresses from the constants file, and Licence and Third-party notices open
+code open their web addresses from the constants file, and License and Third-party notices open
 the files the Windows package places beside the executables (`constants::DOCUMENTS`: `LICENSE.txt`
 and the generated `third-party.txt`) in the system's viewer. A press names a `Document`, never a
-path; the platform's `documents` builds the path from the executable's folder and that bare name,
-finds both once at start, and opens off the UI thread with `ShellExecuteExW` and no UI of its own.
-A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
+path; `Document` builds the path from the executable's folder and that bare name. When the
+backend's `DOCUMENTS` says the package places them, the root looks for both once at start on the
+blocking pool, and a press opens one with NativeShell's `open_path`, which hands it to the system
+off the UI thread. A document it didn't find isn't offered, so a dev build and the Mac, whose packaging hasn't placed
 them, show neither; a failed open says so until the next press or visit. What's new, the update
 row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through

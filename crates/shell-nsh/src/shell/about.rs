@@ -48,7 +48,7 @@ mod tests {
         let now = Instant::now();
         let (mut shell, _heard) = active_panel(now);
         assert!(
-            !press(&mut shell, 1, Document::Licence, now),
+            !press(&mut shell, 1, Document::License, now),
             "nothing found yet"
         );
 
@@ -56,16 +56,16 @@ mod tests {
         shell.erase_screen();
         assert_eq!(shell.screen.about.shipped, [true, false]);
         assert!(
-            !press(&mut shell, 2, Document::Licence, now),
+            !press(&mut shell, 2, Document::License, now),
             "another settings view"
         );
         assert!(!press(&mut shell, 1, Document::Notices, now), "not found");
-        assert!(press(&mut shell, 1, Document::Licence, now));
+        assert!(press(&mut shell, 1, Document::License, now));
 
         shell.native(NativeEvent::DocumentFailed, now);
         shell.erase_screen();
         assert!(shell.screen.about.failed);
-        assert!(press(&mut shell, 1, Document::Licence, now));
+        assert!(press(&mut shell, 1, Document::License, now));
         assert!(!shell.screen.about.failed, "a new try");
 
         shell.native(NativeEvent::DocumentFailed, now);

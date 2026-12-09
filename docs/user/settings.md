@@ -91,7 +91,7 @@ preview.
 
 **Version and build** identifies the running app. Its copy button copies that complete value.
 In NativeShell, **About** shows the version, with links to Help and the source code. In an
-installed Kumochi on Windows it also opens the **Licence** and the **Third-party notices** that
+installed Kumochi on Windows it also opens the **License** and the **Third-party notices** that
 came with it, in your usual text viewer.
 **Quit** ends Kumochi through the same shutdown path as the tray, and remains available offline.
 

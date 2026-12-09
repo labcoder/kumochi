@@ -34,11 +34,6 @@ mod capture;
 mod dock;
 #[expect(
     unsafe_code,
-    reason = "hands one of Kumochi's own documents beside the executable to the shell to open"
-)]
-mod documents;
-#[expect(
-    unsafe_code,
     reason = "observes the foreground window and its display through Win32"
 )]
 mod fullscreen;

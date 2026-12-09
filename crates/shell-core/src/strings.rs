@@ -362,7 +362,7 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
-    AboutLicence => "about-licence",
+    AboutLicense => "about-license",
     AboutNotices => "about-notices",
     AboutOpenFailed => "about-open-failed",
     PrivacyTracking => "privacy-tracking",

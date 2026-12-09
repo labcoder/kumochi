@@ -2359,7 +2359,7 @@ thread_local! {
     static OPENED: std::cell::RefCell<Vec<(u64, Document)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The shared Settings content on About, where the platform found the licence but not the
+/// The shared Settings content on About, where the platform found the license but not the
 /// notices.
 struct AboutPage;
 
@@ -2418,7 +2418,7 @@ fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
         )),
         "the notices weren't found"
     );
-    let licence = path_from_root(&items, items_text(&items, "Licence"))
+    let license = path_from_root(&items, items_text(&items, "License"))
         .into_iter()
         .rev()
         .find(|node| {
@@ -2427,14 +2427,14 @@ fn about_offers_only_the_documents_found_and_asks_for_them_by_name() {
                     if id == node && props.accessibility.role == AccessibilityRole::Button)
             })
         })
-        .expect("Licence is a button");
+        .expect("License is a button");
     assert!(core.component_event(
-        licence,
+        license,
         EventKind::Press,
         &EventPayload::Press(PressEvent {
             clicks: 1,
             ..PressEvent::default()
         })
     ));
-    assert_eq!(OPENED.take(), [(3, Document::Licence)]);
+    assert_eq!(OPENED.take(), [(3, Document::License)]);
 }

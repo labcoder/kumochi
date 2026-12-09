@@ -37,7 +37,7 @@ mod privacy;
 #[path = "settings_view/voice.rs"]
 mod voice;
 
-pub(crate) use about::{AboutDisplay, Document, DocumentAsk};
+pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
 #[cfg(test)]
 pub(crate) use general::NameDisplay;
