@@ -1202,6 +1202,26 @@ fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
 }
 
 #[test]
+fn a_tray_pick_the_peek_no_longer_shows_does_nothing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    refused(&mut shell, KeyEffect::EscapeRefused(true));
+    let (ticket, escape) = tray_menu(&mut shell);
+    assert_eq!(escape, Some(Escape::Stop));
+    refused(&mut shell, KeyEffect::EscapeRefused(false));
+    let pick = Some(Pick::Escape(Escape::Stop));
+    shell.native(
+        NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
+        Instant::now(),
+    );
+    assert_eq!(
+        controls(&heard),
+        [],
+        "Esc is held again, so the stale pick stops nothing"
+    );
+}
+
+#[test]
 fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
