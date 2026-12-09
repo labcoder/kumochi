@@ -15,6 +15,10 @@ use windows::{
         IDWriteFontCollection, IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
         IDWriteTextLayout,
     },
+    Win32::UI::WindowsAndMessaging::{
+        NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SystemParametersInfoW,
+    },
     core::{BOOL, Interface, PCWSTR, w},
 };
 
@@ -82,6 +86,32 @@ impl Shaper {
             family,
             formats: [None, None],
         })
+    }
+
+    /// The system's message font's family, the UI font under the user's language.
+    pub(crate) fn system_family() -> Option<String> {
+        let mut metrics = NONCLIENTMETRICSW {
+            cbSize: u32::try_from(size_of::<NONCLIENTMETRICSW>()).ok()?,
+            ..NONCLIENTMETRICSW::default()
+        };
+        // SAFETY: a writable metrics struct whose size the call is given, and no setting changed.
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETNONCLIENTMETRICS,
+                metrics.cbSize,
+                Some((&raw mut metrics).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .ok()?;
+        let face = &metrics.lfMessageFont.lfFaceName;
+        let end = face
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(face.len());
+        String::from_utf16(&face[..end])
+            .ok()
+            .filter(|family| !family.is_empty())
     }
 
     /// The size `text` takes at `size` logical pixels, as GPUI measures: lines of ascent plus

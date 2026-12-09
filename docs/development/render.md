@@ -737,7 +737,11 @@ source are DirectWrite's alone, and [the Mac's measure](#the-macs-measure) says 
 instead.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
-  DirectWrite would otherwise substitute one without saying so.
+  DirectWrite would otherwise substitute one without saying so. `system_family` is the family
+  drawings measure and shape labels in, read from the system once per process by
+  `Shaper::system_family`: Windows' message font (`SPI_GETNONCLIENTMETRICS`), Segoe UI under an
+  English UI, and on the Mac `CTFontCreateUIFontForLanguage`'s system font, whose family Core
+  Text names `.AppleSystemUIFont`. A system without a shaper names none.
 - **The rule.** GPUI's: a line is the face's ascent plus descent at the size, with no line gap;
   the width is the widest line unwrapped, trailing spaces included, and at most the wrap; the
   height is the wrapped lines. The breaks are DirectWrite's, inside a word only when it can't fit
@@ -827,13 +831,12 @@ counterpart:
   after it, so it ends in the ellipsis whether the cut falls inside a paragraph or at its end;
   the line and the ellipsis are aligned in the box, the wrap, as every other line is.
 - **The brain's charge.** `tests/measure.rs` measures a fixed corpus across the scripts, emoji
-  and symbols the brain's charge covers in the Mac's UI font, `.AppleSystemUIFont`, at 15 px,
-  regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
+  and symbols the brain's charge covers in the Mac's `system_family`, the family its drawings
+  use, at 15 px, regular and bold, unwrapped and at a 120 px wrap. All of it measures within the charge except
   four glyphs that are wider in the Mac's fonts than in the Windows fonts the charge was measured
   on: U+FDFD, the cuneiform U+1242B, the three-em dash U+2E3B and the Tamil U+0BF8. A scene
   holding one of them is refused by the shell's guard after the call. The corpus was measured on
-  macOS 26, so a failure after a system upgrade is first a sign the fonts changed. A Mac drawing
-  build will take the UI font from `CTFontCreateUIFontForLanguage` rather than by its name.
+  macOS 26, so a failure after a system upgrade is first a sign the fonts changed.
 
 ## The painter
 

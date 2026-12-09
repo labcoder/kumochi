@@ -372,8 +372,9 @@ question are never confirmed.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
-couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
-window's marker or proxy was destroyed before its binding retired` (both below).
+couldn't start, a refused scene refusal, a drawing build whose system names no UI font family,
+`the hidden window's bind answered` and `the hidden window's marker or proxy was destroyed before
+its binding retired` (both below).
 The dock's proxy and hit mask return typed cleanup failures. The root records them on the
 blocking pool (operation and Win32 code, where available), through a route that outlives the
 link pump. The retire barrier drops the root's sender, but a dock held by a nested placement
@@ -836,8 +837,8 @@ flowchart LR
   hasn't been split further. GPU memory isn't sampled. A lost device is still dropped, and the next open makes a new one.
 - **Preparation and text.** `Drawings::start` builds a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
-  (the backend's `Host::DRAWING_FAMILY`: Segoe UI on Windows, `.AppleSystemUIFont` on the Mac)
-  and posts to the route it returns, and the preparation threads
+  (render's `system_family`: Segoe UI on Windows under an English UI, `.AppleSystemUIFont` on
+  the Mac) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
   four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
   waits. Each thread
