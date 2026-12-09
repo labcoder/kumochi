@@ -1,5 +1,5 @@
 //! Settings → General's presses: the names save as Welcome's do, and the bar's position and Quit
-//! take the tray's paths.
+//! take the tray's paths. Esc's cancel of a name is in Esc's order (`escape.rs`).
 
 use std::time::Instant;
 
@@ -25,7 +25,6 @@ impl Shell {
                 }
             }
             GeneralPress::Name(field, NameInput::Save) => self.save_name(field),
-            GeneralPress::Name(field, NameInput::Cancel) => self.prefs.cancel(field),
             GeneralPress::Position(position) => return self.picked(Pick::Position(position), now),
             GeneralPress::Quit => self.ask_tray_quit(),
         }

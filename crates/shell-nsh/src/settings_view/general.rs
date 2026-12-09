@@ -89,10 +89,8 @@ pub(crate) enum GeneralPress {
 pub(crate) enum NameInput {
     /// The field's whole new text.
     Change(String),
-    /// Enter or leaving the field.
+    /// Enter or leaving the field. Esc's cancel is the shell's, in Esc's shared order.
     Save,
-    /// Escape: back to the saved name.
-    Cancel,
 }
 
 /// Kinds and lengths only: a name is the user's.
@@ -103,7 +101,6 @@ impl fmt::Debug for GeneralPress {
                 write!(f, "Name({field:?}, Change(len {}))", text.len())
             }
             Self::Name(field, NameInput::Save) => write!(f, "Name({field:?}, Save)"),
-            Self::Name(field, NameInput::Cancel) => write!(f, "Name({field:?}, Cancel)"),
             Self::Position(position) => write!(f, "Position({position:?})"),
             Self::Quit => f.write_str("Quit"),
         }
@@ -168,7 +165,6 @@ fn name(
         );
     let change = press.clone();
     let submit = press.clone();
-    let escape = press.clone();
     row(label.clone(), notes, move |notes| {
         text_input()
             .label(label)
@@ -182,11 +178,6 @@ fn name(
             })
             .on_submit(move |_: &str| submit(GeneralPress::Name(field, NameInput::Save)))
             .on_blur(move || press(GeneralPress::Name(field, NameInput::Save)))
-            .on_key_press(move |key: &str| {
-                if key == "Escape" {
-                    escape(GeneralPress::Name(field, NameInput::Cancel));
-                }
-            })
             .accessibility_described_by(move || Some(notes))
             .w(px(150.0))
             .h(px(36.0))

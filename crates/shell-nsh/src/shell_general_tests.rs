@@ -96,9 +96,10 @@ fn general_saves_kumo_s_name_and_a_refusal_returns_to_the_saved_one() {
     );
 }
 
-/// Escape puts the saved name back without sending anything.
+/// One Esc in an edited name cancels the edit and keeps the panel; the next follows Esc's shared
+/// order and dismisses it.
 #[test]
-fn escape_in_a_name_returns_to_the_saved_one() {
+fn one_esc_cancels_a_name_edit_and_the_next_dismisses_the_panel() {
     let now = Instant::now();
     let (mut shell, heard) = active_panel(now);
     let change = NameInput::Change("Momo".to_owned());
@@ -109,20 +110,25 @@ fn escape_in_a_name_returns_to_the_saved_one() {
         now,
     );
     assert_eq!(shell.screen.general.assistant.value, "Momo");
-    panel_press(
-        &mut shell,
-        1,
-        GeneralPress::Name(Field::Assistant, NameInput::Cancel),
-        now,
-    );
+
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+    shell.erase_screen();
+    assert_eq!(shell.screen.general.assistant.value, "Kumo");
+    assert!(!shell.panel_hiding(), "the first Esc only cancels the edit");
     panel_press(
         &mut shell,
         1,
         GeneralPress::Name(Field::Assistant, NameInput::Save),
         now,
     );
-    assert_eq!(shell.screen.general.assistant.value, "Kumo");
-    assert_eq!(sent(&heard), []);
+    assert_eq!(
+        sent(&heard),
+        [],
+        "leaving the field after Esc saves nothing"
+    );
+
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+    assert!(shell.panel_hiding(), "the next Esc dismisses the panel");
 }
 
 /// Choosing the bar's position saves it and moves the dock there, as the tray's choice does.

@@ -1993,7 +1993,7 @@ fn name_fields(items: &[MountItem]) -> [NodeId; 2] {
 #[test]
 fn general_shows_paper_s_rows_with_both_names_as_fields() {
     use kumochi_shell_core::strings::{Strings, Text};
-    let (_core, items) = mount::<BareSettings<false, true>>();
+    let (core, items) = mount::<BareSettings<false, true>>();
     let quit = Strings::english().with_app(Text::QuitApp);
     let rows = [
         "Kumo’s name",
@@ -2025,6 +2025,12 @@ fn general_shows_paper_s_rows_with_both_names_as_fields() {
         })
     };
     assert_eq!((value(kumo).as_deref(), value(user)), (Some("Kumo"), None));
+    assert!(
+        [kumo, user].into_iter().all(|input| {
+            !core.listens(input, EventKind::KeyPress) && !core.listens(input, EventKind::KeyDown)
+        }),
+        "a name field keeps no Esc of its own: the panel's Esc goes to Esc's shared order"
+    );
     let editable = |input| {
         items.iter().rev().find_map(|item| match item {
             MountItem::Input { id, config } if *id == input => Some(config.editable),

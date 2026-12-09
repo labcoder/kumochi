@@ -6,8 +6,11 @@ use std::time::Instant;
 
 use kumochi_shell_core::escape::{self, Activity, AfterClear, Escape, Panel, SpeechEscapeOwner};
 use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::settings::Field;
 
 use super::{EscapeAsk, Next, Owed, Scenes, Shell, TypingEvent};
+
+const NAMES: [Field; 2] = [Field::Assistant, Field::User];
 
 impl Shell {
     /// One Esc press from the typing panel (`Panel::Open`) or the pop-out, which Esc never closes
@@ -21,13 +24,25 @@ impl Shell {
         if self.close_question() || self.stop_sample() {
             return false;
         }
+        // An unsaved name in either Settings host is the host's edit, which Esc's order cancels
+        // before it dismisses anything.
+        let panel = if NAMES.into_iter().any(|field| self.prefs.editing(field)) {
+            Panel::SettingsEdit
+        } else {
+            panel
+        };
         match self.escape_decision(panel, Instant::now()) {
             Escape::Stop => {
                 self.stop_moving();
             }
             Escape::Clear => self.clear_drawings(),
             Escape::Dismiss => return true,
-            Escape::CancelPull | Escape::CancelEdit | Escape::Ignore => {}
+            Escape::CancelEdit => {
+                for field in NAMES {
+                    self.prefs.cancel(field);
+                }
+            }
+            Escape::CancelPull | Escape::Ignore => {}
         }
         false
     }

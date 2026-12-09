@@ -19,7 +19,8 @@ and Down in the sidebar to choose a section, then Tab into its controls. Under *
 **Blurred** or **Solid** where the system supports blur. If blur isn't available, the dock uses
 Solid without changing your preference. Each choice is a picture of it over a round button; use the
 arrow keys to change a focused choice. **General** has **Kumo’s name** and **Your name**, which
-save when you press Enter or leave the field; Esc puts the saved name back. **Language** offers
+save when you press Enter or leave the field. Esc puts the saved name back, and the next Esc
+closes the panel. **Language** offers
 English. **Bar position** moves the bar to one of nine places, as the tray's positions do; you can
 also drag the bar along any edge. **Quit Kumochi** quits as the tray's **Quit** does, asking first
 while Kumo is working. **Kumo’s frame rate** offers **Balanced**
