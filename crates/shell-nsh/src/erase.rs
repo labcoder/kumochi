@@ -120,6 +120,10 @@ pub(crate) enum Press {
     FinishLater {
         window: u64,
     },
+    /// Esc in the Welcome window: Esc's one order decides it, with Welcome as the panel it closes.
+    WelcomeEscape {
+        window: u64,
+    },
     /// Try again on the retry offer the page showed.
     TryAgain {
         offer: u64,

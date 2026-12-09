@@ -1385,13 +1385,16 @@ sequenceDiagram
   conformance tests that run on every system; each system supplies only the registration. Unlike
   D1, a drawing holds Esc only while another app is in front (OSC-1486): while a Kumochi window
   that can activate is in front, the lease gives the registration back, so that window's own Esc
-  comes first (an IME composition, a shortcut capture, Welcome, the tray menu's owned popup) and
-  the panel's or pop-out's Esc still reaches the same order. The fullscreen watch's foreground
-  event tells the keys which window is in front (`escape::Front`); the dock, the peek and a
-  drawing never activate, so they never count as ours. A drag holds Esc whichever window is in
-  front. A press that beats the foreground event still takes the panel route above. The pump asks for the hold only while `Role::Escape` is
-  wired and no `KeysLost` came; a failed `Keys` role alone doesn't stop it, so a system that gives
-  plain Esc without the hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
+  comes first (an IME composition, a shortcut capture, a dialog's Cancel, the tray menu's owned
+  popup), and the panel's, pop-out's or Welcome's Esc still reaches the same order. The fullscreen
+  watch's foreground event tells the keys which window is in front (`escape::Front`); the dock,
+  the peek and a drawing never activate, so they never count as ours. A drag holds Esc whichever
+  window is in front. A press that beats the foreground event still takes the panel route above;
+  one queued behind it is lost, as a press queued behind a drawing's release already is. Every
+  event the watch passes reads the window in front again, so one of ours that hides gives Esc back
+  to the drawing. The pump asks for the hold only while `Role::Escape` is wired and no `KeysLost`
+  came; a failed `Keys` role alone doesn't stop it, so a system that gives plain Esc without the
+  hold chord still clears a drawing with it. Windows wires both, and `KeysLost` fails both.
 - **Esc that can't be given back.** If Windows doesn't confirm a plain Esc's unregistration, the
   keys stop trusting their Esc: Windows may still hold it, and every later hold is refused. Both
   give-backs check afterwards, the drag's release and each drawing ask from the pump or change of

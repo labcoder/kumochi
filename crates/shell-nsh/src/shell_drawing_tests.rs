@@ -818,6 +818,51 @@ fn from_the_popout_esc_stops_then_clears_a_drawing_and_never_closes_it() {
     assert!(shell.window_admitted(generation), "the pop-out stays open");
 }
 
+#[test]
+fn from_welcome_esc_stops_then_clears_a_drawing_before_it_closes_welcome() {
+    use crate::platform::erase::{Page, Press};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let mut fresh = super::tests::settings_at(1, kumochi_protocol::message::DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut fresh else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = false;
+    let _ = shell.apply(fresh);
+    shell.erase_screen();
+    assert!(matches!(shell.screen.page, Page::Welcome(_)));
+    let window = shell.screen.window;
+    drop(controls(&heard));
+    let mut press = |shell: &mut Shell| {
+        shell.native(
+            NativeEvent::Erase(Press::WelcomeEscape { window }),
+            Instant::now(),
+        );
+        shell.erase_screen();
+        controls(&heard)
+    };
+    assert_eq!(
+        press(&mut shell),
+        [stopped(A, 1)],
+        "the first press stops the drawing"
+    );
+    assert!(matches!(shell.screen.page, Page::Welcome(_)));
+    assert_eq!(
+        press(&mut shell),
+        [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
+        "the second clears it"
+    );
+    assert!(matches!(shell.screen.page, Page::Welcome(_)));
+    shell.drawn();
+    press(&mut shell);
+    assert_eq!(
+        shell.screen.page,
+        Page::Hidden,
+        "only then does Esc close Welcome"
+    );
+}
+
 /// A drawing shell whose scene A is prepared, opened and presented.
 fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
     presented_with(jobs, WIRED)

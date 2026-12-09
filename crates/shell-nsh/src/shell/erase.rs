@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use kumochi_shell_core::escape::Panel as EscapePanel;
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::{NameAdvance, Welcome};
@@ -187,12 +188,13 @@ impl Shell {
                 generation,
                 press,
             ),
-            Press::FinishLater { window } => {
+            Press::FinishLater { window } => self.finish_later(window),
+            Press::WelcomeEscape { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
-                    && !self.prefs.finishing()
+                    && self.escape(EscapePanel::Onboarding)
                 {
-                    self.dismiss_welcome();
+                    self.finish_later(window);
                 }
             }
             Press::TryAgain { offer } => {
@@ -221,6 +223,13 @@ impl Shell {
     /// build may make; the next consent needs a new opening. The host stays up and its row reads
     /// the request; only maintenance withdraws it.
     #[expect(clippy::fn_params_excessive_bools, reason = "the checkbox's one bit")]
+    fn finish_later(&mut self, window: u64) {
+        if self.window == window && matches!(self.page, Page::Welcome(_)) && !self.prefs.finishing()
+        {
+            self.dismiss_welcome();
+        }
+    }
+
     pub(super) fn confirm_erase(&mut self, opening: u64, remove_models: bool) {
         if self.quit || self.consent != Consent::On || self.opening != Some(opening) {
             return;

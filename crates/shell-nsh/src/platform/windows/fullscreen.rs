@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GetDesktopWindow,
-    GetShellWindow, GetWindowInfo, GetWindowLongPtrW, OBJID_WINDOW, WINDOWINFO,
+    GetShellWindow, GetWindowInfo, GetWindowLongPtrW, IsWindowVisible, OBJID_WINDOW, WINDOWINFO,
     WINEVENT_OUTOFCONTEXT, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE,
     WS_VISIBLE,
 };
@@ -209,21 +209,30 @@ unsafe extern "system" fn on_event(
         true
     });
     if invalidated {
-        if event == EVENT_SYSTEM_FOREGROUND {
-            super::typing::foreground_event(window, event_time);
-            super::keys::foreground(front(window));
-        } else if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        let ahead = if event == EVENT_SYSTEM_DESKTOPSWITCH {
             super::typing::reset_foregrounds();
-            super::keys::foreground(Front::Other);
-        }
+            Front::Other
+        } else {
+            if event == EVENT_SYSTEM_FOREGROUND {
+                super::typing::foreground_event(window, event_time);
+            }
+            // Read on every event: one of ours that hides or goes sends no foreground event.
+            front(focus::foreground())
+        };
+        super::keys::foreground(ahead);
         report();
     }
 }
 
-/// Which window `window`, now in front, is for plain Esc: this process's and able to activate is
-/// ours. The dock, the peek and a drawing never activate, so they never take Esc from a drawing.
+/// Which window `window`, now in front, is for plain Esc: this process's, shown and able to
+/// activate is ours. The dock, the peek and a drawing never activate, so they never take Esc from a
+/// drawing.
 fn front(window: HWND) -> Front {
     if window.is_invalid() || focus::process_of(window) != std::process::id() {
+        return Front::Other;
+    }
+    // SAFETY: a plain query of a window's visibility; one gone since reads as hidden.
+    if !unsafe { IsWindowVisible(window) }.as_bool() {
         return Front::Other;
     }
     // SAFETY: a plain query of a window's extended style; one gone since reads 0.
@@ -435,19 +444,28 @@ mod tests {
     use super::super::binding::tests::Window;
 
     #[test]
-    fn only_a_window_of_ours_that_activates_is_ours_in_front() {
-        let ours = Window::top_level();
-        assert_eq!(front(ours.0), Front::Ours);
-        let inert = Window::top_level();
-        let style = isize::try_from(WS_EX_NOACTIVATE.0).expect("the style bit fits");
-        // SAFETY: a style change of this thread's live test window, as the dock, the peek and a
-        // drawing are made.
-        unsafe { SetWindowLongPtrW(inert.0, GWL_EXSTYLE, style) };
-        assert_eq!(
-            front(inert.0),
-            Front::Other,
-            "a window that never activates"
-        );
+    fn only_a_shown_window_of_ours_that_activates_is_ours_in_front() {
+        use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNA, ShowWindow};
+
+        super::super::dock::tests::on_private_desktop(|| {
+            let ours = Window::top_level();
+            assert_eq!(front(ours.0), Front::Other, "a hidden window");
+            // SAFETY: shows this thread's live test window on the test's own desktop.
+            let _was_shown = unsafe { ShowWindow(ours.0, SW_SHOWNA) };
+            assert_eq!(front(ours.0), Front::Ours);
+            let inert = Window::top_level();
+            // SAFETY: as above.
+            let _was_shown = unsafe { ShowWindow(inert.0, SW_SHOWNA) };
+            let style = isize::try_from(WS_EX_NOACTIVATE.0).expect("the style bit fits");
+            // SAFETY: a style change of this thread's live test window, as the dock, the peek and
+            // a drawing are made.
+            unsafe { SetWindowLongPtrW(inert.0, GWL_EXSTYLE, style) };
+            assert_eq!(
+                front(inert.0),
+                Front::Other,
+                "a window that never activates"
+            );
+        });
         assert_eq!(front(HWND::default()), Front::Other, "no window in front");
         // SAFETY: a plain query.
         let desktop = unsafe { GetDesktopWindow() };
